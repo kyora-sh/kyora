@@ -212,6 +212,23 @@ Older Codex logs may include estimates. Incomplete session or fork history, unre
 
 Use `kyora-switch tokens --private` to hide account emails. Cloud-owned slots are read without syncing or refreshing their credentials.
 
+### Tokens over a window
+
+`--since` counts what this machine's logs record from a moment on, by each reply's own timestamp: a session that began earlier counts only its replies inside the window. It reads every tool's local logs, whatever slot was loaded, and needs no stored account.
+
+```bash
+kyora-switch tokens --since 2026-12-03T08:00:00+02:00                     # until now
+kyora-switch tokens --since 2026-12-03T08:00 --until 2026-12-03T20:00     # local time without an offset
+kyora-switch tokens --since 2026-12-03 --json --prices openrouter
+kyora-switch claude tokens --since 2026-12-03 --project ~/code/app        # one tool, sessions run in that directory or below
+```
+
+Times are ISO 8601 with an offset or `Z`, local time without one, or `now`; the window includes `--since` and excludes `--until`. `--json` prints the window, totals, `by_model` (model, provider, harness), `by_hour` (each UTC hour with its active sessions) and `by_session` (an opaque id, harness, `main` or `subagent`, the parent's opaque id, first and last reply), each with input, output, cache read and cache write apart. It holds no prompts, replies, file paths or project names.
+
+A reply logged in more than one file (a subagent log that copies its parent's, a resumed or forked session) counts once, for the session that logged it first. Claude Code subagents and workflow agents (`<session>/subagents/`, `<session>/workflows/`), Codex subagent threads and OpenCode child sessions are subagents of their parent; Grok Build subagents count in their parent's turns. Replies whose logs give no time are reported under `untimed` and left out of every total. OpenCode replies count on every provider here, not only Go and Zen.
+
+`--prices openrouter` reads OpenRouter's public model list (`https://openrouter.ai/api/v1/models`, no key; nothing about this machine is sent) and prices each model per million tokens: its name, without a release date or effort suffix, under its provider's prefix (`claude-opus-5-5` is `anthropic/claude-opus-5.5`), exact ids only. A model with no listed price, or no price for a kind of token it used, has a `null` cost and a note, and is left out of the summed costs. Cache writes use OpenRouter's single cache-write price, which for Anthropic is the 5-minute write.
+
 ## Slots never fall behind the CLI
 
 `status`, `list`, `usage` and `load` update the slot for the current local login. `sync` does this explicitly. If several slots match the account, run `save <slot>` to select one. Updates that replace a different login are backed up under `sync-backups/`. Other accounts' slots are unchanged.
