@@ -120,6 +120,14 @@ export function withoutNewProviders(output: string, args: string[] = []): string
 
 const APPROVED_COPY_CHANGES = [
   [
+    "  kyora-switch status                   which account each CLI is logged into, and its data collection\n",
+    "  kyora-switch tokens --since <time>    tokens every harness on this machine used since then,\n                                        by message time, per model, hour and session\n  kyora-switch status                   which account each CLI is logged into, and its data collection\n",
+  ],
+  [
+    "  -y, --yes      skip the confirmation on rm\n",
+    "  --since, --until  tokens: an ISO 8601 time (local time without an offset) or now\n  --prices openrouter  tokens --since: price each model at OpenRouter's public list\n  --project <dir>  tokens --since: only sessions run in this directory or below it\n  -y, --yes      skip the confirmation on rm\n",
+  ],
+  [
     "  kyora-switch claude refresh           renew the tokens of stale slots, then show usage\n",
     "  kyora-switch claude refresh           renew the live login and stale slots, then show usage\n",
   ],
