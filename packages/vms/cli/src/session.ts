@@ -61,9 +61,8 @@ export async function list(api: VmsClient, id: string | undefined, asJson: boole
     return 0
   }
   const regions = sandboxes.some((s) => s.region)
-  const computes = sandboxes.some((s) => s.compute)
   const ids = shortIds(sandboxes)
-  const rows = [["NAME", "ID", "IMAGE", "SIZE", ...(computes ? ["COMPUTE"] : []), "NET", ...(regions ? ["REGION"] : []), "AGE", "EXPIRES", "IDLE", "SHELLS"]]
+  const rows = [["NAME", "ID", "IMAGE", "SIZE", "NET", ...(regions ? ["REGION"] : []), "AGE", "EXPIRES", "IDLE", "SHELLS"]]
   const terminals: Array<Awaited<ReturnType<VmsClient["ttySessions"]>> | null> = new Array(sandboxes.length)
   let next = 0
   await Promise.all(Array.from({ length: Math.min(8, sandboxes.length) }, async () => {
@@ -77,7 +76,7 @@ export async function list(api: VmsClient, id: string | undefined, asJson: boole
     const attached = sessions?.reduce((n, session) => n + session.attached, 0)
     const shells = sessions === null ? "-" : attached ? `${attached} attached` : `${sessions.length} detached`
     const idle = s.idleSeconds === undefined ? "-" : formatMs(s.lastActivityAt ? Math.max(0, Date.parse(s.lastActivityAt) + s.idleSeconds * 1000 - Date.now()) : s.idleSeconds * 1000)
-    rows.push([s.name ?? "-", ids[i]!, s.image ?? "default", `${s.vcpus}/${memory(s.memoryMb)}`, ...(computes ? [s.compute ?? "-"] : []), s.network, ...(regions ? [s.region ?? "-"] : []), formatMs(Math.max(0, Date.now() - Date.parse(s.createdAt))), s.expiresAt === null ? "no expiry" : relativeTime(s.expiresAt), idle, shells])
+    rows.push([s.name ?? "-", ids[i]!, s.image ?? "default", `${s.vcpus}/${memory(s.memoryMb)}`, s.network, ...(regions ? [s.region ?? "-"] : []), formatMs(Math.max(0, Date.now() - Date.parse(s.createdAt))), s.expiresAt === null ? "no expiry" : relativeTime(s.expiresAt), idle, shells])
   }
   printTable(rows)
   return 0

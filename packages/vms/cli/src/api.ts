@@ -131,9 +131,6 @@ export interface Sandbox {
   requestedRegion?: string
   /** kyora cloud: `macos` for a macOS sandbox, `windows` for a Windows one; absent: Linux */
   os?: "macos" | "windows"
-  /** kyora cloud with compute tiers: its tier, and that tier's share of a host thread per vCPU at create (null: unset) */
-  compute?: string
-  computeShare?: number | null
   /** kyora cloud, once it ended: when, and why in the platform's words (`status` alone does not say why) */
   destroyedAt?: string
   reason?: string | null
@@ -152,8 +149,6 @@ export interface CreateSpec {
   vcpus?: number
   allocatedVcpus?: number
   cpuLimit?: number
-  /** kyora cloud: a compute tier by name; the server checks it */
-  compute?: string
   maxMemoryMb?: number
   autoscale?: boolean
   memoryMb?: number
@@ -938,8 +933,6 @@ export class VmsClient {
       const { region: _region, ...rest } = spec
       spec = rest
     }
-    // compute tiers are kyora cloud's: a single kyora-vmd would drop the field and run the sandbox untiered
-    if (spec.compute !== undefined && (await this.kind()) !== "platform") throw new ApiError(`create sandbox: ${this.url} has no compute tiers; omit --compute ${spec.compute}`, 0, "invalid_request")
     const platform = (await this.kind()) === "platform"
     const wait = options.wait && options.wait > 0 && platform ? options.wait : 0
     const response = platform ? await this.keyedCreate(wait > 0 ? { ...spec, wait } : spec, options.signal) : await this.send("create sandbox", "POST", "/v1/sandboxes", { json: spec, timeout: TIMEOUTS.create })

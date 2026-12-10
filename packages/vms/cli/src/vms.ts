@@ -138,7 +138,6 @@ sandbox (run, create, new):
   --cpus N          vCPUs (default 4)
   --allocated-cpus N Fractional CPU allocation (default --cpus)
   --cpu-limit N     CPU cap fraction (0.05-1, default 1)
-  --compute NAME    create and run only: kyora cloud's compute tier (GET /v1/compute lists them)
   --max-memory SIZE Memory ceiling (default --memory)
   --autoscale       Grow and shrink memory within the ceiling
   --memory SIZE     RAM, e.g. 16G (default 8G)
@@ -255,7 +254,6 @@ const OPTIONS = {
   cpus: { type: "string" },
   "allocated-cpus": { type: "string" },
   "cpu-limit": { type: "string" },
-  compute: { type: "string" },
   "max-memory": { type: "string" },
   autoscale: { type: "boolean" },
   size: { type: "string" },
@@ -325,8 +323,8 @@ const COMMAND: Option[] = ["timeout", "env", "cwd", "stdin"]
 /** which flags each verb takes, so a typo'd or misplaced flag fails loudly instead of doing nothing */
 const VERBS: Record<string, Option[]> = {
   usage: [],
-  run: ["name", ...SANDBOX, "compute", "os", "private-network", ...COMMAND, "dir", "no-git", "git", "git-depth", "git-base", "shards", "out", "to", "keep"],
-  create: [...SANDBOX, "compute", "os", "private-network", "name"],
+  run: ["name", ...SANDBOX, "os", "private-network", ...COMMAND, "dir", "no-git", "git", "git-depth", "git-base", "shards", "out", "to", "keep"],
+  create: [...SANDBOX, "os", "private-network", "name"],
   new: [...SANDBOX, "private-network", "name", "env", "cwd", "clipboard"],
   attach: ["view", "clipboard"],
   rename: [],
@@ -411,7 +409,6 @@ function sandboxSpec(values: Values, { image: withImage = true }: { image?: bool
       spec[field] = value
     }
   }
-  if (values.compute !== undefined) spec.compute = values.compute
   if (values["max-memory"]) spec.maxMemoryMb = memoryMb(values["max-memory"])
   if (values.autoscale) spec.autoscale = true
   if (values.memory) spec.memoryMb = memoryMb(values.memory)
