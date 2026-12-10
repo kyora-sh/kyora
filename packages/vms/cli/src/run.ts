@@ -1,12 +1,14 @@
 import { sandboxArgument } from "./names"
 import { ApiError, type CreateSpec, type ExecRequest, type Sandbox, type VmsClient } from "./api"
-import { execDeadline, positiveEnv, reattachPolicy, runExec, timeoutGraceMs, type ExecOutcome } from "./exec"
+import { execDeadline, positiveEnv, reattachPolicy, runExec, sandboxEnded, timeoutGraceMs, type ExecOutcome } from "./exec"
+
+export { sandboxEnded }
 import { describeHistory, historyHint, installHistory, prepareHistory, withHistory, type History, type HistoryOptions } from "./history"
 import { Interrupt } from "./interrupt"
 import { pause } from "./multipart"
 import { failureCode, FAILED, json, note, queueNotes, regionNote, summarizeList } from "./output"
 import { listFiles } from "./pack"
-import { pull, push, pushShape, transient, WORK, type PullResult, type PushOptions } from "./transfer"
+import { pull, push, pushShape, transient, windowsFault, WORK, type PullResult, type PushOptions } from "./transfer"
 import { formatBytes, formatMs } from "./units"
 
 export interface RunOptions {
@@ -46,24 +48,6 @@ export async function destroyQuietly(api: VmsClient, id: string, wait: (ms: numb
       note(`WARNING: sandbox ${id} is still running (destroy failed twice: ${message(first)}; then ${message(error)}). It keeps running and billing until \`kyora vms rm ${id}\` stops it`)
       return false
     }
-  }
-}
-
-/**
- * Why the sandbox ended, in its machine's words (`sandbox <id> is gone (<why>)`), when a look at it is
- * answered so: the 404's `ended`, or from a server that predates it, its message. Null otherwise. Any
- * other 404 proves nothing: a scoped token or a region that no longer covers a live sandbox says only
- * "no such sandbox", and so does a kyora-vmd that forgot one.
- */
-export async function sandboxEnded(api: VmsClient, id: string, signal?: AbortSignal): Promise<string | null> {
-  try {
-    await api.get(id, signal)
-    return null
-  } catch (error) {
-    if (!(error instanceof ApiError) || error.status !== 404) return null
-    if (error.ended) return `sandbox ${id} is gone (${error.ended})`
-    const at = error.message.indexOf(`sandbox ${id} is gone (`)
-    return at === -1 ? null : error.message.slice(at)
   }
 }
 
@@ -204,6 +188,10 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
   let createdBy = 0
   let spec = runSpec(options)
   const unfetched: string[] = []
+  const missing: string[] = []
+  const fetched: string[] = []
+  /** how the command ended, for the line about --out paths it did not write */
+  let ended = ""
   let lost = false
   // the command was refused for now on every try: it never ran, and the sandbox stays
   let refused = false
@@ -213,6 +201,8 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
   try {
     let listing = await listFiles(options.dir, { git: options.git })
     interrupt.throwIfInterrupted()
+    const fault = options.spec.os === "windows" ? windowsFault(listing.entries) : null
+    if (fault !== null) throw new Error(fault)
     let started = Date.now()
     // before the sandbox: history that cannot go up stops the run with nothing created
     if (options.history) {
@@ -304,6 +294,9 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
     code = outcome.code
     if (outcome.error) note(outcome.error)
     lost = outcome.lost === true
+    if (outcome.gone) gone = outcome.gone
+    if (outcome.expired || outcome.exit?.timedOut) ended = "the command timed out; "
+    else if (outcome.exit) ended = outcome.code === 0 ? "the command succeeded (exit 0), but " : (outcome.exit.code ?? -1) < 0 ? "the command was killed; " : `the command failed (exit ${outcome.code}); `
 
     // once kyora gave up on the command, --out gets what the grace allows, no more: the machine may be out of reach
     const late = outcome.expired ? AbortSignal.timeout(timeoutGraceMs()) : null
@@ -332,18 +325,20 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
           await json({ type: "download", path: out, to: options.to, entries, bytes: result.received, refused, failed, durationMs, ...(result.ranged ? { ranged: true } : {}) })
         }
         if (incomplete && code === 0) code = FAILED
+        if (!incomplete && result.entries > result.skipped.length) fetched.push(out)
         // an entry that could not be written here comes down again once that is fixed; a refused one never does
         if (result.failed.length > 0) unfetched.push(out)
       } catch (error) {
         if (interrupt.interrupted) throw error
-        const missing = error instanceof ApiError && error.status === 404
-        if (missing) gone = await sandboxEnded(api, sandbox.id, interrupt.signal)
+        const notFound = error instanceof ApiError && error.status === 404
+        if (notFound) gone = await sandboxEnded(api, sandbox.id, interrupt.signal)
         if (interrupt.interrupted) throw error
-        const reason = gone !== null ? `not downloaded, ${gone}${idleNote(sandbox.idleSeconds ?? spec.idleSeconds)}` : missing ? "not found in the sandbox" : late?.aborted ? `not fetched within ${formatMs(timeoutGraceMs())} of giving up on the command` : message(error)
+        const reason = gone !== null ? `not downloaded, ${gone}${idleNote(sandbox.idleSeconds ?? spec.idleSeconds)}` : notFound ? "not found in the sandbox" : late?.aborted ? `not fetched within ${formatMs(timeoutGraceMs())} of giving up on the command` : message(error)
         note(`--out ${out}: ${reason}`)
-        if (options.json) await json({ type: "download", path: out, error: gone !== null ? "sandbox_gone" : missing ? "not_found" : reason })
+        if (notFound && gone === null) missing.push(out)
+        if (options.json) await json({ type: "download", path: out, error: gone !== null ? "sandbox_gone" : notFound ? "not_found" : reason })
         if (code === 0) code = FAILED
-        if (!missing) unfetched.push(out)
+        if (!notFound) unfetched.push(out)
         if (transient(error)) unreachable = true
       } finally {
         timings.download = (timings.download ?? 0) + Date.now() - started
@@ -358,6 +353,7 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
       code = failureCode(error)
     }
   } finally {
+    if (missing.length > 0) note(`${ended}--out not found in the sandbox: ${missing.join(", ")}${fetched.length > 0 ? `; fetched: ${fetched.join(", ")}` : ""}`)
     await history?.cleanup()
     if (sandbox) {
       const noted = gone !== null

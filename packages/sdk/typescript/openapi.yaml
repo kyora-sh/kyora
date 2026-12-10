@@ -712,6 +712,16 @@ x-kyora-error-codes:
     retryable: false
     class: limit
     description: "A limit was reached."
+  macos_not_enabled:
+    status: [403]
+    retryable: false
+    class: auth
+    description: "macOS sandboxes aren't enabled for this account."
+  macos_unsupported:
+    status: [400, 501]
+    retryable: false
+    class: invalid
+    description: "A macOS sandbox can't serve this: it runs exec and file copies only, on network open."
   machine_health:
     status: [503]
     retryable: true
@@ -1527,6 +1537,16 @@ x-kyora-error-codes:
     retryable: true
     class: transient
     description: "The sandbox is waking."
+  windows_not_enabled:
+    status: [403]
+    retryable: false
+    class: auth
+    description: "Windows sandboxes aren't enabled for this account (their licences cover first-party use only)."
+  windows_unsupported:
+    status: [400, 501]
+    retryable: false
+    class: invalid
+    description: "A Windows sandbox can't serve this: it runs exec and file copies only, on network open."
 paths:
   /v1/health:
     get:
@@ -4236,6 +4256,12 @@ components:
             - "null"
         image:
           type: string
+        os:
+          type: string
+          enum:
+            - macos
+            - windows
+          description: "macos: a macOS (arm64) sandbox. windows: a Windows sandbox. Absent: Linux."
         labels:
           "$ref": "#/components/schemas/Labels"
         ttlSeconds:
@@ -4576,6 +4602,14 @@ components:
           type: integer
           minimum: 0
           maximum: 28800
+        os:
+          type: string
+          enum:
+            - linux
+            - macos
+            - windows
+          default: linux
+          description: "macos: macOS on arm64, for the accounts kyora enabled it for (else 403 macos_not_enabled). It runs exec and file copies, on network open; its defaults are image macos-15, 6 vCPUs, 16384 MB and a 100 GB disk, and its one other shape is 12 vCPUs and 32768 MB. A field or shape it can't serve is 400 macos_unsupported; a create no Mac has room for is 503 no_capacity at once, never queued. windows: Windows Server, for the accounts kyora enabled it for (else 403 windows_not_enabled; the licences cover first-party use only). It runs exec and file copies (under /work), on network open; its defaults are image windows-ci, 4 vCPUs, 16384 MB and a 150 GB disk, and its one other shape is 8 vCPUs and 32768 MB. A field or shape it can't serve is 400 windows_unsupported."
         image:
           type: string
           default: default
@@ -7090,6 +7124,12 @@ components:
         expiresAt:
           type: string
           format: "date-time"
+        os:
+          type: string
+          enum:
+            - macos
+            - windows
+          description: "The sandbox's os. Absent: Linux."
     UploadPartResponse:
       type: object
       required:

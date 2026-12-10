@@ -209,6 +209,12 @@ class Sandbox(BaseModel):
     memory_mb: Annotated[int, Field(alias='memoryMb')]
     disk_gb: Annotated[int | None, Field(alias='diskGb')]
     image: str
+    os: Annotated[
+        Literal['macos', 'windows'] | str | None,
+        Field(
+            description='macos: a macOS (arm64) sandbox. windows: a Windows sandbox. Absent: Linux.'
+        ),
+    ] = None
     labels: Labels
     ttl_seconds: Annotated[
         int, Field(alias='ttlSeconds', description='0: no expiry.', ge=0)
@@ -1878,6 +1884,10 @@ class CreateUploadResponse(BaseModel):
     part_size: Annotated[int, Field(alias='partSize')]
     max_part_bytes: Annotated[int, Field(alias='maxPartBytes')]
     expires_at: Annotated[AwareDatetime, Field(alias='expiresAt')]
+    os: Annotated[
+        Literal['macos', 'windows'] | str | None,
+        Field(description="The sandbox's os. Absent: Linux."),
+    ] = None
 
 
 class UploadPartResponse(BaseModel):
@@ -2005,6 +2015,12 @@ class CreateSandboxRequest(BaseModel):
     idle_seconds: Annotated[int | None, Field(alias='idleSeconds', ge=0, le=28800)] = (
         None
     )
+    os: Annotated[
+        Literal['linux', 'macos', 'windows'] | str | None,
+        Field(
+            description="macos: macOS on arm64, for the accounts kyora enabled it for (else 403 macos_not_enabled). It runs exec and file copies, on network open; its defaults are image macos-15, 6 vCPUs, 16384 MB and a 100 GB disk, and its one other shape is 12 vCPUs and 32768 MB. A field or shape it can't serve is 400 macos_unsupported; a create no Mac has room for is 503 no_capacity at once, never queued. windows: Windows Server, for the accounts kyora enabled it for (else 403 windows_not_enabled; the licences cover first-party use only). It runs exec and file copies (under /work), on network open; its defaults are image windows-ci, 4 vCPUs, 16384 MB and a 150 GB disk, and its one other shape is 8 vCPUs and 32768 MB. A field or shape it can't serve is 400 windows_unsupported."
+        ),
+    ] = 'linux'
     image: Annotated[
         str | None,
         Field(

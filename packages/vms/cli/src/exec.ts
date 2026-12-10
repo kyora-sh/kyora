@@ -1,4 +1,4 @@
-import { ApiError, type ExecRequest, type StreamOffsets, type VmsClient } from "./api"
+import { ApiError, endedInWords, type ExecRequest, type StreamOffsets, type VmsClient } from "./api"
 import { pause } from "./multipart"
 import { FAILED, note, write } from "./output"
 import { formatBytes, formatMs } from "./units"
@@ -53,6 +53,8 @@ export interface ExecOutcome {
   expired?: boolean
   /** the stream broke and was not reattached: the command may still be running */
   lost?: boolean
+  /** the sandbox was looked at and is gone, in `sandboxEnded`'s words */
+  gone?: string
 }
 
 type Stream = keyof StreamOffsets
@@ -121,7 +123,7 @@ function parses(line: string): boolean {
 }
 
 /** how one response of the stream ended; a break by the watchdog is `silent` */
-type Ending = { kind: "exit"; exit: ExitEvent } | { kind: "error"; message: string } | { kind: "break"; reason: string; progressed: boolean; silent: boolean }
+type Ending = { kind: "exit"; exit: ExitEvent } | { kind: "error"; message: string } | { kind: "gone"; message: string } | { kind: "break"; reason: string; progressed: boolean; silent: boolean }
 
 /** how reattaching behaves; the environment overrides are for tests */
 export interface ReattachPolicy {
@@ -142,6 +144,9 @@ export interface ReattachPolicy {
 
 /** a break that lasts says so this often, so its last line never reads as a hang */
 export const STILL_RECONNECTING_MS = 30_000
+
+/** how long a guest whose sandbox is gone still has to deliver what it already sent: one hop of the stream, with room to spare */
+const GONE_GRACE_MS = 2_000
 
 export function positiveEnv(name: string, fallback: number): number {
   const value = Number(process.env[name])
@@ -212,6 +217,8 @@ interface Watch {
   heard: number
   /** the machine's last line: output, any event of the command's, a keepalive of the machine's own */
   machine: number
+  /** the guest's last line: as `machine`, but kyora-node's fill-in keepalive is the host's, not the guest's */
+  guest: number
   /**
    * The machine's keepalives can be told from anyone else's: kyora cloud marks its own, or (`machineMarks`)
    * kyora-vmd marks its. Either way the machine's silence is told apart from the stream's.
@@ -270,6 +277,10 @@ class Relay {
   error: string | null = null
   /** the server's reference for that error */
   ref: string | null = null
+  /** why the sandbox has ended, asked once the guest has been quiet for idleMs; null while it has not */
+  probe: (() => Promise<string | null>) | null = null
+  /** the look's answer that the sandbox is gone, and when it came; it stays, a sandbox does not come back */
+  gone: { message: string; at: number } | null = null
 
   constructor(
     private readonly json: boolean,
@@ -295,7 +306,7 @@ class Relay {
     let moved = false
     const started = Date.now()
     // a reattach's stream (an exec id is known) comes from a server that sends keepalives
-    const watch: Watch = { armed: response.headers.has(KEEPALIVE_HEADER) || this.execId !== null, heard: started, machine: started, marked: false, machineMarks: false, seq: 0, nodeSeq: 0 }
+    const watch: Watch = { armed: response.headers.has(KEEPALIVE_HEADER) || this.execId !== null, heard: started, machine: started, guest: started, marked: false, machineMarks: false, seq: 0, nodeSeq: 0 }
     this.label ??= [COMMAND_ID_HEADER, RPC_ID_HEADER].map((name) => response.headers.get(name)).find((value) => value !== null && EXEC_ID.test(value)) ?? null
     const historyHeader = response.headers.get(HISTORY_ID_HEADER)
     if (historyHeader !== null && HISTORY_ID.test(historyHeader)) this.historyId ??= historyHeader
@@ -311,6 +322,7 @@ class Relay {
       if (event) {
         const machine = fromMachine(event, watch)
         if (machine) watch.machine = Date.now()
+        if (machine && !(event.type === "ping" && event.source === "node")) watch.guest = Date.now()
         if (machine && !RELAY_LINES.has(event.type as string)) moved = true
         if (KEEPALIVE_LINES.has(event.type as string)) watch.armed = true
         // said before the line is written out: a slow reader of the output doesn't hold the note back
@@ -353,13 +365,37 @@ class Relay {
     let broke: string | null = null
     /** the watchdog broke it off */
     let silent = false
+    /** the read in flight: a look at the sandbox, or its answer, never gives it up; its chunk is the next */
+    let pending: ReturnType<typeof reader.read> | null = null
+    let asked = 0
+    let looking = false
+    let wake = () => {}
     // the last line that matters is the command's exit (or the server's error): read no further, the
     // connection may well stay open, and nothing after it (the deadline, the watchdog) may undo it
     const over = () => detached !== null || exit !== null || failed !== null
     try {
       while (!over()) {
-        const next = await this.next(reader, this.limit(watch))
+        const watchdog = this.limit(watch)
+        // kyora-node keeps a stream open with its own keepalives whatever became of the guest: once
+        // the guest has said nothing for idleMs, the sandbox is looked at, and again each idleMs after
+        const look = this.probe && !looking && !this.gone ? Math.max(watch.guest, asked) + this.idleMs : null
+        const answered = new Promise<"answered">((resolve) => (wake = () => resolve("answered")))
+        pending ??= reader.read()
+        const next = await this.next(Promise.race([pending, answered]), watchdog === null ? look : look === null ? watchdog : Math.min(watchdog, look))
+        if (next === "answered") continue
+        if (next === "idle" && look !== null && (watchdog === null || Date.now() < watchdog)) {
+          asked = Date.now()
+          looking = true
+          this.probe!().then((verdict) => {
+            looking = false
+            if (verdict !== null) this.gone ??= { message: verdict, at: Date.now() }
+            wake()
+          })
+          continue
+        }
+        pending = null
         if (next === "idle") {
+          if (this.gone) break
           silent = true
           const orphaned = (watch.marked || watch.machineMarks) && Date.now() >= watch.machine + this.idleMs
           broke = orphaned ? `only keepalives that aren't the machine's, nothing from the machine itself, for ${formatMs(this.idleMs)}` : `nothing heard for ${formatMs(this.idleMs)}`
@@ -390,6 +426,7 @@ class Relay {
 
     if (exit) return { kind: "exit", exit }
     if (failed !== null) return { kind: "error", message: failed }
+    if (this.gone) return { kind: "gone", message: this.gone.message }
     // A reattach got somewhere once it wrote some of the command's output, or once the machine itself
     // was heard from again (a quiet command's stream carries kyora-vmd's keepalive every 20 s). How
     // long it held, or how it ended, says nothing: one that says attached and is let go of at once
@@ -404,22 +441,24 @@ class Relay {
    * shown it sends keepalives, and idleMs after the machine's last line, once the machine's
    * keepalives can be told from anyone else's (kyora-vmd marks its own, or kyora cloud its own).
    * Null while neither applies (a server that may not send keepalives at all: the deadline is the
-   * backstop there).
+   * backstop there). Once the sandbox is known to be gone, that alone decides: the guest gets
+   * GONE_GRACE_MS (idleMs if shorter) past that answer or its own last line to finish what it already sent.
    */
   private limit(watch: Watch): number | null {
+    if (this.gone) return Math.max(watch.guest, this.gone.at) + Math.min(GONE_GRACE_MS, this.idleMs)
     const limits: number[] = []
     if (watch.armed) limits.push(watch.heard + this.idleMs)
     if (watch.marked || watch.machineMarks) limits.push(watch.machine + this.idleMs)
     return limits.length > 0 ? Math.min(...limits) : null
   }
 
-  /** the next chunk, or "idle" at `limit` (a half-open connection never errors) */
-  private async next(reader: ReadableStreamDefaultReader<Uint8Array>, limit: number | null): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>> | "idle"> {
-    if (limit === null) return reader.read()
+  /** the next chunk (or the look at the sandbox), or "idle" at `limit` (a half-open connection never errors) */
+  private async next<T>(read: Promise<T>, limit: number | null): Promise<T | "idle"> {
+    if (limit === null) return read
     let timer: ReturnType<typeof setTimeout> | undefined
     const idle = new Promise<"idle">((resolve) => (timer = setTimeout(() => resolve("idle"), Math.max(0, limit - Date.now()))))
     try {
-      return await Promise.race([reader.read(), idle])
+      return await Promise.race([read, idle])
     } finally {
       clearTimeout(timer)
     }
@@ -453,6 +492,27 @@ class Relay {
 function streamSignal(signal?: AbortSignal): { signal: AbortSignal; close: () => void } {
   const local = new AbortController()
   return { signal: signal ? AbortSignal.any([signal, local.signal]) : local.signal, close: () => local.abort() }
+}
+
+/**
+ * Why the sandbox ended, in its machine's words (`sandbox <id> is gone (<why>)`), when a look at it is
+ * answered so: the 404's `ended`, or from a server that predates it, its message. Null otherwise. Any
+ * other 404 proves nothing: a scoped token or a region that no longer covers a live sandbox says only
+ * "no such sandbox", and so does a kyora-vmd that forgot one.
+ */
+export async function sandboxEnded(api: VmsClient, id: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    await api.get(id, signal)
+    return null
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 404) return null
+    if (error.ended) {
+      const words = endedInWords(error.ended, error.endedCause)
+      return `sandbox ${id} is gone (${error.ended})${words ? `: ${words}` : ""}`
+    }
+    const at = error.message.indexOf(`sandbox ${id} is gone (`)
+    return at === -1 ? null : error.message.slice(at)
+  }
 }
 
 async function cancelRemote(api: VmsClient, id: string, execId: string): Promise<void> {
@@ -511,6 +571,7 @@ export async function runExec(
   // every request, read and wait below ends at Ctrl-C or at the deadline; which one it was decides what follows
   const signal = expires ? (options.signal ? AbortSignal.any([options.signal, expires.signal]) : expires.signal) : options.signal
   let current = streamSignal(signal)
+  relay.probe = () => sandboxEnded(api, id, signal)
   // An agent takes the last note for the command's state: "reconnecting…" stands only while it is true,
   // "reattached" follows once a reattach gets somewhere, and a break that lasts (a hanging attach, one
   // that only kyora cloud keeps alive) says it still is one, on a timer of its own.
@@ -547,6 +608,7 @@ export async function runExec(
         return ended({ code: exitCodeOf(ending.exit), exit: ending.exit, error: relay.error })
       }
       if (ending.kind === "error") return ended({ code: FAILED, exit: null, error: relay.error })
+      if (ending.kind === "gone") return ended({ code: FAILED, exit: null, error: `${ending.message}; its stream stayed open with nothing from the sandbox for ${formatMs(policy.idleMs)}`, lost: true, gone: ending.message })
       const execId = relay.execId
       if (!execId) {
         // without an id there is nothing to reattach to: a plain exec, or one whose first line never came

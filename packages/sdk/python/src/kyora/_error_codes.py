@@ -145,6 +145,8 @@ ERROR_CODES: dict[str, ErrorCode] = {
     'limit_reached': {'status': (429,), 'retryable': False, 'error_class': 'limit', 'description': 'A limit was reached.'},
     'machine_health': {'status': (503,), 'retryable': True, 'error_class': 'transient', 'description': 'The machine paused new sandboxes; try again.'},
     'machine_placement_forbidden': {'status': (403,), 'retryable': False, 'error_class': 'auth', 'description': 'Placing on a named machine is for admins.'},
+    'macos_not_enabled': {'status': (403,), 'retryable': False, 'error_class': 'auth', 'description': "macOS sandboxes aren't enabled for this account."},
+    'macos_unsupported': {'status': (400, 501), 'retryable': False, 'error_class': 'invalid', 'description': "A macOS sandbox can't serve this: it runs exec and file copies only, on network open."},
     'maintenance_in_progress': {'status': (503,), 'retryable': True, 'error_class': 'transient', 'description': "The sandbox's machine is in maintenance; try again later."},
     'managed_sandbox': {'status': (403,), 'retryable': False, 'error_class': 'auth', 'description': 'A managed sandbox allows only view and delete.'},
     'manifest_invalid': {'status': (422,), 'retryable': False, 'error_class': 'invalid', 'description': 'The manifest is invalid.'},
@@ -306,4 +308,6 @@ ERROR_CODES: dict[str, ErrorCode] = {
     'wake_declined': {'status': (409,), 'retryable': False, 'error_class': 'unavailable', 'description': 'Wake was declined.'},
     'wake_failed': {'status': (502, 503), 'retryable': True, 'error_class': 'transient', 'description': 'The sandbox did not wake.'},
     'waking': {'status': (503,), 'retryable': True, 'error_class': 'transient', 'description': 'The sandbox is waking.'},
+    'windows_not_enabled': {'status': (403,), 'retryable': False, 'error_class': 'auth', 'description': "Windows sandboxes aren't enabled for this account (their licences cover first-party use only)."},
+    'windows_unsupported': {'status': (400, 501), 'retryable': False, 'error_class': 'invalid', 'description': "A Windows sandbox can't serve this: it runs exec and file copies only, on network open."},
 }

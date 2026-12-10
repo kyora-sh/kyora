@@ -52,6 +52,8 @@ export interface ShellOptions {
   /** OSC 52 from the sandbox reaches the local terminal (it sets its clipboard); off, it is taken out */
   clipboard?: boolean
   io?: TerminalIo
+  /** asked when tmux let this client go, with the terminal restored: what to say instead of the detach hint */
+  letGo?: () => Promise<string>
   /** nothing from the machine itself this long is a dead connection (kyora-vmd's keepalive comes every 15 s) */
   machineSilentMs?: number
   /** the client's keepalive */
@@ -269,6 +271,7 @@ class Shell {
   /** a session was attached at least once in this run */
   private everOpened = false
   signalled: number | null = null
+  wasLetGo = false
 
   constructor(
     private readonly api: VmsClient,
@@ -508,7 +511,8 @@ class Shell {
         outcome = { kind: "break", why: error instanceof Error ? error.message : String(error), opened: false, upgraded: false }
       }
       if (outcome.kind === "exit") {
-        if (outcome.reason === "detached") this.detachHint()
+        this.wasLetGo = outcome.reason === "detached"
+        if (this.wasLetGo && !options.letGo) this.detachHint()
         return 0
       }
       if (outcome.kind === "detach") return this.detached()
@@ -585,12 +589,15 @@ export async function shell(api: VmsClient, id: string, options: ShellOptions): 
     }),
   ]
   io.setRaw(true)
+  let code: number
   try {
-    return await session.run()
+    code = await session.run()
   } finally {
     io.setRaw(false)
     for (const stop of stops) stop()
   }
+  if (session.wasLetGo && options.letGo) io.status(await options.letGo())
+  return code
 }
 
 /** `kyora vms shell <id> --list` */

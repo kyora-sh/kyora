@@ -628,10 +628,11 @@ describe("--timeout is kyora's own deadline too", () => {
   test("--out after giving up gets the grace and no more: what answers lands, what hangs is said and left", async () => {
     server = await startFakeVmd({ cutAfter: [6], cutMode: "orphan", orphanPing: { type: "ping" }, ignoreTimeouts: true })
     const repo = await makeRepo(root)
-    const running = spawnRaw(["run", "--timeout", "2s", "--out", "target/app", "--", "sh", "-c", "mkdir -p target && printf binary > target/app && echo start && exec sleep 30"], baseEnv(server.url, { ...FAST, ...GRACE }), repo)
+    const running = spawnRaw(["run", "--timeout", "2s", "--out", "target/nope", "--out", "target/app", "--", "sh", "-c", "mkdir -p target && printf binary > target/app && echo start && exec sleep 30"], baseEnv(server.url, { ...FAST, ...GRACE }), repo)
     const result = await bounded(running)
 
     expect(result.code).toBe(124)
+    expect(result.stderr).toContain("the command timed out; --out not found in the sandbox: /work/target/nope; fetched: /work/target/app\n")
     expect(await Bun.file(join(repo, "target/app")).text()).toBe("binary")
     expect(server.destroyed).toHaveLength(1)
 

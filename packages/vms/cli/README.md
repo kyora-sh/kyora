@@ -236,7 +236,7 @@ Limits:
 | 128 + n | the command died of signal n (137 = SIGKILL, e.g. out of memory) |
 | 130 / 143 | you interrupted kyora vms (Ctrl-C / SIGTERM) |
 | 123 | requested image unavailable on reachable machines (HTTP 409 `image_unavailable`); the message names its available regions |
-| 125 | kyora itself failed: config, network, API error (no room came up within `--wait`, or at once with `--no-wait`), a command whose stream broke and could not be reattached (see [When the connection breaks](#when-the-connection-breaks)), or an `--out` that was missing or unsafe after a successful command |
+| 125 | kyora itself failed: config, network, API error (no room came up within `--wait`, or at once with `--no-wait`), a command whose stream broke and could not be reattached (see [When the connection breaks](#when-the-connection-breaks)), or an `--out` that was missing or unsafe after a successful command. For a missing `--out`, the message says the command succeeded and names the missing and the fetched paths |
 
 ## Commands
 
@@ -287,6 +287,8 @@ Sandbox paths (`--out`, `pull`, `--cwd`, `--dest`) are relative to `/work` unles
 `--wait DURATION` (run, create) sets the capacity wait, up to 15 minutes (default). `--no-wait` fails immediately. Queue position goes to stderr; `create` prints only the ID to stdout. Direct servers do not queue creates.
 
 `--region ID` (run, create) runs in that kyora cloud region and only there: `eu`, `us`, `apac` (`kyora vms regions` lists them). No room there is exit 125, or a wait in line there; the sandbox and its files never leave it. `$KYORA_VMS_REGION`, and a default of yours (`kyora vms regions default us`), name a region the same way. With no region default, or with `--region global`, region selection is automatic. `--strict` from earlier versions does nothing now but say so. Against a direct server `--region global` means nothing and a named region is refused.
+
+`--os macos` and `--os windows` (run, create) boot a macOS (arm64) or Windows Server sandbox on kyora cloud, for accounts it is enabled for (else `macos_not_enabled` or `windows_not_enabled`). Each runs exec and file copies on network open, with no terminal, desktop, snapshots or hibernation; a Windows sandbox keeps its files under `/work` and takes no `--git`. A flag or size the guest can't serve fails with `macos_unsupported` or `windows_unsupported`, and a macOS create with no room fails at once instead of waiting. `kyora vms --help` lists each guest's sizes.
 
 `--no-share` (run, create, new, `kyora session up`) creates a sandbox that can never be shared: `kyora vms share` on it fails with `share_disabled`, for its screen and its terminals. It is fixed for the sandbox's life, carried into its snapshots and every restore of them, and inherited by the sandboxes a session creates. `kyora vms ls --json` shows it as `"shareable": false`.
 

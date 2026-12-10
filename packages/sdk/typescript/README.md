@@ -99,6 +99,8 @@ for await (const found of kyora.sandboxes.iterate({ labels: { run: "42" } })) aw
 
 With `wait` (seconds) in the create, a create kyora has no room for right now waits in line instead of failing with `no_capacity`; `onQueued` sees each ticket, and the deadline or an abort takes it out of line.
 
+`os: "macos"` or `os: "windows"` in the create boots a macOS (arm64) or Windows Server sandbox, for accounts kyora enabled it for (else `macos_not_enabled` or `windows_not_enabled`). Such a sandbox runs exec and file copies on network open; a field or size it can't serve fails with `macos_unsupported` or `windows_unsupported`. `sandbox.os` says which guest a sandbox runs (absent: Linux).
+
 ## Exec
 
 ```ts

@@ -17,6 +17,36 @@ test("a 404's ended is why the sandbox ended, whatever its message says", async 
   expect(await sandboxEnded(client(), ID)).toBe(`sandbox ${ID} is gone (reaped on its machine)`)
 })
 
+test("a 404's endedCause is kept on the error and said in plain words after the server's message", async () => {
+  const cases: [string, string, string][] = [
+    ["expired", "expired", "its lifetime (ttlSeconds) ran out"],
+    ["idle", "deleted", "its idle timeout (idleSeconds) ran out"],
+    ["the sandbox ended", "reaped", "its machine stopped it: an idle timeout, or the machine ran out of memory or restarted"],
+    ["lost", "lost", "its machine was lost, and what ran in it with it"],
+    ["lost", "revoked", "its machine was taken out of service"],
+    ["evicted: its machine was needed", "evicted", "its machine was needed for another sandbox"],
+    ["failed", "failed", "it failed to start or stopped on an error"],
+    ["deleted", "deleted", "it was deleted"],
+  ]
+  for (const [ended, endedCause, sentence] of cases) {
+    answer(404, { error: "not_found", message: `sandbox ${ID} is gone (${ended})`, ended, endedCause })
+    const error = await client().get(ID).catch((caught: unknown) => caught) as ApiError
+    expect(error).toMatchObject({ status: 404, code: "not_found", ended, endedCause })
+    expect(error.message).toStartWith(`get ${ID}: sandbox ${ID} is gone (${ended}): ${sentence}`)
+    expect(await sandboxEnded(client(), ID)).toBe(`sandbox ${ID} is gone (${ended}): ${sentence}`)
+  }
+})
+
+test("an endedCause with nothing to add, or one this client does not know, keeps the server's words alone", async () => {
+  for (const [ended, endedCause] of [["its parent session ended", "deleted"], ["ended", "ended"], ["gone", "melted"]]) {
+    answer(404, { error: "not_found", message: `sandbox ${ID} is gone (${ended})`, ended, endedCause })
+    const error = await client().get(ID).catch((caught: unknown) => caught) as ApiError
+    expect(error.endedCause).toBe(endedCause)
+    expect(error.message).not.toContain(`(${ended}):`)
+    expect(await sandboxEnded(client(), ID)).toBe(`sandbox ${ID} is gone (${ended})`)
+  }
+})
+
 test("a server without ended is read from its message, as before", async () => {
   answer(404, { error: "not_found", message: `sandbox ${ID} is gone (expired)` })
   expect(await sandboxEnded(client(), ID)).toBe(`sandbox ${ID} is gone (expired)`)

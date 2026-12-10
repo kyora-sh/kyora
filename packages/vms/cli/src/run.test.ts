@@ -241,6 +241,37 @@ test("KYORA_VMS_KEEP_ON_FAILURE_TTL sets how long", async () => {
   }
 })
 
+test("the line about a missing --out: an interrupt keeps it, an empty answer is not fetched", async () => {
+  const notFound = () => new ApiError("download /work/out: not found", 404, "not_found")
+  const interrupted = await runWith(fake({ download: (attempt) => {
+    if (attempt === 1) throw notFound()
+    process.emit("SIGINT")
+    throw new Error("aborted")
+  } }), false, ["/work/out", "/work/large"])
+  expect(interrupted.code).toBe(130)
+  expect(interrupted.notes).toContain("the command succeeded (exit 0), but --out not found in the sandbox: /work/out")
+
+  const empty = await runWith(fake({ download: (attempt) => {
+    if (attempt === 1) throw notFound()
+    return new Response(new Uint8Array(1024))
+  } }), false, ["/work/out", "/work/pipe"])
+  expect(empty.notes).toContain("the command succeeded (exit 0), but --out not found in the sandbox: /work/out")
+})
+
+test("the line about a missing --out says a timeout and a signal as what they were", async () => {
+  const ends = [[{ code: null, signal: "SIGKILL", timedOut: true }, "the command timed out; ", 124], [{ code: -9 }, "the command was killed; ", 137], [{ code: null, signal: "SIGKILL" }, "the command was killed; ", 137], [{ code: 3 }, "the command failed (exit 3); ", 3]] as const
+  for (const [event, line, code] of ends) {
+    const ended = await runWith(fake({
+      exec: async () => new Response(`${JSON.stringify({ type: "exit", durationMs: 1, ...event })}\n`),
+      download: () => {
+        throw new ApiError("download /work/out: not found", 404, "not_found")
+      },
+    }))
+    expect(ended.code).toBe(code)
+    expect(ended.notes).toContain(`${line}--out not found in the sandbox: /work/out`)
+  }
+})
+
 test("an --out that is not in the sandbox is an answer: 125, and the sandbox is destroyed", async () => {
   const state = fake({ download: () => {
     throw new ApiError("download /work/out: not found", 404, "not_found")
@@ -249,6 +280,7 @@ test("an --out that is not in the sandbox is an answer: 125, and the sandbox is 
   expect(code).toBe(125)
   expect(state.downloads).toBe(1)
   expect(notes).toContain("--out /work/out: not found in the sandbox")
+  expect(notes).toContain("the command succeeded (exit 0), but --out not found in the sandbox: /work/out")
   expect(state.looks).toBe(1)
   expect(state.destroyed).toEqual(["sb_0123456789abcdef"])
   expect(state.updates).toEqual([])
