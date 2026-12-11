@@ -21,7 +21,7 @@
     "NOTICE"
   ],
   "scripts": {
-    "check-types": "tsc --noEmit"
+    "check-types": "tsrs --noEmit"
   },
   "dependencies": {
     "tldts": "^7.4.16"
