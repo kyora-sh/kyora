@@ -18,7 +18,9 @@ export const UNDER_DENO = (process.env.KYORA_TEST_RUNTIME ?? "").includes("deno"
 
 export function cliCommand(entry = ENTRY, loadDotenv = false): string[] {
   const runtime = process.env.KYORA_TEST_RUNTIME
-  if (runtime && (entry === ENTRY || entry === KYORA_ENTRY)) return [...(JSON.parse(runtime) as string[]), join(import.meta.dir, "..", "..", "dist", entry === ENTRY ? "index.js" : "kyora.js")]
+  // the runtime by its full path: some tests narrow PATH (no git) for the CLI they start
+  const [bin, ...flags] = runtime ? (JSON.parse(runtime) as string[]) : []
+  if (bin && (entry === ENTRY || entry === KYORA_ENTRY)) return [Bun.which(bin) ?? bin, ...flags, join(import.meta.dir, "..", "..", "dist", entry === ENTRY ? "index.js" : "kyora.js")]
   return [process.execPath, ...(loadDotenv ? [] : ["--no-env-file"]), entry]
 }
 

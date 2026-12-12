@@ -95,13 +95,15 @@ function nativeOpen(path: string, options: { readonly?: boolean; create?: boolea
  */
 export function openDatabase(path: string, options: { readonly?: boolean; create?: boolean } = {}): Database {
   const db = nativeOpen(path, options)
+  // bound as bun:sqlite binds them: node:sqlite refuses undefined and booleans
+  const bind = (params: unknown[]) => params.map((value) => (value === undefined ? null : typeof value === "boolean" ? Number(value) : value))
   const statement = (sql: string): Statement => {
     const native = db.prepare(sql)
     return {
-      all: (...params) => native.all(...params),
-      get: (...params) => native.get(...params) ?? null,
-      run: (...params) => native.run(...params),
-      iterate: (...params) => native.iterate(...params),
+      all: (...params) => native.all(...bind(params)),
+      get: (...params) => native.get(...bind(params)) ?? null,
+      run: (...params) => native.run(...bind(params)),
+      iterate: (...params) => native.iterate(...bind(params)),
     }
   }
   return { query: statement, prepare: statement, exec: (sql) => db.exec(sql), close: () => db.close() }
