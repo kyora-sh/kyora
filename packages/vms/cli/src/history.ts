@@ -4,6 +4,7 @@ import { join, resolve } from "node:path"
 import { ApiError, type ExecRequest, type VmsClient } from "./api"
 import { collectExec, timeoutGraceMs } from "./exec"
 import { git, type Listing, type PackEntry, type SpawnOptions } from "./pack"
+import { spawn } from "./runtime"
 import { formatBytes, formatMs, parseSize } from "./units"
 
 /**
@@ -464,13 +465,9 @@ async function withinDepth(top: string, head: string, depth: number, options: Sp
 
 /** a git command's stdout line by line, until `onLine` says stop (the process is killed then) */
 async function streamLines(args: string[], cwd: string, what: string, options: SpawnOptions, onLine: (line: string) => boolean): Promise<void> {
-  const proc = Bun.spawn({
-    cmd: ["git", "-c", "core.fsmonitor=false", ...args],
+  const proc = spawn(["git", "-c", "core.fsmonitor=false", ...args], {
     cwd,
     env: { ...(options.env ?? process.env), GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
     signal: options.signal,
   })
   const stderr = new Response(proc.stderr).text()

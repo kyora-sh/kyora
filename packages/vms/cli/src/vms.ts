@@ -17,6 +17,7 @@ import { regions } from "./regions"
 import { usageCommand } from "./usage"
 import { topCommand } from "./top"
 import { run } from "./run"
+import { stdinText } from "./runtime"
 import { sessionMain, SessionUsage } from "./sessions/cli"
 import { storageMain, StorageUsage } from "./storage"
 import { tokensMain, TokenUsage } from "./tokens"
@@ -474,7 +475,7 @@ async function execRequest(values: Values, cmd: string[]): Promise<ExecRequest> 
   const env = parseEnv(values.env)
   if (env) request.env = env
   if (values.timeout) request.timeoutSeconds = parseSeconds(values.timeout, "--timeout")
-  if (values.stdin) request.stdin = await Bun.stdin.text()
+  if (values.stdin) request.stdin = await stdinText()
   return request
 }
 

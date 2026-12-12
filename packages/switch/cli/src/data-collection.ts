@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { parse as parseToml } from "smol-toml"
 import { agyDir } from "./providers/agy"
 import { claudeDir } from "./providers/claude"
 import { grokHome, grokSession, parseStore } from "./providers/grok"
@@ -41,7 +42,7 @@ function readSettings(path: string, parse: (text: string) => unknown): Doc | nul
 }
 
 const readJson = (path: string) => readSettings(path, JSON.parse)
-const readToml = (path: string) => readSettings(path, (text) => Bun.TOML.parse(text))
+const readToml = (path: string) => readSettings(path, parseToml)
 
 /** a path as `status` prints it, the home directory as `~` */
 const shown = (path: string): string => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path)

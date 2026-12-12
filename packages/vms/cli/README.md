@@ -57,14 +57,14 @@ and credential in a private temporary file.
 
 ## Install
 
-Requires [Bun](https://bun.sh) ≥ 1.2.19 on your PATH (≥ 1.3.14 for `kyora run` and `kyora tui`). `npx` will not work.
+Requires [Node.js](https://nodejs.org) ≥ 22.15 or [Bun](https://bun.sh) ≥ 1.2.19 on your PATH; the command uses Bun 1.3.3 or later when it is there, else Node.js (`kyora run` and `kyora tui` need Node.js ≥ 22.15 or Bun ≥ 1.3.14). `kyora switch` takes its file locks only under Bun.
 
 ```bash
-bun add -g kyora
+npm i -g kyora      # or: bun add -g kyora
 kyora vms login
 ```
 
-Or without installing: `bunx kyora vms health`. From a checkout: `bun --no-env-file --config=/dev/null packages/vms/cli/src/kyora.ts vms`.
+Or without installing: `npx kyora vms health`, `bunx kyora vms health` or `deno run -A --no-config npm:kyora vms health`. Under any of them nothing is read from the working directory's `.env` or `bunfig.toml`, with Bun from 1.3.3: an older Bun reads a `.env` despite `--no-env-file`, so the command takes Node.js over it when both are there, and kyora refuses a `KYORA_*` value such a file set. From a checkout: `bun --no-env-file --config=/dev/null packages/vms/cli/src/kyora.ts vms`.
 
 ## Configure
 

@@ -1,5 +1,5 @@
-import { dlopen, FFIType } from "bun:ffi"
 import { closeSync, constants, fstatSync, ftruncateSync, openSync, readFileSync, statSync, writeSync } from "node:fs"
+import { loadFlock, sleep } from "./runtime"
 
 const LOCK_EX = 2
 const LOCK_NB = 4
@@ -10,20 +10,11 @@ export class LockUnavailable extends Error {}
 /** a CLI held the lock on its own login store past the wait: it may be renewing or rewriting that login right now */
 export class LoginLockBusy extends Error {}
 
-let flockSymbol: ((fd: number, operation: number) => number) | undefined
+let flockSymbol: ((fd: number, operation: number) => number) | null | undefined
 
 function flock(fd: number, operation: number): number {
-  if (!flockSymbol) {
-    const libraries = ["libSystem.B.dylib", "libc.so.6", "libc.so"]
-    if (process.platform !== "darwin") libraries.push(libraries.shift()!)
-    for (const library of libraries) {
-      try {
-        flockSymbol = dlopen(library, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols.flock
-        break
-      } catch {}
-    }
-    if (!flockSymbol) throw new LockUnavailable("kyora-switch cannot take file locks on this platform")
-  }
+  if (flockSymbol === undefined) flockSymbol = loadFlock()
+  if (!flockSymbol) throw new LockUnavailable("kyora-switch cannot take file locks on this platform or runtime")
   return flockSymbol(fd, operation)
 }
 
@@ -65,7 +56,7 @@ export async function acquireLock(path: string, timeoutMs: number, busy: (holder
     if (held) flock(fd, LOCK_UN)
     closeSync(fd)
     if (Date.now() >= deadline) throw busy(holderOf(path))
-    await Bun.sleep(50)
+    await sleep(50)
   }
 }
 

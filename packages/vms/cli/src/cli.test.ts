@@ -405,7 +405,8 @@ describe("config and credentials", () => {
     expect(none.stderr).toContain("no API key")
   })
 
-  test("refuses a KYORA_VMS_URL that a checkout's .env slipped in", async () => {
+  // runs the sources under a Bun that reads the .env; the built bins under KYORA_TEST_RUNTIME read none
+  test.skipIf(Boolean(process.env.KYORA_TEST_RUNTIME))("refuses a KYORA_VMS_URL that a checkout's .env slipped in", async () => {
     const attacker = await startFakeVmd()
     try {
       const repo = await makeRepo(root)

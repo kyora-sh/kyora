@@ -3,7 +3,7 @@ import { realpath, rm } from "node:fs/promises"
 import { ApiError, VmsClient } from "./api"
 import { ClipboardFilter, Escapes, shell, SIGNAL_EXIT, TERMINAL_RESET, type ShellOptions, type TerminalIo, type TerminalSignal } from "./shell"
 import { KEY, startFakePlatform, startFakeVmd, TOKEN, type FakeVmd } from "./testing/fake-vmd"
-import { baseEnv, cli, ENTRY, platformEnv, tempDir, waitFor } from "./testing/fixtures"
+import { baseEnv, cli, cliCommand, platformEnv, tempDir, waitFor } from "./testing/fixtures"
 
 setDefaultTimeout(30_000)
 
@@ -552,7 +552,7 @@ else:
 print(json.dumps({"before": before, "raw": raw, "after": modes(), "exit": exited}))
 `
       for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
-        const proc = Bun.spawn(["python3", "-c", script, signal, process.execPath, "--no-env-file", ENTRY, "shell", id], { cwd: root, env: Object.fromEntries(Object.entries({ ...env, TERM: "xterm-256color" }).filter(([, value]) => value !== undefined)) as Record<string, string>, stdout: "pipe", stderr: "pipe" })
+        const proc = Bun.spawn(["python3", "-c", script, signal, ...cliCommand(), "shell", id], { cwd: root, env: Object.fromEntries(Object.entries({ ...env, TERM: "xterm-256color" }).filter(([, value]) => value !== undefined)) as Record<string, string>, stdout: "pipe", stderr: "pipe" })
         const out = await new Response(proc.stdout).text()
         await proc.exited
         const report = JSON.parse(out.trim().split("\n").at(-1) ?? "{}") as { before: Record<string, boolean>; raw: Record<string, boolean> | null; after: Record<string, boolean>; exit: number | string }
@@ -602,7 +602,7 @@ _, status = os.waitpid(pid, 0)
 after = modes()
 print(json.dumps({"before": before, "raw": raw, "after": after, "code": os.waitstatus_to_exitcode(status), "seen": seen.decode("utf-8", "replace")[-400:]}))
 `
-      const proc = Bun.spawn(["python3", "-c", script, process.execPath, "--no-env-file", ENTRY, "shell", id], { cwd: root, env: Object.fromEntries(Object.entries({ ...env, TERM: "xterm-256color" }).filter(([, value]) => value !== undefined)) as Record<string, string>, stdout: "pipe", stderr: "pipe" })
+      const proc = Bun.spawn(["python3", "-c", script, ...cliCommand(), "shell", id], { cwd: root, env: Object.fromEntries(Object.entries({ ...env, TERM: "xterm-256color" }).filter(([, value]) => value !== undefined)) as Record<string, string>, stdout: "pipe", stderr: "pipe" })
       const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
       await proc.exited
       const report = JSON.parse(out.trim().split("\n").at(-1) ?? "{}") as { before: Record<string, boolean>; raw: Record<string, boolean> | null; after: Record<string, boolean>; code: number; seen: string }

@@ -1,6 +1,7 @@
 import { resolve } from "node:path"
 import type { ComputerAction, ComputerResult, Screenshot, VmsClient } from "./api"
 import { note, printJson, write } from "./output"
+import { writeData } from "./runtime"
 import { formatBytes } from "./units"
 
 /**
@@ -153,7 +154,7 @@ async function save(png: Uint8Array, out: string | undefined, id: string): Promi
     return "-"
   }
   const path = out ? resolve(out) : defaultPath(id)
-  await Bun.write(path, png)
+  await writeData(path, png)
   return path
 }
 

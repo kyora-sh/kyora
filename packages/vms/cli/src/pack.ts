@@ -1,6 +1,7 @@
 import { constants, type Stats } from "node:fs"
 import { lstat, open, readdir, readlink } from "node:fs/promises"
 import { dirname, isAbsolute, join, posix, resolve } from "node:path"
+import { run } from "./runtime"
 import { END_OF_ARCHIVE, headerBlocks, padding } from "./tar"
 import { zstdAvailable, zstdCompress } from "./zstd"
 
@@ -32,17 +33,13 @@ export interface SpawnOptions {
 
 export async function spawnText(cmd: string[], cwd: string, options: SpawnOptions = {}): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
-    const proc = Bun.spawn({
-      cmd,
+    const { code, stdout, stderr } = await run(cmd, {
       cwd,
       // no index.lock from the refresh ls-files does, so we never block the user's own git
       env: { ...(options.env ?? process.env), GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
-      stdin: options.stdin !== undefined ? Buffer.from(options.stdin) : "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
+      stdin: options.stdin,
       signal: options.signal,
     })
-    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
     return { ok: code === 0, stdout, stderr: stderr.trim() }
   } catch (error) {
     return { ok: false, stdout: "", stderr: error instanceof Error ? error.message : String(error) }

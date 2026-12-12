@@ -3,6 +3,7 @@ import { sandboxArgument } from "./names"
 import { reattachable, reattachPolicy } from "./exec"
 import { pause } from "./multipart"
 import { FAILED, notePrefix, printJson } from "./output"
+import { runSync } from "./runtime"
 import { formatMs } from "./units"
 
 /**
@@ -198,11 +199,8 @@ export function processIo(): TerminalIo {
         // Bun's (and libuv's) raw mode leaves output processing on: a newline from tmux would also
         // return the cursor to the first column, and full-screen programs draw in the wrong place.
         // Raw as ssh makes it: no output processing either. Raw mode off puts the terminal's own back.
-        try {
-          Bun.spawnSync(["stty", "-opost"], { stdin: "inherit", stdout: "ignore", stderr: "ignore" })
-        } catch {
-          // no stty: newlines also return the cursor, the rest works
-        }
+        // Without stty newlines also return the cursor; the rest works.
+        runSync(["stty", "-opost"], { stdin: "inherit" })
         stdin.resume()
       } else stdin.pause()
     },

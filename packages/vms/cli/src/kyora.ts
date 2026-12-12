@@ -2,7 +2,7 @@
 import { HARNESS_COMMANDS, runHarness } from "./harness"
 
 // the harness takes over this process before anything touches stdout or stderr
-const argv = Bun.argv.slice(2)
+const argv = process.argv.slice(2)
 const [command, ...args] = argv
 if (command && HARNESS_COMMANDS.has(command)) await runHarness(command, args)
 const { runKyora } = await import("./kyora-main")

@@ -6,6 +6,7 @@ import type { DeploymentCreate, DeploymentView, ProjectCreate, ProjectView } fro
 import { ApiResponseError, type VmsClient } from "./api"
 import { exitCodeOf, type ExitEvent } from "./exec"
 import { FAILED, note, printJson, write } from "./output"
+import { readJson, run, writeData } from "./runtime"
 
 export const DEPLOYS_HELP = `usage:
   kyora projects create --repo owner/name [--name N] [--branch B] [--region R]
@@ -80,8 +81,7 @@ export function parseDeployArgs(group: string, args: string[]) {
 }
 
 async function git(cwd: string, args: string[]): Promise<string | null> {
-  const child = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" })
-  const [stdout, , code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+  const { code, stdout } = await run(["git", "-C", cwd, ...args])
   return code === 0 ? stdout.trim() : null
 }
 
@@ -106,9 +106,8 @@ export function githubRepository(remote: string): string | null {
 export async function resolveProject(project?: string, cwd = process.cwd()): Promise<string> {
   if (project !== undefined) return project
   const root = await repositoryRoot(cwd)
-  const file = Bun.file(join(root, ".kyora", "project.json"))
   let linked: unknown
-  try { linked = await file.json() } catch (error) {
+  try { linked = await readJson(join(root, ".kyora", "project.json")) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return usage("no project linked to this checkout; run kyora link or use --project")
     return usage("invalid .kyora/project.json; run kyora link again")
   }
@@ -236,7 +235,7 @@ export async function deployCommand(api: DeployClient, group: string, args: stri
         project = matches[0]!
       }
       await mkdir(join(root, ".kyora"), { recursive: true })
-      await Bun.write(join(root, ".kyora", "project.json"), JSON.stringify({ project: project.id, name: project.name }) + "\n")
+      await writeData(join(root, ".kyora", "project.json"), JSON.stringify({ project: project.id, name: project.name }) + "\n")
       if (values.json) printJson(project)
       else console.log(`Linked ${project.name} (${project.id}).`)
       return 0

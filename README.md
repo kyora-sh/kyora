@@ -22,18 +22,20 @@
   <a href="https://www.npmjs.com/package/kyora">npm</a>
 </p>
 
-The kyora command line: disposable VMs for builds and coding agents, sessions you can move to a VM and back, deploys, and logins you can swap between accounts. TypeScript on [Bun](https://bun.sh).
+The kyora command line: disposable VMs for builds and coding agents, sessions you can move to a VM and back, deploys, and logins you can swap between accounts. TypeScript; runs on Node.js, Bun and Deno.
 
 Status: early development.
 
 ## Install
 
-Requires Bun 1.2.19 or later on your PATH, and 1.3.14 or later for `kyora run` and `kyora tui` (`npx` will not work).
+Requires Node.js 22.15 or later, or Bun 1.2.19 or later, on your PATH; the command uses Bun 1.3.3 or later when it is there, else Node.js. `kyora run` and `kyora tui` need Node.js 22.15 or Bun 1.3.14.
 
 ```sh
-bun add -g kyora
+npm i -g kyora      # or: bun add -g kyora
 kyora login
 ```
+
+Without installing: `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`. Nothing is read from the working directory's `.env` or `bunfig.toml` (under Bun from 1.3.3; an older one reads a `.env` regardless).
 
 This installs `kyora`:
 

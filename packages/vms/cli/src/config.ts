@@ -1,6 +1,7 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { activeLogin, credentialsPath, readCredentials } from "./credentials"
+import { isFile, readText as readFileText } from "./runtime"
 import { DEFAULT_URL, VMD_DEFAULT_URL, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, originOf, type Config } from "./client-config"
 export { DEFAULT_URL, VMD_DEFAULT_URL, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, originOf, type Config } from "./client-config"
 
@@ -32,13 +33,12 @@ export function parseEnvFile(text: string): Record<string, string> {
 }
 
 async function readText(path: string): Promise<string | null> {
-  const file = Bun.file(path)
-  return (await file.exists()) ? await file.text() : null
+  return (await isFile(path)) ? await readFileText(path) : null
 }
 
 /**
  * Bun loads these from the working directory into process.env before any of our
- * code runs, unless started with --no-env-file (the bin's shebang does that).
+ * code runs, unless started with --no-env-file (the bins' launcher and the sources' shebang do that).
  */
 const DOTENV_FILES = [".env", ".env.local", ".env.development", ".env.development.local", ".env.production", ".env.production.local", ".env.test", ".env.test.local"]
 

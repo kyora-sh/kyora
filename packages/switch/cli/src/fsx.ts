@@ -1,9 +1,8 @@
-import { chmod, mkdir, rename, rm, stat } from "node:fs/promises"
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 
 export async function readTextIfExists(path: string): Promise<string | null> {
-  const file = Bun.file(path)
-  return (await file.exists()) ? await file.text() : null
+  return (await stat(path).catch(() => null))?.isFile() ? await readFile(path, "utf8") : null
 }
 
 export async function readJsonIfExists(path: string): Promise<Record<string, unknown> | null> {
@@ -33,7 +32,7 @@ export async function writeFileAtomic(path: string, contents: string, mode?: num
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   const temp = `${path}.kyora-switch.${process.pid}.tmp`
   try {
-    await Bun.write(temp, contents)
+    await writeFile(temp, contents)
     await chmod(temp, mode ?? (await modeOf(path)) ?? 0o600)
     await rename(temp, path)
   } catch (error) {
