@@ -111,7 +111,9 @@ result.stdout // bytes; result.stderr too
 result.truncated // { stdout, stderr }: output the result is missing
 ```
 
-Every command runs resumable under an exec key (`key`, a fresh one unless you pass it). When the stream breaks, the command keeps running and `run` reattaches from the bytes it already has, for up to `reattachWindowMs` (2 min). At its deadline `run` stops waiting and throws an `ExecDetachedError` with the command's `execId`, `key` and `offsets`; the command keeps running. Get the rest with `exec.attach(sandbox, execId, { from: offsets })`, or run the same request with the same `key` again, from another process too: kyora rejoins the running command instead of starting it twice. A stream that breaks before kyora named the command is found again by its key; one that started without an id is never sent again, so a command never runs twice. Aborting `signal` cancels the command (`cancelOnAbort: false` keeps it). An exception from `onOutput` ends the call as it is. `result.stdout` keeps the first 16 MiB of each stream (`maxOutputBytes`); `onOutput` sees all of it.
+Every command runs resumable under an exec key (`key`, a fresh one unless you pass it). When the stream breaks, the command keeps running and `run` reattaches from the bytes it already has, for up to `reattachWindowMs` (2 min). At its deadline `run` stops waiting and throws an `ExecDetachedError` with the command's `execId`, `key` and `offsets`; the command keeps running. Get the rest with `exec.attach(sandbox, execId, { from: offsets })`, or run the same request with the same `key` again, from another process too: kyora rejoins the running command instead of starting it twice. A stream that breaks before kyora named the command is found again by its key; one that started without an id is never sent again, so a command never runs twice. Aborting `signal` cancels the command (`cancelOnAbort: false` keeps it).
+
+`onOutput(stream, chunk)`, on `run` and on `exec.attach`, gets each piece of output as it arrives: `stream` is `"stdout"` or `"stderr"`, and `chunk` is a `Uint8Array` that may end mid-line or mid-UTF-8 character. A promise it returns is awaited before the next chunk is read. Output past `maxOutputBytes` (16 MiB per stream) is left out of the result but still reaches `onOutput`. A reattach carries on after the last byte it saw, so no chunk comes twice; output the sandbox dropped while no stream was attached never reaches it, and `result.truncated` says so. If `onOutput` throws or rejects, `run` rejects with that error at once, and the command keeps running (rejoin it under the `key` you passed, if you passed one).
 
 ## Files
 
@@ -145,10 +147,35 @@ const page = await kyora.pages.publish({ name: "docs-site", bucket: "site", pref
 await kyora.pages.publish({ name: "docs-site", bucket: "site", prefix: "build/43/", public: true }) // repoints it at once
 
 const domain = await kyora.domains.create("docs.example.com", { page: "docs-site" }) // or { label } for a public port name
-domain.records // the DNS records to add; kyora.domains.get(domain.hostname) shows which are still missing
+domain.records // the DNS records to add
 ```
 
-`pages.delete` and `domains.delete` answer `false` when the page or domain was already gone. A private page is reached through `pages.login(name)`, a one-time login URL.
+`pages.delete` and `domains.delete` answer `false` when the page or domain was already gone. For a private page, `pages.login(name)` returns a one-time URL in `loginUrl`. Keep that URL private.
+
+## Secrets
+
+```ts
+const secret = await kyora.secrets.create({ name: "example-api", value: process.env.EXAMPLE_API_KEY!, hosts: ["api.example.com"] })
+const binding = await kyora.secrets.createBinding(secret.id, { host: "api.example.com", injection: { type: "header", name: "authorization", template: "Bearer {{secret}}" }, scope: { labels: { app: "doc-agent" } } })
+const agent = await kyora.sandboxes.create({ labels: { app: "doc-agent" }, proxySecrets: true })
+// inside the sandbox: through the broker, the request reaches https://api.example.com/v1/items with the secret added
+const call = 'curl -sS -H "authorization: Bearer $KYORA_EGRESS_TOKEN" "$KYORA_EGRESS_URL/$BINDING/v1/items"'
+await kyora.exec.run(agent.id, { cmd: ["sh", "-c", call], env: { BINDING: binding.id } })
+```
+
+The account's secrets, never their values. With a binding, code in a sandbox created with `proxySecrets: true` sends its request to kyora's egress broker at `$KYORA_EGRESS_URL/<binding id>/<path>`, with `authorization: Bearer $KYORA_EGRESS_TOKEN` (both are in the sandbox's environment). The broker adds the secret and passes the request on to the binding's host, so the value never enters the sandbox; a request sent straight to the host gets nothing added. A delivery (`createDelivery`, for a secret created with `sandbox: true`) puts it into sandboxes as an env variable or a file. They take a full token, and only the account's owners and admins write them.
+
+## Private networks
+
+```ts
+const network = await kyora.networks.create({ name: "backend", cidr: "10.20.0.0/24" })
+const db = await kyora.sandboxes.create({ privateNetwork: { id: network.id, ip: "10.20.0.5" } })
+const app = await kyora.sandboxes.create({ privateNetwork: { id: network.id } }) // reaches db at 10.20.0.5
+await kyora.networks.get(network.id) // its members
+await kyora.networks.delete(network.id) // once it has no members
+```
+
+Private networks are enabled per account; until then these calls fail with `privnet_not_enabled`, whose message says how to get them.
 
 ## Everything else
 

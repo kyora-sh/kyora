@@ -165,6 +165,28 @@ class Health1(BaseModel):
     ] = None
 
 
+class PrivateNetwork(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: str
+    cidr: str
+    ip: str | None
+
+
+class PrivateNetwork1(BaseModel):
+    """
+    The private network the sandbox is a member of, and its address there, when there is exactly one.
+    """
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: str
+    cidr: str
+    ip: str | None
+
+
 class Sandbox(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -258,6 +280,20 @@ class Sandbox(BaseModel):
     health: Health1 | None = None
     warnings: list[str] | None = None
     restarted: bool | None = None
+    private_networks: Annotated[
+        list[PrivateNetwork] | None,
+        Field(
+            alias='privateNetworks',
+            description='Every private network the sandbox is a member of, and its address in each.',
+        ),
+    ] = None
+    private_network: Annotated[
+        PrivateNetwork1 | None,
+        Field(
+            alias='privateNetwork',
+            description='The private network the sandbox is a member of, and its address there, when there is exactly one.',
+        ),
+    ] = None
 
 
 class SandboxList(BaseModel):
@@ -305,60 +341,16 @@ class Display1(BaseModel):
     height: Annotated[int, Field(ge=480, le=1600)]
 
 
-class CreateSandboxRequest(BaseModel):
+class CreateSandboxSecret(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
         populate_by_name=True,
     )
-    name: Annotated[str | None, Field(pattern='^[a-z0-9-]{1,32}$')] = None
-    shareable: bool | None = True
-    vcpus: Annotated[int | None, Field(description='1 or an even number.', ge=1, le=16)] = (
-        4
-    )
-    allocated_vcpus: Annotated[float | None, Field(alias='allocatedVcpus', ge=0.05)] = (
+    secret: Annotated[str, Field(description="The secret's name or id.")]
+    env: Annotated[str | None, Field(pattern='^[A-Za-z_][A-Za-z0-9_]{0,127}$')] = None
+    file: Annotated[str | None, Field(pattern='^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$')] = (
         None
     )
-    cpu_limit: Annotated[float | None, Field(alias='cpuLimit', ge=0.05, le=1.0)] = 1
-    memory_mb: Annotated[int | None, Field(alias='memoryMb', ge=256, le=49152)] = 8192
-    max_memory_mb: Annotated[int | None, Field(alias='maxMemoryMb', ge=256, le=49152)] = (
-        None
-    )
-    autoscale: bool | None = False
-    disk_gb: Annotated[int | None, Field(alias='diskGb', ge=1, le=200)] = 30
-    network: Literal['none', 'registries', 'open', 'ci', 'ci-strict'] | str | None = 'none'
-    egress_allow: Annotated[list[str] | None, Field(alias='egressAllow', max_length=32)] = (
-        None
-    )
-    ttl_seconds: Annotated[
-        int | None,
-        Field(alias='ttlSeconds', description='0: no expiry, where allowed.', ge=0),
-    ] = 28800
-    idle_seconds: Annotated[int | None, Field(alias='idleSeconds', ge=0, le=28800)] = (
-        None
-    )
-    image: Annotated[
-        str | None,
-        Field(
-            description='A lowercase image name, an account image id (img_...), or a pinned version (name@N, name@sha256:...).'
-        ),
-    ] = 'default'
-    labels: Labels | None = None
-    display: Display1 | None = None
-    hibernate: Hibernate | None = None
-    download_cache: Annotated[
-        bool | None,
-        Field(
-            alias='downloadCache',
-            description="false: don't use the shared download cache.",
-        ),
-    ] = True
-    region: str | None = None
-    wait: Annotated[
-        int | None, Field(description='Seconds a create may wait in the queue.', ge=0)
-    ] = None
-    session: str | None = None
-    from_snapshot: Annotated[str | None, Field(alias='fromSnapshot')] = None
-    resume: bool | None = None
 
 
 class UpdateSandboxRequest(BaseModel):
@@ -1077,14 +1069,55 @@ class DomainList(BaseModel):
     domains: list[Domain]
 
 
-class CreateDomainRequest(BaseModel):
+class CreateDomainRequest1(BaseModel):
+    """
+    Exactly one of label and page.
+    """
+
     model_config = ConfigDict(
-        extra='allow',
+        extra='forbid',
         populate_by_name=True,
     )
-    hostname: str | None = None
-    label: str | None = None
-    name: str | None = None
+    hostname: str
+    label: Annotated[str, Field(description='One of your public URL names.')]
+    page: Annotated[str | None, Field(description='One of your page names.')] = None
+    dcv: Annotated[
+        Literal['http', 'txt'] | str | None,
+        Field(
+            description='How the certificate is validated: http (the default) or txt. A domain already being validated keeps its method.'
+        ),
+    ] = None
+
+
+class CreateDomainRequest2(BaseModel):
+    """
+    Exactly one of label and page.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    hostname: str
+    label: Annotated[str | None, Field(description='One of your public URL names.')] = (
+        None
+    )
+    page: Annotated[str, Field(description='One of your page names.')]
+    dcv: Annotated[
+        Literal['http', 'txt'] | str | None,
+        Field(
+            description='How the certificate is validated: http (the default) or txt. A domain already being validated keeps its method.'
+        ),
+    ] = None
+
+
+CreateDomainRequest = TypeAliasType(
+    "CreateDomainRequest",
+    Annotated[
+        CreateDomainRequest1 | CreateDomainRequest2,
+        Field(description='Exactly one of label and page.'),
+    ],
+)
 
 
 class Page(BaseModel):
@@ -1375,6 +1408,267 @@ class MultipartStartResponse(BaseModel):
     upload_id: Annotated[str, Field(alias='uploadId')]
     max_part_bytes: Annotated[int, Field(alias='maxPartBytes')]
     max_parts: Annotated[int, Field(alias='maxParts')]
+
+
+class CreateNetworkRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    name: Annotated[str, Field(pattern='^[a-z0-9][a-z0-9-]{0,62}$')]
+    cidr: Annotated[
+        str,
+        Field(
+            description='A canonical IPv4 /16 to /28 subnet starting at its network address, inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. Must not overlap 10.199.0.0/16, 10.200.0.0/16, 10.251.0.0/16, 100.64.0.0/10 or 169.254.0.0/16.',
+            pattern='^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(?:1[6-9]|2[0-8])$',
+        ),
+    ]
+
+
+class PrivateNetworkRequest(BaseModel):
+    """
+    Join a private network with any internet network mode. Requires a full token and private networks enabled for the account. Cannot be combined with fromSnapshot, session or hibernate.cold r2 (409 privnet_deferred).
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    id: Annotated[str, Field(pattern='^net_[0-9a-f]{20}$')]
+    ip: Annotated[
+        str | None,
+        Field(
+            description='An address of the network other than its network address, gateway or broadcast address. If absent, the lowest free member address is assigned.',
+            pattern='^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$',
+        ),
+    ] = None
+
+
+class NetworkMember(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    sandbox_id: Annotated[str, Field(alias='sandboxId', pattern='^sb_')]
+    ip: Annotated[
+        str,
+        Field(
+            pattern='^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$'
+        ),
+    ]
+    state: Literal['pending', 'active'] | str
+
+
+SecretScopeSandbox = TypeAliasType(
+    "SecretScopeSandbox", Annotated[str, Field(pattern='^sb_')]
+)
+
+
+SecretScopeLabelsAdditionalProperty = TypeAliasType(
+    "SecretScopeLabelsAdditionalProperty", Annotated[str, Field(max_length=256)]
+)
+
+
+SecretScopeLabels = TypeAliasType(
+    "SecretScopeLabels",
+    Annotated[
+        dict[constr(pattern=r'^[A-Za-z0-9][A-Za-z0-9_./-]{0,62}$'), SecretScopeLabelsAdditionalProperty],
+        Field(
+            description='Sandboxes carrying all of these labels.',
+            max_length=8,
+            min_length=1,
+        ),
+    ],
+)
+
+
+SecretScopeImage = TypeAliasType(
+    "SecretScopeImage", Annotated[str, Field(pattern='^img_[0-9a-f]{24}$')]
+)
+
+
+class SecretInjection1(BaseModel):
+    """
+    How the egress broker puts the secret into a request, as stored.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    type: Literal['header'] | str
+    name: Annotated[str, Field(pattern='^[a-z0-9][a-z0-9-]{0,63}$')]
+    template: Annotated[
+        str,
+        Field(
+            description='The header value, holding {{secret}} exactly once.',
+            max_length=512,
+        ),
+    ]
+
+
+class SecretInjection2(BaseModel):
+    """
+    How the egress broker puts the secret into a request, as stored.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    type: Literal['basic'] | str
+    username: Annotated[str, Field(max_length=256)]
+
+
+class SecretInjection3(BaseModel):
+    """
+    How the egress broker puts the secret into a request, as stored.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    type: Literal['query'] | str
+    name: Annotated[str, Field(pattern='^[A-Za-z0-9_.-]{1,64}$')]
+
+
+class SecretInjectionRequest1(BaseModel):
+    """
+    How the egress broker puts the secret into a request.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    type: Literal['header']
+    name: Annotated[
+        str,
+        Field(
+            description='Stored lowercase. Never host, content-length, transfer-encoding, connection, keep-alive, upgrade, te, trailer, proxy-authorization, proxy-connection, cookie, forwarded, via, x-forwarded-for, x-forwarded-host, x-forwarded-proto, x-real-ip, true-client-ip or cdn-loop, nor a proxy-* or cf-* header.',
+            pattern='^[A-Za-z0-9][A-Za-z0-9-]{0,63}$',
+        ),
+    ]
+    template: Annotated[
+        str | None,
+        Field(
+            description='The header value, holding {{secret}} exactly once, on one line.',
+            max_length=512,
+        ),
+    ] = '{{secret}}'
+
+
+class SecretInjectionRequest2(BaseModel):
+    """
+    How the egress broker puts the secret into a request.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    type: Literal['basic']
+    username: Annotated[
+        str,
+        Field(
+            description='HTTP Basic: this user, the secret as the password. No colon or line breaks.',
+            max_length=256,
+        ),
+    ]
+
+
+class SecretInjectionRequest3(BaseModel):
+    """
+    How the egress broker puts the secret into a request.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    type: Literal['query']
+    name: Annotated[
+        str,
+        Field(
+            description='A query parameter carrying the secret.',
+            pattern='^[A-Za-z0-9_.-]{1,64}$',
+        ),
+    ]
+
+
+class SecretDeleted(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    deleted: Annotated[str, Field(description='The id of what was deleted.')]
+
+
+class CreateSecretRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    name: Annotated[str, Field(pattern='^[A-Za-z][A-Za-z0-9_-]{0,63}$')]
+    value: Annotated[
+        str,
+        Field(
+            description='At most 65536 bytes, no NUL or line breaks. Never returned.',
+            min_length=1,
+        ),
+    ]
+    hosts: Annotated[
+        list[str],
+        Field(
+            description="1 to 16 hosts as egressAllow takes them, never kyora's own domains; an empty list only for a secret with sandbox: true.",
+            max_length=16,
+        ),
+    ]
+    description: Annotated[str | None, Field(max_length=256)] = None
+    sandbox: Annotated[
+        bool | None,
+        Field(description='The secret may be delivered into sandboxes (deliveries).'),
+    ] = False
+
+
+class RotateSecretRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    value: Annotated[
+        str,
+        Field(description='At most 65536 bytes, no NUL or line breaks.', min_length=1),
+    ]
+    hosts: Annotated[
+        list[str] | None,
+        Field(
+            description='Kept when left out. As at create: 1 to 16, or an empty list only with sandbox: true.',
+            max_length=16,
+        ),
+    ] = None
+    version: Annotated[
+        int | None,
+        Field(
+            description='The version this rotation replaces: 409 secret_changed when the secret moved on.',
+            ge=1,
+        ),
+    ] = None
+    sandbox: bool | None = None
+
+
+class UpdateSecretGrantRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    enabled: bool | None = None
+    expires_at: Annotated[
+        int | None,
+        Field(
+            alias='expiresAt',
+            description='A future time in epoch milliseconds, or null for none.',
+        ),
+    ] = None
 
 
 class StorageKey(BaseModel):
@@ -1709,6 +2003,88 @@ class PutPartResponse(BaseModel):
     etag: str
 
 
+class CreateSandboxRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    name: Annotated[str | None, Field(pattern='^[a-z0-9-]{1,32}$')] = None
+    shareable: bool | None = True
+    vcpus: Annotated[int | None, Field(description='1 or an even number.', ge=1, le=16)] = (
+        4
+    )
+    allocated_vcpus: Annotated[float | None, Field(alias='allocatedVcpus', ge=0.05)] = (
+        None
+    )
+    cpu_limit: Annotated[float | None, Field(alias='cpuLimit', ge=0.05, le=1.0)] = 1
+    memory_mb: Annotated[int | None, Field(alias='memoryMb', ge=256, le=49152)] = 8192
+    max_memory_mb: Annotated[int | None, Field(alias='maxMemoryMb', ge=256, le=49152)] = (
+        None
+    )
+    autoscale: bool | None = False
+    disk_gb: Annotated[int | None, Field(alias='diskGb', ge=1, le=200)] = 30
+    network: Literal['none', 'registries', 'open', 'ci', 'ci-strict'] | str | None = 'none'
+    private_network: Annotated[
+        PrivateNetworkRequest | None, Field(alias='privateNetwork')
+    ] = None
+    private_networks: Annotated[
+        list[PrivateNetworkRequest] | None,
+        Field(
+            alias='privateNetworks',
+            description="Join several private networks; privateNetwork is the shorthand for one, and setting both is a 400. Distinct networks whose subnets don't overlap (409 network_cidr_overlap).",
+            max_length=4,
+            min_length=1,
+        ),
+    ] = None
+    egress_allow: Annotated[list[str] | None, Field(alias='egressAllow', max_length=32)] = (
+        None
+    )
+    ttl_seconds: Annotated[
+        int | None,
+        Field(alias='ttlSeconds', description='0: no expiry, where allowed.', ge=0),
+    ] = 28800
+    idle_seconds: Annotated[int | None, Field(alias='idleSeconds', ge=0, le=28800)] = (
+        None
+    )
+    image: Annotated[
+        str | None,
+        Field(
+            description='A lowercase image name, an account image id (img_...), or a pinned version (name@N, name@sha256:...).'
+        ),
+    ] = 'default'
+    labels: Labels | None = None
+    display: Display1 | None = None
+    hibernate: Hibernate | None = None
+    download_cache: Annotated[
+        bool | None,
+        Field(
+            alias='downloadCache',
+            description="false: don't use the shared download cache.",
+        ),
+    ] = True
+    proxy_secrets: Annotated[
+        bool | None,
+        Field(
+            alias='proxySecrets',
+            description="true: the sandbox's commands reach the account's secret bindings (/v1/secrets) through the egress broker, which injects each secret into requests to its bound host; the value never enters the sandbox. On network none or registries the broker's host joins egressAllow (one of its 32 hosts). It takes one of the sandbox's labels itself (kyora.proxy-secrets, so at most 30 of your own), and its egress token is in the guest's memory, so a full snapshot of it needs allowSecretsInMemory (409 secrets_in_memory otherwise).",
+        ),
+    ] = False
+    secrets: Annotated[
+        list[CreateSandboxSecret] | None,
+        Field(
+            description="The account's secret deliveries this sandbox takes, by secret and target. Each needs an enabled, unexpired delivery whose scope includes the sandbox (else secret_not_delivered); code in the sandbox can read their values.",
+            max_length=16,
+        ),
+    ] = None
+    region: str | None = None
+    wait: Annotated[
+        int | None, Field(description='Seconds a create may wait in the queue.', ge=0)
+    ] = None
+    session: str | None = None
+    from_snapshot: Annotated[str | None, Field(alias='fromSnapshot')] = None
+    resume: bool | None = None
+
+
 ExecFrame = TypeAliasType(
     "ExecFrame",
     Annotated[
@@ -1738,3 +2114,304 @@ class CreateImageRequest(BaseModel):
         ),
     ]
     region: str | None = None
+
+
+class Network(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: Annotated[str, Field(pattern='^net_[0-9a-f]{20}$')]
+    name: Annotated[str, Field(pattern='^[a-z0-9][a-z0-9-]{0,62}$')]
+    cidr: str
+    gateway: Annotated[
+        str,
+        Field(
+            description="The first address after the subnet's network address, reserved for its gateway.",
+            pattern='^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$',
+        ),
+    ]
+    created_at: Annotated[AwareDatetime, Field(alias='createdAt')]
+    member_count: Annotated[int, Field(alias='memberCount', ge=0)]
+    members: Annotated[
+        list[NetworkMember] | None,
+        Field(
+            description='Present when getting a network, absent when creating or listing networks.'
+        ),
+    ] = None
+
+
+class NetworkList(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    networks: list[Network]
+
+
+class SecretScope(BaseModel):
+    """
+    Which workloads a binding applies to: at least one of these.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    sandboxes: Annotated[
+        list[SecretScopeSandbox] | None,
+        Field(description='These sandboxes, by id.', max_length=64, min_length=1),
+    ] = None
+    labels: SecretScopeLabels | None = None
+    images: Annotated[
+        list[SecretScopeImage] | None,
+        Field(
+            description='Sandboxes booted from these account images.',
+            max_length=16,
+            min_length=1,
+        ),
+    ] = None
+    sessions: Annotated[
+        Literal[True] | None, Field(description="The account's kyora sessions.")
+    ] = None
+
+
+class SecretDeliveryScope(BaseModel):
+    """
+    Which sandboxes a delivery reaches: at least one of these. A delivery takes no sessions.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    sandboxes: Annotated[
+        list[SecretScopeSandbox] | None,
+        Field(description='These sandboxes, by id.', max_length=64, min_length=1),
+    ] = None
+    labels: SecretScopeLabels | None = None
+    images: Annotated[
+        list[SecretScopeImage] | None,
+        Field(
+            description='Sandboxes booted from these account images.',
+            max_length=16,
+            min_length=1,
+        ),
+    ] = None
+
+
+class SecretBinding(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: str
+    secret_id: Annotated[str, Field(alias='secretId')]
+    host: str
+    path_prefix: Annotated[str, Field(alias='pathPrefix')]
+    methods: list[Literal['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] | str]
+    injection: Annotated[
+        SecretInjection1 | SecretInjection2 | SecretInjection3,
+        Field(
+            description='How the egress broker puts the secret into a request, as stored.'
+        ),
+    ]
+    scope: SecretScope
+    enabled: bool
+    expires_at: Annotated[
+        int | None,
+        Field(alias='expiresAt', description='Epoch milliseconds, or null for none.'),
+    ]
+    created_at: Annotated[
+        int, Field(alias='createdAt', description='Epoch milliseconds.')
+    ]
+    updated_at: Annotated[
+        int, Field(alias='updatedAt', description='Epoch milliseconds.')
+    ]
+    last_used_at: Annotated[
+        int | None,
+        Field(
+            alias='lastUsedAt',
+            description='When the broker last injected it, in epoch milliseconds; null before then.',
+        ),
+    ]
+
+
+class SecretDelivery(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: str
+    secret_id: Annotated[str, Field(alias='secretId')]
+    kind: Literal['env', 'file'] | str
+    target: Annotated[
+        str, Field(description='The environment variable or the file name.')
+    ]
+    mode: Annotated[
+        int | None,
+        Field(description="A file's mode (256 for 0400, 288 for 0440); null for env."),
+    ]
+    scope: SecretDeliveryScope
+    enabled: bool
+    expires_at: Annotated[
+        int | None,
+        Field(alias='expiresAt', description='Epoch milliseconds, or null for none.'),
+    ]
+    created_at: Annotated[
+        int, Field(alias='createdAt', description='Epoch milliseconds.')
+    ]
+    updated_at: Annotated[
+        int, Field(alias='updatedAt', description='Epoch milliseconds.')
+    ]
+    last_delivered_at: Annotated[
+        int | None,
+        Field(
+            alias='lastDeliveredAt',
+            description='When a sandbox last received it, in epoch milliseconds; null before then.',
+        ),
+    ]
+    visible_to_code: Annotated[
+        Literal[True],
+        Field(
+            alias='visibleToCode',
+            description='Code in a sandbox it reaches reads the value: anyone who can create a sandbox within the scope can.',
+        ),
+    ]
+
+
+class Secret(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: str
+    name: str
+    description: str
+    hosts: Annotated[
+        list[str],
+        Field(description='The hosts the secret may go to, as egressAllow takes them.'),
+    ]
+    sandbox: Annotated[
+        bool, Field(description='The current version may be delivered into sandboxes.')
+    ]
+    version: Annotated[int, Field(ge=1)]
+    created_at: Annotated[
+        int, Field(alias='createdAt', description='Epoch milliseconds.')
+    ]
+    updated_at: Annotated[
+        int, Field(alias='updatedAt', description='Epoch milliseconds.')
+    ]
+    bindings: list[SecretBinding]
+    deliveries: list[SecretDelivery]
+
+
+class SecretList(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    secrets: list[Secret]
+
+
+class CreateSecretBindingRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    host: Annotated[
+        str,
+        Field(
+            description="One of the secret's hosts, or a host within one of its wildcards.",
+            max_length=255,
+            min_length=1,
+        ),
+    ]
+    path_prefix: Annotated[
+        str | None,
+        Field(
+            alias='pathPrefix',
+            description='Unreserved path characters only (no %, ? or #); no ., .. or empty segments.',
+            max_length=512,
+            pattern="^/[A-Za-z0-9\\-._~/:@!$&'()*+,;=]*$",
+        ),
+    ] = '/'
+    methods: Annotated[
+        list[Literal['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] | str] | None,
+        Field(description='Default: all of them.', min_length=1),
+    ] = None
+    injection: Annotated[
+        SecretInjectionRequest1 | SecretInjectionRequest2 | SecretInjectionRequest3,
+        Field(description='How the egress broker puts the secret into a request.'),
+    ]
+    scope: SecretScope
+    expires_at: Annotated[
+        int | None,
+        Field(
+            alias='expiresAt',
+            description='A future time in epoch milliseconds, or null for none.',
+        ),
+    ] = None
+    enabled: bool | None = True
+
+
+class CreateSecretDeliveryRequest1(BaseModel):
+    """
+    An env variable or a file: exactly one of env and file; mode is a file's.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    env: Annotated[
+        str,
+        Field(
+            description='Never KYORA_*, LD_* or PYTHON*, PATH, HOME, USER, SHELL or NODE_OPTIONS (any case), nor a name every JavaScript object has (constructor, __proto__, prototype and the like).',
+            pattern='^[A-Za-z_][A-Za-z0-9_]{0,127}$',
+        ),
+    ]
+    scope: SecretDeliveryScope
+    expires_at: Annotated[
+        int | None,
+        Field(
+            alias='expiresAt',
+            description='A future time in epoch milliseconds, or null for none.',
+        ),
+    ] = None
+    enabled: bool | None = True
+
+
+class CreateSecretDeliveryRequest2(BaseModel):
+    """
+    An env variable or a file: exactly one of env and file; mode is a file's.
+    """
+
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    file: Annotated[
+        str,
+        Field(
+            description='A plain file name, never a name every JavaScript object has (constructor, __proto__, prototype and the like).',
+            pattern='^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$',
+        ),
+    ]
+    mode: Annotated[
+        Literal[256, 288] | None, Field(description='0400 (256) or 0440 (288).')
+    ] = 256
+    scope: SecretDeliveryScope
+    expires_at: Annotated[
+        int | None,
+        Field(
+            alias='expiresAt',
+            description='A future time in epoch milliseconds, or null for none.',
+        ),
+    ] = None
+    enabled: bool | None = True
+
+
+CreateSecretDeliveryRequest = TypeAliasType(
+    "CreateSecretDeliveryRequest",
+    Annotated[
+        CreateSecretDeliveryRequest1 | CreateSecretDeliveryRequest2,
+        Field(
+            description="An env variable or a file: exactly one of env and file; mode is a file's."
+        ),
+    ],
+)

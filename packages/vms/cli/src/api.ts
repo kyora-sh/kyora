@@ -85,6 +85,22 @@ export type Kind = "platform" | "vmd"
 /** the `version` kyora cloud's /v1/health reports; a kyora-vmd reports its own release */
 export const PLATFORM_VERSION = "kyora-cloud"
 
+export interface PrivateNetworkMember {
+  sandboxId: string
+  ip: string
+  state: "pending" | "active"
+}
+
+export interface PrivateNetwork {
+  id: string
+  name: string
+  cidr: string
+  gateway: string
+  createdAt: string
+  memberCount: number
+  members?: PrivateNetworkMember[]
+}
+
 export interface Sandbox {
   /** false: created unshareable, so it is never shared */
   shareable?: boolean
@@ -97,6 +113,10 @@ export interface Sandbox {
   id: string
   status: string
   network: Network
+  /** kyora cloud: every private network the sandbox is a member of, and its address in each */
+  privateNetworks?: Array<{ id: string; cidr: string; ip: string | null }>
+  /** kyora cloud: the one private network it is a member of, when there is exactly one */
+  privateNetwork?: { id: string; cidr: string; ip: string | null }
   vcpus: number
   allocatedVcpus?: number
   memoryMb: number
@@ -130,6 +150,10 @@ export interface CreateSpec {
   diskGb?: number
   egressAllow?: string[]
   network?: Network
+  /** kyora cloud: join one private network, optionally at a fixed address */
+  privateNetwork?: { id: string; ip?: string }
+  /** kyora cloud: join several private networks (privateNetwork is the shorthand for one) */
+  privateNetworks?: Array<{ id: string; ip?: string }>
   /**
    * kyora cloud: the region to run in, and only there; `global` (or left
    * out, with no default of yours) is the region nearest you, overflowing to the next when it is full
@@ -446,6 +470,8 @@ export class ApiError extends Error {
     readonly code?: string,
     /** what the server's Retry-After asked for, in ms */
     readonly retryAfterMs?: number,
+    /** a 404's `ended`: why a sandbox that existed has ended, as the server says it */
+    readonly ended?: string,
   ) {
     super(message)
   }
@@ -453,7 +479,7 @@ export class ApiError extends Error {
 
 export class ApiResponseError extends ApiError {
   constructor(error: ApiError, readonly body: unknown) {
-    super(error.message, error.status, error.code, error.retryAfterMs)
+    super(error.message, error.status, error.code, error.retryAfterMs, error.ended)
   }
 }
 
@@ -486,9 +512,10 @@ const CODE_HINTS: Record<string, string> = {
   region_conflict: "a create pinned to a machine runs in that machine's region; leave out --region",
 }
 
-/** codes both servers answer with, whose hint beats the one for their status */
+/** codes both servers answer with, whose hint beats the one for their status; an empty one leaves the server's message alone */
 const SHARED_CODE_HINTS: Record<string, string> = {
   exec_limit: "the sandbox has reached its concurrent exec limit; wait for a command to finish or cancel it",
+  rate_limited: "",
   share_disabled: "sharing is fixed when a sandbox is created (--no-share), and its snapshots and session sandboxes keep it",
   vmd_update_required: "update the machine software, then retry",
   snapshot_quota: "delete snapshots you no longer need: `kyora vms snapshot ls`, then `kyora vms snapshot rm <snap>`",
@@ -572,10 +599,14 @@ async function apiError(action: string, response: Response, kind: Kind, hints = 
   let code: string | undefined
   let message: string | undefined
   let after: number | undefined
+  let ended: string | undefined
   try {
-    const body = JSON.parse(text) as { error?: unknown; message?: unknown; retryAfterMs?: unknown }
+    const body = JSON.parse(text) as { error?: unknown; message?: unknown; retryAfterMs?: unknown; ended?: unknown; ref?: unknown }
     code = typeof body.error === "string" ? body.error : undefined
+    if (response.status === 404 && typeof body.ended === "string" && body.ended) ended = body.ended
     message = typeof body.message === "string" ? body.message : code
+    // kyora cloud's reference for an internal error: the line in its logs that says what happened
+    if (message && typeof body.ref === "string" && /^[\w-]{1,64}$/.test(body.ref)) message = `${message} (ref ${body.ref})`
     // kyora cloud says it to the millisecond on a 429 or 503; the header only in whole seconds
     if (typeof body.retryAfterMs === "number" && Number.isFinite(body.retryAfterMs) && body.retryAfterMs >= 0) after = Math.round(body.retryAfterMs)
   } catch {
@@ -583,12 +614,14 @@ async function apiError(action: string, response: Response, kind: Kind, hints = 
     if (text.trim() && !text.trimStart().startsWith("<")) message = text.trim().slice(0, 200)
   }
   message ??= `the server request failed (HTTP ${response.status})`
-  const hint = hints
+  // a private network's or a token constraint's refusal says itself what to do; a status's generic hint would mislead
+  const own = code !== undefined && (/^(?:privnet|network)_/.test(code) || code === "token_constraint")
+  const hint = hints && !own
     ? code === "image_unavailable"
       ? kind === "platform" ? "`kyora vms images` shows availability; choose an available region or ask an admin to build the profile" : "build this profile on the host before retrying"
       : ((code === "quota_exceeded" && action.startsWith("snapshot ") ? SHARED_CODE_HINTS.snapshot_quota : undefined) ?? (kind === "platform" && code ? CODE_HINTS[code] : undefined) ?? (code ? SHARED_CODE_HINTS[code] : undefined) ?? HINTS[kind][response.status])
     : undefined
-  return new ApiError(`${action}: ${message}${hint ? `; ${hint}` : ""}`, response.status, code, after ?? retryAfterMs(response.headers.get("retry-after")))
+  return new ApiError(`${action}: ${message}${hint ? `; ${hint}` : ""}`, response.status, code, after ?? retryAfterMs(response.headers.get("retry-after")), ended)
 }
 
 /**
@@ -906,6 +939,26 @@ export class VmsClient {
     return this.call("update network", "PATCH", `/v1/sandboxes/${encodeURIComponent(id)}/network`, { json: policy })
   }
 
+  /** kyora cloud: one of the account's private networks, with its members. The API's own messages say what to do: no hint. */
+  async privateNetwork(id: string): Promise<PrivateNetwork> {
+    const response = await this.send(`show network ${id}`, "GET", `/v1/networks/${encodeURIComponent(id)}`, { timeout: TIMEOUTS.short, noHint: true })
+    return (await response.json()) as PrivateNetwork
+  }
+
+  async createNetwork(name: string, cidr: string): Promise<PrivateNetwork> {
+    const response = await this.send(`create network ${name}`, "POST", "/v1/networks", { json: { name, cidr }, timeout: TIMEOUTS.short, noHint: true })
+    return (await response.json()) as PrivateNetwork
+  }
+
+  async networks(): Promise<PrivateNetwork[]> {
+    const response = await this.send("list private networks", "GET", "/v1/networks", { timeout: TIMEOUTS.short, noHint: true })
+    return ((await response.json()) as { networks?: PrivateNetwork[] }).networks ?? []
+  }
+
+  async removeNetwork(id: string): Promise<void> {
+    await this.send(`remove network ${id}`, "DELETE", `/v1/networks/${encodeURIComponent(id)}`, { timeout: TIMEOUTS.short, accept: [204], noHint: true })
+  }
+
   /** long-polls the ticket until its answer, or until `until.at`: a line that never answers is left, not waited on for ever */
   private async waitInLine(ticket: QueueTicket, until: { wait: number; at: number }, options: CreateOptions): Promise<Sandbox> {
     const path = `/v1/queue/${encodeURIComponent(ticket.ticket)}`
@@ -969,9 +1022,9 @@ export class VmsClient {
     return await response.json() as { id: string; name?: string }
   }
 
-  async update(id: string, change: { name?: string; ttlSeconds?: number }): Promise<Sandbox> {
+  async update(id: string, change: { name?: string; ttlSeconds?: number }, signal?: AbortSignal): Promise<Sandbox> {
     try {
-      return await this.call<Sandbox>(`update ${id}`, "PATCH", sandboxPath(id), { json: change })
+      return await this.call<Sandbox>(`update ${id}`, "PATCH", sandboxPath(id), { json: change, signal })
     } catch (error) {
       if (error instanceof ApiError && error.status === 400) {
         const component = error.code === "unknown_method" ? "kyora-node" : (/only cpuLimit, memoryMb and autoscale can change/.test(error.message) ? "kyora-vmd" : null)
@@ -1277,8 +1330,8 @@ export class VmsClient {
    * A JSON call on kyora cloud for the session commands: the same
    * bearer, redirect and error handling as every other call. `raw` returns the response itself.
    */
-  async call<T>(action: string, method: string, path: string, options: { json?: unknown; body?: Uint8Array<ArrayBuffer>; contentType?: string; timeout?: number; accept?: number[] } = {}): Promise<T> {
-    const response = await this.send(action, method, path, { json: options.json, body: options.body, contentType: options.contentType, timeout: options.timeout ?? TIMEOUTS.create, accept: options.accept })
+  async call<T>(action: string, method: string, path: string, options: { json?: unknown; body?: Uint8Array<ArrayBuffer>; contentType?: string; timeout?: number; accept?: number[]; signal?: AbortSignal } = {}): Promise<T> {
+    const response = await this.send(action, method, path, { json: options.json, body: options.body, contentType: options.contentType, timeout: options.timeout ?? TIMEOUTS.create, accept: options.accept, signal: options.signal })
     if (response.status === 204) return undefined as T
     return (await response.json()) as T
   }
