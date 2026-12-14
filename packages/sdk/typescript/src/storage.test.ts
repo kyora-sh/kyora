@@ -179,7 +179,7 @@ describe("storage", () => {
     const { kyora, requests } = client((request) => {
       if (request.method === "POST") return json(201, { key: "big", uploadId: "up_3", maxPartBytes: MiB, maxParts: 2 })
       if (request.method === "DELETE") return json(204, null)
-      return json(200, { partNumber: 1, etag: "e" })
+      return json(200, { partNumber: Number(request.url.searchParams.get("partNumber")), etag: "e" })
     })
     await expect(kyora.storage.objects.put("site", "big", new Uint8Array(65 * MiB))).rejects.toMatchObject({ code: "invalid_request", status: 0 })
     expect(requests.filter((request) => request.method === "PUT").length).toBe(2)
