@@ -153,8 +153,8 @@ test("a re-save and a rename keep the marker and any field another tool put in s
 
 test("the slot lock lets one holder per provider in at a time, names the holder to one that gives up, and leaves no lock directory behind", async () => {
   expect(await withSwitchLock("claude", async () => withSwitchLock("claude", async () => "nested", 100))).toBe("nested")
-  expect(await readdir(dir)).toEqual([])
-  await mkdir(join(dir, "claude"))
+  expect(await readdir(dir)).toEqual(["claude"])
+  expect(await readdir(join(dir, "claude"))).toEqual([".switch.lock"])
   await mkdir(join(dir, "codex"))
   const order: string[] = []
   let release!: () => void

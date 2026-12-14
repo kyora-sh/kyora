@@ -211,11 +211,11 @@ export async function withSwitchLock<T>(provider: ProviderId, change: () => Prom
   const busy = (holder: string) => new SwitchLockBusy(`another kyora-switch${holder} is changing ${provider} slots; try again once it is done`)
   const path = join(rootDir(), provider, ".switch.lock")
   const end = Date.now() + timeoutMs
-  await mkdir(rootDir(), { recursive: true, mode: 0o700 })
-  const release = await acquireSlotLock(join(rootDir(), `.${provider}.lock.d`), timeoutMs, busy)
+  await mkdir(join(rootDir(), provider), { recursive: true, mode: 0o700 })
+  const release = await acquireSlotLock(`${path}.d`, timeoutMs, busy)
   try {
     const fd = await acquireLock(path, Math.max(0, end - Date.now()), busy).catch((error) => {
-      if (error instanceof LockUnavailable || (error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined
+      if (error instanceof LockUnavailable) return undefined
       throw error
     })
     try {
