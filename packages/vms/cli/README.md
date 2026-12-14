@@ -19,6 +19,13 @@ kyora vms run -- pwd
 
 The CLI uploads the current directory to a fresh VM. After `pwd` prints `/work`, the CLI destroys the VM.
 
+## Choose the guest OS
+
+On enabled accounts, `kyora vms create` and `kyora vms run` take `--os macos` or `--os windows`. Linux is the default. Both guests use open networking and support commands and file transfers.
+
+- macOS uses `macos-15` on arm64 with 6 vCPUs and 16 GB of memory, or 12 vCPUs and 32 GB. A full fleet refuses the create immediately.
+- Windows uses `windows-ci` or `--image windows-desktop` with 4 vCPUs and 12 or 16 GB, or 8 vCPUs and 32 GB. Use paths under `/work` and omit `--git`.
+
 ## Work in a named VM
 
 | Command | Action |

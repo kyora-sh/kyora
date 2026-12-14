@@ -110,6 +110,8 @@ export interface FakeOptions {
   exec?: () => Response
   /** kyora cloud: the part size it hands out (the real one says 64 MiB) */
   partSize?: number
+  /** kyora cloud: the os a started upload names */
+  uploadOs?: "macos" | "windows"
   /** kyora cloud: answers part `n` of `uploadId` (its `attempt`th PUT, from 1) instead of storing it; null stores it as usual */
   part?: (n: number, attempt: number, uploadId: string) => Response | null | Promise<Response | null>
   /** kyora cloud: seconds between login polls, and until a login code expires */
@@ -1176,7 +1178,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     partFiles.set(uploadId, new Map())
     vmd.multipart.push({ id: sandbox.id, uploadId, dest, contentType, status: "open", parts: [], sha256: null, bytes: 0 })
     const partSize = vmd.options.partSize ?? 64 * 1024 * 1024
-    return Response.json({ uploadId, partSize, maxPartBytes: 90_000_000, expiresAt: new Date(Date.now() + 86_400_000).toISOString() }, { status: 201 })
+    return Response.json({ uploadId, partSize, maxPartBytes: 90_000_000, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), ...(vmd.options.uploadOs ? { os: vmd.options.uploadOs } : {}) }, { status: 201 })
   }
 
   function openUpload(sandbox: FakeSandbox, uploadId: string): MultipartRecord | Response {

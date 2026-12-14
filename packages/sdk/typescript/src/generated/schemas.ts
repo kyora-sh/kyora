@@ -43,6 +43,8 @@ export interface Sandbox {
   memoryMb: number
   diskGb: number | null
   image: string
+  /** macos: a macOS (arm64) sandbox. windows: a Windows sandbox. Absent: Linux. */
+  os?: "macos" | "windows"
   labels: Labels
   /** 0: no expiry. */
   ttlSeconds: number
@@ -169,6 +171,8 @@ export interface CreateSandboxRequest {
   /** 0: no expiry, where allowed. */
   ttlSeconds?: number
   idleSeconds?: number
+  /** macos: macOS on arm64 (403 macos_not_enabled if unavailable to the account). It runs exec and file copies, on network open; its defaults are image macos-15, 6 vCPUs, 16384 MB and a 100 GB disk, and its one other shape is 12 vCPUs and 32768 MB. A field or shape it can't serve is 400 macos_unsupported; a create no Mac has room for is 503 no_capacity at once, never queued. windows: Windows Server (403 windows_not_enabled if unavailable to the account). It runs exec and file copies (under /work), on network open; its defaults are image windows-ci, 4 vCPUs, 12288 MB and a 150 GB disk. Explicit sizes of 4 vCPUs and 16384 MB or 8 vCPUs and 32768 MB are also supported. A field or shape it can't serve is 400 windows_unsupported. */
+  os?: "linux" | "macos" | "windows"
   /** A lowercase image name, an account image id (img_...), or a pinned version (name@N, name@sha256:...). */
   image?: string
   labels?: Labels
@@ -1191,6 +1195,8 @@ export interface CreateUploadResponse {
   partSize: number
   maxPartBytes: number
   expiresAt: string
+  /** The sandbox's os. Absent: Linux. */
+  os?: "macos" | "windows"
 }
 
 export interface UploadPartResponse {

@@ -127,6 +127,8 @@ for found in kyora.sandboxes.iterate(labels={"run": "42"}):
 
 Set `wait` in seconds to queue a create when capacity is full. `on_queued` sees each ticket. The SDK cancels the ticket if the wait fails or you cancel. If you supply an idempotency key it only cancels when `Idempotent-Replayed` is `false` on the create response. Otherwise another caller may still be waiting on that ticket. The same ownership rule applies to removing a new sandbox if the replay callback fails.
 
+`"os": "macos"` or `"os": "windows"` in the create boots a macOS (arm64) or Windows Server sandbox, for accounts kyora enabled it for (else `macos_not_enabled` or `windows_not_enabled`). Such a sandbox runs exec and file copies on network open; a field or size it can't serve fails with `macos_unsupported` or `windows_unsupported`. `sandbox.os` says which guest a sandbox runs (absent: Linux).
+
 ## Exec
 
 ```python
@@ -188,6 +190,21 @@ created.token  # the secret, shown once
 
 A restore whose sandbox fails or runs out of time destroys it. Under your own `idempotency_key` (or `Idempotency-Key` header) the same key answers the sandbox an earlier restore with that key made, which may be another caller's, so the SDK destroys it only when kyora's `Idempotent-Replayed` header says this call's request made it (`on_replayed` gets `False`), never when the answer is replayed (`True`) or kyora doesn't say (`None`). Otherwise the error carries the sandbox's id in `sandbox_id` (a cancellation propagates as it is; `on_progress` has seen the sandbox by then), and destroying it is up to you.
 
+## Object storage
+
+```python
+kyora.storage.buckets.create("site", region="eu")
+kyora.storage.objects.put("site", "index.html", html, content_type="text/html")  # above 64 MiB it goes up in parts
+page = kyora.storage.objects.list("site", prefix="assets/")  # ObjectPage(items, next_cursor, prefixes)
+for obj in kyora.storage.objects.iterate("site"):
+    print(obj.key, obj.size)
+data = kyora.storage.objects.get("site", "index.html")  # or get_stream, or head for ObjectInfo(size, etag, ...)
+signed = kyora.storage.objects.presign("site", {"key": "upload.bin", "method": "PUT", "ttl_seconds": 600})
+kyora.storage.buckets.set_cors("site", ["https://example.com"])
+created = kyora.storage.keys.create({"bucket": "site", "prefix": "build/", "access": "read"})
+# Store created.key securely. It is returned only once.
+```
+
 ## Pages and domains
 
 ```python
@@ -243,7 +260,6 @@ Private networks are enabled per account; until then these calls fail with `priv
 - computer use and live views: a later release; computer actions are HTTP, so `kyora.call()` works meanwhile, but live streams (`streamComputer`) are a WebSocket, which `call()` can't open (kyora answers `426 upgrade_required`)
 - interactive terminals (`openTerminal`, a WebSocket too): a later release
 - account images, built with the kyora CLI: a later release
-- object storage, which speaks S3 too: `kyora.call()` until a helper lands
 
 ## Versions
 

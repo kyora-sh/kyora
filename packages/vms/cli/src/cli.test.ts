@@ -140,13 +140,21 @@ describe("kyora vms run", () => {
 
   test("a missing --out turns success into 125 but leaves a failing command's code alone", async () => {
     const repo = await makeRepo(root)
-    const ok = await cli(["run", "--out", "target/nope", "--", "true"], { cwd: repo, env: env() })
+    const outs = ["--out", "target/nope", "--out", "made.txt", "--out", "gone.txt"]
+    const ok = await cli(["run", ...outs, "--", "sh", "-c", "echo ok > made.txt"], { cwd: repo, env: env() })
     expect(ok.code).toBe(125)
-    expect(ok.stderr).toContain("--out /work/target/nope: not found in the sandbox")
+    expect(ok.stderr).toContain("the command succeeded (exit 0), but --out not found in the sandbox: /work/target/nope, /work/gone.txt; fetched: /work/made.txt\n")
+    expect(await Bun.file(join(repo, "made.txt")).text()).toBe("ok\n")
 
-    const failed = await cli(["run", "--out", "target/nope", "--", "sh", "-c", "exit 3"], { cwd: repo, env: env() })
+    const failed = await cli(["run", ...outs, "--", "sh", "-c", "echo failed > made.txt; exit 3"], { cwd: repo, env: env() })
     expect(failed.code).toBe(3)
+    expect(failed.stderr).toContain("the command failed (exit 3); --out not found in the sandbox: /work/target/nope, /work/gone.txt; fetched: /work/made.txt\n")
+    expect(await Bun.file(join(repo, "made.txt")).text()).toBe("failed\n")
     expect(vmd.destroyed).toHaveLength(2)
+
+    const none = await cli(["run", "--out", "target/nope", "--", "true"], { cwd: repo, env: env() })
+    expect(none.code).toBe(125)
+    expect(none.stderr).toContain("the command succeeded (exit 0), but --out not found in the sandbox: /work/target/nope\n")
   })
 
   test("refuses every entry of a hostile download that would land outside --to", async () => {

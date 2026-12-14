@@ -129,6 +129,11 @@ export interface Sandbox {
   /** kyora cloud with regions: the region it is in, and the one it asked for when that had no room */
   region?: string
   requestedRegion?: string
+  /** kyora cloud: `macos` for a macOS sandbox, `windows` for a Windows one; absent: Linux */
+  os?: "macos" | "windows"
+  /** kyora cloud, once it ended: when, and why in the platform's words (`status` alone does not say why) */
+  destroyedAt?: string
+  reason?: string | null
 }
 
 export interface CreateSpec {
@@ -163,11 +168,18 @@ export interface CreateSpec {
   idleSeconds?: number
   /** a guest image the machine has; the machine's default when absent */
   image?: string
+  /**
+   * kyora cloud: `macos` for a macOS sandbox on arm64 (exec and files, network open), `windows` for a Windows Server one
+   * (exec and files under /work, network open), each for the accounts kyora enabled it for; absent: Linux
+   */
+  os?: "linux" | "macos" | "windows"
   labels?: Record<string, string>
   /** a desktop image's screen size; its default is 1280x800 */
   display?: { width: number; height: number }
   /** kyora cloud: the session (ses_…) this sandbox is for, which gives it the session TTL class */
   session?: string
+  /** kyora cloud: me:<owner>/<name>, your own GitHub login on that repository; its token stays in the host proxy (network none or registries) */
+  github?: string
 }
 
 /** one action of the Anthropic computer-use toolset, as its tool_use block says it: `{action: name, …input}` */
@@ -295,6 +307,8 @@ export interface Health {
 export interface MultipartUpload {
   uploadId: string
   partSize: number
+  /** the sandbox's, as `Sandbox.os`; absent: Linux */
+  os?: "macos" | "windows"
 }
 
 export interface Part {
@@ -474,6 +488,8 @@ export class ApiError extends Error {
     readonly ended?: string,
     /** what the server's body said about asking again; false: waiting won't help, whatever the status */
     readonly retryable?: boolean,
+    /** a 404's `endedCause`: the same as one word (expired, reaped, lost, revoked, evicted, failed, deleted, ended) */
+    readonly endedCause?: string,
   ) {
     super(message)
   }
@@ -484,8 +500,23 @@ export const finalRefusal = (error: unknown): boolean => error instanceof ApiErr
 
 export class ApiResponseError extends ApiError {
   constructor(error: ApiError, readonly body: unknown) {
-    super(error.message, error.status, error.code, error.retryAfterMs, error.ended, error.retryable)
+    super(error.message, error.status, error.code, error.retryAfterMs, error.ended, error.retryable, error.endedCause)
   }
+}
+
+const ENDED_IN_WORDS: Record<string, string> = {
+  expired: "its lifetime (ttlSeconds) ran out",
+  reaped: "its machine stopped it: an idle timeout, or the machine ran out of memory or restarted",
+  lost: "its machine was lost, and what ran in it with it",
+  revoked: "its machine was taken out of service",
+  evicted: "its machine was needed for another sandbox",
+  failed: "it failed to start or stopped on an error",
+}
+
+/** why a sandbox ended, in plain words, from a 404's `ended` and `endedCause`; null when the server's own words say all there is */
+export function endedInWords(ended: string | undefined, endedCause: string | undefined): string | null {
+  if (endedCause === "deleted") return ended === "idle" ? "its idle timeout (idleSeconds) ran out" : ended === "deleted" || ended === "destroyed" ? "it was deleted" : null
+  return endedCause !== undefined && Object.hasOwn(ENDED_IN_WORDS, endedCause) ? ENDED_IN_WORDS[endedCause]! : null
 }
 
 /** what an agent reading the error should do next, keyed by status */
@@ -515,6 +546,8 @@ const CODE_HINTS: Record<string, string> = {
   region_unavailable: "capacity is unavailable in that region; `kyora vms regions` lists the regions; --region global uses capacity in any region",
   unknown_region: "`kyora vms regions` lists the regions there are",
   region_conflict: "a create pinned to a machine runs in that machine's region; leave out --region",
+  macos_not_enabled: "leave out --os for a Linux sandbox",
+  windows_not_enabled: "leave out --os for a Linux sandbox",
 }
 
 /** codes both servers answer with, whose hint beats the one for their status; an empty one leaves the server's message alone */
@@ -607,12 +640,16 @@ async function apiError(action: string, response: Response, kind: Kind, hints = 
   let after: number | undefined
   let said: boolean | undefined
   let ended: string | undefined
+  let endedCause: string | undefined
   try {
-    const body = JSON.parse(text) as { error?: unknown; message?: unknown; retryAfterMs?: unknown; ended?: unknown; ref?: unknown; retryable?: unknown }
+    const body = JSON.parse(text) as { error?: unknown; message?: unknown; retryAfterMs?: unknown; ended?: unknown; endedCause?: unknown; ref?: unknown; retryable?: unknown }
     code = typeof body.error === "string" ? body.error : undefined
     if (response.status === 404 && typeof body.ended === "string" && body.ended) ended = body.ended
+    if (response.status === 404 && typeof body.endedCause === "string" && body.endedCause) endedCause = body.endedCause
     if (typeof body.retryable === "boolean") said = body.retryable
     message = typeof body.message === "string" ? body.message : code
+    const words = endedInWords(ended, endedCause)
+    if (message && words) message = `${message}: ${words}`
     // kyora cloud's reference for an internal error: the line in its logs that says what happened
     if (message && typeof body.ref === "string" && /^[\w-]{1,64}$/.test(body.ref)) message = `${message} (ref ${body.ref})`
     // kyora cloud says it to the millisecond on a 429 or 503; the header only in whole seconds
@@ -630,7 +667,7 @@ async function apiError(action: string, response: Response, kind: Kind, hints = 
       ? kind === "platform" ? "`kyora vms images` shows availability; choose an available region or ask an admin to build the profile" : "build this profile on the host before retrying"
       : ((code === "quota_exceeded" && action.startsWith("snapshot ") ? SHARED_CODE_HINTS.snapshot_quota : undefined) ?? (kind === "platform" && code ? CODE_HINTS[code] : undefined) ?? (code ? SHARED_CODE_HINTS[code] : undefined) ?? (final ? undefined : HINTS[kind][response.status]))
     : undefined
-  return new ApiError(`${action}: ${message}${hint ? `; ${hint}` : ""}`, response.status, code, after ?? retryAfterMs(response.headers.get("retry-after")), ended, said)
+  return new ApiError(`${action}: ${message}${hint ? `; ${hint}` : ""}`, response.status, code, after ?? retryAfterMs(response.headers.get("retry-after")), ended, said, endedCause)
 }
 
 /**
@@ -1158,7 +1195,7 @@ export class VmsClient {
     }
   }
 
-  async restore(snapshotId: string, spec: Omit<CreateSpec, "fromSnapshot" | "image"> = {}, options: Omit<CreateOptions, "wait"> & { wait?: number | boolean; timeoutMs?: number; onProgress?: (s: Sandbox) => void } = {}): Promise<Sandbox> {
+  async restore(snapshotId: string, spec: Omit<CreateSpec, "fromSnapshot" | "image" | "os"> = {}, options: Omit<CreateOptions, "wait"> & { wait?: number | boolean; timeoutMs?: number; onProgress?: (s: Sandbox) => void } = {}): Promise<Sandbox> {
     if ((spec as { image?: unknown }).image !== undefined) throw new ApiError(`restore of ${snapshotId}: the image is the snapshot's; do not give one`, 0, "invalid_request")
     const createOptions: CreateOptions = {}
     if (typeof options.wait === "number") createOptions.wait = options.wait
@@ -1219,7 +1256,7 @@ export class VmsClient {
     if (typeof partSize !== "number" || !Number.isInteger(partSize) || partSize < 64 * 1024 || partSize > 256 * 1024 ** 2) {
       throw new ApiError(`upload to ${id}: the server asked for ${partSize}-byte parts`, 502)
     }
-    return { uploadId: reply.uploadId, partSize }
+    return { uploadId: reply.uploadId, partSize, ...(reply.os ? { os: reply.os } : {}) }
   }
 
   /** one part, sized up front; returns the etag `completeUpload` needs */
