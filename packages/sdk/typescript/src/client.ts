@@ -74,6 +74,13 @@ export interface CreateOptions extends CallOptions {
   idempotencyKey?: string
   /** each ticket while a create with `wait` waits in line for room */
   onQueued?: (ticket: QueueTicket) => void
+  /**
+   * Once the create answers its sandbox or its ticket (never for an error), from the answer's
+   * Idempotent-Replayed header: true when it is a create an earlier request under the same key started
+   * (with your own key, possibly someone else's), false when this call's request made it, null when
+   * kyora doesn't say.
+   */
+  onReplayed?: (replayed: boolean | null) => void
 }
 
 export interface PollOptions<T> extends WaitOptions {
@@ -230,6 +237,12 @@ async function deleted(transport: Transport, operation: "deleteSandbox" | "delet
 const lostOnTheWay = (error: unknown) =>
   error instanceof KyoraError && !finalRefusal(error) && error.code !== "timeout" && (error.status === 0 || error.status === 502 || error.status === 504 || error.code === "do_reset" || error.code.startsWith("http_"))
 
+/** a keyed create's Idempotent-Replayed: null when kyora doesn't say */
+function replayedOf(response: Response): boolean | null {
+  const value = response.headers.get("idempotent-replayed")?.trim().toLowerCase()
+  return value === "true" ? true : value === "false" ? false : null
+}
+
 const isTicket = (body: unknown): body is QueueTicket => typeof body === "object" && body !== null && (body as { status?: unknown }).status === "queued" && typeof (body as { ticket?: unknown }).ticket === "string"
 
 function environmentToken(): string | undefined {
@@ -348,23 +361,35 @@ export class Sandboxes {
   /**
    * Creates a sandbox, under an Idempotency-Key, so a retry never creates a second one. With
    * `wait` (seconds) a create kyora has no room for waits in line: this long-polls its ticket until
-   * the sandbox is placed, and takes it out of line at the deadline or on abort.
+   * the sandbox is placed. On failure it cancels only tickets known to belong to this call.
    */
   async create(spec: CreateSandboxRequest = {}, options: CreateOptions = {}): Promise<Sandbox> {
     const body: CreateSandboxRequest = this.kyora.region !== undefined && spec.region === undefined ? { ...spec, region: this.kyora.region } : spec
     const until = endOf(options, spec.wait ? spec.wait * 1000 + QUEUE_GRACE_MS : CREATE_TIMEOUT_MS)
     const parts: RequestParts = { body }
-    if (options.idempotencyKey) parts.idempotencyKey = options.idempotencyKey
+    const key = callerKey("createSandbox", options.idempotencyKey, options.headers)
+    if (key) parts.idempotencyKey = key
     // read inside the call: a body that breaks off is asked again, under the same Idempotency-Key
-    const { status, answer } = await this.transport.read("createSandbox", parts, { ...options, timeoutMs: Infinity, deadline: until }, async (response) => ({ status: response.status, answer: await readJson<unknown>("createSandbox", response) }))
-    if (status === 202 && isTicket(answer)) return this.waitInLine(answer, until, options)
+    const { status, answer, replayed } = await this.transport.read("createSandbox", parts, { ...options, timeoutMs: Infinity, deadline: until }, async (response) => ({ status: response.status, answer: await readJson<unknown>("createSandbox", response), replayed: replayedOf(response) }))
+    if (status === 202 && isTicket(answer)) return this.waitInLine(answer, until, options, replayed, !key || replayed === false)
+    if (!answer || typeof answer !== "object" || !("id" in answer) || typeof answer.id !== "string" || !answer.id) {
+      throw new KyoraError({ code: "bad_response", status, message: "createSandbox: expected a sandbox or queue ticket", operation: "createSandbox" })
+    }
+    try {
+      options.onReplayed?.(replayed)
+    } catch (error) {
+      if (!key || replayed === false) await this.delete(answer.id).catch(() => false)
+      else if (error instanceof KyoraError) error.sandboxId = answer.id
+      throw error
+    }
     return answer as Sandbox
   }
 
-  private async waitInLine(ticket: QueueTicket, until: number, options: CreateOptions): Promise<Sandbox> {
-    options.onQueued?.(ticket)
+  private async waitInLine(ticket: QueueTicket, until: number, options: CreateOptions, replayed: boolean | null, owned: boolean): Promise<Sandbox> {
     let failures = 0
     try {
+      options.onReplayed?.(replayed)
+      options.onQueued?.(ticket)
       for (;;) {
         const left = until - Date.now()
         if (left <= 1_000) throw timeoutError("createSandbox")
@@ -385,7 +410,7 @@ export class Sandboxes {
       }
     } catch (error) {
       // out of line, so kyora never places a sandbox nobody waits for
-      await this.cancelTicket(ticket.ticket).catch(() => undefined)
+      if (owned) await this.cancelTicket(ticket.ticket).catch(() => undefined)
       throw error
     }
   }
@@ -491,9 +516,10 @@ export class Snapshots {
 
   /**
    * A new sandbox from a snapshot, polled until it runs (unless `wait: false`). One that fails or
-   * runs out of time is destroyed, so nothing half restored is left behind, unless you passed your
-   * own `idempotencyKey` (or Idempotency-Key header): the same key answers the sandbox an earlier
-   * restore made, which may be someone else's, so it is never destroyed. The wait's KyoraError then
+   * runs out of time is destroyed, so nothing half restored is left behind. Under your own
+   * `idempotencyKey` (or Idempotency-Key header) the same key answers the sandbox an earlier restore
+   * made, which may be someone else's: it is destroyed only when kyora says this call's request made
+   * it (`onReplayed` false), never when it is replayed or kyora doesn't say. The wait's KyoraError then
    * carries its `sandboxId` (an abort throws the signal's reason as it is; `onProgress` has seen the
    * sandbox by then).
    */
@@ -501,12 +527,17 @@ export class Snapshots {
     const deadline = endOf(options, POLL_TIMEOUT_MS)
     const { timeoutMs: _whole, ...create } = options
     const key = callerKey("createSandbox", options.idempotencyKey, options.headers)
-    const sandbox = await this.kyora.sandboxes.create({ ...spec, fromSnapshot: snapshot }, { ...create, ...(key ? { idempotencyKey: key } : {}), deadline })
+    let replayed = null as boolean | null
+    const onReplayed = (value: boolean | null) => {
+      replayed = value
+      options.onReplayed?.(value)
+    }
+    const sandbox = await this.kyora.sandboxes.create({ ...spec, fromSnapshot: snapshot }, { ...create, ...(key ? { idempotencyKey: key } : {}), deadline, onReplayed })
     if (options.wait === false) return sandbox
     try {
       return await this.kyora.sandboxes.waitUntilRunning(sandbox, { ...options, deadline })
     } catch (error) {
-      if (key) {
+      if (key && replayed !== false) {
         if (error instanceof KyoraError) error.sandboxId = sandbox.id
         throw error
       }

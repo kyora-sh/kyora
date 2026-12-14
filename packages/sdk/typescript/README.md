@@ -97,7 +97,7 @@ const next = page.nextCursor ? await kyora.sandboxes.list({ labels: { run: "42" 
 for await (const found of kyora.sandboxes.iterate({ labels: { run: "42" } })) await kyora.sandboxes.delete(found.id)
 ```
 
-With `wait` (seconds) in the create, a create kyora has no room for right now waits in line instead of failing with `no_capacity`; `onQueued` sees each ticket, and the deadline or an abort takes it out of line.
+Set `wait` in seconds to queue a create when capacity is full. `onQueued` sees each ticket. The SDK cancels the ticket if the wait fails or you cancel. If you supply an idempotency key it only cancels when `Idempotent-Replayed` is `false` on the create response. Otherwise another caller may still be waiting on that ticket. The same ownership rule applies to removing a new sandbox if the replay callback fails.
 
 `os: "macos"` or `os: "windows"` in the create boots a macOS (arm64) or Windows Server sandbox, for accounts kyora enabled it for (else `macos_not_enabled` or `windows_not_enabled`). Such a sandbox runs exec and file copies on network open; a field or size it can't serve fails with `macos_unsupported` or `windows_unsupported`. `sandbox.os` says which guest a sandbox runs (absent: Linux).
 
@@ -140,7 +140,7 @@ await kyora.ports.unexpose(sandbox.id, port.label)
 const { token } = await kyora.tokens.create({ name: "doc-agent", scopes: ["vms:read", "vms:write", "vms:exec"], constraints: { labels: { app: "doc-agent" }, maxSandboxes: 10 } })
 ```
 
-A restore whose sandbox fails or runs out of time destroys it, unless you pass your own `idempotencyKey` (or `Idempotency-Key` header): the same key answers the sandbox an earlier restore with that key made, which may be another caller's, so the SDK never destroys it. The error then carries the sandbox's id in `sandboxId` (an abort throws the signal's reason as it is; `onProgress` has seen the sandbox by then), and destroying it is up to you.
+A restore whose sandbox fails or runs out of time destroys it. Under your own `idempotencyKey` (or `Idempotency-Key` header) the same key answers the sandbox an earlier restore with that key made, which may be another caller's, so the SDK destroys it only when kyora's `Idempotent-Replayed` header says this call's request made it (`onReplayed` gets `false`), never when the answer is replayed (`true`) or kyora doesn't say (`null`). Otherwise the error carries the sandbox's id in `sandboxId` (an abort throws the signal's reason as it is; `onProgress` has seen the sandbox by then), and destroying it is up to you.
 
 ## Secrets
 
