@@ -1,6 +1,6 @@
 import { posix } from "node:path"
 import { WindowsNames } from "../../shared/windows-names"
-import { ApiError, type MultipartUpload, type UploadResult, type VmsClient } from "./api"
+import { ApiError, finalRefusal, type MultipartUpload, type UploadResult, type VmsClient } from "./api"
 import { STILL_RECONNECTING_MS, type ReattachPolicy } from "./exec"
 import { extractTar, type ExtractResult } from "./extract"
 import { PartPool, partsInFlight, pause, sendParts, type PartProgress, type SentParts } from "./multipart"
@@ -128,13 +128,13 @@ export class BrokenStream extends Error {}
  */
 export function transient(error: unknown): boolean {
   if (error instanceof BrokenStream) return true
-  return error instanceof ApiError && (error.status === 0 || error.status === 502 || error.status === 503 || error.status === 504)
+  return error instanceof ApiError && !finalRefusal(error) && (error.status === 0 || error.status === 502 || error.status === 503 || error.status === 504)
 }
 
 /** passes a body on, turning its read errors into BrokenStream so a retry can tell them from a bad archive */
-function watched(body: ReadableStream<Uint8Array>): { stream: ReadableStream<Uint8Array>; broken: () => boolean } {
+function watched(body: ReadableStream<Uint8Array>): { stream: ReadableStream<Uint8Array>; failure: () => Error | undefined } {
   const reader = body.getReader()
-  let broken = false
+  let failure: Error | undefined
   const stream = new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
@@ -143,15 +143,15 @@ function watched(body: ReadableStream<Uint8Array>): { stream: ReadableStream<Uin
           if (done) controller.close()
           else controller.enqueue(value)
         } catch (error) {
-          broken = true
-          controller.error(new BrokenStream(`the download broke off: ${errorText(error)}`))
+          failure = error instanceof ApiError && finalRefusal(error) ? error : new BrokenStream(`the download broke off: ${errorText(error)}`)
+          controller.error(failure)
         }
       },
       cancel: (reason) => reader.cancel(reason),
     },
     { highWaterMark: 0 },
   )
-  return { stream, broken: () => broken }
+  return { stream, failure: () => failure }
 }
 
 /** `parts` and `shards` for --json: kyora cloud's always, a kyora-vmd's shards only when split */
@@ -439,8 +439,9 @@ async function pullOnce(api: VmsClient, id: string, path: string, to: string, si
     return { ...result, path, to, received, ranged }
   } catch (error) {
     // whatever the extractor (or zstd) made of a body that broke off, the break is what happened
-    // a body that broke off, or one that ended cleanly but short of the archive's end: either way the connection, not the data
-    if ((source.broken() || error instanceof TarTruncated) && !signal?.aborted && !(error instanceof BrokenStream)) throw new BrokenStream(`the download broke off (${errorText(error)})`)
+    const failure = source.failure()
+    if (failure && !signal?.aborted) throw failure
+    if (error instanceof TarTruncated && !signal?.aborted) throw new BrokenStream(`the download broke off (${errorText(error)})`)
     throw error
   }
 }

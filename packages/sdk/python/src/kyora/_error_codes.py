@@ -308,6 +308,6 @@ ERROR_CODES: dict[str, ErrorCode] = {
     'wake_declined': {'status': (409,), 'retryable': False, 'error_class': 'unavailable', 'description': 'Wake was declined.'},
     'wake_failed': {'status': (502, 503), 'retryable': True, 'error_class': 'transient', 'description': 'The sandbox did not wake.'},
     'waking': {'status': (503,), 'retryable': True, 'error_class': 'transient', 'description': 'The sandbox is waking.'},
-    'windows_not_enabled': {'status': (403,), 'retryable': False, 'error_class': 'auth', 'description': "Windows sandboxes aren't enabled for this account (their licences cover first-party use only)."},
+    'windows_not_enabled': {'status': (403,), 'retryable': False, 'error_class': 'auth', 'description': "Windows sandboxes aren't enabled for this account."},
     'windows_unsupported': {'status': (400, 501), 'retryable': False, 'error_class': 'invalid', 'description': "A Windows sandbox can't serve this: it runs exec and file copies only, on network open."},
 }

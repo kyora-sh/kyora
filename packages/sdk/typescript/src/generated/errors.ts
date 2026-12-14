@@ -604,7 +604,7 @@ export const ERROR_CODES = {
   wake_failed: { status: [502,503], retryable: true, class: "transient" },
   /** The sandbox is waking. */
   waking: { status: [503], retryable: true, class: "transient" },
-  /** Windows sandboxes aren't enabled for this account (their licences cover first-party use only). */
+  /** Windows sandboxes aren't enabled for this account. */
   windows_not_enabled: { status: [403], retryable: false, class: "auth" },
   /** A Windows sandbox can't serve this: it runs exec and file copies only, on network open. */
   windows_unsupported: { status: [400,501], retryable: false, class: "invalid" },

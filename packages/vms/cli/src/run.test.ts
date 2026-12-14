@@ -742,6 +742,22 @@ test("an exec the machine never got (exec_not_started on every try) is no lost c
 const refusal = (code: string | undefined, after?: number) => new ApiError(`exec in sb_0123456789abcdef: refused (${code ?? "no code"})`, 429, code, after)
 const execLimit = (after?: number) => new ApiError("exec in sb_0123456789abcdef: this sandbox's limit of 32 execs is reached; wait for one to finish or cancel it", 429, "exec_limit", after)
 
+test("a final exec_limit refusal stops run immediately", async () => {
+  let tries = 0
+  const state = fake({
+    exec: () => {
+      if (++tries === 1) throw new ApiError("refused", 429, "exec_limit", 0, undefined, false)
+      return exit(0)
+    },
+    download: () => new Response(tar("out/app", "binary")),
+  })
+  const { code, notes } = await runWith(state)
+  expect(tries).toBe(1)
+  expect(code).toBe(125)
+  expect(notes.some((line) => line.includes("asking again"))).toBe(false)
+  expect(state.destroyed).toEqual(["sb_0123456789abcdef"])
+})
+
 test("an exec a limiter refused (429 exec_limit) is asked again after its Retry-After, and the run goes on and destroys the sandbox", async () => {
   let tries = 0
   const state = fake({

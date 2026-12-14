@@ -1,5 +1,5 @@
 import { sandboxArgument } from "./names"
-import { ApiError, type CreateSpec, type ExecRequest, type Sandbox, type VmsClient } from "./api"
+import { ApiError, finalRefusal, type CreateSpec, type ExecRequest, type Sandbox, type VmsClient } from "./api"
 import { execDeadline, positiveEnv, reattachPolicy, runExec, sandboxEnded, timeoutGraceMs, type ExecOutcome } from "./exec"
 
 export { sandboxEnded }
@@ -40,6 +40,10 @@ export async function destroyQuietly(api: VmsClient, id: string, wait: (ms: numb
     await api.destroy(id)
     return true
   } catch (first) {
+    if (finalRefusal(first)) {
+      note(`WARNING: sandbox ${id} may still be running (destroy failed: ${message(first)}). Check \`kyora vms ls\` and stop it with \`kyora vms rm ${id}\``)
+      return false
+    }
     await wait(DESTROY_RETRY_MS)
     try {
       await api.destroy(id)
@@ -61,7 +65,7 @@ const EXEC_START_DEFAULT_WAIT_MS = 5_000
 /** the 429s a limiter answers before the command is admitted, so nothing ran and no key is spent: kyora cloud's and kyora-node's per-sandbox exec_limit */
 const REFUSED_FOR_NOW = new Set(["exec_limit"])
 
-const refusedForNow = (error: unknown): error is ApiError => error instanceof ApiError && error.status === 429 && error.code !== undefined && REFUSED_FOR_NOW.has(error.code)
+const refusedForNow = (error: unknown): error is ApiError => error instanceof ApiError && !finalRefusal(error) && error.status === 429 && error.code !== undefined && REFUSED_FOR_NOW.has(error.code)
 
 /** how long a command refused for now waits before it is asked again: the server's word, from a second to a minute */
 export function execStartWaitMs(error: ApiError): number {

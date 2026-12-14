@@ -81,7 +81,7 @@ jobs:
         working-directory: packages/sdk/python
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
@@ -90,12 +90,18 @@ jobs:
       - run: uv run scripts/generate.py --check
       - run: uv run pytest
 
+  lint:
+    uses: kyora-sh/kyora-workflows/.github/workflows/ts-lint.yml@v1.4
+    with:
+      runner: kyora-2x4-apac
+      args: .
+
   ci-ok:
     if: ${{ always() }}
-    needs: [fmt, clippy, test, ts, python]
+    needs: [fmt, clippy, test, ts, lint, python]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          CHECKS_PASSED: ${{ needs.fmt.result == 'success' && needs.clippy.result == 'success' && needs.test.result == 'success' && needs.ts.result == 'success' && needs.python.result == 'success' }}
+          CHECKS_PASSED: ${{ needs.fmt.result == 'success' && needs.clippy.result == 'success' && needs.test.result == 'success' && needs.ts.result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' }}
         run: test "$CHECKS_PASSED" = true

@@ -23,7 +23,7 @@ beforeEach(async () => {
     const body = request.method === "POST" ? await request.json() : null
     calls.push({ method: request.method, path, body })
     if (path === "/v1/sandboxes" && request.method === "POST") {
-      return Response.json({ id: "sb_win", name: "win", status: "running", os: "windows", network: "open", image: "windows-ci", vcpus: 4, memoryMb: 16384, diskGb: 150, createdAt: "2026-11-28T00:00:00.000Z", expiresAt: null }, { status: 201 })
+      return Response.json({ id: "sb_win", name: "win", status: "running", os: "windows", network: "open", image: "windows-ci", vcpus: 4, memoryMb: 12288, diskGb: 150, createdAt: "2026-11-28T00:00:00.000Z", expiresAt: null }, { status: 201 })
     }
     return Response.json({ error: "not_found", message: "no such route" }, { status: 404 })
   } })
