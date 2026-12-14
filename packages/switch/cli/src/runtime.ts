@@ -37,7 +37,12 @@ export function run(cmd: string[], options: { stdin?: string; timeoutMs?: number
     child.stdout!.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk))
     child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk))
     child.once("error", (error) => resolve({ code: -1, stdout, stderr: stderr || error.message }))
-    child.once("close", (code) => resolve({ code: code ?? -1, stdout, stderr }))
+    let inputError: Error | undefined
+    child.stdin?.once("error", (error) => { inputError = error })
+    child.once("close", (code) => {
+      if (code === 0 && inputError) resolve({ code: -1, stdout, stderr: stderr || inputError.message })
+      else resolve({ code: code ?? -1, stdout, stderr })
+    })
     if (options.stdin !== undefined) child.stdin!.end(options.stdin)
   })
 }

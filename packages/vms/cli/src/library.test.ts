@@ -29,6 +29,21 @@ beforeAll(async () => {
 })
 afterAll(() => rm(consumer, { recursive: true, force: true }))
 
+for (const adapter of ["./runtime.ts", "../../../switch/cli/src/runtime.ts"]) {
+  test(`early stdin closure preserves the child exit status in ${adapter}`, async () => {
+    const build = await Bun.build({ entrypoints: [join(import.meta.dir, adapter)], target: "node" })
+    expect(build.success).toBe(true)
+    await Bun.write(join(consumer, "runtime.mjs"), build.outputs[0]!)
+    const script = `
+      import { run } from "./runtime.mjs"
+      const result = await run([process.execPath, "-e", "process.exit(7)"], { stdin: "x".repeat(4 * 1024 * 1024) })
+      if (result.code !== 7) throw new Error(JSON.stringify(result))
+    `
+    const child = await run(["node", "--input-type=module", "-e", script], consumer)
+    expect(child.code, child.stderr).toBe(0)
+  })
+}
+
 /** the copies of the egress types the library declares keep the shape of the shared ones (check-types fails otherwise) */
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
 const egressShapes: [Same<EgressPolicy, SharedPolicy>, Same<EgressChange, SharedChange>] = [true, true]

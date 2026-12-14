@@ -128,12 +128,17 @@ export function spawn(cmd: string[], options: SpawnOptions = {}): Spawned {
     signal: options.signal,
   })
   const exited = new Promise<number>((resolve, reject) => {
+    let inputError: Error | undefined
+    child.stdin?.once("error", (error) => { inputError = error })
     let spawned = false
     child.once("spawn", () => (spawned = true))
     child.once("error", (error) => {
       if (!spawned) reject(error)
     })
-    child.once("close", (code, signal) => resolve(code ?? 128 + (signal ? (SIGNALS[signal] ?? 1) : 1)))
+    child.once("close", (code, signal) => {
+      if (code === 0 && inputError) reject(inputError)
+      else resolve(code ?? 128 + (signal ? (SIGNALS[signal] ?? 1) : 1))
+    })
   })
   exited.catch(() => {})
   if (options.stdin !== undefined) child.stdin!.end(options.stdin)
