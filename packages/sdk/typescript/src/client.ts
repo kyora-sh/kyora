@@ -755,8 +755,9 @@ export class Buckets {
    * lower bound. `timeoutMs` and `deadline` bound the whole delete.
    */
   async delete(name: string, options: { force?: boolean } & CallOptions = {}): Promise<DeleteBucketResponse> {
-    const { force, ...rest } = options
-    const { timeoutMs: _, ...call } = { ...rest, deadline: endOf(rest) }
+    const { force = false, ...rest } = options
+    if (typeof force !== "boolean") throw new TypeError("deleteBucket: force must be a boolean")
+    const { timeoutMs: _, ...call } = { ...rest, deadline: endOf(rest, this.transport.config.timeoutMs) }
     let objectsDeleted = 0
     for (;;) {
       const answer = await this.transport.json<DeleteBucketResponse | DeleteBucketProgress>("deleteBucket", { path: { name }, query: { force: force ? "true" : undefined } }, call)
@@ -854,13 +855,16 @@ export class Objects {
         if (part.length === 0) break
         if (partNumber > upload.maxParts) throw new KyoraError({ code: "invalid_request", status: 0, message: `putObject: more than ${upload.maxParts} parts of ${size} bytes`, operation: "putObject", class: "invalid", retryable: false })
         const answer = await this.transport.json<PutPartResponse>("putObject", { path, query: { uploadId: upload.uploadId, partNumber }, body: part, contentType: "application/octet-stream" }, call)
+        if (answer?.partNumber !== partNumber || typeof answer.etag !== "string" || !answer.etag.trim()) {
+          throw new KyoraError({ code: "bad_response", status: 0, message: "putObject: invalid part receipt", operation: "putObject" })
+        }
         parts.push({ partNumber, etag: answer.etag })
       }
       return await this.transport.json<PutObjectResponse>("multipartObject", { path, query: { uploadId: upload.uploadId }, body: { parts } }, call)
     } catch (error) {
       source.cancel()
       if (upload) {
-        const abort = this.transport.json("deleteObject", { path, query: { uploadId: upload.uploadId } }, { retry: false, timeoutMs: ABORT_UPLOAD_TIMEOUT_MS }).catch(() => undefined)
+        const abort = this.transport.json("deleteObject", { path, query: { uploadId: upload.uploadId } }, { ...(call.headers ? { headers: call.headers } : {}), retry: false, timeoutMs: ABORT_UPLOAD_TIMEOUT_MS }).catch(() => undefined)
         await settleWithin(abort, rest.signal?.aborted ? 0 : deadline - Date.now())
       }
       throw error

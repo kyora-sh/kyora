@@ -972,7 +972,9 @@ class Buckets:
         its objects go first, a call at a time until kyora answers it deleted. `objects_deleted` sums what each
         answer reports, so a call retried after its answer was lost leaves that batch uncounted: take it as a
         lower bound. `timeout` and `deadline` bound the whole delete."""
-        until = end_of(options)
+        if not isinstance(force, bool):
+            raise TypeError("deleteBucket: force must be a boolean")
+        until = end_of(options, self._transport.timeout)
         call: CallOptions = without(options, "timeout", "deadline")  # type: ignore[assignment]
         if until != math.inf:
             call["deadline"] = until
@@ -1140,7 +1142,12 @@ class Objects:
                     )
                 query = {"uploadId": upload.upload_id, "partNumber": n}
                 sent = await self._transport.json("putObject", RequestParts(path=path, query=query, body=part), call)
-                done.append({"partNumber": n, "etag": load(PutPartResponse, sent, "putObject").etag})
+                receipt = load(PutPartResponse, sent, "putObject")
+                if receipt.part_number != n or not receipt.etag.strip():
+                    raise make_error(
+                        "putObject: invalid part receipt", code="bad_response", status=0, operation="putObject"
+                    )
+                done.append({"partNumber": n, "etag": receipt.etag})
             parts = RequestParts(path=path, query={"uploadId": upload.upload_id}, body={"parts": done})
             return load(
                 PutObjectResponse, await self._transport.json("multipartObject", parts, call), "multipartObject"
@@ -1149,7 +1156,8 @@ class Objects:
             cleanups = {self._transport.cleanup(source.close())}
             if upload_id is not None:
                 aborting = RequestParts(path=path, query={"uploadId": upload_id})
-                cleanups.add(self._transport.cleanup(self._transport.json("deleteObject", aborting, {"retry": False})))
+                abort: CallOptions = {"retry": False, "headers": call.get("headers") or {}}
+                cleanups.add(self._transport.cleanup(self._transport.json("deleteObject", aborting, abort)))
             remaining = left(until)
             if not isinstance(error, asyncio.CancelledError) and (remaining is None or remaining > 0):
                 await asyncio.wait(cleanups, timeout=remaining)
