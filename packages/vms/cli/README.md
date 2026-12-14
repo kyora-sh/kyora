@@ -19,8 +19,6 @@ kyora vms run -- pwd
 
 The CLI uploads the current directory to a fresh VM. After `pwd` prints `/work`, the CLI destroys the VM.
 
-`kyora switch` takes file locks only under Bun. `kyora run` and `kyora tui` require Bun 1.3.14 or later or Node.js 22.15 or later. Older Bun versions before 1.3.3 load a local `.env` even with `--no-env-file`.
-
 ## Work in a named VM
 
 | Command | Action |
@@ -31,6 +29,8 @@ The CLI uploads the current directory to a fresh VM. After `pwd` prints `/work`,
 | `kyora vms exec dev -- find .` | List the files and directories under `/work`. |
 | `kyora vms attach dev` | Reconnect to the same shell. |
 | `kyora vms rm dev` | Destroy the VM. |
+
+`kyora switch` serializes changes to saved accounts across runtimes. Only Bun can take the native lock for Grok’s login file. `kyora run` and `kyora tui` require Bun 1.3.14 or later or Node.js 22.15 or later. Bun versions before 1.3.3 load a local `.env` even with `--no-env-file`.
 
 ## Build an image
 

@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 /**
  * What kyora-switch needs from its runtime, on node: APIs, so Node, Bun and Deno run one code path. The two
  * things node: has no common form for live here too: SQLite (bun:sqlite, else node:sqlite) and flock(2),
- * which only Bun reaches (bun:ffi); elsewhere there is no flock and the callers' no-lock path applies.
+ * which only Bun reaches (bun:ffi). The slot lock uses atomic directory replacement on every runtime.
  */
 
 export const sleep = (ms: number): Promise<void> => delay(ms)

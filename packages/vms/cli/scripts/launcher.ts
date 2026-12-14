@@ -7,10 +7,18 @@ import { chmod, readFile, writeFile } from "node:fs/promises"
  * hashbang, a directive and a comment, so `deno run npm:kyora` and `node dist/kyora.js` skip them.
  */
 const BUN = `exec bun --no-env-file --config=/dev/null "$0" "$@"`
-export const LAUNCHER = [
-  "#!/bin/sh",
-  `":" //; v=$(bun --version 2>/dev/null) && case "$v" in 0.*|1.[0-2].*|1.3.[0-2]|1.3.[0-2][!0-9]*) ;; *) ${BUN};; esac; command -v node >/dev/null 2>&1 && exec node "$0" "$@"; [ -n "$v" ] && ${BUN}; echo "kyora: needs Bun 1.2.19 or later, or Node.js 22.15 or later, on PATH" >&2; exit 127`,
-].join("\n")
+const NODE = `exec node "$0" "$@"`
+const select = [
+  'v=$(bun --version 2>/dev/null) || v=',
+  'case "$v" in 0.*|1.[01].*|1.2.[0-9]|1.2.1[0-8]) v=;; esac',
+  'case "${0##*/}:$1" in kyora:run|kyora:tui|kyora.js:run|kyora.js:tui) case "$v" in 1.2.*|1.3.[0-9]|1.3.1[0-3]) v=;; esac;; esac',
+  `case "$v" in ""|1.2.*|1.3.[0-2]|1.3.[0-2][!0-9]*) ;; *) ${BUN};; esac`,
+  `case "$(node --version 2>/dev/null)" in v[0-9].*|v1[0-9].*|v2[01].*|v22.[0-9].*|v22.1[0-4].*) ;; v[0-9]*) ${NODE};; esac`,
+  `[ -n "$v" ] && ${BUN}`,
+  'echo "kyora: needs Bun 1.2.19 or later, or Node.js 22.15 or later, on PATH (run and tui need Bun 1.3.14 or Node.js 22.15)" >&2',
+  "exit 127",
+]
+export const LAUNCHER = ["#!/bin/sh", `":" //; ${select.join("; ")}`].join("\n")
 
 /** replaces a built bin's hashbang with LAUNCHER */
 export async function addLauncher(path: string): Promise<void> {
