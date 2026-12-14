@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test
 import type { Server } from "bun"
 import { lstat, rm } from "node:fs/promises"
 import { join } from "node:path"
+import { WindowsNames } from "../../shared/windows-names"
 import { type Sandbox, VmsClient } from "./api"
 import type { Listing } from "./pack"
 import { startFakePlatform, TOKEN } from "./testing/fake-vmd"
@@ -39,6 +40,31 @@ test("create --os windows asks for a Windows sandbox and leaves a Linux KYORA_VM
   calls.length = 0
   expect((await run(["create", "--os", "windows", "--cpus", "8", "--memory", "32G", "--image", "windows-ci"])).code).toBe(0)
   expect(calls[0]!.body).toMatchObject({ os: "windows", vcpus: 8, memoryMb: 32768, image: "windows-ci" })
+})
+
+test("Windows accepts the desktop image and a 4/12G machine", async () => {
+  const result = await run(["create", "--os", "windows", "--cpus", "4", "--memory", "12G", "--image", "windows-desktop"])
+  expect(result.code).toBe(0)
+  expect(calls[0]!.body).toMatchObject({ os: "windows", vcpus: 4, memoryMb: 12288, image: "windows-desktop" })
+})
+
+test("Windows rejects device names, ambiguous directories and file-directory conflicts", () => {
+  for (const name of ["NUL.txt", "a/con/b", "COM1", "aux .txt", "LPT².log", "a/prn", "a/.. /b"]) {
+    expect(new WindowsNames().fault(name, false)).not.toBeNull()
+  }
+  for (const name of ["COM10", "console", "null", "src/main.rs", "dir/NULfile.txt"]) {
+    expect(new WindowsNames().fault(name, false)).toBeNull()
+  }
+  for (const [first, second] of [["Docs/a", "docs/b"], ["Docs", "Docs/file"], ["Docs/file", "Docs"]] as const) {
+    const names = new WindowsNames()
+    expect(names.fault(first, false)).toBeNull()
+    expect(names.fault(second, false)).not.toBeNull()
+  }
+  const names = new WindowsNames()
+  expect(names.fault("Docs/a", false)).toBeNull()
+  expect(names.fault("Docs/b", false)).toBeNull()
+  expect(names.fault("Docs/", true)).toBeNull()
+  expect(names.fault("docs/", true)).not.toBeNull()
 })
 
 test("the client's sandbox carries its os", async () => {
