@@ -249,7 +249,7 @@ interface Connection {
   end(): void
 }
 
-function frame(kind: number, payload: Uint8Array): Uint8Array {
+function frame(kind: number, payload: Uint8Array): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(payload.byteLength + 1)
   out[0] = kind
   out.set(payload, 1)

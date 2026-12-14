@@ -46,7 +46,7 @@
   },
   "scripts": {
     "build": "rm -rf ./dist && bun build ./src/index.ts ./src/kyora.ts --outdir ./dist --target bun --minify --splitting && chmod +x ./dist/index.js ./dist/kyora.js && bun build ./src/library.ts --outdir ./dist --target node --minify && tsc -p tsconfig.library.json",
-    "check-types": "tsc --noEmit",
+    "check-types": "tsrs --noEmit",
     "test": "bun test",
     "bench": "bun --no-env-file src/testing/bench-transfers.ts",
     "dev": "bun --watch src/index.ts",
