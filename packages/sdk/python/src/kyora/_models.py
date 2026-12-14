@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, constr
+from pydantic import model_validator, AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, constr
 from typing_extensions import TypeAliasType
 
 
@@ -1070,13 +1070,31 @@ class DomainList(BaseModel):
 
 
 class CreateDomainRequest(BaseModel):
+    """
+    Exactly one of label and page.
+    """
+
     model_config = ConfigDict(
-        extra='allow',
+        extra='forbid',
         populate_by_name=True,
     )
-    hostname: str | None = None
-    label: str | None = None
-    name: str | None = None
+    hostname: str
+    label: Annotated[str | None, Field(description='One of your public URL names.')] = (
+        None
+    )
+    page: Annotated[str | None, Field(description='One of your page names.')] = None
+    dcv: Annotated[
+        Literal['http', 'txt'] | str | None,
+        Field(
+            description='How the certificate is validated: http (the default) or txt. A domain already being validated keeps its method.'
+        ),
+    ] = None
+
+    @model_validator(mode='after')
+    def one_target(self) -> CreateDomainRequest:
+        if (self.label is None) == (self.page is None):
+            raise ValueError('give exactly one of label and page')
+        return self
 
 
 class Page(BaseModel):
