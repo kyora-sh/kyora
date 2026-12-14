@@ -125,7 +125,7 @@ for found in kyora.sandboxes.iterate(labels={"run": "42"}):
     kyora.sandboxes.delete(found.id)
 ```
 
-With `wait` (seconds) in the create, a create kyora has no room for right now waits in line instead of failing with `no_capacity`; `on_queued` sees each ticket, and the deadline or a cancellation takes it out of line.
+Set `wait` in seconds to queue a create when capacity is full. `on_queued` sees each ticket. The SDK cancels the ticket if the wait fails or you cancel. If you supply an idempotency key it only cancels when `Idempotent-Replayed` is `false` on the create response. Otherwise another caller may still be waiting on that ticket. The same ownership rule applies to removing a new sandbox if the replay callback fails.
 
 ## Exec
 
@@ -186,7 +186,7 @@ created = kyora.tokens.create(
 created.token  # the secret, shown once
 ```
 
-A restore whose sandbox fails or runs out of time destroys it, unless you pass your own `idempotency_key` (or `Idempotency-Key` header): the same key answers the sandbox an earlier restore with that key made, which may be another caller's, so the SDK never destroys it. The error then carries the sandbox's id in `sandbox_id` (a cancellation propagates as it is; `on_progress` has seen the sandbox by then), and destroying it is up to you.
+A restore whose sandbox fails or runs out of time destroys it. Under your own `idempotency_key` (or `Idempotency-Key` header) the same key answers the sandbox an earlier restore with that key made, which may be another caller's, so the SDK destroys it only when kyora's `Idempotent-Replayed` header says this call's request made it (`on_replayed` gets `False`), never when the answer is replayed (`True`) or kyora doesn't say (`None`). Otherwise the error carries the sandbox's id in `sandbox_id` (a cancellation propagates as it is; `on_progress` has seen the sandbox by then), and destroying it is up to you.
 
 ## Object storage
 
