@@ -89,6 +89,21 @@ function typeOf(schema: Schema, indent: string, path: string): string {
   if (typeof schema.$ref === "string") return refName(schema.$ref)
   if ("const" in schema) return literal(schema.const)
   if (Array.isArray(schema.enum)) return union(schema.enum.map(literal))
+  if (schema.type === "object" && schema.properties && Array.isArray(schema.oneOf)) {
+    const properties = schema.properties as Record<string, Schema>
+    const names = schema.oneOf.map((option): string => {
+      const [name] = option.required ?? []
+      if (Object.keys(option).length !== 1 || option.required?.length !== 1 || !Object.hasOwn(properties, name)) {
+        throw new Error(`${path}: expected one required property per oneOf branch`)
+      }
+      return name
+    })
+    const variants = names.map((chosen) => {
+      const fields = names.map((name) => identifier(name) + (name === chosen ? ": unknown" : "?: never"))
+      return `{ ${fields.join("; ")} }`
+    })
+    return `(${objectType(schema, indent, path)} & (${union(variants)}))`
+  }
   if (Array.isArray(schema.oneOf) || Array.isArray(schema.anyOf)) {
     const options = (schema.oneOf ?? schema.anyOf) as Schema[]
     return union(options.map((option, index) => wrap(typeOf(option, indent, `${path}/oneOf/${index}`))))

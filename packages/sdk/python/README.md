@@ -200,9 +200,22 @@ data = kyora.storage.objects.get("site", "index.html")  # or get_stream, or head
 signed = kyora.storage.objects.presign("site", {"key": "upload.bin", "method": "PUT", "ttl_seconds": 600})
 kyora.storage.buckets.set_cors("site", ["https://example.com"])
 created = kyora.storage.keys.create({"bucket": "site", "prefix": "build/", "access": "read"})
-created.key  # an S3 key's secret, shown once
-kyora.storage.buckets.delete("site", force=True)  # its objects first
+# Store created.key securely. It is returned only once.
 ```
+
+## Pages and domains
+
+```python
+page = kyora.pages.publish({"name": "docs-site", "bucket": "site", "prefix": "build/42/", "public": True})  # page.url
+kyora.pages.publish(
+    {"name": "docs-site", "bucket": "site", "prefix": "build/43/", "public": True}
+)  # repoints it at once
+
+domain = kyora.domains.create("docs.example.com", page="docs-site")  # or label= for a public port name
+domain.records  # the DNS records to add
+```
+
+`pages.delete` and `domains.delete` answer `False` when the page or domain was already gone. For a private page, `pages.login(name)` returns a one-time URL in `login_url`. Keep that URL private.
 
 ## Secrets
 
@@ -242,7 +255,6 @@ Private networks are enabled per account; until then these calls fail with `priv
 
 `kyora.call(operation_id, path=..., query=..., body=...)` sends any HTTP operation of the API with the same errors, retries and idempotency keys. JSON operations answer their parsed body; streamed, binary and HEAD ones the `httpx.Response` (on `AsyncKyora` still open: read it and `aclose()` it). Operations without a helper yet, the same as the TypeScript SDK's (`COVERAGE` lists every operation and its method or reason):
 
-- custom domains and static pages: `kyora.call()` until a helper lands
 - computer use and live views: a later release; computer actions are HTTP, so `kyora.call()` works meanwhile, but live streams (`streamComputer`) are a WebSocket, which `call()` can't open (kyora answers `426 upgrade_required`)
 - interactive terminals (`openTerminal`, a WebSocket too): a later release
 - account images, built with the kyora CLI: a later release

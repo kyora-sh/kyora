@@ -150,9 +150,20 @@ for await (const object of kyora.storage.objects.iterate("site")) console.log(ob
 const bytes = await kyora.storage.objects.get("site", "index.html") // or getStream, or head for { size, etag, contentType, lastModified }
 const { url } = await kyora.storage.objects.presign("site", { key: "upload.bin", method: "PUT", ttlSeconds: 600 })
 await kyora.storage.buckets.setCors("site", ["https://example.com"])
-const { key } = await kyora.storage.keys.create({ bucket: "site", prefix: "build/", access: "read" }) // an S3 key, its secret shown once
-await kyora.storage.buckets.delete("site", { force: true }) // its objects first
+const { key } = await kyora.storage.keys.create({ bucket: "site", prefix: "build/", access: "read" }) // Store key securely. It is returned only once.
 ```
+
+## Pages and domains
+
+```ts
+const page = await kyora.pages.publish({ name: "docs-site", bucket: "site", prefix: "build/42/", public: true }) // page.url
+await kyora.pages.publish({ name: "docs-site", bucket: "site", prefix: "build/43/", public: true }) // repoints it at once
+
+const domain = await kyora.domains.create("docs.example.com", { page: "docs-site" }) // or { label } for a public port name
+domain.records // the DNS records to add
+```
+
+`pages.delete` and `domains.delete` answer `false` when the page or domain was already gone. For a private page, `pages.login(name)` returns a one-time URL in `loginUrl`. Keep that URL private.
 
 ## Secrets
 
@@ -181,7 +192,7 @@ Private networks are enabled per account; until then these calls fail with `priv
 
 ## Everything else
 
-`kyora.call(operationId, { path, query, body })` sends any operation of the API, typed from the spec, with the same errors, retries and idempotency keys. JSON operations answer their parsed body; streamed, binary and HEAD ones the `Response`. Operations without a helper yet: custom domains, pages, computer use and live views, terminals and account images. `OPERATIONS` lists every operation; the generated types (`Sandbox`, `Snapshot`, `ExecFrame`, ...) are exported too.
+`kyora.call(operationId, { path, query, body })` sends any operation of the API, typed from the spec, with the same errors, retries and idempotency keys. JSON operations answer their parsed body; streamed, binary and HEAD ones the `Response`. Operations without a helper yet: computer use and live views, terminals and account images. `OPERATIONS` lists every operation; the generated types (`Sandbox`, `Snapshot`, `ExecFrame`, ...) are exported too.
 
 ## Versions
 

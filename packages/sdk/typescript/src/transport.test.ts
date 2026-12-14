@@ -107,6 +107,14 @@ describe("call()", () => {
 export function callTypes(kyora: Kyora): void {
   void kyora.call("createBucket", { body: { name: "b" } })
   void kyora.call("listBuckets", {})
+  void kyora.call("createDomain", { body: { hostname: "example.com", page: "site", dcv: "txt" } })
+  void kyora.call("createDomain", { body: { hostname: "example.com", label: "api" } })
+  // @ts-expect-error a domain needs a hostname
+  void kyora.call("createDomain", { body: { page: "site" } })
+  // @ts-expect-error a domain needs a target
+  void kyora.call("createDomain", { body: { hostname: "example.com" } })
+  // @ts-expect-error a domain has only one target
+  void kyora.call("createDomain", { body: { hostname: "example.com", page: "site", label: "api" } })
   // @ts-expect-error getSandbox has path parameters
   void kyora.call("getSandbox", {})
   // @ts-expect-error a path parameter of another operation
