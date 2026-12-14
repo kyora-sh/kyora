@@ -140,6 +140,19 @@ const { token } = await kyora.tokens.create({ name: "doc-agent", scopes: ["vms:r
 
 A restore whose sandbox fails or runs out of time destroys it. Under your own `idempotencyKey` (or `Idempotency-Key` header) the same key answers the sandbox an earlier restore with that key made, which may be another caller's, so the SDK destroys it only when kyora's `Idempotent-Replayed` header says this call's request made it (`onReplayed` gets `false`), never when the answer is replayed (`true`) or kyora doesn't say (`null`). Otherwise the error carries the sandbox's id in `sandboxId` (an abort throws the signal's reason as it is; `onProgress` has seen the sandbox by then), and destroying it is up to you.
 
+## Object storage
+
+```ts
+await kyora.storage.buckets.create("site", { region: "eu" })
+await kyora.storage.objects.put("site", "index.html", html, { contentType: "text/html" }) // above 64 MiB it goes up in parts
+const page = await kyora.storage.objects.list("site", { prefix: "assets/" }) // { items, nextCursor, prefixes }
+for await (const object of kyora.storage.objects.iterate("site")) console.log(object.key, object.size)
+const bytes = await kyora.storage.objects.get("site", "index.html") // or getStream, or head for { size, etag, contentType, lastModified }
+const { url } = await kyora.storage.objects.presign("site", { key: "upload.bin", method: "PUT", ttlSeconds: 600 })
+await kyora.storage.buckets.setCors("site", ["https://example.com"])
+const { key } = await kyora.storage.keys.create({ bucket: "site", prefix: "build/", access: "read" }) // Store key securely. It is returned only once.
+```
+
 ## Pages and domains
 
 ```ts
@@ -179,7 +192,7 @@ Private networks are enabled per account; until then these calls fail with `priv
 
 ## Everything else
 
-`kyora.call(operationId, { path, query, body })` sends any operation of the API, typed from the spec, with the same errors, retries and idempotency keys. JSON operations answer their parsed body; streamed, binary and HEAD ones the `Response`. Operations without a helper yet: computer use and live views, terminals, account images and object storage. `OPERATIONS` lists every operation; the generated types (`Sandbox`, `Snapshot`, `ExecFrame`, ...) are exported too.
+`kyora.call(operationId, { path, query, body })` sends any operation of the API, typed from the spec, with the same errors, retries and idempotency keys. JSON operations answer their parsed body; streamed, binary and HEAD ones the `Response`. Operations without a helper yet: computer use and live views, terminals and account images. `OPERATIONS` lists every operation; the generated types (`Sandbox`, `Snapshot`, `ExecFrame`, ...) are exported too.
 
 ## Versions
 
