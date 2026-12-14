@@ -60,6 +60,11 @@ export class KyoraError extends Error {
   }
 }
 
+/** Only an explicit refusal rules out recovery of a possibly lost answer. */
+export function finalRefusal(error: KyoraError): boolean {
+  return (error.body as { retryable?: unknown } | null)?.retryable === false
+}
+
 /** whether `error` is a KyoraError, optionally of one class */
 export function isKyoraError(error: unknown, errorClass?: ErrorClass): error is KyoraError {
   return error instanceof KyoraError && (errorClass === undefined || error.class === errorClass)
@@ -114,6 +119,8 @@ export async function errorFromResponse(operation: string, response: Response): 
   const after = typeof fields.retryAfterMs === "number" && Number.isFinite(fields.retryAfterMs) && fields.retryAfterMs >= 0 ? Math.round(fields.retryAfterMs) : parseRetryAfter(response.headers.get("retry-after"))
   const init: KyoraErrorInit = { code, status: response.status, message: `${operation}: ${message}`, operation, body }
   if (typeof fields.retryable === "boolean") init.retryable = fields.retryable
+  // a refusal of a transient code that the answer itself says waiting won't fix (a lifetime no machine allows) is a limit
+  if (fields.retryable === false && classify(code, response.status).class === "transient") init.class = "limit"
   if (after !== undefined) init.retryAfterMs = after
   return new KyoraError(init)
 }

@@ -12,7 +12,7 @@ import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from typing_extensions import Unpack
 
-from ._errors import KyoraError, make_error
+from ._errors import KyoraError, final_refusal, make_error
 from ._exec import Exec
 from ._http import (
     CLEANUP_TIMEOUT,
@@ -135,8 +135,10 @@ def wait_options(options: Mapping[str, Any]) -> CallOptions:
 
 def lost_on_the_way(error: KyoraError) -> bool:
     """a poll that failed on the way, not with the create's outcome: nothing answered, a gateway, or a restart"""
-    return error.code != "timeout" and (
-        error.status in (0, 502, 504) or error.code == "do_reset" or error.code.startswith("http_")
+    return (
+        not final_refusal(error)
+        and error.code != "timeout"
+        and (error.status in (0, 502, 504) or error.code == "do_reset" or error.code.startswith("http_"))
     )
 
 
