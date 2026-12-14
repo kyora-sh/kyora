@@ -1,4 +1,4 @@
-export { Kyora, Sandboxes, Snapshots, Files, Ports, Storage, Buckets, Objects, StorageKeys, Tokens } from "./client.js"
+export { Kyora, Sandboxes, Snapshots, Files, Ports, Storage, Buckets, Objects, StorageKeys, Tokens, Networks, Secrets } from "./client.js"
 export type { KyoraOptions, CreateOptions, PollOptions, UploadOptions, ObjectListOptions, ObjectInfo, PutObjectOptions, TokenScope, CallInput, CallResult } from "./client.js"
 export { Exec, ExecDetachedError } from "./exec.js"
 export type { ExecRequest, ExecOptions, ExecResult, ByteOffsets, Stream } from "./exec.js"

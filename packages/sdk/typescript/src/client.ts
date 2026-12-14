@@ -1,4 +1,4 @@
-import { KyoraError } from "./errors.js"
+import { finalRefusal, KyoraError } from "./errors.js"
 import { Exec } from "./exec.js"
 import { OPERATIONS, type OperationId, type Operations } from "./generated/operations.js"
 import type {
@@ -6,7 +6,11 @@ import type {
   BucketCors,
   BucketList,
   CreateBucketRequest,
+  CreateNetworkRequest,
   CreateSandboxRequest,
+  CreateSecretBindingRequest,
+  CreateSecretDeliveryRequest,
+  CreateSecretRequest,
   CreateSnapshotRequest,
   CreateStorageKeyRequest,
   CreateStorageKeyResponse,
@@ -21,6 +25,8 @@ import type {
   LoginResponse,
   Me,
   MultipartStartResponse,
+  Network,
+  NetworkList,
   NetworkUpdateRequest,
   NetworkUpdateResponse,
   ObjectList,
@@ -35,9 +41,14 @@ import type {
   QueueTicket,
   RegionList,
   ResolveResponse,
+  RotateSecretRequest,
   Sandbox,
   SandboxList,
   SandboxStats,
+  Secret,
+  SecretBinding,
+  SecretDelivery,
+  SecretList,
   SetRegionResponse,
   Snapshot,
   SnapshotList,
@@ -48,6 +59,7 @@ import type {
   Token,
   TokenList,
   UpdateSandboxRequest,
+  UpdateSecretGrantRequest,
   UploadPartResponse,
   Usage,
 } from "./generated/schemas.js"
@@ -234,7 +246,7 @@ async function deleted(transport: Transport, operation: "deleteSandbox" | "delet
 
 /** a poll that failed on the way, not with the create's outcome: nothing answered, a gateway, or a restart (do_reset) */
 const lostOnTheWay = (error: unknown) =>
-  error instanceof KyoraError && error.code !== "timeout" && (error.status === 0 || error.status === 502 || error.status === 504 || error.code === "do_reset" || error.code.startsWith("http_"))
+  error instanceof KyoraError && !finalRefusal(error) && error.code !== "timeout" && (error.status === 0 || error.status === 502 || error.status === 504 || error.code === "do_reset" || error.code.startsWith("http_"))
 
 const isTicket = (body: unknown): body is QueueTicket => typeof body === "object" && body !== null && (body as { status?: unknown }).status === "queued" && typeof (body as { ticket?: unknown }).ticket === "string"
 
@@ -255,6 +267,8 @@ export class Kyora {
   readonly ports: Ports
   readonly storage: Storage
   readonly tokens: Tokens
+  readonly networks: Networks
+  readonly secrets: Secrets
 
   constructor(options: KyoraOptions = {}) {
     const fetcher = options.fetch ?? globalThis.fetch
@@ -277,6 +291,8 @@ export class Kyora {
     this.ports = new Ports(this.transport)
     this.storage = new Storage(this)
     this.tokens = new Tokens(this.transport)
+    this.networks = new Networks(this.transport)
+    this.secrets = new Secrets(this.transport)
   }
 
   toJSON(): Record<string, unknown> {
@@ -713,6 +729,9 @@ export class Buckets {
     let objectsDeleted = 0
     for (;;) {
       const answer = await this.transport.json<DeleteBucketResponse | DeleteBucketProgress>("deleteBucket", { path: { name }, query: { force: force ? "true" : undefined } }, call)
+      if (!answer || typeof answer.done !== "boolean" || answer.deleted !== answer.done || !Number.isSafeInteger(answer.objectsDeleted) || answer.objectsDeleted < 0 || (!force && !answer.done)) {
+        throw new KyoraError({ code: "bad_response", status: 0, message: "deleteBucket: invalid deletion progress", operation: "deleteBucket" })
+      }
       objectsDeleted += answer.objectsDeleted
       if (answer.done) return { ...answer, objectsDeleted }
     }
@@ -785,7 +804,14 @@ export class Objects {
       if (first.length <= SINGLE_UPLOAD_BYTES) {
         return await this.transport.json<PutObjectResponse>("putObject", { path, body: first, contentType: contentType ?? "application/octet-stream" }, call)
       }
-      upload = await this.transport.json<MultipartStartResponse>("multipartObject", { path, query: { uploads: "" } }, { ...call, headers: { ...call.headers, ...(contentType ? { "content-type": contentType } : {}) } })
+      const opened = await this.transport.json<MultipartStartResponse>("multipartObject", { path, query: { uploads: "" } }, { ...call, headers: { ...call.headers, ...(contentType ? { "content-type": contentType } : {}) } })
+      if (!opened || typeof opened.uploadId !== "string" || !opened.uploadId.trim()) {
+        throw new KyoraError({ code: "bad_response", status: 0, message: "multipartObject: missing upload id", operation: "multipartObject" })
+      }
+      upload = opened
+      if (!Number.isSafeInteger(upload.maxParts) || upload.maxParts < 1 || !Number.isSafeInteger(upload.maxPartBytes)) {
+        throw new KyoraError({ code: "bad_response", status: 0, message: "multipartObject: invalid upload limits", operation: "multipartObject" })
+      }
       const size = Math.min(SINGLE_UPLOAD_BYTES, upload.maxPartBytes)
       if (!Number.isInteger(size) || size < MIN_PART_BYTES || size > MAX_PART_BYTES) {
         throw new KyoraError({ code: "bad_response", status: 0, message: `multipartObject: kyora allows ${size}-byte parts`, operation: "multipartObject" })
@@ -860,5 +886,84 @@ export class Tokens {
   async delete(id: string, options: TokenScope & CallOptions = {}): Promise<void> {
     if (options.org) await this.transport.json("deleteOrgToken", { path: { org: options.org, id } }, options)
     else await this.transport.json("deleteToken", { path: { id } }, options)
+  }
+}
+
+/** The account's secrets, by id (sec_...) or name; never their values */
+export class Secrets {
+  constructor(private readonly transport: Transport) {}
+
+  async list(options: CallOptions = {}): Promise<Secret[]> {
+    return (await this.transport.json<SecretList>("listSecrets", {}, options)).secrets
+  }
+
+  get(id: string, options: CallOptions = {}): Promise<Secret> {
+    return this.transport.json("getSecret", { path: { id } }, options)
+  }
+
+  create(request: CreateSecretRequest, options: CallOptions = {}): Promise<Secret> {
+    return this.transport.json("createSecret", { body: request }, options)
+  }
+
+  /** a new value, and optionally new hosts or sandbox */
+  rotate(id: string, request: RotateSecretRequest, options: CallOptions = {}): Promise<Secret> {
+    return this.transport.json("rotateSecret", { path: { id }, body: request }, options)
+  }
+
+  /** deletes a secret with its bindings and deliveries */
+  async delete(id: string, options: CallOptions = {}): Promise<void> {
+    await this.transport.json("deleteSecret", { path: { id } }, options)
+  }
+
+  /** code in a sandbox created with proxySecrets sends its request to the egress broker at $KYORA_EGRESS_URL/<binding id>/<path>, which adds the secret and passes it on to the binding's host; a request straight to the host gets nothing added */
+  createBinding(id: string, request: CreateSecretBindingRequest, options: CallOptions = {}): Promise<SecretBinding> {
+    return this.transport.json("createSecretBinding", { path: { id }, body: request }, options)
+  }
+
+  updateBinding(id: string, binding: string, change: UpdateSecretGrantRequest, options: CallOptions = {}): Promise<SecretBinding> {
+    return this.transport.json("updateSecretBinding", { path: { id, binding }, body: change }, options)
+  }
+
+  async deleteBinding(id: string, binding: string, options: CallOptions = {}): Promise<void> {
+    await this.transport.json("deleteSecretBinding", { path: { id, binding } }, options)
+  }
+
+  /** sandboxes in the delivery's scope receive the value as an env variable or a file */
+  createDelivery(id: string, request: CreateSecretDeliveryRequest, options: CallOptions = {}): Promise<SecretDelivery> {
+    return this.transport.json("createSecretDelivery", { path: { id }, body: request }, options)
+  }
+
+  updateDelivery(id: string, delivery: string, change: UpdateSecretGrantRequest, options: CallOptions = {}): Promise<SecretDelivery> {
+    return this.transport.json("updateSecretDelivery", { path: { id, delivery }, body: change }, options)
+  }
+
+  async deleteDelivery(id: string, delivery: string, options: CallOptions = {}): Promise<void> {
+    await this.transport.json("deleteSecretDelivery", { path: { id, delivery } }, options)
+  }
+}
+
+/**
+ * The account's private networks: a sandbox joins one at create (`privateNetwork`, or `privateNetworks` for several)
+ * and reaches its other members on their private addresses. Private networks are enabled per account; until then
+ * these calls fail with `privnet_not_enabled`.
+ */
+export class Networks {
+  constructor(private readonly transport: Transport) {}
+
+  async list(options: CallOptions = {}): Promise<Network[]> {
+    return (await this.transport.json<NetworkList>("listNetworks", {}, options)).networks
+  }
+
+  create(request: CreateNetworkRequest, options: CallOptions = {}): Promise<Network> {
+    return this.transport.json("createNetwork", { body: request }, options)
+  }
+
+  get(id: string, options: CallOptions = {}): Promise<Network> {
+    return this.transport.json("getNetwork", { path: { id } }, options)
+  }
+
+  /** a network with members is refused (`network_has_members`): delete them first */
+  async delete(id: string, options: CallOptions = {}): Promise<void> {
+    await this.transport.json("deleteNetwork", { path: { id } }, options)
   }
 }

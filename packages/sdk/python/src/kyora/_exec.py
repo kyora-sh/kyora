@@ -13,7 +13,7 @@ from typing import Any, Literal
 import httpx
 from typing_extensions import Unpack
 
-from ._errors import KyoraError, make_error
+from ._errors import KyoraError, final_refusal, make_error
 from ._http import CallOptions, RequestParts, Transport, WaitOptions, end_of, left, random_key
 from ._models import ExecCancelResponse, ExecRequest
 
@@ -280,12 +280,12 @@ async def read_stream(response: httpx.Response, collector: Collector, idle: floa
 def ambiguous(error: KyoraError) -> bool:
     """a failure that leaves open whether kyora started the command: no answer, a gateway, an internal
     error, a restart"""
-    return error.status in (0, 500, 502, 504) or error.code == "do_reset"
+    return not final_refusal(error) and (error.status in (0, 500, 502, 504) or error.code == "do_reset")
 
 
 def reattachable(error: KyoraError) -> bool:
     """worth another reattach: no answer, a retryable error, or a key whose start kyora can't tell yet"""
-    return error.retryable or error.code == "exec_key_unknown"
+    return error.retryable or (error.code == "exec_key_unknown" and not final_refusal(error))
 
 
 def request_body(request: ExecInput) -> dict[str, Any]:
