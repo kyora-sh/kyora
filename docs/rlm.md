@@ -6,7 +6,7 @@ The Python layer is the part of kyora that makes it a recursive language model r
 
 Several defaults in this spec answer questions the owner has not confirmed yet. Each is marked **(pending owner confirmation)** where it applies and listed in section 9.
 
-References: `R§n` is a section of [research.md](research.md); `Dn` (for example D8.2) is a section of the design draft (`docs/design.md` on the `docs/design` branch), cited the same way in m1-runtime.md. Appendix A lists what this spec adopts from prior work and where it departs from the draft; Appendix B gives the exact message schemas.
+References: `R§n` is a section of [research.md](research.md); `Dn` (for example D8.2) is a section of the [design document](design.md), cited the same way in m1-runtime.md. Appendix A lists what this spec adopts from prior work and where it departs from the draft; Appendix B gives the exact message schemas.
 
 Contents:
 
