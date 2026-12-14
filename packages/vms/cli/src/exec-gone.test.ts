@@ -58,6 +58,34 @@ async function within<T>(ms: number, work: Promise<T>): Promise<T | "hung"> {
   }
 }
 
+test("reattachment cancels the previous stream's probe and ignores its late answer", async () => {
+  let first!: ReadableStreamDefaultController<Uint8Array>
+  let signal: AbortSignal | undefined
+  let finish!: () => void
+  const attached = new Promise<void>((resolve) => (finish = resolve))
+  const api = {
+    exec: async () => stream(nodePing, Infinity, (controller) => (first = controller)),
+    attach: async () => {
+      const response = stream(nodePing, 14)
+      finish()
+      return response
+    },
+    get: async (id: string, probing: AbortSignal) => {
+      if (signal) return {}
+      signal = probing
+      for (const timer of timers) clearInterval(timer)
+      first.close()
+      await attached
+      await Bun.sleep(20)
+      throw new ApiError(`get ${id}: sandbox ${id} is gone (deleted)`, 404, "not_found")
+    },
+    execExited: () => {},
+  } as unknown as VmsClient
+  const outcome = await within(2_000, exec(api))
+  expect(signal?.aborted).toBe(true)
+  expect(outcome).toMatchObject({ code: 3 })
+})
+
 test("a sandbox that is gone while only kyora-node's keepalives keep its stream open ends the client with 125 within the grace", async () => {
   let gets = 0
   let answered = 0
