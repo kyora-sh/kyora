@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import tokenize
 from pathlib import Path
 
@@ -92,7 +93,20 @@ def narrowed(text: str) -> str:
 def models(spec: Path) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "models.py"
-        subprocess.run(["datamodel-codegen", "--input", str(spec), "--output", str(out), *CODEGEN_ARGS], check=True)
+        # A required-only oneOf becomes overlapping models and a non-constructible union.
+        # Generate the shared fields once and validate the choice on the model.
+        source = spec.read_text()
+        target = yaml.safe_load(source)["components"]["schemas"]["CreateDomainRequest"]
+        if target.pop("oneOf") != [{"required": ["label"]}, {"required": ["page"]}]:
+            raise SystemExit("update the CreateDomainRequest validator for the new target rules")
+        start = source.index("    CreateDomainRequest:\n")
+        end = re.compile(r"^    \S", re.M).search(source, start + 1)
+        if not end:
+            raise SystemExit("CreateDomainRequest has no following schema")
+        block = yaml.safe_dump({"CreateDomainRequest": target}, sort_keys=False, width=1000)
+        schema = Path(tmp) / spec.name
+        schema.write_text(source[:start] + textwrap.indent(block, "    ") + source[end.start() :])
+        subprocess.run(["datamodel-codegen", "--input", str(schema), "--output", str(out), *CODEGEN_ARGS], check=True)
         text = out.read_text()
     # /v1 adds enum values without notice: an unknown one must still parse
     text = STRING_LITERAL.sub(r"Literal[\1] | str", text)
@@ -100,6 +114,17 @@ def models(spec: Path) -> str:
     # pydantic's regex engine has no look-around: the client checks the rest, the API the whole pattern
     text = PATTERN.sub(without_look_around, text)
     text = renamed(text)
+    text = text.replace("from pydantic import ", "from pydantic import model_validator, ", 1)
+    start = text.index("class CreateDomainRequest(BaseModel):")
+    end = text.index("\n\n\n", text.index("    hostname: ", start))
+    validator = """
+
+    @model_validator(mode='after')
+    def one_target(self) -> CreateDomainRequest:
+        if (self.label is None) == (self.page is None):
+            raise ValueError('give exactly one of label and page')
+        return self"""
+    text = text[:end] + validator + text[end:]
     return HEADER + text.split("\n", 1)[1] if text.startswith("#") else HEADER + text
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, constr
+from pydantic import model_validator, AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, constr
 from typing_extensions import TypeAliasType
 
 
@@ -1069,27 +1069,7 @@ class DomainList(BaseModel):
     domains: list[Domain]
 
 
-class CreateDomainRequest1(BaseModel):
-    """
-    Exactly one of label and page.
-    """
-
-    model_config = ConfigDict(
-        extra='forbid',
-        populate_by_name=True,
-    )
-    hostname: str
-    label: Annotated[str, Field(description='One of your public URL names.')]
-    page: Annotated[str | None, Field(description='One of your page names.')] = None
-    dcv: Annotated[
-        Literal['http', 'txt'] | str | None,
-        Field(
-            description='How the certificate is validated: http (the default) or txt. A domain already being validated keeps its method.'
-        ),
-    ] = None
-
-
-class CreateDomainRequest2(BaseModel):
+class CreateDomainRequest(BaseModel):
     """
     Exactly one of label and page.
     """
@@ -1102,7 +1082,7 @@ class CreateDomainRequest2(BaseModel):
     label: Annotated[str | None, Field(description='One of your public URL names.')] = (
         None
     )
-    page: Annotated[str, Field(description='One of your page names.')]
+    page: Annotated[str | None, Field(description='One of your page names.')] = None
     dcv: Annotated[
         Literal['http', 'txt'] | str | None,
         Field(
@@ -1110,14 +1090,11 @@ class CreateDomainRequest2(BaseModel):
         ),
     ] = None
 
-
-CreateDomainRequest = TypeAliasType(
-    "CreateDomainRequest",
-    Annotated[
-        CreateDomainRequest1 | CreateDomainRequest2,
-        Field(description='Exactly one of label and page.'),
-    ],
-)
+    @model_validator(mode='after')
+    def one_target(self) -> CreateDomainRequest:
+        if (self.label is None) == (self.page is None):
+            raise ValueError('give exactly one of label and page')
+        return self
 
 
 class Page(BaseModel):
