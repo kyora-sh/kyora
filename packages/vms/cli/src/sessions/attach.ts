@@ -1,4 +1,4 @@
-import { ApiError, type ExecRequest, type StreamOffsets, type VmsClient } from "../api"
+import { ApiError, finalRefusal, type ExecRequest, type StreamOffsets, type VmsClient } from "../api"
 import { pause } from "../multipart"
 import { note, write } from "../output"
 
@@ -156,7 +156,7 @@ export async function follow(api: VmsClient, id: string, execId: string, options
       if (options.signal.aborted) return { kind: "detached" }
       if (error instanceof ApiError && error.status === 404) return { kind: "lost", reason: "the sandbox no longer has the session's command (it ended over 10 minutes ago, or the sandbox is gone)" }
       failingSince ??= Date.now()
-      if (Date.now() - failingSince > (options.windowMs ?? 120_000)) return { kind: "lost", reason: error instanceof Error ? error.message : String(error) }
+      if (finalRefusal(error) || Date.now() - failingSince > (options.windowMs ?? 120_000)) return { kind: "lost", reason: error instanceof Error ? error.message : String(error) }
       await pause(delay, options.signal).catch(() => {})
       delay = Math.min(10_000, delay * 2)
       continue
@@ -207,7 +207,7 @@ export async function follow(api: VmsClient, id: string, execId: string, options
       }
     } catch (error) {
       if (options.signal.aborted) return { kind: "detached" }
-      void error
+      if (finalRefusal(error)) return { kind: "lost", reason: error instanceof Error ? error.message : String(error) }
     } finally {
       reader.cancel().catch(() => {})
     }

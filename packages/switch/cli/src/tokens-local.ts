@@ -34,7 +34,7 @@ const text = (value: unknown): string | undefined => typeof value === "string" &
 const gone = (error: unknown): boolean => (error as NodeJS.ErrnoException)?.code === "ENOENT"
 const MAX_RECORD = 16 * 1024 * 1024
 /** the cache's schema and what each parser yields: a cache another version wrote is dropped and recounted */
-const CACHE_VERSION = 7
+const CACHE_VERSION = 8
 
 function parsed(parts: Buffer[], size: number): Record<string, any> | undefined {
   try { return object(JSON.parse(Buffer.concat(parts, size).toString("utf8"))) } catch { return undefined }
@@ -93,7 +93,12 @@ async function* files(dir: string, extension: string): AsyncGenerator<string> {
  * `line`: Claude only, the usage this one log line states. A reply is logged once per content block, each
  * line with the whole reply's usage: the event counts it once, Claude Code's own stats count every line.
  */
-interface Event extends TokenCounts { key: string; at: number; scope?: string; line?: TokenCounts }
+interface Event extends TokenCounts { key: string; at: number; scope?: string; line?: TokenCounts; model?: string; session?: string }
+
+/** what a log says about one session it holds: the session that started it, whether it is a subagent, and its working directory */
+export interface SessionInfo { parent?: string; subagent?: boolean; project?: string }
+export type Sessions = (id: string, info: SessionInfo) => void
+const noSessions: Sessions = () => {}
 function counts(input: unknown, output: unknown, read: unknown, write: unknown): TokenCounts {
   const value = { input: count(input), output: count(output), cacheRead: count(read), cacheWrite: count(write), total: 0 }
   value.total = value.input + value.output + value.cacheRead + value.cacheWrite
@@ -110,16 +115,21 @@ function codexCounts(usage: Record<string, any>): TokenCounts {
 /** OpenCode's subscriptions: Go (`opencode-go`) and Zen (`opencode`); a slot can hold either or both, so each is attributed on its own */
 export const OPENCODE_SCOPES = ["opencode-go", "opencode"] as const
 
-function opencodeEvent(row: Record<string, any>, key: string, at?: number): Event | null {
+/** an OpenCode reply on any provider; `scope` is its provider, and only the OPENCODE_SCOPES ones count toward a slot */
+function opencodeEvent(row: Record<string, any>, key: string, at?: number, sessions: Sessions = noSessions): Event | null {
   if ((row.role ?? row.type) !== "assistant") return null
-  const provider = row.providerID ?? row.model?.providerID
-  if (!(OPENCODE_SCOPES as readonly string[]).includes(provider)) return null
+  const provider = text(row.providerID) ?? text(row.model?.providerID)
+  if (!provider) return null
   const usage = object(row.tokens)
   if (!Object.keys(usage).length) return null
+  const session = text(row.sessionID)
+  if (session) sessions(session, { project: text(row.path?.cwd) })
   return {
     key: `opencode:${row.id ?? key}`,
     at: time(row.time?.created ?? at),
     scope: provider,
+    model: text(row.modelID) ?? text(row.model?.modelID),
+    session,
     ...counts(usage.input, count(usage.output) + count(usage.reasoning), usage.cache?.read, usage.cache?.write),
   }
 }
@@ -157,6 +167,9 @@ interface Origin {
   parent?: string
   /** a fork that references its parent's file up to a byte offset instead of copying it (Codex's paginated history) */
   base?: { rollout: string; end: number }
+  /** started by another thread (Codex's `source.subagent`), and that thread when it says */
+  subagent?: { parent?: string }
+  project?: string
 }
 
 async function origin(path: string, end: number): Promise<Origin> {
@@ -164,7 +177,10 @@ async function origin(path: string, end: number): Promise<Origin> {
     if (row.type !== "session_meta") return {}
     const meta = object(row.payload)
     const base = object(meta.history_base)
+    const spawned = object(meta.source).subagent
     return {
+      ...(spawned ? { subagent: { parent: text(object(object(spawned).thread_spawn).parent_thread_id)?.toLowerCase() } } : {}),
+      project: text(meta.cwd),
       own: text(meta.id)?.toLowerCase(),
       parent: text(meta.forked_from_id)?.toLowerCase(),
       ...(text(base.thread_id) && Number.isSafeInteger(base.end_byte_offset) ? { base: { rollout: text(base.thread_id)!.toLowerCase(), end: base.end_byte_offset } } : {}),
@@ -289,8 +305,11 @@ function cover(items: Item[], partial: () => void): Event[] {
  * parent's counter at that offset does the same, and records of another thread are its parent's.
  * Where the boundary can only be estimated, the file is partial.
  */
-async function* codexEvents(path: string, skipped: () => void, end: number, index: CodexRollouts, unresolved: Set<string>): AsyncGenerator<Event> {
+async function* codexEvents(path: string, skipped: () => void, end: number, index: CodexRollouts, unresolved: Set<string>, sessions: Sessions): AsyncGenerator<Event> {
   const from = await origin(path, end)
+  const session = from.own ?? ROLLOUT_NAME.exec(basename(path))?.[1]?.toLowerCase()
+  if (session) sessions(session, { parent: from.subagent?.parent ?? from.parent, subagent: Boolean(from.subagent), project: from.project })
+  let model: string | undefined
   const plan = await inheritance(path, end, from)
   if (plan.kind === "burst") skipped()
   let previous = emptyCounts()
@@ -316,11 +335,12 @@ async function* codexEvents(path: string, skipped: () => void, end: number, inde
         copying = Number.isFinite(at) && Math.abs(at - burstStart) <= 1000
       }
     }
+    if (line.type === "turn_context") model = text(line.payload?.model) ?? model
     if (isRecord(line)) {
       const thread = text(line.payload.thread_id)?.toLowerCase()
       // a record of another thread, or one in the copied history: the parent's usage
       if (copying || (thread && from.own && thread !== from.own)) continue
-      items.push({ kind: "record", event: { key: `codex:${line.payload.response_id ?? `${path}:${row}`}`, at: time(line.timestamp), ...codexCounts(line.payload.usage) }, ...(line.payload.total_usage ? { cumulative: codexCounts(line.payload.total_usage) } : {}) })
+      items.push({ kind: "record", event: { key: `codex:${line.payload.response_id ?? `${path}:${row}`}`, at: time(line.timestamp), ...codexCounts(line.payload.usage), model, session }, ...(line.payload.total_usage ? { cumulative: codexCounts(line.payload.total_usage) } : {}) })
     } else if (isCounter(line)) {
       const usage = line.payload.info.total_token_usage
       const current = codexCounts(usage)
@@ -334,7 +354,7 @@ async function* codexEvents(path: string, skipped: () => void, end: number, inde
       previous = current
       // the copied history's counters, or the first one of a fork whose start is unknown: where its own count starts
       if (copying || !baseline) { baseline = true; continue }
-      if (delta.total) items.push({ kind: "count", event: { key: `codex:legacy:${line.timestamp}:${JSON.stringify(usage)}`, at: time(line.timestamp), ...delta }, cumulative: current })
+      if (delta.total) items.push({ kind: "count", event: { key: `codex:legacy:${line.timestamp}:${JSON.stringify(usage)}`, at: time(line.timestamp), ...delta, model, session }, cumulative: current })
     }
   }
   yield* cover(items, skipped)
@@ -345,7 +365,7 @@ async function* codexEvents(path: string, skipped: () => void, end: number, inde
  * A fork starts from a verbatim copy of its parent's turns, which share their parent's keys and so
  * count once; a subagent's own file is skipped, since its parent's turns already fold it in.
  */
-async function* grokEvents(path: string, skipped: () => void, end: number): AsyncGenerator<Event> {
+async function* grokEvents(path: string, skipped: () => void, end: number, sessions: Sessions): AsyncGenerator<Event> {
   if (end > MAX_RECORD) { skipped(); return }
   let summary
   try { summary = object(await Bun.file(join(dirname(path), "summary.json")).json()) } catch { summary = {} }
@@ -353,6 +373,8 @@ async function* grokEvents(path: string, skipped: () => void, end: number): Asyn
   let file
   try { file = object(JSON.parse(await Bun.file(path).slice(0, end).text())) } catch (error) { if (gone(error)) throw error; skipped(); return }
   if (!Array.isArray(file.turns)) { skipped(); return }
+  const session = text(file.sessionId) ?? basename(dirname(path))
+  sessions(session, { project: text(summary.cwd) })
   for (const raw of file.turns) {
     const turn = object(raw)
     const valid = (value: unknown) => value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
@@ -363,22 +385,37 @@ async function* grokEvents(path: string, skipped: () => void, end: number): Asyn
       key: `grok:${turn.endedAt}:${turn.turnNumber}`,
       at: time(turn.endedAt),
       ...counts(Math.max(0, count(turn.inputTokens) - read - write), turn.outputTokens, read, write),
+      model: text(turn.primaryModelId),
+      session,
     }
   }
 }
 
-async function* transcriptEvents(provider: ProviderId, path: string, skipped: () => void, end: number, rollouts: CodexRollouts, unresolved: Set<string>): AsyncGenerator<Event> {
+/** Claude Code: a subagent's or workflow agent's log is its own file (`<session>/subagents/`, `<session>/workflows/`), its rows naming the parent session and their agent */
+function claudeSession(row: Record<string, any>, path: string, sessions: Sessions): string | undefined {
+  const session = text(row.sessionId)
+  if (!session) return undefined
+  const agent = text(row.agentId)
+  const subagent = Boolean(agent) || row.isSidechain === true || /[\\/](subagents|workflows)[\\/]/.test(path)
+  const id = subagent ? `${session}:${agent ?? basename(path, ".jsonl")}` : session
+  sessions(id, subagent ? { parent: session, subagent: true, project: text(row.cwd) } : { project: text(row.cwd) })
+  return id
+}
+
+async function* transcriptEvents(provider: ProviderId, path: string, skipped: () => void, end: number, rollouts: CodexRollouts, unresolved: Set<string>, sessions: Sessions = noSessions): AsyncGenerator<Event> {
   if (provider === "opencode") {
     if (end > MAX_RECORD) { skipped(); return }
     let row
     try { row = object(await Bun.file(path).json()) } catch (error) { if (gone(error)) throw error; skipped(); return }
-    const event = opencodeEvent(row, path)
+    const event = opencodeEvent(row, path, undefined, sessions)
     if (event) yield event
     return
   }
-  if (provider === "codex") return yield* codexEvents(path, skipped, end, rollouts, unresolved)
-  if (provider === "grok") return yield* grokEvents(path, skipped, end)
+  if (provider === "codex") return yield* codexEvents(path, skipped, end, rollouts, unresolved, sessions)
+  if (provider === "grok") return yield* grokEvents(path, skipped, end, sessions)
   if (provider === "muse") {
+    const session = basename(dirname(path))
+    sessions(session, {})
     let index = 0
     for await (const row of jsonLines(path, skipped, end)) {
       index++
@@ -397,6 +434,8 @@ async function* transcriptEvents(provider: ProviderId, path: string, skipped: ()
         key: `muse:${text(row.id) ?? `${path}:${index}`}`,
         at,
         ...counts(Math.max(0, count(usage.input_tokens) - cacheRead - cacheWrite), usage.output_tokens, cacheRead, cacheWrite),
+        model: text(event.model),
+        session,
       }
     }
     return
@@ -412,6 +451,8 @@ async function* transcriptEvents(provider: ProviderId, path: string, skipped: ()
       at: time(row.timestamp),
       ...value,
       line: value,
+      model: text(row.message.model),
+      session: claudeSession(row, path, sessions),
     }
   }
 }
@@ -446,29 +487,34 @@ function opencodeQuery(db: Database): string | null {
     const copies = forks && columns("session_message").has("seq")
       ? ` AND NOT EXISTS (SELECT 1 FROM session_message p WHERE p.session_id = s.fork_session_id AND p.seq = m.seq AND p.time_created = m.time_created)`
       : ""
-    parts.push(`SELECT m.id AS id, m.time_created AS time_created, m.type AS type, ${data("m")} FROM session_message m${sessions ? ` LEFT JOIN ${quoted(sessions)} s ON s.id = m.session_id` : ""}
+    const parent = sessions && own.has("parent_id") ? "s.parent_id" : "NULL"
+    parts.push(`SELECT m.id AS id, m.time_created AS time_created, m.type AS type, ${data("m")}, m.session_id AS session_id, ${parent} AS parent_id FROM session_message m${sessions ? ` LEFT JOIN ${quoted(sessions)} s ON s.id = m.session_id` : ""}
       WHERE m.type = 'assistant'${forks ? ` AND (s.fork_session_id IS NULL OR (m.time_created >= s.time_created${copies}))` : ""}`)
     migrated = sessions === "session_v2" ? "SELECT id FROM session_v2" : "SELECT DISTINCT session_id FROM session_message"
   }
   if (tables.has("message") && columns("message").has("data")) {
-    const unmigrated = migrated && columns("message").has("session_id") ? ` WHERE l.session_id NOT IN (${migrated})` : ""
-    parts.push(`SELECT l.id AS id, l.time_created AS time_created, NULL AS type, ${data("l")} FROM message l${unmigrated}`)
+    const linked = columns("message").has("session_id")
+    const unmigrated = migrated && linked ? ` WHERE l.session_id NOT IN (${migrated})` : ""
+    const parent = linked && tables.has("session") && columns("session").has("parent_id") ? "(SELECT v.parent_id FROM session v WHERE v.id = l.session_id)" : "NULL"
+    parts.push(`SELECT l.id AS id, l.time_created AS time_created, NULL AS type, ${data("l")}, ${linked ? "l.session_id" : "NULL"} AS session_id, ${parent} AS parent_id FROM message l${unmigrated}`)
   }
   return parts.length ? parts.join(" UNION ALL ") : null
 }
 
-function* databaseEvents(path: string, skipped: () => void): Generator<Event> {
+function* databaseEvents(path: string, skipped: () => void, sessions: Sessions = noSessions): Generator<Event> {
   const db = new Database(path, { readonly: true })
   try {
     const query = opencodeQuery(db)
     if (!query) { skipped(); return }
     // one statement, so one snapshot of a database opencode may be writing to meanwhile
     for (const raw of db.query(query).iterate()) {
-      const row = raw as { id: string; time_created: number; type: string | null; data: string | null }
+      const row = raw as { id: string; time_created: number; type: string | null; data: string | null; session_id: string | null; parent_id: string | null }
       if (row.data === null) { skipped(); continue }
       let data
       try { data = object(JSON.parse(row.data)) } catch { skipped(); continue }
-      const event = opencodeEvent({ ...data, id: row.id, ...(row.type ? { type: row.type } : {}) }, row.id, row.time_created)
+      const session = text(row.session_id) ?? text(data.sessionID)
+      const event = opencodeEvent({ ...data, id: row.id, ...(row.type ? { type: row.type } : {}), ...(session ? { sessionID: session } : {}) }, row.id, row.time_created, sessions)
+      if (session && row.parent_id) sessions(session, { parent: row.parent_id, subagent: true, project: text(data.path?.cwd) })
       if (event) yield event
     }
   } finally { db.close() }
@@ -527,7 +573,25 @@ const protoString = (fields: Map<number, (number | Uint8Array)[]>, field: number
  * and, for a model reply, its usage (9: 2 input without cache reads, 3 output, 4 cache write, 5 cache
  * read, 7 message id, 11 response id). A fork copies its parent's steps with their ids, so they count once.
  */
-export function* agyEvents(path: string, skipped: () => void): Generator<Event> {
+/** agy's model per reply: gen_metadata rows (field 1) hold the reply's usage (4, with the same ids as the step's) and the model's name (19) */
+function agyModels(db: Database): Map<string, string> {
+  const models = new Map<string, string>()
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata'").all()
+  if (!tables.length) return models
+  for (const raw of db.prepare(`SELECT data FROM gen_metadata WHERE length(data) <= ${MAX_RECORD}`).iterate()) {
+    const bytes = (raw as { data: Uint8Array | null }).data
+    const generation = bytes && protoMessage(protoFields(bytes) ?? new Map(), 1)
+    const fields = generation && protoFields(generation)
+    const model = fields && protoString(fields, 19)
+    const usage = fields && protoMessage(fields, 4)
+    const ids = usage && protoFields(usage)
+    if (!model || !ids) continue
+    for (const id of [protoString(ids, 7), protoString(ids, 11)]) if (id) models.set(id, model)
+  }
+  return models
+}
+
+export function* agyEvents(path: string, skipped: () => void, sessions: Sessions = noSessions): Generator<Event> {
   // agy keeps its databases in WAL mode and removes the side files when it exits. Without them, a read only
   // open fails (macOS) or creates side files it cannot remove (Linux), so a database with no WAL is read as
   // immutable; one with a WAL is being written by a running agy, whose side files the read shares
@@ -551,6 +615,9 @@ export function* agyEvents(path: string, skipped: () => void): Generator<Event> 
   try {
     const columns = new Set((db.prepare("PRAGMA table_info(steps)").all() as { name: string }[]).map(row => row.name))
     if (!columns.has("idx") || !columns.has("metadata")) { skipped(); return }
+    const session = basename(path, ".db")
+    sessions(session, {})
+    const models = agyModels(db)
     for (const raw of db.prepare(`SELECT idx, length(metadata) AS size, CASE WHEN length(metadata) <= ${MAX_RECORD} THEN metadata END AS metadata FROM steps`).iterate()) {
       const row = raw as { idx: number; size: number | null; metadata: Uint8Array | null }
       if (row.size !== null && row.size > MAX_RECORD) { skipped(); continue }
@@ -570,6 +637,8 @@ export function* agyEvents(path: string, skipped: () => void): Generator<Event> 
         key: `agy:${id ?? stamp}`,
         at: protoNumber(created, 1) * 1000 + Math.floor(protoNumber(created, 2) / 1e6),
         ...value,
+        model: id ? models.get(id) ?? models.get(protoString(usage, 11) ?? "") : undefined,
+        session,
       }
     }
     // an immutable read of a database agy started writing meanwhile may have missed or misread steps: partial
@@ -631,8 +700,12 @@ export function cachePath(): string {
   return join(rootDir(), "token-cache-v1.sqlite")
 }
 
-export async function localTokens(provider: ProviderId, slots: Slot[]): Promise<LocalResult> {
-  const result: LocalResult = { slots: new Map(slots.map(slot => [slot.name, emptyCounts()])), unattributed: emptyCounts(), total: emptyCounts(), filesRead: 0, filesCached: 0, skipped: 0, since: null, lines: new Map() }
+/**
+ * The token cache, opened inside a write transaction the caller commits: every provider's events
+ * by file, a reply's model and session with them (`at` NULL for one whose log gives no time), and
+ * what each file says about the sessions in it.
+ */
+export async function openCache(): Promise<Database> {
   const path = cachePath()
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   const db = new Database(path, { create: true })
@@ -641,16 +714,29 @@ export async function localTokens(provider: ProviderId, slots: Slot[]): Promise<
     db.exec("PRAGMA busy_timeout = 30000; PRAGMA cache_size = -4096; PRAGMA temp_store = FILE")
     db.exec("BEGIN IMMEDIATE")
     if ((db.query("PRAGMA user_version").get() as { user_version: number }).user_version !== CACHE_VERSION) {
-      db.exec(`DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS files;
+      db.exec(`DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS sessions;
         CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, provider TEXT NOT NULL, signature TEXT NOT NULL, active INTEGER NOT NULL, skipped INTEGER NOT NULL, unresolved TEXT NOT NULL DEFAULT '[]');
-        CREATE TABLE events (file INTEGER NOT NULL, key TEXT NOT NULL, at REAL NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cacheRead INTEGER NOT NULL, cacheWrite INTEGER NOT NULL, scope TEXT,
-          lineInput INTEGER NOT NULL DEFAULT 0, lineOutput INTEGER NOT NULL DEFAULT 0, lineCacheRead INTEGER NOT NULL DEFAULT 0, lineCacheWrite INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (file, key)) WITHOUT ROWID;
+        CREATE TABLE events (file INTEGER NOT NULL, key TEXT NOT NULL, at REAL, input INTEGER NOT NULL, output INTEGER NOT NULL, cacheRead INTEGER NOT NULL, cacheWrite INTEGER NOT NULL, scope TEXT,
+          lineInput INTEGER NOT NULL DEFAULT 0, lineOutput INTEGER NOT NULL DEFAULT 0, lineCacheRead INTEGER NOT NULL DEFAULT 0, lineCacheWrite INTEGER NOT NULL DEFAULT 0,
+          model TEXT, session TEXT, PRIMARY KEY (file, key)) WITHOUT ROWID;
+        CREATE TABLE sessions (file INTEGER NOT NULL, id TEXT NOT NULL, parent TEXT, subagent INTEGER NOT NULL, project TEXT, PRIMARY KEY (file, id)) WITHOUT ROWID;
         PRAGMA user_version = ${CACHE_VERSION}`)
     }
+  } catch (error) { db.close(); throw error }
+  return db
+}
+
+export interface ScanCounts { filesRead: number; filesCached: number; skipped: number }
+
+/** brings the cache up to date with one provider's logs on this machine; a file gone since is dropped */
+export async function scanProvider(db: Database, provider: ProviderId, result: ScanCounts): Promise<void> {
     const known = db.query("SELECT id, signature, skipped, unresolved FROM files WHERE path = ?")
-    const put = db.query(`INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(file, key) DO UPDATE SET at = min(at, excluded.at),
+    const put = db.query(`INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(file, key) DO UPDATE SET at = coalesce(min(at, excluded.at), at, excluded.at),
       input = max(input, excluded.input), output = max(output, excluded.output), cacheRead = max(cacheRead, excluded.cacheRead), cacheWrite = max(cacheWrite, excluded.cacheWrite),
-      lineInput = lineInput + excluded.lineInput, lineOutput = lineOutput + excluded.lineOutput, lineCacheRead = lineCacheRead + excluded.lineCacheRead, lineCacheWrite = lineCacheWrite + excluded.lineCacheWrite`)
+      lineInput = lineInput + excluded.lineInput, lineOutput = lineOutput + excluded.lineOutput, lineCacheRead = lineCacheRead + excluded.lineCacheRead, lineCacheWrite = lineCacheWrite + excluded.lineCacheWrite,
+      model = coalesce(model, excluded.model), session = coalesce(session, excluded.session)`)
+    const note = db.query(`INSERT INTO sessions VALUES (?, ?, ?, ?, ?) ON CONFLICT(file, id) DO UPDATE SET parent = coalesce(parent, excluded.parent),
+      subagent = max(subagent, excluded.subagent), project = coalesce(project, excluded.project)`)
     let rollouts: CodexRollouts = new Map()
     const scan = async (path: string, sqlite = false) => {
       let source
@@ -667,13 +753,17 @@ export async function localTokens(provider: ProviderId, slots: Slot[]): Promise<
       try {
         const id = saved?.id ?? (db.query("INSERT INTO files (path, provider, signature, active, skipped) VALUES (?, ?, '', 0, 0) RETURNING id").get(path, provider) as { id: number }).id
         db.query("DELETE FROM events WHERE file = ?").run(id)
+        db.query("DELETE FROM sessions WHERE file = ?").run(id)
         let skipped = 0
         const unresolved = new Set<string>()
-        const events = sqlite ? (provider === "agy" ? agyEvents : databaseEvents)(path, () => skipped++) : transcriptEvents(provider, path, () => skipped++, source.size, rollouts, unresolved)
+        const sessions: Sessions = (session, info) => { note.run(id, session, info.parent ?? null, info.subagent ? 1 : 0, info.project ?? null) }
+        const events = sqlite ? (provider === "agy" ? agyEvents : databaseEvents)(path, () => skipped++, sessions) : transcriptEvents(provider, path, () => skipped++, source.size, rollouts, unresolved, sessions)
         for await (const event of events) {
-          if (!Number.isFinite(event.at)) { skipped++; continue }
+          // kept without a time, for a report to state; a slot's count leaves it out, as a damaged line
+          const timed = Number.isFinite(event.at)
+          if (!timed) skipped++
           const line = event.line ?? emptyCounts()
-          put.run(id, event.key, event.at, event.input, event.output, event.cacheRead, event.cacheWrite, event.scope ?? null, line.input, line.output, line.cacheRead, line.cacheWrite)
+          put.run(id, event.key, timed ? event.at : null, event.input, event.output, event.cacheRead, event.cacheWrite, event.scope ?? null, line.input, line.output, line.cacheRead, line.cacheWrite, event.model ?? null, event.session ?? null)
         }
         // what was read is the file as it stood at `source`: a log appended meanwhile, or a database
         // written past the snapshot just read, no longer matches it, so the next run reads it again
@@ -710,7 +800,16 @@ export async function localTokens(provider: ProviderId, slots: Slot[]): Promise<
         : paths
       for (const path of selected) await scan(path, provider === "agy")
     }
+    db.query("DELETE FROM events WHERE file IN (SELECT id FROM files WHERE provider = ? AND active = 0)").run(provider)
+    db.query("DELETE FROM sessions WHERE file IN (SELECT id FROM files WHERE provider = ? AND active = 0)").run(provider)
+    db.query("DELETE FROM files WHERE provider = ? AND active = 0").run(provider)
+}
 
+export async function localTokens(provider: ProviderId, slots: Slot[]): Promise<LocalResult> {
+  const result: LocalResult = { slots: new Map(slots.map(slot => [slot.name, emptyCounts()])), unattributed: emptyCounts(), total: emptyCounts(), filesRead: 0, filesCached: 0, skipped: 0, since: null, lines: new Map() }
+  const db = await openCache()
+  try {
+    await scanProvider(db, provider, result)
     const history = await readHistory(provider)
     result.skipped += history.broken + Number(history.partial)
     // a history that can't be read whole attributes nothing
@@ -723,7 +822,8 @@ export async function localTokens(provider: ProviderId, slots: Slot[]): Promise<
     let next = 0
     let live: (typeof switches)[number] | undefined
     const totals = db.query(`SELECT min(e.at) AS at, max(e.input) AS input, max(e.output) AS output, max(e.cacheRead) AS cacheRead, max(e.cacheWrite) AS cacheWrite, max(e.scope) AS scope
-      FROM events e JOIN files f ON f.id = e.file WHERE f.provider = ? AND f.active = 1 GROUP BY e.key ORDER BY at`)
+      FROM events e JOIN files f ON f.id = e.file WHERE f.provider = ? AND f.active = 1 AND e.at IS NOT NULL
+        AND (f.provider != 'opencode' OR e.scope IN (${OPENCODE_SCOPES.map(scope => `'${scope}'`).join(", ")})) GROUP BY e.key ORDER BY at`)
     for (const raw of totals.iterate(provider)) {
       const event = raw as TokenCounts & { at: number; scope: string | null }
       event.total = event.input + event.output + event.cacheRead + event.cacheWrite
@@ -747,14 +847,12 @@ export async function localTokens(provider: ProviderId, slots: Slot[]): Promise<
     }
     if (provider === "claude") {
       const days = db.query(`SELECT strftime('%Y-%m-%d', e.at / 1000, 'unixepoch') AS day, sum(e.lineInput) AS input, sum(e.lineOutput) AS output, sum(e.lineCacheRead) AS cacheRead, sum(e.lineCacheWrite) AS cacheWrite
-        FROM events e JOIN files f ON f.id = e.file WHERE f.provider = ? AND f.active = 1 GROUP BY day`)
+        FROM events e JOIN files f ON f.id = e.file WHERE f.provider = ? AND f.active = 1 AND e.at IS NOT NULL GROUP BY day`)
       for (const raw of days.iterate(provider)) {
         const { day, ...line } = raw as TokenCounts & { day: string }
         result.lines.set(day, { ...line, total: line.input + line.output + line.cacheRead + line.cacheWrite })
       }
     }
-    db.query("DELETE FROM events WHERE file IN (SELECT id FROM files WHERE provider = ? AND active = 0)").run(provider)
-    db.query("DELETE FROM files WHERE provider = ? AND active = 0").run(provider)
     db.exec("COMMIT")
   } finally { db.close() }
   return result

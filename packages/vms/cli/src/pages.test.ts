@@ -54,6 +54,14 @@ describe("pages", () => {
     for (const prefix of ["", "/", `${id}/`, `${id}/${id}/x/`, "report/", `report/${id}`, `a/b/${id}/`, `Report/${id}/`, `report/${id}/x/`]) expect(publishedPrefix(prefix)).toBe(false)
   })
 
+  test("publishing skips environment and local credential files", async () => {
+    for (const name of ["index.html", ".env", ".env.local", "src/.npmrc", ".ssh/config", ".well-known/example"]) {
+      await write(root, name, "fixture")
+    }
+    expect((await pageFiles(root)).map((file) => file.key)).toEqual([".well-known/example", "index.html"])
+    await expect(pageFiles(join(root, ".env"))).rejects.toThrow("not published")
+  })
+
   test("a directory goes up without .git, each file with its content type, and the page points at it", async () => {
     const dir = await site()
     const result = await publishPage(deps, { source: dir, name: "report" })

@@ -242,6 +242,14 @@ describe("kyora mcp: the tools", () => {
     }
   })
 
+  test("local paths stay within the server directory", async () => {
+    const server = serverFor(cloud.url)
+    const start = cloud.requests.length
+    const attempt = call(server, "storage_get", { bucket: "assets", key: "missing", file: "../elsewhere" })
+    await expect(attempt).rejects.toThrow("server directory")
+    expect(cloud.requests).toHaveLength(start)
+  })
+
   test("storage and pages", async () => {
     const server = serverFor(cloud.url)
     cloud.buckets.set("assets", "eu")
@@ -316,6 +324,19 @@ describe("kyora mcp: the protocol", () => {
     expect((await error("vms_create", { network: "lan" }))?.message).toBe("vms_create: network must be one of none, registries, open")
     expect((await error("vms_exec", { sandbox: "x", command: "true", env: { A: 1 } }))?.message).toBe("vms_exec: env.A must be a string")
     expect((await error("vms_pull", { sandbox: "x", paths: [] }))?.message).toBe("vms_pull: paths needs at least 1 item")
+  })
+
+  test("a duplicate active id never starts another tool", async () => {
+    let calls = 0
+    const tool: Tool = {
+      name: "count", title: "count", description: "count", inputSchema: { type: "object" }, annotations: {},
+      handler: async () => { calls++; await Bun.sleep(10); return calls },
+    }
+    const server = new McpServer({ tools: [tool], context: async (signal) => ({ signal }) as never, secrets: () => [] })
+    const line = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "count" } })
+    const [, duplicate] = await Promise.all([server.line(line), server.line(line)])
+    expect(calls).toBe(1)
+    expect(duplicate[0]).toMatchObject({ error: { code: -32600 } })
   })
 
   test("a call without a login says how to get one", async () => {
