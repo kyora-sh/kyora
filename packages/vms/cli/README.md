@@ -28,6 +28,26 @@ The CLI uploads the current directory to a fresh VM. After `pwd` prints `/work`,
 | `kyora vms attach dev` | Reconnect to the same shell. |
 | `kyora vms rm dev` | Destroy the VM. |
 
+## Publish a page
+
+```sh
+kyora publish ./report
+kyora publish ./dist --name my-app --public --spa
+kyora pages ls
+kyora pages show my-app
+kyora vms domain add www.example.com --page my-app
+```
+
+A publish uploads a directory or a single file to a new prefix in the `pages` bucket. Use `--bucket` to choose another bucket. Review your files first. The CLI skips symlinks, Git metadata, environment files and common local credential files. The limit is 2,000 files and 500 MB.
+
+Publishing with the same name replaces the page. Each publish is private unless you pass `--public`. `kyora pages login NAME` prints a one-time private link. `kyora pages rm NAME` releases the name and removes unused files from a previous CLI publish. Use `--keep-files` to retain them.
+
+## Connect an MCP client
+
+Run `kyora mcp` in the project directory as a stdio server. It uses your CLI login or `KYORA_TOKEN`. To register it with Claude Code, run `claude mcp add kyora -- kyora mcp`.
+
+The tools can upload project files, run commands in VMs, write downloads and manage pages, storage, domains and deploys. Local paths must stay inside the server directory. Review tool requests before approving them. `vms_run` removes the VM after the command unless you request `keep`.
+
 ## Build an image
 
 ```sh

@@ -1,6 +1,7 @@
 import { userEgressAllow } from "@kyora-sh/hostnames"
 import { EventEmitter } from "node:events"
-import { resolve } from "node:path"
+import { lstatSync } from "node:fs"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { NETWORKS, VmsClient, type CreateSpec, type ExecRequest } from "./api"
 import { loadConfig, type Config } from "./config"
 import { DeployUsage, resolveProject } from "./deploys"
@@ -11,11 +12,12 @@ import type { Schema } from "./mcp"
 import { resolveDestructiveTarget, resolveTarget, validName } from "./names"
 import { note } from "./output"
 import { listFiles } from "./pack"
-import { checkName, publishPage, removePage, type PagesDeps } from "./pages"
+import { checkName, contentType, privateName, publishPage, removePage, type PagesDeps } from "./pages"
 import { repoTop } from "./sessions/git"
 import { getSession } from "./sessions/platform"
 import { resolveState } from "./sessions/state"
 import { redact, rememberSecret } from "./redact"
+import { fileBlob, writeStream } from "./runtime"
 import { presignRequest, StorageClient, validBucket } from "./storage"
 import { top } from "./top"
 import { pull, push, remotePath, WORK, type PullResult } from "./transfer"
@@ -109,7 +111,25 @@ const input = <T>(compute: () => T): T => {
   }
 }
 
-const local = (context: ToolContext, path: string) => resolve(context.cwd, path)
+function local(context: ToolContext, path: string): string {
+  const resolved = resolve(context.cwd, path)
+  const rel = relative(context.cwd, resolved)
+  let current = context.cwd
+  if (isAbsolute(rel)) throw new ToolInputError("local paths must stay inside the server directory")
+  for (const part of rel.split(sep)) {
+    if (part === ".." || privateName(part)) throw new ToolInputError("choose a project path inside the server directory")
+    current = join(current, part)
+    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new ToolInputError("local paths cannot follow symlinks")
+  }
+  return resolved
+}
+
+async function projectFiles(dir: string, git: boolean) {
+  const listing = await listFiles(dir, { git })
+  const entries = listing.entries.filter((entry) => !entry.rel.split("/").some(privateName))
+  const bytes = entries.reduce((sum, entry) => sum + (entry.stats.isFile() ? entry.stats.size : 0), 0)
+  return { ...listing, entries, bytes }
+}
 
 /** an argument that goes into a request's path, checked against what it can be (never . or ..) */
 function pathArg(args: Record<string, unknown>, key: string, pattern: RegExp, what: string): string {
@@ -371,7 +391,8 @@ export function kyoraTools(): Tool[] {
         const spec = specOf(args, context)
         const request = execOf(args)
         const outs = input(() => ((args.out as string[] | undefined) ?? []).map((path) => remotePath(path)))
-        const listing = await listFiles(dir, { git: args.git !== false })
+        const to = outs.length ? local(context, text(args.to) ?? dir) : dir
+        const listing = await projectFiles(dir, args.git !== false)
         signal.throwIfAborted()
         let id: string | null = null
         let kept = false
@@ -386,7 +407,7 @@ export function kyoraTools(): Tool[] {
           if (signal.aborted) onCancel()
           const pushed = await push(api, id, listing, WORK, { signal: transfer(signal) })
           const result = await execute(api, id, request, args, signal)
-          const downloads = outs.length ? await pullAll(api, id, outs, local(context, text(args.to) ?? dir), signal) : undefined
+          const downloads = outs.length ? await pullAll(api, id, outs, to, signal) : undefined
           kept = Boolean(args.keep)
           return { sandbox: { id, name: sandbox.name, region: sandbox.region }, kept, upload: { entries: pushed.server.entries ?? listing.entries.length, bytes: pushed.sent }, ...result, ...(downloads ? { downloads } : {}) }
         } finally {
@@ -405,7 +426,8 @@ export function kyoraTools(): Tool[] {
         const dest = input(() => remotePath(text(args.dest) ?? WORK))
         const id = await resolveTarget(context.api, args.sandbox as string)
         context.signal.throwIfAborted()
-        const result = await push(context.api, id, { dir: local(context, text(args.dir) ?? "."), git: args.git !== false }, dest, { signal: transfer(context.signal) })
+        const listing = await projectFiles(local(context, text(args.dir) ?? "."), args.git !== false)
+        const result = await push(context.api, id, listing, dest, { signal: transfer(context.signal) })
         return { sandbox: id, dest, entries: result.server.entries ?? result.listing.entries.length, bytes: result.sent, raw_bytes: result.listing.bytes, duration_ms: result.durationMs, ...(result.warnings.length ? { warnings: sample(result.warnings) } : {}) }
       },
     },
@@ -648,10 +670,11 @@ export function kyoraTools(): Tool[] {
       annotations: { ...WRITE, destructiveHint: true },
       handler: async (args, context) => {
         if ((args.file === undefined) === (args.content === undefined)) throw new ToolInputError("give file or content, one of them")
-        const file = args.file === undefined ? null : Bun.file(local(context, args.file as string))
-        if (file && !(await file.exists())) throw new ToolInputError(`no such file: ${args.file}`)
-        const type = text(args.content_type) ?? (file ? file.type.split(";")[0] || null : "text/plain; charset=utf-8")
-        return context.storage.put(bucketOf(args), args.key as string, file ?? new Blob([args.content as string]), type, transfer(context.signal))
+        const path = args.file === undefined ? null : local(context, args.file as string)
+        if (path && !lstatSync(path, { throwIfNoEntry: false })?.isFile()) throw new ToolInputError("expected a regular file")
+        const type = text(args.content_type) ?? (path ? contentType(path) : "text/plain; charset=utf-8")
+        const body = path ? await fileBlob(path, type) : new Blob([args.content as string])
+        return context.storage.put(bucketOf(args), args.key as string, body, type, transfer(context.signal))
       },
     },
     {
@@ -661,10 +684,10 @@ export function kyoraTools(): Tool[] {
       inputSchema: object({ bucket: string("the bucket"), key: string("the object's key"), file: string("save it to this local path, overwriting what is there"), max_bytes: integer("the most returned as text (default 100000)", 1, 1_000_000) }, ["bucket", "key"]),
       annotations: { ...WRITE, destructiveHint: true },
       handler: async (args, context) => {
+        const path = args.file === undefined ? null : local(context, args.file as string)
         const response = await context.storage.call("GET", context.storage.object(bucketOf(args), args.key as string), { signal: transfer(context.signal) })
-        if (args.file !== undefined) {
-          const path = local(context, args.file as string)
-          return { key: args.key, file: path, size: await Bun.write(path, response) }
+        if (path) {
+          return { key: args.key, file: path, size: await writeStream(path, response.body) }
         }
         const limit = (args.max_bytes as number | undefined) ?? 100_000
         const over = () => new Error(`${args.key} is over max_bytes (${limit}); pass file to save it`)

@@ -29,7 +29,8 @@ export const PAGES_HELP = `kyora publish: a directory or a file as a static page
   kyora pages login <name>   a link, good for 60 seconds, that signs your browser in to a private page
 
 A single file is published under its own name, with an index.html that redirects to it (unless it is
-index.html). At most 2000 files and 500 MB per publish. Serve a public page on your own domain with
+index.html). Check the directory first. Symlinks, .git, .env files and common credential files are skipped.
+At most 2000 files and 500 MB per publish. Serve a public page on your own domain with
 \`kyora vms domain add <hostname> --page <name>\`. --json for JSON.`
 
 export class PagesUsage extends Error {}
@@ -47,7 +48,11 @@ const NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 /** a publish's own directory in the bucket: when it was made, and 32 random bits */
 const PUBLISH_ID = /^\d{8}t\d{6}z-[0-9a-f]{8}$/
 /** never uploaded: a repository's history and the Finder's litter */
-const SKIP = new Set([".git", ".DS_Store"])
+const SKIP = new Set([".git", ".ds_store", ".aws", ".ssh", ".kyora", ".npmrc", ".netrc", ".pypirc", ".gnupg", ".kube"])
+
+export function privateName(name: string): boolean {
+  return SKIP.has(name.toLowerCase()) || /^\.env(?:\.|$)/i.test(name)
+}
 
 const TYPES: Record<string, string> = {
   html: "text/html; charset=utf-8",
@@ -126,6 +131,7 @@ const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.char
 /** the files a publish of `source` uploads: a directory's tree (no symlinks, no .git), or one file and an index.html that leads to it */
 export async function pageFiles(source: string): Promise<PageFile[]> {
   const root = resolve(source)
+  if (root.split(sep).some(privateName)) throw new Error("local configuration and credential files are not published")
   const info = await lstat(root).catch(() => null)
   if (!info) throw new Error(`no such file or directory: ${source}`)
   if (info.isFile()) {
@@ -149,7 +155,7 @@ export async function pageFiles(source: string): Promise<PageFile[]> {
   const anchor = { path: root, dev: info.dev, ino: info.ino }
   const walk = async (dir: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (SKIP.has(entry.name)) continue
+      if (privateName(entry.name)) continue
       const path = join(dir, entry.name)
       if (entry.isDirectory()) await walk(path)
       else if (entry.isFile()) {

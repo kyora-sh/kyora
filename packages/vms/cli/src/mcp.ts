@@ -1,4 +1,5 @@
 import { Console } from "node:console"
+import { setTimeout as delay } from "node:timers/promises"
 import { format } from "node:util"
 import { VERSION } from "./api"
 import { createsInFlight, kyoraTools, toolContext, ToolInputError, type Tool, type ToolContext } from "./mcp-tools"
@@ -17,8 +18,8 @@ export const MCP_HELP = `kyora mcp: the kyora CLI as an MCP server on stdio
 
 Its tools run VMs (create, exec, run, push, pull, destroy), publish pages, and manage storage,
 public URLs, custom domains and deploys, as your \`kyora login\` (or KYORA_TOKEN in the server's
-environment). Tokens never appear in tool results. Relative paths are relative to the directory the
-server was started in.`
+environment). Local paths must stay inside the server directory. Review each tool call before
+approving uploads, commands, downloads or changes to your account.`
 
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
@@ -143,9 +144,10 @@ export class McpServer {
   }
 
   private async call(id: Id, params: Record<string, unknown>): Promise<Frame | null> {
+    if (id !== null && this.running.has(id)) return this.error(id, INVALID_REQUEST, "a tool with that id is still running")
     const tool = typeof params.name === "string" ? this.tools.get(params.name) : undefined
     if (!tool) return this.error(id, INVALID_PARAMS, `no tool ${String(params.name)}`)
-    const args = params.arguments ?? {}
+    const args = params.arguments === undefined ? {} : params.arguments
     const invalid = validate(tool.inputSchema, args)
     if (invalid) return this.error(id, INVALID_PARAMS, `${tool.name}: ${invalid}`)
     const controller = new AbortController()
@@ -196,7 +198,7 @@ export function validate(schema: Schema, value: unknown, path = ""): string | nu
       for (const name of schema.required ?? []) if (record[name] === undefined || record[name] === null) return `${child(name)} is required`
       for (const [name, field] of Object.entries(record)) {
         if (field === undefined) continue
-        const property = schema.properties?.[name] ?? (typeof schema.additionalProperties === "object" ? schema.additionalProperties : undefined)
+        const property = schema.properties && Object.hasOwn(schema.properties, name) ? schema.properties[name] : typeof schema.additionalProperties === "object" ? schema.additionalProperties : undefined
         if (!property) return `${child(name)} is not a known argument`
         const problem = validate(property, field, child(name))
         if (problem) return problem
@@ -322,15 +324,13 @@ export async function mcpMain(): Promise<number> {
     const handled: Promise<void> = server.line(line).then(reply, (error) => note(`mcp: ${message(error)}`)).finally(() => handling.delete(handled))
     handling.add(handled)
   }
-  const reader = Bun.stdin.stream().getReader()
   const decoder = new TextDecoder()
   let open = true
   const ended = (async () => {
     let buffer = ""
-    while (open) {
-      const { done, value } = await reader.read()
-      if (done || !open) break
-      buffer += decoder.decode(value, { stream: true })
+    for await (const chunk of process.stdin) {
+      if (!open) break
+      buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true })
       let newline: number
       while (open && (newline = buffer.indexOf("\n")) !== -1) {
         take(buffer.slice(0, newline))
@@ -342,13 +342,15 @@ export async function mcpMain(): Promise<number> {
   await Promise.race([ended, signal])
   // no new work from here on
   open = false
-  reader.cancel().catch(() => {})
+  process.stdin.destroy()
   const wait = createsInFlight() > 0 ? SHUTDOWN_CREATING_MS : SHUTDOWN_MS
   const deadline = Date.now() + wait
   await server.shutdown("the MCP client went away", wait)
-  const left = () => Bun.sleep(Math.max(0, deadline - Date.now()))
-  await Promise.race([Promise.allSettled([...handling]), left()])
-  await Promise.race([writing, Bun.sleep(5_000)])
+  const bound = new AbortController()
+  const timeout = (ms: number) => delay(ms, undefined, { signal: bound.signal }).catch(() => {})
+  await Promise.race([Promise.allSettled([...handling]), timeout(Math.max(0, deadline - Date.now()))])
+  await Promise.race([writing, timeout(5_000)])
+  bound.abort()
   flush()
   process.off("SIGTERM", signalled)
   process.off("SIGINT", signalled)

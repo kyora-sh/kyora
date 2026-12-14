@@ -318,6 +318,8 @@ describe("kyora mcp: the protocol", () => {
   test("arguments are checked against the tool's schema", async () => {
     const error = async (name: string, args: unknown) => (await request(server(), "tools/call", { name, arguments: args })).error
     expect(await error("nope", {})).toMatchObject({ code: -32602, message: "no tool nope" })
+    expect(await error("vms_list", null)).toMatchObject({ code: -32602 })
+    expect(await error("vms_list", { constructor: "bogus" })).toMatchObject({ code: -32602 })
     expect(await error("vms_exec", { sandbox: "x" })).toMatchObject({ code: -32602, message: "vms_exec: command is required" })
     expect((await error("vms_exec", { sandbox: "x", command: "true", bogus: 1 }))?.message).toBe("vms_exec: bogus is not a known argument")
     expect((await error("vms_exec", { sandbox: "x", command: "true", timeout_seconds: 1.5 }))?.message).toBe("vms_exec: timeout_seconds must be a whole number")
