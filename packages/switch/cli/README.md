@@ -76,7 +76,7 @@ From a checkout: `bun packages/switch/cli/src/index.ts status`.
 
 Supports macOS and Linux. Windows is untested.
 
-On macOS, Claude credentials are read from the keychain first, falling back to the file when the keychain item is absent. Loading a slot verifies the keychain write and updates the credentials file too.
+On macOS, Claude credentials are read from the keychain first, falling back to the file when the keychain item is absent. Loading a slot verifies the keychain write and updates the credentials file too. Keychain writes use standard input. A command over 4096 bytes fails before sending the value.
 
 To run from a checkout, add a symlink on your PATH:
 

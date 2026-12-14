@@ -163,7 +163,7 @@ export interface KeychainStore {
 export const systemKeychain = (): KeychainStore => ({
   supported: keychainSupported(),
   read: (service) => keychainRead(service),
-  write: (service, text) => keychainWrite(text, service, undefined, { argv: false }),
+  write: (service, text) => keychainWrite(text, service),
   delete: (service) => keychainDelete(service),
 })
 

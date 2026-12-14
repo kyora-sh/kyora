@@ -5,7 +5,7 @@ export const KEYCHAIN_SERVICE = "Claude Code-credentials"
 
 const STDIN_LIMIT = 4096
 
-/** a blob too long for `security -i`, which a write without the argv fallback refuses */
+/** a blob too long for `security -i` */
 export class KeychainTooLarge extends Error {}
 
 export function keychainAccount(): string {
@@ -45,20 +45,9 @@ export async function keychainDelete(service = KEYCHAIN_SERVICE, account = keych
   }
 }
 
-async function security(command: string[], input?: string): Promise<{ ok: boolean; exitCode: number }> {
-  const { code } = await run(command, { stdin: input })
-  return { ok: code === 0, exitCode: code }
-}
-
-/**
- * Stores the blob the way Claude Code does: hex-encoded through `security -i`
- * (`ascii`: as plain text with -w, the way go-keyring writes agy's login),
- * which keeps the secret out of the process arguments, falling back to argv
- * because `security -i` truncates any command line past 4096 characters.
- * With `argv: false` there is no fallback: a blob too long for stdin is refused.
- */
-export async function keychainWrite(secret: string, service = KEYCHAIN_SERVICE, account = keychainAccount(), options: { argv?: boolean; ascii?: boolean } = {}): Promise<void> {
-  if (/["\\]/.test(account) || /["\\]/.test(service)) {
+/** Sends the value over stdin only. The keychain's interactive mode truncates lines past 4096 bytes. */
+export async function keychainWrite(secret: string, service = KEYCHAIN_SERVICE, account = keychainAccount(), options: { ascii?: boolean } = {}): Promise<void> {
+  if (/["\\\r\n]/.test(account) || /["\\\r\n]/.test(service)) {
     throw new Error(`cannot quote keychain account "${account}" or service "${service}"`)
   }
   if (options.ascii && !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(secret)) throw new Error("keychain value is not plain ASCII")
@@ -66,16 +55,8 @@ export async function keychainWrite(secret: string, service = KEYCHAIN_SERVICE, 
   const value = options.ascii ? ["-w", secret] : ["-X", Buffer.from(secret, "utf8").toString("hex")]
   const command = `add-generic-password -U -a "${account}" -s "${service}" ${options.ascii ? `-w "${secret}"` : value.join(" ")}\n`
 
-  if (command.length <= STDIN_LIMIT && (await security(["security", "-i"], command)).ok) {
-    if ((await keychainRead(service, account))?.trim() === secret.trim()) return
-  }
-  if (options.argv === false) {
-    if (command.length > STDIN_LIMIT) throw new KeychainTooLarge(`too large for the keychain's stdin (${secret.length} bytes)`)
-    throw new Error("keychain write failed")
-  }
-
-  // argv is visible only to this user's processes, which can read this keychain item through `security` anyway
-  const argv = await security(["security", "add-generic-password", "-U", "-a", account, "-s", service, ...value])
-  if (!argv.ok) throw new Error(`keychain write failed (exit ${argv.exitCode})`)
+  if (Buffer.byteLength(command) > STDIN_LIMIT) throw new KeychainTooLarge("too large for the keychain's stdin")
+  const { code } = await run(["security", "-i"], { stdin: command })
+  if (code !== 0) throw new Error(`keychain write failed (exit ${code})`)
   if ((await keychainRead(service, account))?.trim() !== secret.trim()) throw new Error("keychain write verification failed")
 }
