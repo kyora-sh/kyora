@@ -2,9 +2,9 @@ import asyncio
 import time
 
 import pytest
-from fakes import error, hang, json, sandbox
+from fakes import domain, error, hang, json, page, sandbox
 
-from kyora import FileInput, KyoraError
+from kyora import FileInput, KyoraError, models
 from kyora._tar import pack_files, unpack
 
 pytestmark = pytest.mark.anyio
@@ -18,6 +18,16 @@ def small(monkeypatch):
     from kyora import _client
 
     monkeypatch.setattr(_client, "SINGLE_UPLOAD_BYTES", 256 * KiB)
+
+
+def test_domain_request_is_constructible_with_exactly_one_target():
+    host = "docs.example.com"
+    assert models.CreateDomainRequest(hostname=host, label="web").label == "web"
+    assert models.CreateDomainRequest(hostname=host, page="site", dcv="txt").page == "site"
+    with pytest.raises(ValueError):
+        models.CreateDomainRequest(hostname=host)
+    with pytest.raises(ValueError):
+        models.CreateDomainRequest(hostname=host, page="site", label="web")
 
 
 def test_packs_files_with_their_parent_directories_and_reads_them_back():
@@ -378,6 +388,72 @@ async def test_a_restore_given_two_different_keys_sends_nothing(client):
     assert requests == []
 
 
+@pytest.mark.parametrize("header", ["false", "true", None])
+async def test_a_replay_callback_failure_cleans_up_only_an_owned_restore(client, header):
+    def handler(r, i):
+        if r.method == "POST":
+            return json(202, sandbox("sb_r", status="starting"), {"Idempotent-Replayed": header} if header else {})
+        return json(204)
+
+    async def stop(value):
+        raise RuntimeError("stop")
+
+    kyora, requests = client(handler)
+    with pytest.raises(RuntimeError, match="stop"):
+        await kyora.snapshots.restore("snap_1", idempotency_key="job-42", on_replayed=stop)
+    assert [r.method for r in requests] == (["POST", "DELETE"] if header == "false" else ["POST"])
+
+
+async def test_a_restore_under_the_callers_key_that_kyora_says_this_call_made_is_destroyed_when_it_fails(client):
+    def handler(r, i):
+        if r.method == "POST":
+            return json(202, sandbox("sb_r", status="starting"), {"idempotent-replayed": "false"})
+        if r.method == "DELETE":
+            return json(204)
+        return json(200, sandbox("sb_r", status="failed"))
+
+    kyora, requests = client(handler)
+    seen = []
+    with pytest.raises(KyoraError) as caught:
+        await kyora.snapshots.restore("snap_1", idempotency_key="job-42", interval=0.005, on_replayed=seen.append)
+    assert caught.value.code == "sandbox_ended"
+    assert caught.value.sandbox_id is None
+    assert seen == [False]
+    assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/sandboxes/sb_r")
+
+
+@pytest.mark.parametrize("headers", [{"idempotent-replayed": "true"}, {}, {"idempotent-replayed": "maybe"}])
+async def test_a_restore_under_the_callers_key_that_kyora_answers_as_replayed_or_doesnt_say_is_left_running(
+    client, headers
+):
+    def handler(r, i):
+        if r.method == "POST":
+            return json(202, sandbox("sb_r", status="starting"), headers)
+        if r.method == "DELETE":
+            return json(204)
+        return json(200, sandbox("sb_r", status="failed"))
+
+    kyora, requests = client(handler)
+    with pytest.raises(KyoraError) as caught:
+        await kyora.snapshots.restore("snap_1", idempotency_key="job-42", interval=0.005)
+    assert (caught.value.code, caught.value.sandbox_id) == ("sandbox_ended", "sb_r")
+    assert "DELETE" not in [r.method for r in requests]
+
+
+async def test_a_restore_under_the_sdks_key_is_destroyed_when_it_fails_even_when_kyora_answers_it_as_replayed(client):
+    def handler(r, i):
+        if r.method == "POST":
+            return json(202, sandbox("sb_r", status="starting"), {"idempotent-replayed": "true"})
+        if r.method == "DELETE":
+            return json(204)
+        return json(200, sandbox("sb_r", status="failed"))
+
+    kyora, requests = client(handler)
+    with pytest.raises(KyoraError):
+        await kyora.snapshots.restore("snap_1", interval=0.005)
+    assert requests[-1].method == "DELETE"
+
+
 async def test_a_restore_that_replays_anothers_sandbox_under_the_same_key_never_destroys_it(client):
     gets = []
 
@@ -449,6 +525,100 @@ async def test_ports_and_tokens_reach_their_operations(client):
         "DELETE /v1/tokens/tok_1",
     ]
     assert requests[3].json["constraints"] == {"labels": {"ci": "1"}, "maxSandboxes": 2}
+
+
+async def test_pages_reach_their_operations(client):
+    def handler(r, i):
+        if r.method == "POST" and r.url.path.endswith("/login"):
+            return json(200, {"loginUrl": "https://docs-site.example.test/login#once"})
+        if r.method == "POST":
+            return json(201, page("docs-site", "build/42/"))
+        if r.method == "DELETE":
+            return json(204)
+        if r.url.path == "/v1/pages":
+            return json(200, {"pages": [page("docs-site", "build/42/")]})
+        return json(200, page("docs-site", "build/42/"))
+
+    kyora, requests = client(handler)
+    published = await kyora.pages.publish(
+        {"name": "docs-site", "bucket": "site", "prefix": "build/42/", "public": True, "not_found": "missing.html"}
+    )
+    assert str(published.url) == "https://docs-site.example.test/"
+    assert [listed.name for listed in await kyora.pages.list()] == ["docs-site"]
+    assert (await kyora.pages.get("docs-site")).prefix == "build/42/"
+    assert str((await kyora.pages.login("docs-site")).login_url) == "https://docs-site.example.test/login#once"
+    assert await kyora.pages.delete("docs-site") is True
+    assert [f"{r.method} {r.url.path}" for r in requests] == [
+        "POST /v1/pages",
+        "GET /v1/pages",
+        "GET /v1/pages/docs-site",
+        "POST /v1/pages/docs-site/login",
+        "DELETE /v1/pages/docs-site",
+    ]
+    assert requests[0].json == {
+        "name": "docs-site",
+        "bucket": "site",
+        "prefix": "build/42/",
+        "public": True,
+        "notFound": "missing.html",
+    }
+
+
+async def test_a_repointed_page_answers_200_with_its_new_prefix(client):
+    kyora, _ = client(lambda r, i: json(200, page("docs-site", r.json["prefix"])))
+    assert (
+        await kyora.pages.publish({"name": "docs-site", "bucket": "site", "prefix": "build/43/"})
+    ).prefix == "build/43/"
+
+
+async def test_domains_reach_their_operations_for_a_port_name_or_a_page(client):
+    def handler(r, i):
+        if r.method == "POST":
+            target = {"page": r.json["page"]} if "page" in r.json else {"label": r.json["label"]}
+            return json(201, domain(r.json["hostname"], **target))
+        if r.method == "DELETE":
+            return json(204)
+        if r.url.path == "/v1/domains":
+            return json(200, {"domains": [domain("app.example.com", label="web")]})
+        return json(200, domain("app.example.com", label="web"))
+
+    kyora, requests = client(handler)
+    assert (await kyora.domains.create("app.example.com", label="web")).label == "web"
+    assert (await kyora.domains.create("docs.example.com", page="docs-site", dcv="txt")).page == "docs-site"
+    assert [listed.hostname for listed in await kyora.domains.list()] == ["app.example.com"]
+    assert (await kyora.domains.get("app.example.com")).status == "unverified"
+    assert await kyora.domains.delete("app.example.com") is True
+    assert [f"{r.method} {r.url.path}" for r in requests] == [
+        "POST /v1/domains",
+        "POST /v1/domains",
+        "GET /v1/domains",
+        "GET /v1/domains/app.example.com",
+        "DELETE /v1/domains/app.example.com",
+    ]
+    assert requests[0].json == {"hostname": "app.example.com", "label": "web"}
+    assert requests[1].json == {"hostname": "docs.example.com", "page": "docs-site", "dcv": "txt"}
+
+
+async def test_a_domain_needs_exactly_one_of_label_and_page(client):
+    kyora, requests = client(lambda r, i: json(201, domain("app.example.com", label="web")))
+    with pytest.raises(TypeError):
+        await kyora.domains.create("app.example.com")
+    with pytest.raises(TypeError):
+        await kyora.domains.create("app.example.com", label="web", page="docs-site")
+    assert requests == []
+
+
+async def test_a_delete_of_a_page_or_domain_that_is_already_gone_answers_false(client):
+    kyora, _ = client(lambda r, i: error(404, "not_found"))
+    assert await kyora.pages.delete("docs-site") is False
+    assert await kyora.domains.delete("app.example.com") is False
+
+
+async def test_other_errors_of_a_page_delete_are_raised(client):
+    kyora, _ = client(lambda r, i: error(409, "page_changed"))
+    with pytest.raises(KyoraError) as caught:
+        await kyora.pages.delete("docs-site")
+    assert (caught.value.code, caught.value.status) == ("page_changed", 409)
 
 
 async def test_a_streamed_call_keeps_its_deadline_through_the_body(client):

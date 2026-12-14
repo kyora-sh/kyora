@@ -614,12 +614,16 @@ export interface DomainList {
   domains: Domain[]
 }
 
-export interface CreateDomainRequest {
-  hostname?: string
+/** Exactly one of label and page. */
+export type CreateDomainRequest = ({
+  hostname: string
+  /** One of your public URL names. */
   label?: string
-  name?: string
-  [key: string]: unknown
-}
+  /** One of your page names. */
+  page?: string
+  /** How the certificate is validated: http (the default) or txt. A domain already being validated keeps its method. */
+  dcv?: "http" | "txt"
+} & ({ label: unknown; page?: never } | { label?: never; page: unknown }))
 
 export interface Page {
   name: string
