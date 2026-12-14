@@ -287,8 +287,8 @@ class Sandboxes:
         this call), so a retry never creates a second one. A create cut short by its deadline may still have
         made its sandbox: the same create with the same key answers that sandbox. With `wait` (seconds) in
         the spec, a create kyora has no room for waits in line: this long-polls its ticket until the sandbox
-        is placed, calling `on_queued` with each ticket, and takes it out of line at the deadline or on
-        cancellation. Once the create answers its sandbox or its ticket (never for an error), `on_replayed`
+        is placed, calling `on_queued` with each ticket. On failure it cancels only tickets known to belong to
+        this call. Once the create answers its sandbox or its ticket (never for an error), `on_replayed`
         gets the answer's Idempotent-Replayed: True when it is a create an earlier request under the same key
         started (with your own key, possibly someone else's), False when this call's request made it, None
         when kyora doesn't say."""
@@ -299,6 +299,7 @@ class Sandboxes:
         until = end_of(options, wait + QUEUE_GRACE if wait else CREATE_TIMEOUT)
         parts = RequestParts(body=body, idempotency_key=idempotency_key)
 
+        key = caller_key("createSandbox", idempotency_key, options.get("headers"))
         queued: str | None = None
         replayed: bool | None = None
 
@@ -315,15 +316,17 @@ class Sandboxes:
         call: CallOptions = {**options, "timeout": math.inf, "deadline": until}
         try:
             _, answer = await self._transport.read("createSandbox", parts, call, read)
-            await self._transport.within(notify(on_replayed, replayed), until, "createSandbox")
             if queued is None:
-                return load(Sandbox, answer, "createSandbox")
+                sandbox = load(Sandbox, answer, "createSandbox")
+                await self._transport.within(notify(on_replayed, replayed), until, "createSandbox")
+                return sandbox
             ticket = load(QueueTicket, answer, "createSandbox")
+            await self._transport.within(notify(on_replayed, replayed), until, "createSandbox")
         except BaseException:
-            if queued is not None:
+            if queued is not None and (not key or replayed is False):
                 await self._leave_line(queued)
             raise
-        return await self._wait_in_line(ticket, until, on_queued)
+        return await self._wait_in_line(ticket, until, on_queued, owned=not key or replayed is False)
 
     async def _leave_line(self, ticket: str) -> None:
         """out of line, so kyora never places a sandbox nobody waits for"""
@@ -333,7 +336,7 @@ class Sandboxes:
             pass
 
     async def _wait_in_line(
-        self, ticket: QueueTicket, until: float, on_queued: Callable[[QueueTicket], Any] | None
+        self, ticket: QueueTicket, until: float, on_queued: Callable[[QueueTicket], Any] | None, *, owned: bool
     ) -> Sandbox:
         failures = 0
 
@@ -365,7 +368,8 @@ class Sandboxes:
                 queued = load(QueueTicket, answer, "getQueueTicket")
                 await self._transport.within(notify(on_queued, queued), until, "createSandbox")
         except BaseException:
-            await self._leave_line(ticket.ticket)
+            if owned:
+                await self._leave_line(ticket.ticket)
             raise
 
     async def ticket(

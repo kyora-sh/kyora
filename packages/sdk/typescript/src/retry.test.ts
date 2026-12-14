@@ -144,6 +144,25 @@ describe("idempotency keys", () => {
 })
 
 describe("Idempotent-Replayed", () => {
+  test("a malformed success never notifies a replay callback", async () => {
+    const { kyora } = client(() => json(201, {}, { "idempotent-replayed": "false" }))
+    const seen: Array<boolean | null> = []
+    await expect(kyora.sandboxes.create({}, { onReplayed: (value) => seen.push(value) })).rejects.toMatchObject({ code: "bad_response" })
+    expect(seen).toEqual([])
+  })
+
+  test("a failing callback leaves a caller's shared ticket alone unless this request made it", async () => {
+    const ticket = { ticket: "q_8", status: "queued", position: 1, ahead: 0, depth: 1, enqueuedAt: "x", waitUntil: "y", poll: "/v1/queue/q_8" }
+    for (const header of ["true", undefined, "maybe", "false"]) {
+      const { kyora, requests } = client((request) => request.method === "POST" ? json(202, ticket, header ? { "Idempotent-Replayed": header } : {}) : json(204, null))
+      await expect(kyora.sandboxes.create({ wait: 30 }, {
+        headers: { "Idempotency-Key": "caller" },
+        onReplayed: () => { throw new Error("stop") },
+      })).rejects.toThrow("stop")
+      expect(requests.map((r) => r.method)).toEqual(header === "false" ? ["POST", "DELETE"] : ["POST"])
+    }
+  })
+
   test("a create reports whether its answer is an earlier request's create: true, false, or null when kyora doesn't say", async () => {
     const headers: Array<Record<string, string>> = [{ "idempotent-replayed": "true" }, { "idempotent-replayed": "false" }, {}, { "Idempotent-Replayed": "False" }]
     const { kyora } = client((_, index) => json(201, sandbox(`sb_${index}`), headers[index]))

@@ -267,6 +267,31 @@ async def test_a_create_answered_with_an_error_never_calls_on_replayed(client):
     assert seen == []
 
 
+async def test_a_malformed_success_never_notifies_a_replay_callback(client):
+    kyora, _ = client(lambda r, i: json(201, {}, {"idempotent-replayed": "false"}))
+    seen = []
+    with pytest.raises(KyoraError) as caught:
+        await kyora.sandboxes.create({}, on_replayed=seen.append)
+    assert caught.value.code == "bad_response"
+    assert seen == []
+
+
+@pytest.mark.parametrize("header", ["true", None, "maybe", "false"])
+async def test_a_failing_callback_preserves_a_shared_ticket_unless_this_request_made_it(client, header):
+    def handler(r, i):
+        if r.method == "POST":
+            return json(202, ticket("q_8"), {"Idempotent-Replayed": header} if header else {})
+        return json(204)
+
+    def stop(value):
+        raise RuntimeError("stop")
+
+    kyora, requests = client(handler)
+    with pytest.raises(RuntimeError, match="stop"):
+        await kyora.sandboxes.create({"wait": 30}, headers={"Idempotency-Key": "caller"}, on_replayed=stop)
+    assert [r.method for r in requests] == (["POST", "DELETE"] if header == "false" else ["POST"])
+
+
 async def test_an_async_on_replayed_is_awaited(client):
     kyora, _ = client(lambda r, i: json(201, sandbox("sb_1"), {"idempotent-replayed": "false"}))
     seen = []

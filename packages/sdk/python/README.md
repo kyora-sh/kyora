@@ -125,7 +125,7 @@ for found in kyora.sandboxes.iterate(labels={"run": "42"}):
     kyora.sandboxes.delete(found.id)
 ```
 
-With `wait` (seconds) in the create, a create kyora has no room for right now waits in line instead of failing with `no_capacity`; `on_queued` sees each ticket, and the deadline or a cancellation takes it out of line.
+Set `wait` in seconds to queue a create when capacity is full. `on_queued` sees each ticket. The SDK cancels the ticket if the wait fails or you cancel. If you supply an idempotency key it only cancels when `Idempotent-Replayed` is `false` on the create response. Otherwise another caller may still be waiting on that ticket.
 
 ## Exec
 

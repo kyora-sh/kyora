@@ -345,21 +345,25 @@ export class Sandboxes {
   /**
    * Creates a sandbox, under an Idempotency-Key, so a retry never creates a second one. With
    * `wait` (seconds) a create kyora has no room for waits in line: this long-polls its ticket until
-   * the sandbox is placed, and takes it out of line at the deadline or on abort.
+   * the sandbox is placed. On failure it cancels only tickets known to belong to this call.
    */
   async create(spec: CreateSandboxRequest = {}, options: CreateOptions = {}): Promise<Sandbox> {
     const body: CreateSandboxRequest = this.kyora.region !== undefined && spec.region === undefined ? { ...spec, region: this.kyora.region } : spec
     const until = endOf(options, spec.wait ? spec.wait * 1000 + QUEUE_GRACE_MS : CREATE_TIMEOUT_MS)
     const parts: RequestParts = { body }
-    if (options.idempotencyKey) parts.idempotencyKey = options.idempotencyKey
+    const key = callerKey("createSandbox", options.idempotencyKey, options.headers)
+    if (key) parts.idempotencyKey = key
     // read inside the call: a body that breaks off is asked again, under the same Idempotency-Key
     const { status, answer, replayed } = await this.transport.read("createSandbox", parts, { ...options, timeoutMs: Infinity, deadline: until }, async (response) => ({ status: response.status, answer: await readJson<unknown>("createSandbox", response), replayed: replayedOf(response) }))
-    if (status === 202 && isTicket(answer)) return this.waitInLine(answer, until, options, replayed)
+    if (status === 202 && isTicket(answer)) return this.waitInLine(answer, until, options, replayed, !key || replayed === false)
+    if (!answer || typeof answer !== "object" || !("id" in answer) || typeof answer.id !== "string" || !answer.id) {
+      throw new KyoraError({ code: "bad_response", status, message: "createSandbox: expected a sandbox or queue ticket", operation: "createSandbox" })
+    }
     options.onReplayed?.(replayed)
     return answer as Sandbox
   }
 
-  private async waitInLine(ticket: QueueTicket, until: number, options: CreateOptions, replayed: boolean | null): Promise<Sandbox> {
+  private async waitInLine(ticket: QueueTicket, until: number, options: CreateOptions, replayed: boolean | null, owned: boolean): Promise<Sandbox> {
     let failures = 0
     try {
       options.onReplayed?.(replayed)
@@ -384,7 +388,7 @@ export class Sandboxes {
       }
     } catch (error) {
       // out of line, so kyora never places a sandbox nobody waits for
-      await this.cancelTicket(ticket.ticket).catch(() => undefined)
+      if (owned) await this.cancelTicket(ticket.ticket).catch(() => undefined)
       throw error
     }
   }
