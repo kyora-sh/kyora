@@ -103,6 +103,22 @@ describe("storage", () => {
     expect(new TextDecoder().decode(requests[0]!.body!)).toBe("hello")
   })
 
+  test("a missing or empty multipart id never triggers an unscoped write or delete", async () => {
+    for (const uploadId of [undefined, ""]) {
+      const { kyora, requests } = client((request) => request.method === "POST"
+        ? json(201, { key: "big", uploadId, maxPartBytes: 32 * MiB, maxParts: 10000 })
+        : error(400, "invalid_request"))
+      await expect(kyora.storage.objects.put("site", "big", new Uint8Array(65 * MiB))).rejects.toMatchObject({ code: "bad_response" })
+      expect(requests.map(route)).toEqual(["POST /v1/storage/buckets/site/o/big?uploads="])
+    }
+  })
+
+  test("a malformed bucket delete response never causes a second delete", async () => {
+    const { kyora, requests } = client((_, index) => index === 0 ? json(200, {}) : error(400, "invalid_request"))
+    await expect(kyora.storage.buckets.delete("site", { force: true })).rejects.toMatchObject({ code: "bad_response" })
+    expect(requests).toHaveLength(1)
+  })
+
   test("a large object goes up in parts and is completed", async () => {
     const { kyora, requests } = client((request) => {
       const query = request.url.searchParams

@@ -206,6 +206,19 @@ def multipart(max_part_bytes=128 * KiB, max_parts=10000, fail_parts=False):
     return answer
 
 
+async def test_an_empty_upload_id_never_triggers_an_unscoped_write_or_delete(client, small):
+    def handler(r, i):
+        if r.method == "POST":
+            return json(201, {"key": "big", "uploadId": "", "maxPartBytes": 256 * KiB, "maxParts": 10000})
+        return error(400, "invalid_request")
+
+    kyora, requests = client(handler)
+    with pytest.raises(KyoraError) as caught:
+        await kyora.storage.objects.put("site", "big", bytes(257 * KiB))
+    assert caught.value.code == "bad_response"
+    assert [route(r) for r in requests] == ["POST /v1/storage/buckets/site/o/big?uploads="]
+
+
 async def test_a_large_object_goes_up_in_parts_and_is_completed(client, small):
     kyora, requests = client(multipart())
     chunks = [b"x" * (100 * KiB)] * 2 + [b"y" * (56 * KiB + 1)]
