@@ -133,6 +133,17 @@ describe("storage", () => {
     expect(requests).toHaveLength(1)
   })
 
+  test("a bad part receipt aborts before sending more data", async () => {
+    for (const receipt of [{}, { partNumber: 2, etag: "wrong" }, { partNumber: 1, etag: "" }]) {
+      const { kyora, requests } = client((request, i) => {
+        if (i === 0) return json(201, { key: "big", uploadId: "up_1", maxPartBytes: 32 * MiB, maxParts: 10000 })
+        return request.method === "DELETE" ? json(204, null) : json(200, receipt)
+      })
+      await expect(kyora.storage.objects.put("site", "big", new Uint8Array(65 * MiB))).rejects.toMatchObject({ code: "bad_response" })
+      expect(requests.map((request) => request.method)).toEqual(["POST", "PUT", "DELETE"])
+    }
+  })
+
   test("a large object goes up in parts and is completed", async () => {
     const { kyora, requests } = client((request) => {
       const query = request.url.searchParams

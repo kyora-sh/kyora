@@ -229,6 +229,16 @@ def multipart(max_part_bytes=128 * KiB, max_parts=10000, fail_parts=False):
     return answer
 
 
+@pytest.mark.parametrize("receipt", [{}, {"partNumber": 2, "etag": "wrong"}, {"partNumber": 1, "etag": ""}])
+async def test_a_bad_part_receipt_aborts_before_sending_more_data(client, small, receipt):
+    normal = multipart()
+    kyora, requests = client(lambda r, i: json(200, receipt) if r.method == "PUT" else normal(r, i))
+    with pytest.raises(KyoraError) as caught:
+        await kyora.storage.objects.put("site", "big", bytes(512 * KiB))
+    assert caught.value.code == "bad_response"
+    assert [r.method for r in requests] == ["POST", "PUT", "DELETE"]
+
+
 async def test_an_empty_upload_id_never_triggers_an_unscoped_write_or_delete(client, small):
     def handler(r, i):
         if r.method == "POST":
