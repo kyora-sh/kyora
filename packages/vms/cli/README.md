@@ -28,6 +28,14 @@ The CLI uploads the current directory to a fresh VM. After `pwd` prints `/work`,
 | `kyora vms attach dev` | Reconnect to the same shell. |
 | `kyora vms rm dev` | Destroy the VM. |
 
+## Build an image
+
+```sh
+kyora image build ci-web --from gha-runner --file setup.sh --allow downloads.example.com
+```
+
+Repeat `--allow` for up to 32 hostnames or wildcard suffixes such as `'*.example.com'`. These hosts are available to the build alongside the package registries. Changing the list keeps the same image cache key.
+
 `kyora --help` · `kyora vms --help` · [Docs](https://docs.kyora.sh) · [kyora.sh](https://kyora.sh)
 
 Apache-2.0. The package includes `LICENSE` and `NOTICE`.
