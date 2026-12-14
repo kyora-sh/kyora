@@ -1,4 +1,5 @@
 import { posix } from "node:path"
+import { WindowsNames } from "../../shared/windows-names"
 import { ApiError, finalRefusal, type MultipartUpload, type UploadResult, type VmsClient } from "./api"
 import { STILL_RECONNECTING_MS, type ReattachPolicy } from "./exec"
 import { extractTar, type ExtractResult } from "./extract"
@@ -19,6 +20,16 @@ export function remotePath(path: string, base = WORK): string {
   const allowed = [WORK, "/tmp"].some((root) => abs === root || abs.startsWith(`${root}/`))
   if (!allowed) throw new Error(`${path}: sandbox paths live under /work (or /tmp)`)
   return abs
+}
+
+/** why a Windows sandbox can't take these files: its agent's own rule, over the whole listing; null when it can */
+export function windowsFault(entries: PackEntry[]): string | null {
+  const names = new WindowsNames()
+  for (const entry of entries) {
+    const fault = names.fault(entry.rel, entry.stats.isDirectory())
+    if (fault !== null) return `a Windows sandbox can't take these files: ${fault}`
+  }
+  return null
 }
 
 export interface PushOptions {
@@ -81,7 +92,7 @@ export async function push(api: VmsClient, id: string, source: Listing | { dir: 
     ...(parts !== undefined ? { parts } : {}),
   })
   if (platform) {
-    const { server, parts } = await pushInParts(api, id, dest, bodies, makers, options.signal, options.partsInFlight)
+    const { server, parts } = await pushInParts(api, id, dest, files.entries, bodies, makers, options.signal, options.partsInFlight)
     return result(server, parts)
   }
   // a kyora-vmd: the whole tar in one PUT (one per shard). One the network or a restart of the
@@ -239,6 +250,7 @@ async function pushInParts(
   api: VmsClient,
   id: string,
   dest: string,
+  entries: PackEntry[],
   bodies: UploadBody[],
   makers: (() => UploadBody)[],
   signal?: AbortSignal,
@@ -267,6 +279,9 @@ async function pushInParts(
         const opened = { uploadId: upload.uploadId, completed: false }
         record = opened
         open.push(opened)
+        // over all shards: the Windows agent checks each archive on its own, and two names that are one on Windows, in two of them, would pass it
+        const fault = upload.os === "windows" ? windowsFault(entries) : null
+        if (fault !== null) throw new Error(fault)
         pool ??= new PartPool(inFlight ?? partsInFlight(upload.partSize))
         phase = "parts"
         const sent = await sendParts({ put: (n, part, partSignal) => api.uploadPart(id, upload.uploadId, n, part, partSignal) }, body.stream, upload.partSize, {

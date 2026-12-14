@@ -149,6 +149,15 @@ sandbox (run, create, new):
                     default image); desktop for a screen to drive (computer use); one of your
                     account's images as name (its newest; the version kyora.image.lock pins, if
                     this directory has one), name@N, name@sha256:… or img_… (kyora vms image ls)
+  --os linux|macos|windows  macos (create and run) boots macOS on arm64 (image macos-15)
+                    on network open, 6 vCPUs/16G (or --cpus 12 --memory 32G), disk 100G;
+                    exec, files and desktop links (no terminal, snapshots or hibernation). It
+                    never waits for capacity (--wait is not used), a full fleet fails at once.
+                    windows (create and run) boots Windows Server (windows-ci by default,
+                    or --image windows-desktop) on network open, 4 vCPUs/12G (also
+                    4/16G or 8/32G), disk 150G. Exec and files under /work, which
+                    is D:\\work (no --git, terminal, snapshots or hibernation).
+                    Access depends on the account. A direct server boots its own image.
   --display WxH     a desktop image's screen size, e.g. 1024x768 (default 1280x800, at most 2560x1440)
   --region ID       kyora cloud: run in this region and only there (eu, us, apac; default:
                     $KYORA_VMS_REGION, else your default). global, or none: a region is
@@ -220,6 +229,7 @@ desktop (screenshot, computer; the Anthropic computer-use tool's actions):
 
 exit codes: the remote command's own; 124 when --timeout hit; 128+n when it died
 of signal n (130 after Ctrl-C); 125 when kyora itself failed; 123 when the requested image is unavailable.
+A command that succeeded but left an --out path missing is 125 too, and the message says so.
 
 config: KYORA_VMS_URL, and KYORA_VMS_KEY (a server's kvms_… key) or KYORA_TOKEN (a
 kyora cloud kyora_… token), from the environment, else KEY=VALUE lines in
@@ -241,6 +251,7 @@ const OPTIONS = {
   "no-registries": { type: "boolean" },
   none: { type: "boolean" },
   image: { type: "string" },
+  os: { type: "string" },
   cpus: { type: "string" },
   "allocated-cpus": { type: "string" },
   "cpu-limit": { type: "string" },
@@ -313,8 +324,8 @@ const COMMAND: Option[] = ["timeout", "env", "cwd", "stdin"]
 /** which flags each verb takes, so a typo'd or misplaced flag fails loudly instead of doing nothing */
 const VERBS: Record<string, Option[]> = {
   usage: [],
-  run: ["name", ...SANDBOX, "private-network", ...COMMAND, "dir", "no-git", "git", "git-depth", "git-base", "shards", "out", "to", "keep"],
-  create: [...SANDBOX, "private-network", "name"],
+  run: ["name", ...SANDBOX, "os", "private-network", ...COMMAND, "dir", "no-git", "git", "git-depth", "git-base", "shards", "out", "to", "keep"],
+  create: [...SANDBOX, "os", "private-network", "name"],
   new: [...SANDBOX, "private-network", "name", "env", "cwd", "clipboard"],
   attach: ["view", "clipboard"],
   rename: [],
@@ -406,11 +417,15 @@ function sandboxSpec(values: Values, { image: withImage = true }: { image?: bool
   if (values.ttl) spec.ttlSeconds = values.ttl === "none" ? 0 : parseSeconds(values.ttl, "--ttl")
   if (values.idle) spec.idleSeconds = values.idle === "none" ? 0 : parseSeconds(values.idle, "--idle")
   // an agent's wrapper sets KYORA_VMS_IMAGE once; --image still wins for one call
-  const image = withImage ? values.image ?? (process.env.KYORA_VMS_IMAGE?.trim() || undefined) : undefined
+  if (values.os !== undefined && values.os !== "linux" && values.os !== "macos" && values.os !== "windows") usage("--os is linux, macos or windows")
+  const guest = values.os === "macos" || values.os === "windows" ? values.os : null
+  if (guest) spec.os = guest
+  // KYORA_VMS_IMAGE names a Linux image: a macOS or Windows sandbox boots its own unless --image says otherwise
+  const image = withImage ? values.image ?? (guest ? undefined : process.env.KYORA_VMS_IMAGE?.trim() || undefined) : undefined
   if (image !== undefined) {
     if (!IMAGE_PATTERN.test(image) && !isImageId(image) && !isPinnedRef(image)) usage(`${values.image === undefined ? "KYORA_VMS_IMAGE" : "--image"} must be a short lowercase name, e.g. desktop, or one of your account's images: name, name@N, name@sha256:… or img_…`)
-    // a name kyora.image.lock pins here boots the pinned version, never whatever is newest
-    try { spec.image = lockedImage(image, process.cwd(), note) } catch (error) { usage(error instanceof Error ? error.message : String(error)) }
+    // a name kyora.image.lock pins here boots the pinned version, never whatever is newest; the lock pins account images, which are Linux
+    try { spec.image = guest ? image : lockedImage(image, process.cwd(), note) } catch (error) { usage(error instanceof Error ? error.message : String(error)) }
   }
   if (values.display !== undefined) spec.display = parseDisplay(values.display)
   // like the image: an agent's wrapper sets KYORA_VMS_REGION once, --region wins for one call
@@ -596,6 +611,15 @@ export async function vmsMain(argv: string[]): Promise<number> {
       const outs = (values.out ?? []).map((out) => remotePath(out))
       const upload = uploadOptions(values)
       const history = historyOptions(values)
+      if (values.os === "windows") {
+        const inWork = (path: string) => path === WORK || path.startsWith(`${WORK}/`)
+        for (const out of outs) {
+          if (!inWork(out)) usage(`--out ${out}: a Windows sandbox has files under /work only`)
+          if (/[\\:]/.test(out)) usage(`--out ${out}: write it with /, below /work, e.g. target/release/app.exe`)
+        }
+        if (values.cwd && !inWork(remotePath(values.cwd))) usage(`--cwd ${values.cwd}: a Windows sandbox has no /tmp; use a path under /work`)
+        if (history) usage("--git sets up .git with sh, which a Windows sandbox doesn't have")
+      }
       const wait = waitSeconds(values)
       const request = await execRequest(values, tail ?? positionals)
       return run(api, {

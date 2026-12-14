@@ -179,6 +179,23 @@ for (const kind of ["vmd", "platform"] as const) {
       expect(io.raw).toEqual([true, false, true, false])
     })
 
+    test("letGo's words replace the detach hint when tmux lets the client go, asked with the terminal restored; ~. never asks", async () => {
+      const { io, run } = await setup()
+      const asked: unknown[] = []
+      const leave = async (keys: string) => {
+        const redraws = io.output.split("\x1b[H\x1b[2J").length
+        const done = run({ letGo: async () => { asked.push([io.raw.at(-1), io.listening]); return "it ended" } })
+        await waitFor(() => io.output.split("\x1b[H\x1b[2J").length > redraws, 5_000, "the attach")
+        io.type(keys)
+        expect(await done).toBe(0)
+        return io.statuses.splice(0)
+      }
+      expect(await leave("\x02d")).toEqual(["it ended"])
+      expect(asked).toEqual([[false, 0]])
+      expect((await leave("\r~.")).at(-1)).toContain("detached from main; it keeps running")
+      expect(asked).toHaveLength(1)
+    })
+
     test("a session that ended while disconnected, or a sandbox that went, ends it", async () => {
       const { vmd, api, id, io, run } = await setup()
       const done = run()

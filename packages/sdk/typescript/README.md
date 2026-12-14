@@ -99,6 +99,8 @@ for await (const found of kyora.sandboxes.iterate({ labels: { run: "42" } })) aw
 
 Set `wait` in seconds to queue a create when capacity is full. `onQueued` sees each ticket. The SDK cancels the ticket if the wait fails or you cancel. If you supply an idempotency key it only cancels when `Idempotent-Replayed` is `false` on the create response. Otherwise another caller may still be waiting on that ticket. The same ownership rule applies to removing a new sandbox if the replay callback fails.
 
+`os: "macos"` or `os: "windows"` in the create boots a macOS (arm64) or Windows Server sandbox, for accounts kyora enabled it for (else `macos_not_enabled` or `windows_not_enabled`). Such a sandbox runs exec and file copies on network open; a field or size it can't serve fails with `macos_unsupported` or `windows_unsupported`. `sandbox.os` says which guest a sandbox runs (absent: Linux).
+
 ## Exec
 
 ```ts
