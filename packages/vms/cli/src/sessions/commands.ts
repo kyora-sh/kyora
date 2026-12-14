@@ -9,6 +9,7 @@ import { gitMax, installHistory, prepareHistory, withHistory } from "../history"
 import { Interrupt } from "../interrupt"
 import { FAILED, note, printJson, queueNotes } from "../output"
 import { git, type Listing, listFiles } from "../pack"
+import { runSync, sleep, stdinText } from "../runtime"
 import { pull, push, WORK } from "../transfer"
 import { formatMs, relativeTime } from "../units"
 import { type AgentAdapter, type AgentId, exists, fileHash, type LocalSession, restoreConversation, sessionRoot, type StagedFile, writeAtomic } from "./agents"
@@ -362,7 +363,7 @@ async function awaitState(api: VmsClient, state: SessionState, done: (remote: Re
     last = await remoteState(api, state)
     if (last && done(last)) return last
     if (last && last.supervisor !== "running") return last
-    await Bun.sleep(1_000)
+    await sleep(1_000)
   }
   return null
 }
@@ -587,9 +588,9 @@ async function openPullRequest(top: string, state: SessionState, commits: Import
   const pushed = await git(["push", "--quiet", "origin", `${ref}:refs/heads/kyora/${state.name}`], top)
   if (!pushed.ok) throw new Error(`pushing kyora/${state.name} to origin failed: ${pushed.stderr.trim().split("\n").at(-1) ?? ""}`)
   const target = base ?? state.upstream ?? "main"
-  const gh = Bun.spawnSync(["gh", "pr", "create", "--head", `kyora/${state.name}`, "--base", target, "--title", `kyora session ${state.name}`, "--body", `Work from the kyora cloud session ${state.name} (${ADAPTERS[state.agent].label} ${state.agentSession}), started from ${short(state.base)}.`], { cwd: top, stdout: "pipe", stderr: "pipe" })
-  if (gh.exitCode === 0) return gh.stdout.toString().trim().split("\n").at(-1) ?? null
-  note(`pushed kyora/${state.name}; \`gh pr create --head kyora/${state.name} --base ${target}\` didn't work (${gh.stderr.toString().trim().split("\n").at(-1) ?? "gh missing"}), open the PR by hand`)
+  const gh = runSync(["gh", "pr", "create", "--head", `kyora/${state.name}`, "--base", target, "--title", `kyora session ${state.name}`, "--body", `Work from the kyora cloud session ${state.name} (${ADAPTERS[state.agent].label} ${state.agentSession}), started from ${short(state.base)}.`], { cwd: top })
+  if (gh.code === 0) return gh.stdout.trim().split("\n").at(-1) ?? null
+  note(`pushed kyora/${state.name}; \`gh pr create --head kyora/${state.name} --base ${target}\` didn't work (${gh.stderr.trim().split("\n").at(-1) ?? "gh missing"}), open the PR by hand`)
   return null
 }
 
@@ -675,7 +676,7 @@ export async function credsSync(api: VmsClient, options: SyncOptions): Promise<n
     }
   }
   if (options.stdin) {
-    const value = (await Bun.stdin.text()).trim()
+    const value = (await stdinText()).trim()
     if (!value) throw new Error("nothing on stdin: pipe the token in, e.g. `claude setup-token | kyora session creds sync --setup-token --name ci`")
     if (!SLOT_NAME.test(options.stdin.name)) throw new Error(`--name ${options.stdin.name}: letters, digits, . _ -`)
     await put(options.stdin.name, { kind: options.stdin.kind, credential: value, fingerprint: fingerprintOf(value), identity: {} }, false)
@@ -794,7 +795,7 @@ export async function credsRemove(api: VmsClient, provider: SlotProvider, names:
 export async function guard(): Promise<number> {
   let input: { session_id?: unknown; source?: unknown } = {}
   try {
-    input = JSON.parse(await Bun.stdin.text())
+    input = JSON.parse(await stdinText())
   } catch {}
   const id = typeof input.session_id === "string" ? input.session_id : null
   if (!id) return 0

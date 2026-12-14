@@ -72,6 +72,10 @@ async function createdId(): Promise<string> {
 describe("sharded pushes to kyora cloud", () => {
   test("--shards 4: four archives, each its own upload, going up and unpacking side by side; every file lands once, byte for byte", async () => {
     cloud.options.partSize = 256 * KiB
+    cloud.options.part = async (_, __, uploadId) => {
+      await waitFor(() => cloud.partPuts.some((put) => put.uploadId !== uploadId), 5_000, "a second shard on the wire")
+      return null
+    }
     // the machine's side of a push takes a while, so the shards overlap there too
     cloud.options.unpackBytesPerSecond = 2 * MiB
     const dir = await tree()
@@ -109,7 +113,14 @@ describe("sharded pushes to kyora cloud", () => {
   test("a shard refused for good stops every shard: its upload and the others' are aborted, nothing runs, the sandbox goes", async () => {
     cloud.options.partSize = 256 * KiB
     // the second upload's first part is refused; the others' parts take their time
-    cloud.options.part = (_, __, uploadId) => (uploadId === cloud.multipart[1]?.uploadId ? Response.json({ error: "storage_rejected", message: "R2 said no" }, { status: 400 }) : Bun.sleep(300).then(() => null))
+    cloud.options.part = async (n, _, uploadId) => {
+      if (n === 1 && uploadId === cloud.multipart[1]?.uploadId) {
+        await waitFor(() => cloud.multipart.length === 4, 5_000, "all shards to start")
+        return Response.json({ error: "storage_rejected", message: "R2 said no" }, { status: 400 })
+      }
+      await Bun.sleep(300)
+      return null
+    }
     const dir = await tree()
     const result = await cli(["run", "--dir", dir, "--shards", "4", "--", "true"], { cwd: root, env: env() })
 
@@ -119,7 +130,7 @@ describe("sharded pushes to kyora cloud", () => {
     expect(cloud.multipart.map((upload) => upload.status)).toEqual(["aborted", "aborted", "aborted", "aborted"])
     for (const upload of cloud.multipart) expect(cloud.requests).toContain(`DELETE /v1/sandboxes/${upload.id}/uploads/${upload.uploadId}`)
     // the refused part was not retried, and nothing went on after it
-    expect(cloud.partPuts.filter((put) => put.uploadId === cloud.multipart[1]!.uploadId)).toHaveLength(1)
+    expect(cloud.partPuts.filter((put) => put.uploadId === cloud.multipart[1]!.uploadId && put.n === 1)).toHaveLength(1)
     expect(cloud.requests.filter((request) => request.endsWith("/complete"))).toEqual([])
     expect(cloud.execs).toHaveLength(0)
     expect(cloud.destroyed).toHaveLength(1)

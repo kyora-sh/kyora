@@ -2,6 +2,7 @@ import { parseArgs } from "node:util"
 import { ApiError, VERSION } from "./api"
 import { loadConfig } from "./config"
 import { note, printJson, write } from "./output"
+import { fileBlob, isFile, mimeType, stdinBytes, writeStream } from "./runtime"
 
 /**
  * `kyora vms storage …`: kyora cloud's managed object storage. Private
@@ -116,14 +117,22 @@ export class StorageClient {
     if (data.size <= SINGLE_PUT) {
       return (await (await this.call("PUT", this.object(bucket, key), { body: data, headers: { "content-length": String(data.size), ...type }, signal })).json()) as { key: string; size: number; etag: string }
     }
-    const started = (await (await this.call("POST", this.object(bucket, key, "?uploads"), { headers: type, signal })).json()) as { uploadId: string; maxPartBytes: number }
+    const started = (await (await this.call("POST", this.object(bucket, key, "?uploads"), { headers: type, signal })).json()) as { uploadId: string; maxPartBytes: number; maxParts: number }
+    if (typeof started?.uploadId !== "string" || !started.uploadId.trim()) throw new ApiError("storage: missing upload ID", 0, "bad_response")
     const size = Math.min(PART_SIZE, started.maxPartBytes)
     const query = (extra: string) => `?uploadId=${encodeURIComponent(started.uploadId)}${extra}`
     try {
+      if (!Number.isSafeInteger(started.maxPartBytes) || size < 64 * 1024 || !Number.isSafeInteger(started.maxParts) || started.maxParts < 1) {
+        throw new ApiError("storage: invalid multipart limits", 0, "bad_response")
+      }
+      if (Math.ceil(data.size / size) > started.maxParts) throw new ApiError("storage: file needs too many parts", 0, "invalid_request")
       const parts: Array<{ partNumber: number; etag: string }> = []
       for (let offset = 0, partNumber = 1; offset < data.size; offset += size, partNumber++) {
         const chunk = data.slice(offset, Math.min(offset + size, data.size))
-        const answer = (await (await this.call("PUT", this.object(bucket, key, query(`&partNumber=${partNumber}`)), { body: chunk, headers: { "content-length": String(chunk.size) }, signal })).json()) as { etag: string }
+        const answer = (await (await this.call("PUT", this.object(bucket, key, query(`&partNumber=${partNumber}`)), { body: chunk, headers: { "content-length": String(chunk.size) }, signal })).json()) as { partNumber: number; etag: string }
+        if (answer?.partNumber !== partNumber || typeof answer.etag !== "string" || !answer.etag.trim()) {
+          throw new ApiError("storage: invalid part receipt", 0, "bad_response")
+        }
         parts.push({ partNumber, etag: answer.etag })
       }
       return (await (await this.call("POST", this.object(bucket, key, query("")), { json: { parts }, signal })).json()) as { key: string; size: number; etag: string }
@@ -251,9 +260,9 @@ export async function storageMain(argv: string[], env: Record<string, string | u
     case "put": {
       if (rest.length !== 3) usage("usage: kyora vms storage put <bucket> <key> <file|->")
       const [bucket, objectKey, source] = rest as [string, string, string]
-      const data = source === "-" ? new Blob([await Bun.stdin.arrayBuffer()]) : Bun.file(source)
-      if (source !== "-" && !(await (data as ReturnType<typeof Bun.file>).exists())) throw new Error(`no such file: ${source}`)
-      const stored = await client.put(bucketArg(bucket, "put"), objectKey, data, values["content-type"] ?? (source === "-" ? null : (data as ReturnType<typeof Bun.file>).type.split(";")[0] || null))
+      if (source !== "-" && !(await isFile(source))) throw new Error(`no such file: ${source}`)
+      const data = source === "-" ? new Blob([await stdinBytes()]) : await fileBlob(source)
+      const stored = await client.put(bucketArg(bucket, "put"), objectKey, data, values["content-type"] ?? (source === "-" ? null : mimeType(source)))
       if (asJson) printJson(stored)
       else console.log(`${stored.key}  ${human(stored.size)}`)
       return 0
@@ -266,7 +275,7 @@ export async function storageMain(argv: string[], env: Record<string, string | u
         const reader = response.body?.getReader()
         if (reader) for (let part = await reader.read(); !part.done; part = await reader.read()) await write(process.stdout, part.value)
       } else {
-        const size = await Bun.write(target, response)
+        const size = await writeStream(target, response.body)
         if (!asJson) note(`${target}  ${human(size)}`)
         else printJson({ key: objectKey, file: target, size })
       }

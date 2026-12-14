@@ -1,3 +1,4 @@
+import { run } from "../runtime"
 import type { Provider, ProviderId } from "../types"
 import { agyProvider } from "./agy"
 import { claudeProvider } from "./claude"
@@ -22,13 +23,8 @@ export const isIdle = (sessions: Sessions): boolean => "count" in sessions && se
 export const isRunning = (sessions: Sessions): boolean => "count" in sessions && sessions.count > 0
 
 async function output(command: string[]): Promise<{ exitCode: number; stdout: string } | { unknown: string }> {
-  try {
-    const proc = Bun.spawn(command, { stdin: "ignore", stdout: "pipe", stderr: "ignore" })
-    const [exitCode, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
-    return { exitCode, stdout }
-  } catch {
-    return { unknown: `${command[0]} could not be run` }
-  }
+  const { code, stdout } = await run(command)
+  return code === -1 ? { unknown: `${command[0]} could not be run` } : { exitCode: code, stdout }
 }
 
 /** the pid of a `ps` line that is node (or bun) running `script`, never this process */

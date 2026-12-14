@@ -1,6 +1,7 @@
 import { constants, type Stats } from "node:fs"
 import { lstat, open, readdir, readlink } from "node:fs/promises"
 import { dirname, isAbsolute, join, posix, resolve } from "node:path"
+import { run } from "./runtime"
 import { END_OF_ARCHIVE, headerBlocks, padding } from "./tar"
 import { zstdAvailable, zstdCompress } from "./zstd"
 
@@ -12,6 +13,7 @@ export interface PackEntry {
   rel: string
   abs: string
   stats: Stats
+  verifyIdentity?: boolean
 }
 
 export interface Listing {
@@ -32,17 +34,13 @@ export interface SpawnOptions {
 
 export async function spawnText(cmd: string[], cwd: string, options: SpawnOptions = {}): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
-    const proc = Bun.spawn({
-      cmd,
+    const { code, stdout, stderr } = await run(cmd, {
       cwd,
       // no index.lock from the refresh ls-files does, so we never block the user's own git
       env: { ...(options.env ?? process.env), GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
-      stdin: options.stdin !== undefined ? Buffer.from(options.stdin) : "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
+      stdin: options.stdin,
       signal: options.signal,
     })
-    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
     return { ok: code === 0, stdout, stderr: stderr.trim() }
   } catch (error) {
     return { ok: false, stdout: "", stderr: error instanceof Error ? error.message : String(error) }
@@ -175,7 +173,7 @@ async function* tarChunks(entries: PackEntry[], warn: (message: string) => void)
   // setuid/setgid/sticky mean nothing in the guest; exec bits are the point
   const mode = (stats: Stats) => stats.mode & 0o777
 
-  for (const { rel, abs, stats } of entries) {
+  for (const { rel, abs, stats, verifyIdentity } of entries) {
     if (stats.isDirectory()) {
       for (const block of headerBlocks({ name: `${rel}/`, type: "dir", mode: mode(stats) | 0o700, size: 0, mtime: mtime(stats) })) yield* out.add(block)
       continue
@@ -202,6 +200,7 @@ async function* tarChunks(entries: PackEntry[], warn: (message: string) => void)
     }
     try {
       const current = await handle.stat()
+      if (verifyIdentity && (!current.isFile() || current.ino !== stats.ino || current.dev !== stats.dev)) throw new Error(rel + " changed during upload")
       const size = current.size
       for (const block of headerBlocks({ name: rel, type: "file", mode: mode(current), size, mtime: mtime(current) })) yield* out.add(block)
       let left = size

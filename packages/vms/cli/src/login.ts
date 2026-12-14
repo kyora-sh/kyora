@@ -3,6 +3,7 @@ import { ApiError, finalRefusal, type DevicePoll, type VmsClient } from "./api"
 import { DEFAULT_URL, originOf, type Config } from "./config"
 import { readCredentials, removeLogin, saveLogin } from "./credentials"
 import { note, printJson } from "./output"
+import { detach, sleep, which } from "./runtime"
 
 type Env = Record<string, string | undefined>
 
@@ -16,9 +17,9 @@ export function openBrowser(url: string, env: Env = process.env): boolean {
   if (env.BROWSER !== undefined) cmd = env.BROWSER && env.BROWSER !== "none" ? [env.BROWSER, url] : null
   else if (process.platform === "darwin") cmd = ["open", url]
   else if (process.platform === "linux" && (env.DISPLAY || env.WAYLAND_DISPLAY)) cmd = ["xdg-open", url]
-  if (!cmd) return false
+  if (!cmd || !which(cmd[0]!)) return false
   try {
-    Bun.spawn({ cmd, stdin: "ignore", stdout: "ignore", stderr: "ignore" }).unref()
+    detach(cmd)
     return true
   } catch {
     return false
@@ -53,7 +54,7 @@ export async function login(api: VmsClient, config: Config, asJson: boolean, org
   let lastError = ""
   let approved: Extract<DevicePoll, { status: "approved" }> | null = null
   while (!approved) {
-    await Bun.sleep(interval)
+    await sleep(interval)
     let poll: DevicePoll
     try {
       poll = await api.devicePoll(start.deviceCode)

@@ -8,6 +8,7 @@ import { findVersion, writeLock } from "./image-refs"
 import { SPEC_FILE, SpecError } from "./image-spec"
 import { Interrupt } from "./interrupt"
 import { failureCode, json, note, write } from "./output"
+import { isFile, readHead, readText } from "./runtime"
 import { formatBytes, formatMs } from "./units"
 
 export interface FromOptions {
@@ -30,9 +31,8 @@ export async function fromSpec(name: string, options: FromOptions, usage: (messa
   if (options.file === undefined && packages.length === 0) usage("image build --from needs what to add to the base: --file setup.sh or --package P")
   let setup: string | null = null
   if (options.file !== undefined) {
-    const file = Bun.file(options.file)
-    if (!(await file.exists())) usage(`--file ${options.file}: no such file`)
-    setup = await file.text()
+    if (!(await isFile(options.file))) usage(`--file ${options.file}: no such file`)
+    setup = await readText(options.file)
   }
   const spec: CiImageSpec = { packages, setup }
   const allow = options.allow ?? []
@@ -46,7 +46,7 @@ export async function fromSpec(name: string, options: FromOptions, usage: (messa
 export async function checkCommand(options: { dir?: string; json: boolean }): Promise<number> {
   const dir = resolve(options.dir ?? ".")
   let file: string | undefined
-  for (const path of KYORA_YML_PATHS) if (file === undefined && (await Bun.file(join(dir, path)).exists())) file = path
+  for (const path of KYORA_YML_PATHS) if (file === undefined && (await isFile(join(dir, path)))) file = path
   if (file === undefined) {
     note(`image check: no ${KYORA_YML_PATHS.join(" or ")} in ${dir}`)
     return 2
@@ -55,7 +55,7 @@ export async function checkCommand(options: { dir?: string; json: boolean }): Pr
   let parsed: KyoraYml
   try {
     // bytes as CI reads them: a BOM stays and counts toward the cap
-    const bytes = await Bun.file(join(dir, file)).slice(0, KYORA_YML_MAX_BYTES + 1).arrayBuffer()
+    const bytes = await readHead(join(dir, file), KYORA_YML_MAX_BYTES + 1)
     parsed = parseKyoraYml(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes), refused)
   } catch (error) {
     refused.push("kyora.yml")
@@ -128,10 +128,9 @@ export async function lockCommand(api: VmsClient, options: { spec?: string; name
   const specPath = resolve(options.spec ?? SPEC_FILE)
   let name = options.name
   if (name === undefined) {
-    const file = Bun.file(specPath)
-    if (!(await file.exists())) usage(`image lock: no ${specPath}; give the spec, or --name`)
+    if (!(await isFile(specPath))) usage(`image lock: no ${specPath}; give the spec, or --name`)
     try {
-      const raw = JSON.parse(await file.text()) as { name?: unknown }
+      const raw = JSON.parse(await readText(specPath)) as { name?: unknown }
       if (typeof raw.name === "string") name = raw.name
     } catch {
       usage(`image lock: ${specPath} is not JSON`)

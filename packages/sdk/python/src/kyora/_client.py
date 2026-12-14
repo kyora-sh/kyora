@@ -6,6 +6,7 @@ import math
 import os
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import IO, Any, Literal, TypeVar
 
 import httpx
@@ -31,31 +32,53 @@ from ._http import (
     timeout_error,
 )
 from ._models import (
+    Bucket,
+    BucketCors,
+    BucketList,
+    CreateBucketRequest,
     CreateNetworkRequest,
     CreateSandboxRequest,
     CreateSecretBindingRequest,
     CreateSecretDeliveryRequest,
     CreateSecretRequest,
     CreateSnapshotRequest,
+    CreateStorageKeyRequest,
+    CreateStorageKeyResponse,
     CreateTokenRequest,
     CreateTokenResponse,
     CreateUploadResponse,
+    DeleteBucketProgress,
+    DeleteBucketResponse,
+    Domain,
+    DomainList,
+    Event,
     ExposePortRequest,
     Health,
     HeldPortList,
     LoginResponse,
     Me,
+    MultipartStartResponse,
     Network,
     NetworkList,
     NetworkUpdateRequest,
     NetworkUpdateResponse,
+    Object,
+    ObjectList,
+    Page,
+    PageList,
     Port,
     PortList,
     PortWithSandbox,
+    PresignRequest,
+    PresignResponse,
+    PublishPageRequest,
     PushFilesResponse,
+    PutObjectResponse,
+    PutPartResponse,
     QueueTicket,
     RegionList,
     ResolveResponse,
+    RevokeStorageKeyResponse,
     RotateSecretRequest,
     Sandbox,
     SandboxList,
@@ -67,6 +90,9 @@ from ._models import (
     SetRegionResponse,
     Snapshot,
     SnapshotList,
+    StorageAudit,
+    StorageKey,
+    StorageKeyList,
     Token,
     TokenList,
     UpdateSandboxRequest,
@@ -141,6 +167,11 @@ def is_ticket(body: Any) -> bool:
     return isinstance(body, dict) and body.get("status") == "queued" and isinstance(body.get("ticket"), str)
 
 
+def replayed_of(response: httpx.Response) -> bool | None:
+    """a keyed create's Idempotent-Replayed: None when kyora doesn't say"""
+    return {"true": True, "false": False}.get(response.headers.get("idempotent-replayed", "").strip().lower())
+
+
 async def notify(callback: Callable[[Any], Any] | None, value: Any) -> None:
     if callback is not None:
         answer = callback(value)
@@ -171,13 +202,13 @@ async def poll(
     return current
 
 
-async def deleted(transport: Transport, operation: str, id: str, options: CallOptions) -> bool:
+async def deleted(transport: Transport, operation: str, path: dict[str, str], options: CallOptions) -> bool:
     """a DELETE that is False when the thing was already gone, unless an earlier try may have deleted it"""
 
     async def read(response: httpx.Response, attempt: int) -> bool:
         return response.status_code != 404 or attempt > 1
 
-    return await transport.read(operation, RequestParts(path={"id": id}, accept=(404,)), options, read)
+    return await transport.read(operation, RequestParts(path=path, accept=(404,)), options, read)
 
 
 class AsyncKyora:
@@ -213,6 +244,9 @@ class AsyncKyora:
         self.files = Files(self.transport)
         self.snapshots = Snapshots(self)
         self.ports = Ports(self.transport)
+        self.storage = Storage(self)
+        self.domains = Domains(self.transport)
+        self.pages = Pages(self.transport)
         self.tokens = Tokens(self.transport)
         self.networks = Networks(self.transport)
         self.secrets = Secrets(self.transport)
@@ -292,14 +326,18 @@ class Sandboxes:
         *,
         idempotency_key: str | None = None,
         on_queued: Callable[[QueueTicket], Any] | None = None,
+        on_replayed: Callable[[bool | None], Any] | None = None,
         **options: Unpack[CallOptions],
     ) -> Sandbox:
         """Creates a sandbox under an Idempotency-Key (a fresh one unless given, the same for every retry of
         this call), so a retry never creates a second one. A create cut short by its deadline may still have
         made its sandbox: the same create with the same key answers that sandbox. With `wait` (seconds) in
         the spec, a create kyora has no room for waits in line: this long-polls its ticket until the sandbox
-        is placed, calling `on_queued` with each ticket, and takes it out of line at the deadline or on
-        cancellation."""
+        is placed, calling `on_queued` with each ticket. On failure it cancels only tickets known to belong to
+        this call. Once the create answers its sandbox or its ticket (never for an error), `on_replayed`
+        gets the answer's Idempotent-Replayed: True when it is a create an earlier request under the same key
+        started (with your own key, possibly someone else's), False when this call's request made it, None
+        when kyora doesn't say."""
         body = dump(CreateSandboxRequest, spec)
         if self._kyora.region is not None and "region" not in body:
             body["region"] = self._kyora.region
@@ -307,12 +345,16 @@ class Sandboxes:
         until = end_of(options, wait + QUEUE_GRACE if wait else CREATE_TIMEOUT)
         parts = RequestParts(body=body, idempotency_key=idempotency_key)
 
+        key = caller_key("createSandbox", idempotency_key, options.get("headers"))
         queued: str | None = None
+        sandbox: Sandbox | None = None
+        replayed: bool | None = None
 
         async def read(response: httpx.Response, _: int) -> tuple[int, Any]:
-            nonlocal queued
+            nonlocal queued, replayed
             # read inside the call: a body that breaks off is asked again, under the same Idempotency-Key
             answer = read_json("createSandbox", response.status_code, await response.aread())
+            replayed = replayed_of(response)
             if response.status_code == 202 and is_ticket(answer):
                 # in line from here on, even when the call ends before the answer reaches it
                 queued = answer["ticket"]
@@ -322,13 +364,24 @@ class Sandboxes:
         try:
             _, answer = await self._transport.read("createSandbox", parts, call, read)
             if queued is None:
-                return load(Sandbox, answer, "createSandbox")
+                sandbox = load(Sandbox, answer, "createSandbox")
+                await self._transport.within(notify(on_replayed, replayed), until, "createSandbox")
+                return sandbox
             ticket = load(QueueTicket, answer, "createSandbox")
-        except BaseException:
-            if queued is not None:
-                await self._leave_line(queued)
+            await self._transport.within(notify(on_replayed, replayed), until, "createSandbox")
+        except BaseException as error:
+            if not key or replayed is False:
+                if queued is not None:
+                    await self._leave_line(queued)
+                elif sandbox is not None:
+                    try:
+                        await self._transport.race(self.delete(sandbox.id), CLEANUP_TIMEOUT)
+                    except (KyoraError, asyncio.TimeoutError):
+                        pass
+            elif sandbox is not None and isinstance(error, KyoraError):
+                error.sandbox_id = sandbox.id
             raise
-        return await self._wait_in_line(ticket, until, on_queued)
+        return await self._wait_in_line(ticket, until, on_queued, owned=not key or replayed is False)
 
     async def _leave_line(self, ticket: str) -> None:
         """out of line, so kyora never places a sandbox nobody waits for"""
@@ -338,7 +391,7 @@ class Sandboxes:
             pass
 
     async def _wait_in_line(
-        self, ticket: QueueTicket, until: float, on_queued: Callable[[QueueTicket], Any] | None
+        self, ticket: QueueTicket, until: float, on_queued: Callable[[QueueTicket], Any] | None, *, owned: bool
     ) -> Sandbox:
         failures = 0
 
@@ -370,7 +423,8 @@ class Sandboxes:
                 queued = load(QueueTicket, answer, "getQueueTicket")
                 await self._transport.within(notify(on_queued, queued), until, "createSandbox")
         except BaseException:
-            await self._leave_line(ticket.ticket)
+            if owned:
+                await self._leave_line(ticket.ticket)
             raise
 
     async def ticket(
@@ -441,7 +495,7 @@ class Sandboxes:
 
     async def delete(self, id: str, **options: Unpack[CallOptions]) -> bool:
         """destroys a sandbox; False when it was already gone (a retry that finds it gone counts as this call's)"""
-        return await deleted(self._transport, "deleteSandbox", id, options)
+        return await deleted(self._transport, "deleteSandbox", {"id": id}, options)
 
     async def wait_until_running(
         self,
@@ -555,7 +609,7 @@ class Snapshots:
 
     async def delete(self, id: str, **options: Unpack[CallOptions]) -> bool:
         """False when it was already gone (a retry that finds it gone counts as this call's)"""
-        return await deleted(self._transport, "deleteSnapshot", id, options)
+        return await deleted(self._transport, "deleteSnapshot", {"id": id}, options)
 
     async def restore(
         self,
@@ -565,20 +619,31 @@ class Snapshots:
         wait: bool = True,
         idempotency_key: str | None = None,
         on_queued: Callable[[QueueTicket], Any] | None = None,
+        on_replayed: Callable[[bool | None], Any] | None = None,
         on_progress: Callable[[Sandbox], Any] | None = None,
         interval: float = 1.0,
         **options: Unpack[CallOptions],
     ) -> Sandbox:
         """A new sandbox from a snapshot, polled until it runs (unless `wait=False`). One that fails or runs
-        out of time is destroyed, so nothing half restored is left behind, unless you passed your own
-        `idempotency_key` (or Idempotency-Key header): the same key answers the sandbox an earlier restore
-        made, which may be someone else's, so it is never destroyed. The wait's KyoraError then carries its
+        out of time is destroyed, so nothing half restored is left behind. Under your own `idempotency_key`
+        (or Idempotency-Key header) the same key answers the sandbox an earlier restore made, which may be
+        someone else's: it is destroyed only when kyora says this call's request made it (`on_replayed`
+        False), never when it is replayed or kyora doesn't say. The wait's KyoraError then carries its
         `sandbox_id` (a cancellation propagates as it is; `on_progress` has seen the sandbox by then)."""
         until = end_of(options, POLL_TIMEOUT)
         body = {**dump(CreateSandboxRequest, spec), "fromSnapshot": snapshot}
         call: CallOptions = {**without(options, "timeout"), "deadline": until}  # type: ignore[typeddict-item]
         key = caller_key("createSandbox", idempotency_key, options.get("headers"))
-        sandbox = await self._kyora.sandboxes.create(body, idempotency_key=key, on_queued=on_queued, **call)
+        replayed: bool | None = None
+
+        def remember(value: bool | None) -> Any:
+            nonlocal replayed
+            replayed = value
+            return on_replayed(value) if on_replayed is not None else None
+
+        sandbox = await self._kyora.sandboxes.create(
+            body, idempotency_key=key, on_queued=on_queued, on_replayed=remember, **call
+        )
         if not wait:
             return sandbox
         try:
@@ -586,7 +651,7 @@ class Snapshots:
                 sandbox, on_progress=on_progress, interval=interval, deadline=until
             )
         except BaseException as error:
-            if key:
+            if key and replayed is not False:
                 if isinstance(error, KyoraError):
                     error.sandbox_id = sandbox.id
                 raise
@@ -608,7 +673,8 @@ class PartSource:
         self._done = False
         self._chunks: AsyncIterator[bytes] | None = None
         if isinstance(archive, (bytes, bytearray, memoryview)):
-            self._bytes = memoryview(archive)
+            view = memoryview(archive)
+            self._bytes = view.cast("B") if view.c_contiguous else memoryview(view.tobytes())
         elif isinstance(archive, AsyncIterable):
             self._chunks = archive.__aiter__()
         elif hasattr(archive, "read"):
@@ -854,6 +920,357 @@ class Ports:
             "createPortLogin", RequestParts(path={"id": sandbox, "label": label}), options
         )
         return load(LoginResponse, answer, "createPortLogin")
+
+
+@dataclass
+class ObjectPage(ListPage[Object]):
+    """one page of a bucket's objects; `prefixes` as kyora answers them"""
+
+    prefixes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ObjectInfo:
+    """an object's headers, as a HEAD answers them"""
+
+    size: int
+    etag: str | None
+    content_type: str | None
+    last_modified: str | None
+
+
+class Storage:
+    """Object storage: buckets, their objects and CORS, S3 keys, and the audit trail."""
+
+    def __init__(self, kyora: AsyncKyora) -> None:
+        self._transport = kyora.transport
+        self.buckets = Buckets(kyora)
+        self.objects = Objects(kyora.transport)
+        self.keys = StorageKeys(kyora.transport)
+
+    async def audit(self, *, limit: int | None = None, **options: Unpack[CallOptions]) -> list[Event]:
+        """the account's storage events, newest first"""
+        answer = await self._transport.json("getStorageAudit", RequestParts(query={"limit": limit}), options)
+        return load(StorageAudit, answer, "getStorageAudit").events
+
+
+class Buckets:
+    def __init__(self, kyora: AsyncKyora) -> None:
+        self._kyora = kyora
+        self._transport = kyora.transport
+
+    async def list(self, **options: Unpack[CallOptions]) -> list[Bucket]:
+        return load(BucketList, await self._transport.json("listBuckets", None, options), "listBuckets").buckets
+
+    async def create(self, name: str, *, region: str | None = None, **options: Unpack[CallOptions]) -> Bucket:
+        """a bucket in `region`, else the client's region, else where kyora picks"""
+        region = region if region is not None else self._kyora.region
+        body = dump(CreateBucketRequest, {"name": name, **({"region": region} if region is not None else {})})
+        return load(
+            Bucket, await self._transport.json("createBucket", RequestParts(body=body), options), "createBucket"
+        )
+
+    async def get(self, name: str, **options: Unpack[CallOptions]) -> Bucket:
+        answer = await self._transport.json("getBucket", RequestParts(path={"name": name}), options)
+        return load(Bucket, answer, "getBucket")
+
+    async def delete(self, name: str, *, force: bool = False, **options: Unpack[CallOptions]) -> DeleteBucketResponse:
+        """Deletes a bucket. Without `force` one that holds objects is a `bucket_not_empty` error; with it
+        its objects go first, a call at a time until kyora answers it deleted. `objects_deleted` sums what each
+        answer reports, so a call retried after its answer was lost leaves that batch uncounted: take it as a
+        lower bound. `timeout` and `deadline` bound the whole delete."""
+        if not isinstance(force, bool):
+            raise TypeError("deleteBucket: force must be a boolean")
+        until = end_of(options, self._transport.timeout)
+        call: CallOptions = without(options, "timeout", "deadline")  # type: ignore[assignment]
+        if until != math.inf:
+            call["deadline"] = until
+        parts = RequestParts(path={"name": name}, query={"force": True if force else None})
+        deleted = 0
+        while True:
+            answer = await self._transport.json("deleteBucket", parts, call)
+            if not isinstance(answer, dict) or (answer.get("done") is not True and not force):
+                raise make_error(
+                    "deleteBucket: invalid deletion progress", code="bad_response", status=0, operation="deleteBucket"
+                )
+            if answer.get("done") is True:
+                done = load(DeleteBucketResponse, answer, "deleteBucket")
+                return done.model_copy(update={"objects_deleted": deleted + done.objects_deleted})
+            deleted += load(DeleteBucketProgress, answer, "deleteBucket").objects_deleted
+
+    async def cors(self, name: str, **options: Unpack[CallOptions]) -> BucketCors:
+        answer = await self._transport.json("getBucketCors", RequestParts(path={"name": name}), options)
+        return load(BucketCors, answer, "getBucketCors")
+
+    async def set_cors(self, name: str, origins: Iterable[str], **options: Unpack[CallOptions]) -> BucketCors:
+        """the origins browsers may reach the bucket's objects from"""
+        parts = RequestParts(path={"name": name}, body={"origins": list(origins)})
+        return load(BucketCors, await self._transport.json("setBucketCors", parts, options), "setBucketCors")
+
+    async def clear_cors(self, name: str, **options: Unpack[CallOptions]) -> BucketCors:
+        answer = await self._transport.json("deleteBucketCors", RequestParts(path={"name": name}), options)
+        return load(BucketCors, answer, "deleteBucketCors")
+
+
+class Objects:
+    def __init__(self, transport: Transport) -> None:
+        self._transport = transport
+
+    async def list(
+        self,
+        bucket: str,
+        *,
+        prefix: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        **options: Unpack[CallOptions],
+    ) -> ObjectPage:
+        """one page of the bucket's objects, those under `prefix` only when it is set"""
+        parts = RequestParts(path={"name": bucket}, query={"prefix": prefix, "cursor": cursor, "limit": limit})
+        answer = load(ObjectList, await self._transport.json("listObjects", parts, options), "listObjects")
+        return ObjectPage(answer.objects, answer.cursor or None, answer.prefixes)
+
+    def iterate(
+        self, bucket: str, *, prefix: str | None = None, limit: int | None = None, **options: Unpack[CallOptions]
+    ) -> AsyncIterator[Object]:
+        """every object under `prefix`, page after page"""
+        return follow(
+            "listObjects", lambda cursor: self.list(bucket, prefix=prefix, limit=limit, cursor=cursor, **options)
+        )
+
+    async def get(self, bucket: str, key: str, **options: Unpack[CallOptions]) -> bytes:
+        """the object's bytes, read whole into memory; for large objects, use get_stream"""
+
+        async def read(response: httpx.Response, _: int) -> bytes:
+            return await response.aread()
+
+        return await self._transport.read(
+            "getObject", RequestParts(path={"name": bucket, "objectKey": key}), options, read
+        )
+
+    async def get_stream(self, bucket: str, key: str, **options: Unpack[CallOptions]) -> ByteStream:
+        """the object as it streams in; the deadline bounds the whole download. Read it to its end or close
+        it (`aclose`, or `async with`)."""
+        until = end_of(options)
+        parts = RequestParts(path={"name": bucket, "objectKey": key})
+        return ByteStream(await self._transport.send("getObject", parts, options), self._transport, until, "getObject")
+
+    async def head(self, bucket: str, key: str, **options: Unpack[CallOptions]) -> ObjectInfo:
+        """the object's size, etag, type and last change; a missing object is a not_found error"""
+
+        async def read(response: httpx.Response, _: int) -> ObjectInfo:
+            if response.status_code == 404:
+                raise make_error(
+                    f"headObject: {bucket}/{key} does not exist", code="not_found", status=404, operation="headObject"
+                )
+            headers = response.headers
+            return ObjectInfo(
+                int(headers.get("content-length", 0)),
+                headers.get("etag"),
+                headers.get("content-type"),
+                headers.get("last-modified"),
+            )
+
+        parts = RequestParts(path={"name": bucket, "objectKey": key}, accept=(404,))
+        return await self._transport.read("headObject", parts, options, read)
+
+    async def put(
+        self,
+        bucket: str,
+        key: str,
+        data: Archive | str,
+        *,
+        content_type: str | None = None,
+        **options: Unpack[CallOptions],
+    ) -> PutObjectResponse:
+        """Stores `data` at `key`. Up to 64 MiB it goes up in one PUT, past that in parts (a failed one
+        aborts the upload); a stream (an iterable of bytes or a binary file) is read part by part, never
+        held whole. `timeout` and `deadline` bound the whole upload."""
+        until = end_of(options)
+        call: CallOptions = {**without(options, "timeout", "deadline"), "timeout": TRANSFER_TIMEOUT}  # type: ignore[typeddict-item]
+        if until != math.inf:
+            call["deadline"] = until
+        path = {"name": bucket, "objectKey": key}
+        source = PartSource(data.encode() if isinstance(data, str) else data)
+        upload_id: str | None = None
+
+        async def opened(response: httpx.Response, _: int) -> Any:
+            nonlocal upload_id
+            answer = read_json("multipartObject", response.status_code, await response.aread())
+            value = answer.get("uploadId") if isinstance(answer, dict) else None
+            if not isinstance(value, str) or not value.strip():
+                raise make_error(
+                    "multipartObject: missing upload id", code="bad_response", status=0, operation="multipartObject"
+                )
+            upload_id = value
+            return answer
+
+        try:
+            first = await self._transport.within(source.next(SINGLE_UPLOAD_BYTES + 1), until, "putObject")
+            if len(first) <= SINGLE_UPLOAD_BYTES:
+                parts = RequestParts(path=path, body=first, content_type=content_type or "application/octet-stream")
+                return load(PutObjectResponse, await self._transport.json("putObject", parts, call), "putObject")
+            start: CallOptions = {
+                **call,
+                "headers": {**(call.get("headers") or {}), **({"content-type": content_type} if content_type else {})},
+            }
+            answer = await self._transport.read(
+                "multipartObject", RequestParts(path=path, query={"uploads": ""}), start, opened
+            )
+            upload = load(MultipartStartResponse, answer, "multipartObject")
+            if upload.max_parts < 1:
+                raise make_error(
+                    "multipartObject: invalid part count", code="bad_response", status=0, operation="multipartObject"
+                )
+            size = min(SINGLE_UPLOAD_BYTES, upload.max_part_bytes)
+            if size < MIN_PART_BYTES or size > MAX_PART_BYTES:
+                raise make_error(
+                    f"multipartObject: kyora allows {size}-byte parts",
+                    code="bad_response",
+                    status=0,
+                    operation="multipartObject",
+                )
+            source.unread(first)
+            done: list[dict[str, Any]] = []
+            n = 0
+            while True:
+                n += 1
+                part = await self._transport.within(source.next(size), until, "putObject")
+                if not part:
+                    break
+                if n > upload.max_parts:
+                    raise make_error(
+                        f"putObject: more than {upload.max_parts} parts of {size} bytes",
+                        code="invalid_request",
+                        status=0,
+                        class_="invalid",
+                        retryable=False,
+                        operation="putObject",
+                    )
+                query = {"uploadId": upload.upload_id, "partNumber": n}
+                sent = await self._transport.json("putObject", RequestParts(path=path, query=query, body=part), call)
+                receipt = load(PutPartResponse, sent, "putObject")
+                if receipt.part_number != n or not receipt.etag.strip():
+                    raise make_error(
+                        "putObject: invalid part receipt", code="bad_response", status=0, operation="putObject"
+                    )
+                done.append({"partNumber": n, "etag": receipt.etag})
+            parts = RequestParts(path=path, query={"uploadId": upload.upload_id}, body={"parts": done})
+            return load(
+                PutObjectResponse, await self._transport.json("multipartObject", parts, call), "multipartObject"
+            )
+        except BaseException as error:
+            cleanups = {self._transport.cleanup(source.close())}
+            if upload_id is not None:
+                aborting = RequestParts(path=path, query={"uploadId": upload_id})
+                abort: CallOptions = {"retry": False, "headers": call.get("headers") or {}}
+                cleanups.add(self._transport.cleanup(self._transport.json("deleteObject", aborting, abort)))
+            remaining = left(until)
+            if not isinstance(error, asyncio.CancelledError) and (remaining is None or remaining > 0):
+                await asyncio.wait(cleanups, timeout=remaining)
+            raise
+
+    async def delete(self, bucket: str, key: str, **options: Unpack[CallOptions]) -> None:
+        """deletes an object; one that is not there is no error"""
+        await self._transport.json("deleteObject", RequestParts(path={"name": bucket, "objectKey": key}), options)
+
+    async def presign(
+        self, bucket: str, request: PresignRequest | Mapping[str, Any], **options: Unpack[CallOptions]
+    ) -> PresignResponse:
+        """a URL that GETs or PUTs one object without a token, until it expires"""
+        parts = RequestParts(path={"name": bucket}, body=dump(PresignRequest, request))
+        return load(PresignResponse, await self._transport.json("presignObject", parts, options), "presignObject")
+
+
+class StorageKeys:
+    def __init__(self, transport: Transport) -> None:
+        self._transport = transport
+
+    async def list(self, **options: Unpack[CallOptions]) -> list[StorageKey]:
+        return load(
+            StorageKeyList, await self._transport.json("listStorageKeys", None, options), "listStorageKeys"
+        ).keys
+
+    async def create(
+        self, request: CreateStorageKeyRequest | Mapping[str, Any], **options: Unpack[CallOptions]
+    ) -> CreateStorageKeyResponse:
+        """an S3 key for a bucket (or a prefix of it); its secret is in the answer only"""
+        parts = RequestParts(body=dump(CreateStorageKeyRequest, request))
+        return load(
+            CreateStorageKeyResponse, await self._transport.json("createStorageKey", parts, options), "createStorageKey"
+        )
+
+    async def revoke(self, id: str, **options: Unpack[CallOptions]) -> RevokeStorageKeyResponse:
+        answer = await self._transport.json("deleteStorageKey", RequestParts(path={"id": id}), options)
+        return load(RevokeStorageKeyResponse, answer, "deleteStorageKey")
+
+
+class Domains:
+    """Hostnames of yours that serve one of your public URL names (`label`) or public pages (`page`)."""
+
+    def __init__(self, transport: Transport) -> None:
+        self._transport = transport
+
+    async def create(
+        self,
+        hostname: str,
+        *,
+        label: str | None = None,
+        page: str | None = None,
+        dcv: Literal["http", "txt"] | None = None,
+        **options: Unpack[CallOptions],
+    ) -> Domain:
+        """serves `label` or `page` on `hostname`; the answer lists the DNS records to add. The same hostname
+        again answers it, pointed at the new target. `dcv`: how the certificate is validated, over HTTP once
+        the CNAME is in place (kyora's default) or by a TXT record"""
+        if (label is None) == (page is None):
+            raise TypeError("createDomain: give exactly one of label and page")
+        fields = {"hostname": hostname, "label": label, "page": page, "dcv": dcv}
+        body = {key: value for key, value in fields.items() if value is not None}
+        return load(
+            Domain, await self._transport.json("createDomain", RequestParts(body=body), options), "createDomain"
+        )
+
+    async def list(self, **options: Unpack[CallOptions]) -> list[Domain]:
+        return load(DomainList, await self._transport.json("listDomains", None, options), "listDomains").domains
+
+    async def get(self, hostname: str, **options: Unpack[CallOptions]) -> Domain:
+        """its status, and the DNS records still missing"""
+        answer = await self._transport.json("getDomain", RequestParts(path={"hostname": hostname}), options)
+        return load(Domain, answer, "getDomain")
+
+    async def delete(self, hostname: str, **options: Unpack[CallOptions]) -> bool:
+        """removes a domain and its certificate; False when it was already gone (a retry that finds it gone
+        counts as this call's)"""
+        return await deleted(self._transport, "deleteDomain", {"hostname": hostname}, options)
+
+
+class Pages:
+    """Bucket prefixes served as static sites."""
+
+    def __init__(self, transport: Transport) -> None:
+        self._transport = transport
+
+    async def publish(self, request: PublishPageRequest | Mapping[str, Any], **options: Unpack[CallOptions]) -> Page:
+        """serves a bucket prefix; publishing a name you hold repoints it to the new prefix at once, and
+        without a name kyora picks one (from `hint`, if given)"""
+        body = dump(PublishPageRequest, request)
+        return load(Page, await self._transport.json("publishPage", RequestParts(body=body), options), "publishPage")
+
+    async def list(self, **options: Unpack[CallOptions]) -> list[Page]:
+        return load(PageList, await self._transport.json("listPages", None, options), "listPages").pages
+
+    async def get(self, name: str, **options: Unpack[CallOptions]) -> Page:
+        return load(Page, await self._transport.json("getPage", RequestParts(path={"name": name}), options), "getPage")
+
+    async def delete(self, name: str, **options: Unpack[CallOptions]) -> bool:
+        """gives the name up; False when it was already gone (a retry that finds it gone counts as this call's)"""
+        return await deleted(self._transport, "deletePage", {"name": name}, options)
+
+    async def login(self, name: str, **options: Unpack[CallOptions]) -> LoginResponse:
+        """a one-time login URL for a private page"""
+        answer = await self._transport.json("createPageLogin", RequestParts(path={"name": name}), options)
+        return load(LoginResponse, answer, "createPageLogin")
 
 
 class Tokens:

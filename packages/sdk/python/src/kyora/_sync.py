@@ -11,18 +11,25 @@ from typing import Any, Literal, TypeVar
 import httpx
 from typing_extensions import Unpack
 
-from ._client import Archive, AsyncKyora, ByteStream
+from ._client import Archive, AsyncKyora, ByteStream, ObjectInfo, ObjectPage
 from ._exec import ByteOffsets, ExecInput, ExecOptions, ExecResult, ExecStream, Output
 from ._http import DEFAULT_RETRY, CallOptions, Retry, WaitOptions
 from ._models import (
+    Bucket,
+    BucketCors,
     CreateNetworkRequest,
     CreateSandboxRequest,
     CreateSecretBindingRequest,
     CreateSecretDeliveryRequest,
     CreateSecretRequest,
     CreateSnapshotRequest,
+    CreateStorageKeyRequest,
+    CreateStorageKeyResponse,
     CreateTokenRequest,
     CreateTokenResponse,
+    DeleteBucketResponse,
+    Domain,
+    Event,
     ExecCancelResponse,
     Health,
     LoginResponse,
@@ -30,12 +37,19 @@ from ._models import (
     Network,
     NetworkUpdateRequest,
     NetworkUpdateResponse,
+    Object,
+    Page,
     Port,
     PortWithSandbox,
+    PresignRequest,
+    PresignResponse,
+    PublishPageRequest,
     PushFilesResponse,
+    PutObjectResponse,
     QueueTicket,
     RegionList,
     ResolveResponse,
+    RevokeStorageKeyResponse,
     RotateSecretRequest,
     Sandbox,
     SandboxStats,
@@ -43,6 +57,7 @@ from ._models import (
     SecretBinding,
     SecretDelivery,
     Snapshot,
+    StorageKey,
     Token,
     UpdateSandboxRequest,
     UpdateSecretGrantRequest,
@@ -183,6 +198,9 @@ class Kyora:
         self.files = Files(self.aio, self._portal)
         self.snapshots = Snapshots(self.aio, self._portal)
         self.ports = Ports(self.aio, self._portal)
+        self.storage = Storage(self.aio, self._portal)
+        self.domains = Domains(self.aio, self._portal)
+        self.pages = Pages(self.aio, self._portal)
         self.tokens = Tokens(self.aio, self._portal)
         self.networks = Networks(self.aio, self._portal)
         self.secrets = Secrets(self.aio, self._portal)
@@ -261,12 +279,15 @@ class Sandboxes(_Resource):
         *,
         idempotency_key: str | None = None,
         on_queued: Callable[[QueueTicket], Any] | None = None,
+        on_replayed: Callable[[bool | None], Any] | None = None,
         **options: Unpack[CallOptions],
     ) -> Sandbox:
         """Creates a sandbox under an Idempotency-Key, so a retry never creates a second one; with `wait`
         in the spec, waits in line for room. See AsyncKyora.sandboxes.create."""
         return self._portal.run(
-            self._aio.sandboxes.create(spec, idempotency_key=idempotency_key, on_queued=on_queued, **options)
+            self._aio.sandboxes.create(
+                spec, idempotency_key=idempotency_key, on_queued=on_queued, on_replayed=on_replayed, **options
+            )
         )
 
     def ticket(self, ticket: str, wait: int | None = None, **options: Unpack[CallOptions]) -> QueueTicket | Sandbox:
@@ -475,12 +496,14 @@ class Snapshots(_Resource):
         wait: bool = True,
         idempotency_key: str | None = None,
         on_queued: Callable[[QueueTicket], Any] | None = None,
+        on_replayed: Callable[[bool | None], Any] | None = None,
         on_progress: Callable[[Sandbox], Any] | None = None,
         interval: float = 1.0,
         **options: Unpack[CallOptions],
     ) -> Sandbox:
         """A new sandbox from a snapshot, polled until it runs (unless `wait=False`); destroyed on failure
-        unless you passed your own `idempotency_key`, when the KyoraError carries its `sandbox_id` instead."""
+        unless you passed your own `idempotency_key` and kyora didn't say this call made it, when the
+        KyoraError carries its `sandbox_id` instead."""
         return self._portal.run(
             self._aio.snapshots.restore(
                 snapshot,
@@ -488,6 +511,7 @@ class Snapshots(_Resource):
                 wait=wait,
                 idempotency_key=idempotency_key,
                 on_queued=on_queued,
+                on_replayed=on_replayed,
                 on_progress=on_progress,
                 interval=interval,
                 **options,
@@ -528,6 +552,170 @@ class Ports(_Resource):
     def login(self, sandbox: str, label: str, **options: Unpack[CallOptions]) -> LoginResponse:
         """a one-time login URL for a private port"""
         return self._portal.run(self._aio.ports.login(sandbox, label, **options))
+
+
+class Storage(_Resource):
+    """Object storage: buckets, their objects and CORS, S3 keys, and the audit trail."""
+
+    def __init__(self, kyora: AsyncKyora, portal: Portal) -> None:
+        super().__init__(kyora, portal)
+        self.buckets = Buckets(kyora, portal)
+        self.objects = Objects(kyora, portal)
+        self.keys = StorageKeys(kyora, portal)
+
+    def audit(self, *, limit: int | None = None, **options: Unpack[CallOptions]) -> list[Event]:
+        """the account's storage events, newest first"""
+        return self._portal.run(self._aio.storage.audit(limit=limit, **options))
+
+
+class Buckets(_Resource):
+    def list(self, **options: Unpack[CallOptions]) -> list[Bucket]:
+        return self._portal.run(self._aio.storage.buckets.list(**options))
+
+    def create(self, name: str, *, region: str | None = None, **options: Unpack[CallOptions]) -> Bucket:
+        return self._portal.run(self._aio.storage.buckets.create(name, region=region, **options))
+
+    def get(self, name: str, **options: Unpack[CallOptions]) -> Bucket:
+        return self._portal.run(self._aio.storage.buckets.get(name, **options))
+
+    def delete(self, name: str, *, force: bool = False, **options: Unpack[CallOptions]) -> DeleteBucketResponse:
+        """Deletes a bucket; with `force` its objects first. See AsyncKyora.storage.buckets.delete."""
+        return self._portal.run(self._aio.storage.buckets.delete(name, force=force, **options))
+
+    def cors(self, name: str, **options: Unpack[CallOptions]) -> BucketCors:
+        return self._portal.run(self._aio.storage.buckets.cors(name, **options))
+
+    def set_cors(self, name: str, origins: Iterable[str], **options: Unpack[CallOptions]) -> BucketCors:
+        """the origins browsers may reach the bucket's objects from"""
+        return self._portal.run(self._aio.storage.buckets.set_cors(name, origins, **options))
+
+    def clear_cors(self, name: str, **options: Unpack[CallOptions]) -> BucketCors:
+        return self._portal.run(self._aio.storage.buckets.clear_cors(name, **options))
+
+
+class Objects(_Resource):
+    def list(
+        self,
+        bucket: str,
+        *,
+        prefix: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        **options: Unpack[CallOptions],
+    ) -> ObjectPage:
+        """one page of the bucket's objects, those under `prefix` only when it is set"""
+        return self._portal.run(
+            self._aio.storage.objects.list(bucket, prefix=prefix, limit=limit, cursor=cursor, **options)
+        )
+
+    def iterate(
+        self, bucket: str, *, prefix: str | None = None, limit: int | None = None, **options: Unpack[CallOptions]
+    ) -> Iterator[Object]:
+        """every object under `prefix`, page after page"""
+        return self._portal.iterate(self._aio.storage.objects.iterate(bucket, prefix=prefix, limit=limit, **options))
+
+    def get(self, bucket: str, key: str, **options: Unpack[CallOptions]) -> bytes:
+        """the object's bytes, read whole into memory; for large objects, use get_stream"""
+        return self._portal.run(self._aio.storage.objects.get(bucket, key, **options))
+
+    def get_stream(self, bucket: str, key: str, **options: Unpack[CallOptions]) -> SyncByteStream:
+        """the object as it streams in. Read it to its end or close it (`close`, or `with`)."""
+        return SyncByteStream(
+            self._portal.run(self._aio.storage.objects.get_stream(bucket, key, **options)), self._portal
+        )
+
+    def head(self, bucket: str, key: str, **options: Unpack[CallOptions]) -> ObjectInfo:
+        """the object's size, etag, type and last change; a missing object is a not_found error"""
+        return self._portal.run(self._aio.storage.objects.head(bucket, key, **options))
+
+    def put(
+        self,
+        bucket: str,
+        key: str,
+        data: Archive | str,
+        *,
+        content_type: str | None = None,
+        **options: Unpack[CallOptions],
+    ) -> PutObjectResponse:
+        """Stores `data` at `key`; past 64 MiB it goes up in parts. See AsyncKyora.storage.objects.put."""
+        return self._portal.run(self._aio.storage.objects.put(bucket, key, data, content_type=content_type, **options))
+
+    def delete(self, bucket: str, key: str, **options: Unpack[CallOptions]) -> None:
+        """deletes an object; one that is not there is no error"""
+        return self._portal.run(self._aio.storage.objects.delete(bucket, key, **options))
+
+    def presign(
+        self, bucket: str, request: PresignRequest | Mapping[str, Any], **options: Unpack[CallOptions]
+    ) -> PresignResponse:
+        """a URL that GETs or PUTs one object without a token, until it expires"""
+        return self._portal.run(self._aio.storage.objects.presign(bucket, request, **options))
+
+
+class StorageKeys(_Resource):
+    def list(self, **options: Unpack[CallOptions]) -> list[StorageKey]:
+        return self._portal.run(self._aio.storage.keys.list(**options))
+
+    def create(
+        self, request: CreateStorageKeyRequest | Mapping[str, Any], **options: Unpack[CallOptions]
+    ) -> CreateStorageKeyResponse:
+        """an S3 key for a bucket (or a prefix of it); its secret is in the answer only"""
+        return self._portal.run(self._aio.storage.keys.create(request, **options))
+
+    def revoke(self, id: str, **options: Unpack[CallOptions]) -> RevokeStorageKeyResponse:
+        return self._portal.run(self._aio.storage.keys.revoke(id, **options))
+
+
+class Domains(_Resource):
+    """Hostnames of yours that serve one of your public URL names (`label`) or public pages (`page`)."""
+
+    def create(
+        self,
+        hostname: str,
+        *,
+        label: str | None = None,
+        page: str | None = None,
+        dcv: Literal["http", "txt"] | None = None,
+        **options: Unpack[CallOptions],
+    ) -> Domain:
+        """serves `label` or `page` on `hostname`; the answer lists the DNS records to add. The same hostname
+        again answers it, pointed at the new target. `dcv`: how the certificate is validated, over HTTP once
+        the CNAME is in place (kyora's default) or by a TXT record"""
+        return self._portal.run(self._aio.domains.create(hostname, label=label, page=page, dcv=dcv, **options))
+
+    def list(self, **options: Unpack[CallOptions]) -> list[Domain]:
+        return self._portal.run(self._aio.domains.list(**options))
+
+    def get(self, hostname: str, **options: Unpack[CallOptions]) -> Domain:
+        """its status, and the DNS records still missing"""
+        return self._portal.run(self._aio.domains.get(hostname, **options))
+
+    def delete(self, hostname: str, **options: Unpack[CallOptions]) -> bool:
+        """removes a domain and its certificate; False when it was already gone (a retry that finds it gone
+        counts as this call's)"""
+        return self._portal.run(self._aio.domains.delete(hostname, **options))
+
+
+class Pages(_Resource):
+    """Bucket prefixes served as static sites."""
+
+    def publish(self, request: PublishPageRequest | Mapping[str, Any], **options: Unpack[CallOptions]) -> Page:
+        """serves a bucket prefix; publishing a name you hold repoints it to the new prefix at once, and
+        without a name kyora picks one (from `hint`, if given)"""
+        return self._portal.run(self._aio.pages.publish(request, **options))
+
+    def list(self, **options: Unpack[CallOptions]) -> list[Page]:
+        return self._portal.run(self._aio.pages.list(**options))
+
+    def get(self, name: str, **options: Unpack[CallOptions]) -> Page:
+        return self._portal.run(self._aio.pages.get(name, **options))
+
+    def delete(self, name: str, **options: Unpack[CallOptions]) -> bool:
+        """gives the name up; False when it was already gone (a retry that finds it gone counts as this call's)"""
+        return self._portal.run(self._aio.pages.delete(name, **options))
+
+    def login(self, name: str, **options: Unpack[CallOptions]) -> LoginResponse:
+        """a one-time login URL for a private page"""
+        return self._portal.run(self._aio.pages.login(name, **options))
 
 
 class Tokens(_Resource):

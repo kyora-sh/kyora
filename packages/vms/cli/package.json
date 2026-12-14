@@ -42,10 +42,11 @@
     "access": "public"
   },
   "engines": {
-    "bun": ">=1.2.19"
+    "bun": ">=1.2.19",
+    "node": ">=22.15.0"
   },
   "scripts": {
-    "build": "rm -rf ./dist && bun build ./src/index.ts ./src/kyora.ts --outdir ./dist --target bun --minify --splitting && chmod +x ./dist/index.js ./dist/kyora.js && bun build ./src/library.ts --outdir ./dist --target node --minify && tsc -p tsconfig.library.json",
+    "build": "rm -rf ./dist && bun build ./src/index.ts ./src/kyora.ts --outdir ./dist --target node --minify --splitting && bun scripts/launcher.ts ./dist/index.js ./dist/kyora.js && bun build ./src/library.ts --outdir ./dist --target node --minify && tsc -p tsconfig.library.json",
     "check-types": "tsrs --noEmit",
     "test": "bun test",
     "bench": "bun --no-env-file src/testing/bench-transfers.ts",

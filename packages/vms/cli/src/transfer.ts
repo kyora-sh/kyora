@@ -1,4 +1,5 @@
 import { posix } from "node:path"
+import { WindowsNames } from "../../shared/windows-names"
 import { ApiError, finalRefusal, type MultipartUpload, type UploadResult, type VmsClient } from "./api"
 import { STILL_RECONNECTING_MS, type ReattachPolicy } from "./exec"
 import { extractTar, type ExtractResult } from "./extract"
@@ -19,6 +20,16 @@ export function remotePath(path: string, base = WORK): string {
   const allowed = [WORK, "/tmp"].some((root) => abs === root || abs.startsWith(`${root}/`))
   if (!allowed) throw new Error(`${path}: sandbox paths live under /work (or /tmp)`)
   return abs
+}
+
+/** why a Windows sandbox can't take these files: its agent's own rule, over the whole listing; null when it can */
+export function windowsFault(entries: PackEntry[]): string | null {
+  const names = new WindowsNames()
+  for (const entry of entries) {
+    const fault = names.fault(entry.rel, entry.stats.isDirectory())
+    if (fault !== null) return `a Windows sandbox can't take these files: ${fault}`
+  }
+  return null
 }
 
 export interface PushOptions {
@@ -81,7 +92,7 @@ export async function push(api: VmsClient, id: string, source: Listing | { dir: 
     ...(parts !== undefined ? { parts } : {}),
   })
   if (platform) {
-    const { server, parts } = await pushInParts(api, id, dest, bodies, makers, options.signal, options.partsInFlight)
+    const { server, parts } = await pushInParts(api, id, dest, files.entries, bodies, makers, options.signal, options.partsInFlight)
     return result(server, parts)
   }
   // a kyora-vmd: the whole tar in one PUT (one per shard). One the network or a restart of the
@@ -239,6 +250,7 @@ async function pushInParts(
   api: VmsClient,
   id: string,
   dest: string,
+  entries: PackEntry[],
   bodies: UploadBody[],
   makers: (() => UploadBody)[],
   signal?: AbortSignal,
@@ -267,6 +279,9 @@ async function pushInParts(
         const opened = { uploadId: upload.uploadId, completed: false }
         record = opened
         open.push(opened)
+        // over all shards: the Windows agent checks each archive on its own, and two names that are one on Windows, in two of them, would pass it
+        const fault = upload.os === "windows" ? windowsFault(entries) : null
+        if (fault !== null) throw new Error(fault)
         pool ??= new PartPool(inFlight ?? partsInFlight(upload.partSize))
         phase = "parts"
         const sent = await sendParts({ put: (n, part, partSignal) => api.uploadPart(id, upload.uploadId, n, part, partSignal) }, body.stream, upload.partSize, {
@@ -371,7 +386,7 @@ async function downloadBody(api: VmsClient, response: Response, signal?: AbortSi
  * up to TRANSFER_ATTEMPTS times, or with `policy`, backing off as a reattach does until its
  * window runs out, each try cut off at the window's end.
  */
-export async function pull(api: VmsClient, id: string, path: string, to: string, signal?: AbortSignal, policy?: ReattachPolicy): Promise<PullResult> {
+export async function pull(api: VmsClient, id: string, path: string, to: string, signal?: AbortSignal, policy?: ReattachPolicy, checkDestination?: () => void): Promise<PullResult> {
   const started = Date.now()
   let failing: { since: number; deadline: number; delay: number; noted: number; last: unknown } | null = null
   const stillFailing = (error: unknown) => {
@@ -381,7 +396,7 @@ export async function pull(api: VmsClient, id: string, path: string, to: string,
   for (let attempt = 1; ; attempt++) {
     const window = failing ? AbortSignal.timeout(Math.max(0, failing.deadline - Date.now())) : null
     try {
-      return { ...(await pullOnce(api, id, path, to, window ? (signal ? AbortSignal.any([signal, window]) : window) : signal)), durationMs: Date.now() - started }
+      return { ...(await pullOnce(api, id, path, to, window ? (signal ? AbortSignal.any([signal, window]) : window) : signal, checkDestination)), durationMs: Date.now() - started }
     } catch (error) {
       if (signal?.aborted) throw error
       if (window?.aborted) throw stillFailing(failing!.last)
@@ -406,7 +421,7 @@ export async function pull(api: VmsClient, id: string, path: string, to: string,
   }
 }
 
-async function pullOnce(api: VmsClient, id: string, path: string, to: string, signal?: AbortSignal): Promise<Omit<PullResult, "durationMs">> {
+async function pullOnce(api: VmsClient, id: string, path: string, to: string, signal?: AbortSignal, checkDestination?: () => void): Promise<Omit<PullResult, "durationMs">> {
   const response = await api.download(id, [path], zstdAvailable, signal)
   const { body, ranged } = await downloadBody(api, response, signal)
   const source = watched(body)
@@ -420,7 +435,7 @@ async function pullOnce(api: VmsClient, id: string, path: string, to: string, si
     }),
   )
   try {
-    const result = await extractTar(await decompressIfZstd(counted), to, layoutFor(path))
+    const result = await extractTar(await decompressIfZstd(counted), to, layoutFor(path), checkDestination)
     return { ...result, path, to, received, ranged }
   } catch (error) {
     // whatever the extractor (or zstd) made of a body that broke off, the break is what happened

@@ -1,7 +1,7 @@
 import { userEgressAllow } from "@kyora-sh/hostnames"
 import { EventEmitter } from "node:events"
-import { lstatSync } from "node:fs"
-import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { lstatSync, renameSync, unlinkSync } from "node:fs"
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { NETWORKS, VmsClient, type CreateSpec, type ExecRequest } from "./api"
 import { loadConfig, type Config } from "./config"
 import { DeployUsage, resolveProject } from "./deploys"
@@ -124,9 +124,15 @@ function local(context: ToolContext, path: string): string {
   return resolved
 }
 
-async function projectFiles(dir: string, git: boolean) {
+async function projectFiles(context: ToolContext, dir: string, git: boolean) {
   const listing = await listFiles(dir, { git })
   const entries = listing.entries.filter((entry) => !entry.rel.split("/").some(privateName))
+  const checked = new Set<string>()
+  for (const entry of entries) {
+    const parent = dirname(entry.abs)
+    if (!checked.has(parent)) checked.add(local(context, parent))
+    entry.verifyIdentity = true
+  }
   const bytes = entries.reduce((sum, entry) => sum + (entry.stats.isFile() ? entry.stats.size : 0), 0)
   return { ...listing, entries, bytes }
 }
@@ -277,12 +283,12 @@ function pulled(result: PullResult) {
   }
 }
 
-async function pullAll(api: VmsClient, id: string, paths: string[], to: string, cancel: AbortSignal) {
-  const signal = transfer(cancel)
+async function pullAll(context: ToolContext, id: string, paths: string[], to: string) {
+  const signal = transfer(context.signal)
   const results: unknown[] = []
   for (const path of paths) {
     try {
-      results.push(pulled(await pull(api, id, path, to, signal)))
+      results.push(pulled(await pull(context.api, id, path, to, signal, undefined, () => local(context, to))))
     } catch (error) {
       if (signal.aborted) throw error
       results.push({ path, error: error instanceof Error ? error.message : String(error) })
@@ -392,7 +398,7 @@ export function kyoraTools(): Tool[] {
         const request = execOf(args)
         const outs = input(() => ((args.out as string[] | undefined) ?? []).map((path) => remotePath(path)))
         const to = outs.length ? local(context, text(args.to) ?? dir) : dir
-        const listing = await projectFiles(dir, args.git !== false)
+        const listing = await projectFiles(context, dir, args.git !== false)
         signal.throwIfAborted()
         let id: string | null = null
         let kept = false
@@ -407,7 +413,7 @@ export function kyoraTools(): Tool[] {
           if (signal.aborted) onCancel()
           const pushed = await push(api, id, listing, WORK, { signal: transfer(signal) })
           const result = await execute(api, id, request, args, signal)
-          const downloads = outs.length ? await pullAll(api, id, outs, to, signal) : undefined
+          const downloads = outs.length ? await pullAll(context, id, outs, to) : undefined
           kept = Boolean(args.keep)
           return { sandbox: { id, name: sandbox.name, region: sandbox.region }, kept, upload: { entries: pushed.server.entries ?? listing.entries.length, bytes: pushed.sent }, ...result, ...(downloads ? { downloads } : {}) }
         } finally {
@@ -426,7 +432,7 @@ export function kyoraTools(): Tool[] {
         const dest = input(() => remotePath(text(args.dest) ?? WORK))
         const id = await resolveTarget(context.api, args.sandbox as string)
         context.signal.throwIfAborted()
-        const listing = await projectFiles(local(context, text(args.dir) ?? "."), args.git !== false)
+        const listing = await projectFiles(context, local(context, text(args.dir) ?? "."), args.git !== false)
         const result = await push(context.api, id, listing, dest, { signal: transfer(context.signal) })
         return { sandbox: id, dest, entries: result.server.entries ?? result.listing.entries.length, bytes: result.sent, raw_bytes: result.listing.bytes, duration_ms: result.durationMs, ...(result.warnings.length ? { warnings: sample(result.warnings) } : {}) }
       },
@@ -441,7 +447,7 @@ export function kyoraTools(): Tool[] {
         const paths = input(() => (args.paths as string[]).map((path) => remotePath(path)))
         const id = await resolveTarget(context.api, args.sandbox as string)
         context.signal.throwIfAborted()
-        return { sandbox: id, downloads: await pullAll(context.api, id, paths, local(context, text(args.to) ?? "."), context.signal) }
+        return { sandbox: id, downloads: await pullAll(context, id, paths, local(context, text(args.to) ?? ".")) }
       },
     },
     {
@@ -577,9 +583,9 @@ export function kyoraTools(): Tool[] {
     {
       name: "domains_add",
       title: "Add a custom domain",
-      description: "Serve one of your public URL names (to) or public pages (page) on a hostname of yours. Returns the DNS records to add (an ownership TXT and a CNAME); domains_status says when it is live.",
+      description: "Serve one of your public URL names (to) or public pages (page) on a hostname of yours. This can replace the existing target. Returns the DNS records to add (an ownership TXT and a CNAME); domains_status says when it is live.",
       inputSchema: object({ hostname: string("e.g. app.example.com"), to: string("the public URL name (of an exposed port) to serve there"), page: string("the public page to serve there, instead of to"), dcv: string("certificate validation: http (default) or txt", { enum: ["http", "txt"] }) }, ["hostname"]),
-      annotations: WRITE,
+      annotations: DESTROY,
       handler: async (args, { api }) => {
         if ((args.to === undefined) === (args.page === undefined)) throw new ToolInputError("give to (a public URL name) or page (a public page), one of them")
         return api.domainAdd(hostname(args), args.page !== undefined ? { page: args.page as string } : (args.to as string), args.dcv as "http" | "txt" | undefined)
@@ -687,7 +693,18 @@ export function kyoraTools(): Tool[] {
         const path = args.file === undefined ? null : local(context, args.file as string)
         const response = await context.storage.call("GET", context.storage.object(bucketOf(args), args.key as string), { signal: transfer(context.signal) })
         if (path) {
-          return { key: args.key, file: path, size: await writeStream(path, response.body) }
+          const temporary = join(dirname(path), ".kyora-" + crypto.randomUUID())
+          try {
+            local(context, path)
+            const size = await writeStream(local(context, temporary), response.body, true)
+            context.signal.throwIfAborted()
+            renameSync(local(context, temporary), local(context, path))
+            return { key: args.key, file: path, size }
+          } catch (error) {
+            await response.body?.cancel().catch(() => {})
+            try { unlinkSync(local(context, temporary)) } catch {}
+            throw error
+          }
         }
         const limit = (args.max_bytes as number | undefined) ?? 100_000
         const over = () => new Error(`${args.key} is over max_bytes (${limit}); pass file to save it`)
@@ -730,7 +747,7 @@ export function kyoraTools(): Tool[] {
       title: "Presign an object URL",
       description: "A URL for one object, valid for ttl_seconds (at most 900): a download, or with put an upload.",
       inputSchema: object({ bucket: string("the bucket"), key: string("the object's key"), put: boolean("a URL to upload with PUT"), ttl_seconds: integer("how long it is valid (default 300)", 1, 900), length: integer("put: the exact length to sign", 0, 5_000_000_000), inline: boolean("a download shown in the browser (media) instead of saved") }, ["bucket", "key"]),
-      annotations: READ,
+      annotations: DESTROY,
       handler: async (args, { storage, signal }) => (await storage.call("POST", `/v1/storage/buckets/${bucketOf(args)}/presign`, { json: presignRequest(args.key as string, { put: Boolean(args.put), ttl: (args.ttl_seconds as number | undefined) ?? null, length: (args.length as number | undefined) ?? null, inline: Boolean(args.inline) }), signal: quick(signal) })).json(),
     },
     {

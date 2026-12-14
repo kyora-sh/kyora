@@ -11,11 +11,13 @@ The kyora CLI runs commands in disposable VMs and lets you reconnect to interact
 
 ## First sandbox
 
-Requires Bun 1.2.19 or later on your `PATH`.
+Install with Node.js 22.15 or later or Bun 1.2.19 or later. The command prefers Bun 1.3.3 or later on your `PATH`, then Node.js, then older Bun.
 
 ```sh
-bun add -g kyora
+npm install -g kyora  # or bun add -g kyora
 ```
+
+You can also run `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`.
 
 Run this from a directory you want to upload. Approve the login code in your browser.
 
@@ -45,7 +47,7 @@ For the full command list, see `kyora --help`, `kyora vms --help` or the [docs](
 
 ## Agent harness
 
-`kyora run` runs a task and `kyora tui` opens the terminal UI. Both require Bun 1.3.14 or later and `kyora-harness` on your `PATH`.
+`kyora run` runs a task and `kyora tui` opens the terminal UI. Both require `kyora-harness` on your `PATH` and either Node.js 22.15 or later or Bun 1.3.14 or later. Deno lacks `process.execve`.
 
 ```sh
 cargo install --locked --git https://github.com/kyora-sh/kyora kyora-cli

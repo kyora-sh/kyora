@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { ACCOUNT_IMAGE_ID, ACCOUNT_IMAGE_NAME, ACCOUNT_IMAGE_REF, isReservedAccountImageName } from "../../shared/image-chunks"
 import type { AccountImage } from "./account-images"
 import { LOCK_FILE } from "./image-spec"
+import { writeData } from "./runtime"
 
 /**
  * Account image refs, as `create --image`, `image rm` and `image lock` take them: `img_…`, `name`
@@ -90,7 +91,7 @@ export async function writeLock(dir: string, image: AccountImage, now = new Date
   lock.images[image.name] = { ref: refOf(image), version: image.version, digest: digestOf(image), id: image.id, region: image.region, lockedAt: now.toISOString() }
   const sorted = Object.fromEntries(Object.entries(lock.images).sort(([a], [b]) => (a < b ? -1 : 1)))
   const path = join(dir, LOCK_FILE)
-  await Bun.write(path, `${JSON.stringify({ lockVersion: 1, images: sorted }, null, 2)}\n`)
+  await writeData(path, `${JSON.stringify({ lockVersion: 1, images: sorted }, null, 2)}\n`)
   return path
 }
 

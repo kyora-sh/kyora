@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { mkdir, rm, symlink, truncate, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { VmsClient } from "./api"
-import { contentType, listedFile, MAX_FILES, pageFiles, pagesMain, PagesUsage, publishedPrefix, publishId, publishPage, removePage, type PagesDeps } from "./pages"
+import { contentType, deletePrefix, listedFile, MAX_FILES, pageFiles, pagesMain, PagesUsage, publishedPrefix, publishId, publishPage, removePage, type PagesDeps } from "./pages"
 import { StorageClient } from "./storage"
 import { startFakeCloud, type FakeCloud } from "./testing/fake-cloud"
 import { TOKEN } from "./testing/fake-vmd"
@@ -37,6 +37,28 @@ const site = async (dir = "site") => {
 const keys = (prefix = "") => [...cloud.objects.keys()].filter((key) => key.startsWith(prefix)).sort()
 
 describe("pages", () => {
+  test("cleanup checks the entire listing before deleting a single file", async () => {
+    const calls: string[] = []
+    const storage = new StorageClient(cloud.url, TOKEN, (async (_input: unknown, init?: RequestInit) => {
+      calls.push(init!.method!)
+      return Response.json({ objects: [{ key: "site/index.html" }, { key: "other/index.html" }], prefixes: [], cursor: null })
+    }) as typeof fetch)
+    await deletePrefix(storage, "assets", "site/").catch(() => {})
+    expect(calls).toEqual(["GET"])
+  })
+
+  test("cleanup cannot assume that a malformed listing means no pages", async () => {
+    for (const body of [{}, { pages: [{}] }]) {
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(body) })
+      try {
+        const api = new VmsClient({ url: server.url.origin, key: TOKEN })
+        await expect(api.pages()).rejects.toThrow()
+      } finally {
+        server.stop(true)
+      }
+    }
+  })
+
   test("content types come from the extension", () => {
     expect(contentType("index.html")).toBe("text/html; charset=utf-8")
     expect(contentType("a/b/app.MJS")).toBe("text/javascript; charset=utf-8")

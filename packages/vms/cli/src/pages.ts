@@ -278,6 +278,9 @@ const CLEANUP_MS = 5 * 60_000
 /** every object under `prefix`, deleted; returns how many */
 export async function deletePrefix(storage: StorageClient, bucket: string, prefix: string, signal: AbortSignal = AbortSignal.timeout(CLEANUP_MS)): Promise<number> {
   const { objects } = await storage.list(bucket, prefix, null, false, signal)
+  if (!prefix || objects.some((object) => typeof object?.key !== "string" || !object.key.startsWith(prefix))) {
+    throw new Error("storage returned keys outside the requested prefix")
+  }
   await inParallel(objects, async (object) => {
     await storage.call("DELETE", storage.object(bucket, object.key), { signal }).catch((error) => {
       if (!isMissing(error)) throw error

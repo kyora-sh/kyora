@@ -158,6 +158,7 @@ export class McpServer {
     if (id !== null) this.running.set(id, { controller, done: work.catch(() => {}) })
     try {
       const value = await work
+      controller.signal.throwIfAborted()
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: this.redact(typeof value === "string" ? value : JSON.stringify(value, null, 2)) }], isError: false } }
     } catch (error) {
       // a cancelled call gets no answer: the client stopped waiting for one

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from "node:crypto"
 import { open } from "node:fs/promises"
-import { zstdDecompressSync } from "node:zlib"
+import zlib from "node:zlib"
 import { CHUNK_SIZE, ChunkFormatError, chunkCount, chunkLength, type ManifestChunk } from "./image-chunks"
 
 /**
@@ -27,7 +27,7 @@ export function openChunk(stored: Uint8Array, entry: ManifestChunk, bytes: numbe
   const expected = chunkLength(index, bytes)
   let plain: Uint8Array
   try {
-    plain = zstdDecompressSync(stored, { maxOutputLength: expected })
+    plain = zlib.zstdDecompressSync(stored, { maxOutputLength: expected })
   } catch (error) {
     throw new ChunkFormatError("chunk_mismatch", `chunk ${index} does not decode within ${expected} bytes: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -62,7 +62,7 @@ export async function* cutFile(path: string, options: { batch?: number; level?: 
         if (bytesRead !== length) throw new ChunkFormatError("image_changed", `${path} is shorter than it was`)
         whole.update(plain)
         if (allZero(plain)) continue
-        const stored = new Uint8Array(Bun.zstdCompressSync(plain, { level: options.level ?? 3 }))
+        const stored = new Uint8Array(zlib.zstdCompressSync(plain, { params: { [zlib.constants.ZSTD_c_compressionLevel]: options.level ?? 3 } }))
         out.push({ index, sha: sha256Hex(plain), key: sha256Hex(stored), stored })
       }
       if (out.length) yield out

@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises"
 import { homedir, userInfo } from "node:os"
 import { join } from "node:path"
+import { run } from "../runtime"
 import { sha256, writeAtomic } from "./agents"
 
 /**
@@ -161,8 +162,8 @@ export function claudeCredentialsFile(env: Record<string, string | undefined> = 
 export type KeychainReader = (service: string, account: string) => Promise<string | null>
 
 const securityRead: KeychainReader = async (service, account) => {
-  const result = await Bun.$`security find-generic-password -a ${account} -w -s ${service}`.quiet().nothrow()
-  const value = result.exitCode === 0 ? result.stdout.toString().trim() : ""
+  const result = await run(["security", "find-generic-password", "-a", account, "-w", "-s", service])
+  const value = result.code === 0 ? result.stdout.trim() : ""
   return value && value.length % 2 === 0 && /^[0-9a-f]+$/.test(value) ? Buffer.from(value, "hex").toString("utf8") : value || null
 }
 

@@ -274,6 +274,10 @@ export const ERROR_CODES = {
   lifetime_unsupported: { status: [400,503], retryable: false, class: "invalid" },
   /** A limit was reached. */
   limit_reached: { status: [429], retryable: false, class: "limit" },
+  /** macOS sandboxes aren't enabled for this account. */
+  macos_not_enabled: { status: [403], retryable: false, class: "auth" },
+  /** A macOS sandbox can't serve this: it runs exec and file copies only, on network open. */
+  macos_unsupported: { status: [400,501], retryable: false, class: "invalid" },
   /** The machine paused new sandboxes; try again. */
   machine_health: { status: [503], retryable: true, class: "transient" },
   /** Placing on a named machine is for admins. */
@@ -600,6 +604,10 @@ export const ERROR_CODES = {
   wake_failed: { status: [502,503], retryable: true, class: "transient" },
   /** The sandbox is waking. */
   waking: { status: [503], retryable: true, class: "transient" },
+  /** Windows sandboxes aren't enabled for this account. */
+  windows_not_enabled: { status: [403], retryable: false, class: "auth" },
+  /** A Windows sandbox can't serve this: it runs exec and file copies only, on network open. */
+  windows_unsupported: { status: [400,501], retryable: false, class: "invalid" },
 } as const satisfies Record<string, ErrorCodeEntry>
 
 export type ErrorCode = keyof typeof ERROR_CODES

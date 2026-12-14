@@ -2,28 +2,47 @@ import { finalRefusal, KyoraError } from "./errors.js"
 import { Exec } from "./exec.js"
 import { OPERATIONS, type OperationId, type Operations } from "./generated/operations.js"
 import type {
+  Bucket,
+  BucketCors,
+  BucketList,
+  CreateBucketRequest,
   CreateNetworkRequest,
   CreateSandboxRequest,
   CreateSecretBindingRequest,
   CreateSecretDeliveryRequest,
   CreateSecretRequest,
   CreateSnapshotRequest,
+  CreateStorageKeyRequest,
+  CreateStorageKeyResponse,
   CreateTokenRequest,
   CreateTokenResponse,
   CreateUploadResponse,
+  DeleteBucketProgress,
+  DeleteBucketResponse,
+  Domain,
+  DomainList,
   ExposePortRequest,
   Health,
   HeldPortList,
   LoginResponse,
   Me,
+  MultipartStartResponse,
   Network,
   NetworkList,
   NetworkUpdateRequest,
   NetworkUpdateResponse,
+  ObjectList,
+  Page,
+  PageList,
   Port,
   PortList,
   PortWithSandbox,
+  PresignRequest,
+  PresignResponse,
+  PublishPageRequest,
   PushFilesResponse,
+  PutObjectResponse,
+  PutPartResponse,
   QueueTicket,
   RegionList,
   ResolveResponse,
@@ -38,6 +57,10 @@ import type {
   SetRegionResponse,
   Snapshot,
   SnapshotList,
+  StorageAudit,
+  StorageKey,
+  StorageKeyList,
+  RevokeStorageKeyResponse,
   Token,
   TokenList,
   UpdateSandboxRequest,
@@ -74,6 +97,13 @@ export interface CreateOptions extends CallOptions {
   idempotencyKey?: string
   /** each ticket while a create with `wait` waits in line for room */
   onQueued?: (ticket: QueueTicket) => void
+  /**
+   * Once the create answers its sandbox or its ticket (never for an error), from the answer's
+   * Idempotent-Replayed header: true when it is a create an earlier request under the same key started
+   * (with your own key, possibly someone else's), false when this call's request made it, null when
+   * kyora doesn't say.
+   */
+  onReplayed?: (replayed: boolean | null) => void
 }
 
 export interface PollOptions<T> extends WaitOptions {
@@ -219,7 +249,7 @@ async function settleWithin(promise: Promise<unknown>, ms: number): Promise<void
 }
 
 /** a DELETE that is false when the thing was already gone, unless an earlier try of this call may have deleted it */
-async function deleted(transport: Transport, operation: "deleteSandbox" | "deleteSnapshot", path: { id: string }, options: CallOptions): Promise<boolean> {
+async function deleted(transport: Transport, operation: "deleteSandbox" | "deleteSnapshot" | "deleteDomain" | "deletePage", path: Record<string, string>, options: CallOptions): Promise<boolean> {
   return transport.read(operation, { path, accept: [404] }, options, async (response, attempt) => {
     await response.body?.cancel().catch(() => {})
     return response.status !== 404 || attempt > 1
@@ -229,6 +259,12 @@ async function deleted(transport: Transport, operation: "deleteSandbox" | "delet
 /** a poll that failed on the way, not with the create's outcome: nothing answered, a gateway, or a restart (do_reset) */
 const lostOnTheWay = (error: unknown) =>
   error instanceof KyoraError && !finalRefusal(error) && error.code !== "timeout" && (error.status === 0 || error.status === 502 || error.status === 504 || error.code === "do_reset" || error.code.startsWith("http_"))
+
+/** a keyed create's Idempotent-Replayed: null when kyora doesn't say */
+function replayedOf(response: Response): boolean | null {
+  const value = response.headers.get("idempotent-replayed")?.trim().toLowerCase()
+  return value === "true" ? true : value === "false" ? false : null
+}
 
 const isTicket = (body: unknown): body is QueueTicket => typeof body === "object" && body !== null && (body as { status?: unknown }).status === "queued" && typeof (body as { ticket?: unknown }).ticket === "string"
 
@@ -247,6 +283,9 @@ export class Kyora {
   readonly files: Files
   readonly snapshots: Snapshots
   readonly ports: Ports
+  readonly storage: Storage
+  readonly domains: Domains
+  readonly pages: Pages
   readonly tokens: Tokens
   readonly networks: Networks
   readonly secrets: Secrets
@@ -270,6 +309,9 @@ export class Kyora {
     this.files = new Files(this.transport)
     this.snapshots = new Snapshots(this)
     this.ports = new Ports(this.transport)
+    this.storage = new Storage(this)
+    this.domains = new Domains(this.transport)
+    this.pages = new Pages(this.transport)
     this.tokens = new Tokens(this.transport)
     this.networks = new Networks(this.transport)
     this.secrets = new Secrets(this.transport)
@@ -348,23 +390,35 @@ export class Sandboxes {
   /**
    * Creates a sandbox, under an Idempotency-Key, so a retry never creates a second one. With
    * `wait` (seconds) a create kyora has no room for waits in line: this long-polls its ticket until
-   * the sandbox is placed, and takes it out of line at the deadline or on abort.
+   * the sandbox is placed. On failure it cancels only tickets known to belong to this call.
    */
   async create(spec: CreateSandboxRequest = {}, options: CreateOptions = {}): Promise<Sandbox> {
     const body: CreateSandboxRequest = this.kyora.region !== undefined && spec.region === undefined ? { ...spec, region: this.kyora.region } : spec
     const until = endOf(options, spec.wait ? spec.wait * 1000 + QUEUE_GRACE_MS : CREATE_TIMEOUT_MS)
     const parts: RequestParts = { body }
-    if (options.idempotencyKey) parts.idempotencyKey = options.idempotencyKey
+    const key = callerKey("createSandbox", options.idempotencyKey, options.headers)
+    if (key) parts.idempotencyKey = key
     // read inside the call: a body that breaks off is asked again, under the same Idempotency-Key
-    const { status, answer } = await this.transport.read("createSandbox", parts, { ...options, timeoutMs: Infinity, deadline: until }, async (response) => ({ status: response.status, answer: await readJson<unknown>("createSandbox", response) }))
-    if (status === 202 && isTicket(answer)) return this.waitInLine(answer, until, options)
+    const { status, answer, replayed } = await this.transport.read("createSandbox", parts, { ...options, timeoutMs: Infinity, deadline: until }, async (response) => ({ status: response.status, answer: await readJson<unknown>("createSandbox", response), replayed: replayedOf(response) }))
+    if (status === 202 && isTicket(answer)) return this.waitInLine(answer, until, options, replayed, !key || replayed === false)
+    if (!answer || typeof answer !== "object" || !("id" in answer) || typeof answer.id !== "string" || !answer.id) {
+      throw new KyoraError({ code: "bad_response", status, message: "createSandbox: expected a sandbox or queue ticket", operation: "createSandbox" })
+    }
+    try {
+      options.onReplayed?.(replayed)
+    } catch (error) {
+      if (!key || replayed === false) await this.delete(answer.id).catch(() => false)
+      else if (error instanceof KyoraError) error.sandboxId = answer.id
+      throw error
+    }
     return answer as Sandbox
   }
 
-  private async waitInLine(ticket: QueueTicket, until: number, options: CreateOptions): Promise<Sandbox> {
-    options.onQueued?.(ticket)
+  private async waitInLine(ticket: QueueTicket, until: number, options: CreateOptions, replayed: boolean | null, owned: boolean): Promise<Sandbox> {
     let failures = 0
     try {
+      options.onReplayed?.(replayed)
+      options.onQueued?.(ticket)
       for (;;) {
         const left = until - Date.now()
         if (left <= 1_000) throw timeoutError("createSandbox")
@@ -385,7 +439,7 @@ export class Sandboxes {
       }
     } catch (error) {
       // out of line, so kyora never places a sandbox nobody waits for
-      await this.cancelTicket(ticket.ticket).catch(() => undefined)
+      if (owned) await this.cancelTicket(ticket.ticket).catch(() => undefined)
       throw error
     }
   }
@@ -491,9 +545,10 @@ export class Snapshots {
 
   /**
    * A new sandbox from a snapshot, polled until it runs (unless `wait: false`). One that fails or
-   * runs out of time is destroyed, so nothing half restored is left behind, unless you passed your
-   * own `idempotencyKey` (or Idempotency-Key header): the same key answers the sandbox an earlier
-   * restore made, which may be someone else's, so it is never destroyed. The wait's KyoraError then
+   * runs out of time is destroyed, so nothing half restored is left behind. Under your own
+   * `idempotencyKey` (or Idempotency-Key header) the same key answers the sandbox an earlier restore
+   * made, which may be someone else's: it is destroyed only when kyora says this call's request made
+   * it (`onReplayed` false), never when it is replayed or kyora doesn't say. The wait's KyoraError then
    * carries its `sandboxId` (an abort throws the signal's reason as it is; `onProgress` has seen the
    * sandbox by then).
    */
@@ -501,12 +556,17 @@ export class Snapshots {
     const deadline = endOf(options, POLL_TIMEOUT_MS)
     const { timeoutMs: _whole, ...create } = options
     const key = callerKey("createSandbox", options.idempotencyKey, options.headers)
-    const sandbox = await this.kyora.sandboxes.create({ ...spec, fromSnapshot: snapshot }, { ...create, ...(key ? { idempotencyKey: key } : {}), deadline })
+    let replayed = null as boolean | null
+    const onReplayed = (value: boolean | null) => {
+      replayed = value
+      options.onReplayed?.(value)
+    }
+    const sandbox = await this.kyora.sandboxes.create({ ...spec, fromSnapshot: snapshot }, { ...create, ...(key ? { idempotencyKey: key } : {}), deadline, onReplayed })
     if (options.wait === false) return sandbox
     try {
       return await this.kyora.sandboxes.waitUntilRunning(sandbox, { ...options, deadline })
     } catch (error) {
-      if (key) {
+      if (key && replayed !== false) {
         if (error instanceof KyoraError) error.sandboxId = sandbox.id
         throw error
       }
@@ -628,6 +688,288 @@ export class Ports {
   /** a one-time login URL for a private port */
   login(sandbox: string, label: string, options: CallOptions = {}): Promise<LoginResponse> {
     return this.transport.json("createPortLogin", { path: { id: sandbox, label } }, options)
+  }
+}
+
+export interface ObjectListOptions extends CallOptions {
+  /** only keys that start with it */
+  prefix?: string
+  /** the most objects a page holds */
+  limit?: number
+  /** the nextCursor of the previous page */
+  cursor?: string
+}
+
+/** an object's headers, as a HEAD answers them */
+export interface ObjectInfo {
+  size: number
+  etag: string | null
+  contentType: string | null
+  lastModified: string | null
+}
+
+export interface PutObjectOptions extends CallOptions {
+  /** stored with the object and answered on reads */
+  contentType?: string
+}
+
+/** an object storage bucket's objects, CORS, keys and audit trail */
+export class Storage {
+  readonly buckets: Buckets
+  readonly objects: Objects
+  readonly keys: StorageKeys
+
+  constructor(private readonly kyora: Kyora) {
+    this.buckets = new Buckets(kyora)
+    this.objects = new Objects(kyora.transport)
+    this.keys = new StorageKeys(kyora.transport)
+  }
+
+  private get transport(): Transport {
+    return this.kyora.transport
+  }
+
+  /** the account's storage events, newest first */
+  async audit(options: { limit?: number } & CallOptions = {}): Promise<StorageAudit["events"]> {
+    const { limit, ...call } = options
+    return (await this.transport.json<StorageAudit>("getStorageAudit", { query: { limit } }, call)).events
+  }
+}
+
+export class Buckets {
+  constructor(private readonly kyora: Kyora) {}
+
+  private get transport(): Transport {
+    return this.kyora.transport
+  }
+
+  async list(options: CallOptions = {}): Promise<Bucket[]> {
+    return (await this.transport.json<BucketList>("listBuckets", {}, options)).buckets
+  }
+
+  /** a bucket in `region`, else the client's region, else where kyora picks */
+  create(name: string, options: Omit<CreateBucketRequest, "name"> & CallOptions = {}): Promise<Bucket> {
+    const { region = this.kyora.region, ...call } = options
+    return this.transport.json("createBucket", { body: { name, ...(region !== undefined ? { region } : {}) } }, call)
+  }
+
+  get(name: string, options: CallOptions = {}): Promise<Bucket> {
+    return this.transport.json("getBucket", { path: { name } }, options)
+  }
+
+  /**
+   * Deletes a bucket. Without `force` one that holds objects is a `bucket_not_empty` error; with it
+   * its objects go first, a call at a time until kyora answers it deleted. `objectsDeleted` sums what each
+   * answer reports, so a call retried after its answer was lost leaves that batch uncounted: take it as a
+   * lower bound. `timeoutMs` and `deadline` bound the whole delete.
+   */
+  async delete(name: string, options: { force?: boolean } & CallOptions = {}): Promise<DeleteBucketResponse> {
+    const { force = false, ...rest } = options
+    if (typeof force !== "boolean") throw new TypeError("deleteBucket: force must be a boolean")
+    const { timeoutMs: _, ...call } = { ...rest, deadline: endOf(rest, this.transport.config.timeoutMs) }
+    let objectsDeleted = 0
+    for (;;) {
+      const answer = await this.transport.json<DeleteBucketResponse | DeleteBucketProgress>("deleteBucket", { path: { name }, query: { force: force ? "true" : undefined } }, call)
+      if (!answer || typeof answer.done !== "boolean" || answer.deleted !== answer.done || !Number.isSafeInteger(answer.objectsDeleted) || answer.objectsDeleted < 0 || (!force && !answer.done)) {
+        throw new KyoraError({ code: "bad_response", status: 0, message: "deleteBucket: invalid deletion progress", operation: "deleteBucket" })
+      }
+      objectsDeleted += answer.objectsDeleted
+      if (answer.done) return { ...answer, objectsDeleted }
+    }
+  }
+
+  cors(name: string, options: CallOptions = {}): Promise<BucketCors> {
+    return this.transport.json("getBucketCors", { path: { name } }, options)
+  }
+
+  /** the origins browsers may reach the bucket's objects from */
+  setCors(name: string, origins: string[], options: CallOptions = {}): Promise<BucketCors> {
+    return this.transport.json("setBucketCors", { path: { name }, body: { origins } }, options)
+  }
+
+  clearCors(name: string, options: CallOptions = {}): Promise<BucketCors> {
+    return this.transport.json("deleteBucketCors", { path: { name } }, options)
+  }
+}
+
+export class Objects {
+  constructor(private readonly transport: Transport) {}
+
+  /** one page of the bucket's objects; `prefixes` as kyora answers them */
+  async list(bucket: string, options: ObjectListOptions = {}): Promise<ListPage<ObjectList["objects"][number]> & { prefixes: string[] }> {
+    const { prefix, cursor, limit, ...call } = options
+    const answer = await this.transport.json<ObjectList>("listObjects", { path: { name: bucket }, query: { prefix, cursor, limit } }, call)
+    return { ...pageOf(answer.objects, answer.cursor ?? undefined), prefixes: answer.prefixes ?? [] }
+  }
+
+  /** every object under `prefix`, page after page */
+  iterate(bucket: string, options: Omit<ObjectListOptions, "cursor"> = {}): AsyncGenerator<ObjectList["objects"][number]> {
+    return follow("listObjects", (cursor) => this.list(bucket, { ...options, ...(cursor ? { cursor } : {}) }), undefined)
+  }
+
+  /** the object's bytes, read whole into memory; for large objects, use getStream */
+  get(bucket: string, key: string, options: CallOptions = {}): Promise<Uint8Array> {
+    return this.transport.read("getObject", { path: { name: bucket, objectKey: key } }, options, async (response) => new Uint8Array(await response.arrayBuffer()))
+  }
+
+  /** the object as it streams in */
+  async getStream(bucket: string, key: string, options: CallOptions = {}): Promise<ReadableStream<Uint8Array>> {
+    const response = await this.transport.send("getObject", { path: { name: bucket, objectKey: key } }, options)
+    if (!response.body) throw new KyoraError({ code: "bad_response", status: response.status, message: "getObject: the answer had no body", operation: "getObject" })
+    return response.body
+  }
+
+  /** the object's size, etag, type and last change; a missing object is a not_found error */
+  head(bucket: string, key: string, options: CallOptions = {}): Promise<ObjectInfo> {
+    return this.transport.read("headObject", { path: { name: bucket, objectKey: key }, accept: [404] }, options, async ({ status, headers }) => {
+      if (status === 404) throw new KyoraError({ code: "not_found", status, message: `headObject: ${bucket}/${key} does not exist`, operation: "headObject" })
+      return { size: Number(headers.get("content-length") ?? 0), etag: headers.get("etag"), contentType: headers.get("content-type"), lastModified: headers.get("last-modified") }
+    })
+  }
+
+  /**
+   * Stores `data` at `key`. Up to 64 MiB it goes up in one PUT, past that in parts (a failed one
+   * aborts the upload); a stream is read part by part, never held whole. `timeoutMs` and
+   * `deadline` bound the whole upload.
+   */
+  async put(bucket: string, key: string, data: Uint8Array | string | ReadableStream<Uint8Array>, options: PutObjectOptions = {}): Promise<PutObjectResponse> {
+    const { contentType, ...rest } = options
+    const deadline = endOf(rest)
+    const call: CallOptions = { deadline, timeoutMs: TRANSFER_TIMEOUT_MS, ...(rest.signal ? { signal: rest.signal } : {}), ...(rest.retry !== undefined ? { retry: rest.retry } : {}), ...(rest.headers ? { headers: rest.headers } : {}) }
+    const path = { name: bucket, objectKey: key }
+    const source = typeof data === "string" ? bytesSource(new TextEncoder().encode(data)) : data instanceof Uint8Array ? bytesSource(data) : streamSource(data)
+    const read = (size: number) => bounded(source.next(size), deadline, rest.signal, "putObject")
+    let upload: MultipartStartResponse | null = null
+    try {
+      const first = await read(SINGLE_UPLOAD_BYTES + 1)
+      if (first.length <= SINGLE_UPLOAD_BYTES) {
+        return await this.transport.json<PutObjectResponse>("putObject", { path, body: first, contentType: contentType ?? "application/octet-stream" }, call)
+      }
+      const opened = await this.transport.json<MultipartStartResponse>("multipartObject", { path, query: { uploads: "" } }, { ...call, headers: { ...call.headers, ...(contentType ? { "content-type": contentType } : {}) } })
+      if (!opened || typeof opened.uploadId !== "string" || !opened.uploadId.trim()) {
+        throw new KyoraError({ code: "bad_response", status: 0, message: "multipartObject: missing upload id", operation: "multipartObject" })
+      }
+      upload = opened
+      if (!Number.isSafeInteger(upload.maxParts) || upload.maxParts < 1 || !Number.isSafeInteger(upload.maxPartBytes)) {
+        throw new KyoraError({ code: "bad_response", status: 0, message: "multipartObject: invalid upload limits", operation: "multipartObject" })
+      }
+      const size = Math.min(SINGLE_UPLOAD_BYTES, upload.maxPartBytes)
+      if (!Number.isInteger(size) || size < MIN_PART_BYTES || size > MAX_PART_BYTES) {
+        throw new KyoraError({ code: "bad_response", status: 0, message: `multipartObject: kyora allows ${size}-byte parts`, operation: "multipartObject" })
+      }
+      source.unread(first)
+      const parts: Array<{ partNumber: number; etag: string }> = []
+      for (let partNumber = 1; ; partNumber++) {
+        const part = await read(size)
+        if (part.length === 0) break
+        if (partNumber > upload.maxParts) throw new KyoraError({ code: "invalid_request", status: 0, message: `putObject: more than ${upload.maxParts} parts of ${size} bytes`, operation: "putObject", class: "invalid", retryable: false })
+        const answer = await this.transport.json<PutPartResponse>("putObject", { path, query: { uploadId: upload.uploadId, partNumber }, body: part, contentType: "application/octet-stream" }, call)
+        if (answer?.partNumber !== partNumber || typeof answer.etag !== "string" || !answer.etag.trim()) {
+          throw new KyoraError({ code: "bad_response", status: 0, message: "putObject: invalid part receipt", operation: "putObject" })
+        }
+        parts.push({ partNumber, etag: answer.etag })
+      }
+      return await this.transport.json<PutObjectResponse>("multipartObject", { path, query: { uploadId: upload.uploadId }, body: { parts } }, call)
+    } catch (error) {
+      source.cancel()
+      if (upload) {
+        const abort = this.transport.json("deleteObject", { path, query: { uploadId: upload.uploadId } }, { ...(call.headers ? { headers: call.headers } : {}), retry: false, timeoutMs: ABORT_UPLOAD_TIMEOUT_MS }).catch(() => undefined)
+        await settleWithin(abort, rest.signal?.aborted ? 0 : deadline - Date.now())
+      }
+      throw error
+    }
+  }
+
+  /** deletes an object; one that is not there is no error */
+  async delete(bucket: string, key: string, options: CallOptions = {}): Promise<void> {
+    await this.transport.json("deleteObject", { path: { name: bucket, objectKey: key } }, options)
+  }
+
+  /** a URL that GETs or PUTs one object without a token, until it expires */
+  presign(bucket: string, request: PresignRequest, options: CallOptions = {}): Promise<PresignResponse> {
+    return this.transport.json("presignObject", { path: { name: bucket }, body: request }, options)
+  }
+}
+
+export class StorageKeys {
+  constructor(private readonly transport: Transport) {}
+
+  async list(options: CallOptions = {}): Promise<StorageKey[]> {
+    return (await this.transport.json<StorageKeyList>("listStorageKeys", {}, options)).keys
+  }
+
+  /** an S3 key for a bucket (or a prefix of it); its secret is in the answer only */
+  create(request: CreateStorageKeyRequest, options: CallOptions = {}): Promise<CreateStorageKeyResponse> {
+    return this.transport.json("createStorageKey", { body: request }, options)
+  }
+
+  revoke(id: string, options: CallOptions = {}): Promise<RevokeStorageKeyResponse> {
+    return this.transport.json("deleteStorageKey", { path: { id } }, options)
+  }
+}
+
+/** what a custom domain serves: one of your public URL names, or one of your public pages */
+export type DomainTarget = { label: string; page?: never } | { page: string; label?: never }
+
+export interface DomainOptions extends CallOptions {
+  /** how the certificate is validated: over HTTP once the CNAME is in place (kyora's default), or by a TXT record */
+  dcv?: "http" | "txt"
+}
+
+export class Domains {
+  constructor(private readonly transport: Transport) {}
+
+  /** serves `target` on a hostname of yours; the answer lists the DNS records to add. The same hostname again answers it, pointed at `target` */
+  async create(hostname: string, target: DomainTarget, options: DomainOptions = {}): Promise<Domain> {
+    const { dcv, ...call } = options
+    const { label, page } = target
+    if ((label === undefined) === (page === undefined)) throw new TypeError("createDomain: give exactly one of label and page")
+    const body = { hostname, ...(label !== undefined ? { label } : {}), ...(page !== undefined ? { page } : {}), ...(dcv !== undefined ? { dcv } : {}) }
+    return this.transport.json("createDomain", { body }, call)
+  }
+
+  async list(options: CallOptions = {}): Promise<Domain[]> {
+    return (await this.transport.json<DomainList>("listDomains", {}, options)).domains
+  }
+
+  /** its status, and the DNS records still missing */
+  get(hostname: string, options: CallOptions = {}): Promise<Domain> {
+    return this.transport.json("getDomain", { path: { hostname } }, options)
+  }
+
+  /** removes a domain and its certificate; false when it was already gone (a retry that finds it gone counts as this call's) */
+  delete(hostname: string, options: CallOptions = {}): Promise<boolean> {
+    return deleted(this.transport, "deleteDomain", { hostname }, options)
+  }
+}
+
+export class Pages {
+  constructor(private readonly transport: Transport) {}
+
+  /**
+   * Serves a bucket prefix as a static site. Publishing a name you hold repoints it to the new prefix at
+   * once; without a name, kyora picks one (from `hint`, if given).
+   */
+  publish(request: PublishPageRequest, options: CallOptions = {}): Promise<Page> {
+    return this.transport.json("publishPage", { body: request }, options)
+  }
+
+  async list(options: CallOptions = {}): Promise<Page[]> {
+    return (await this.transport.json<PageList>("listPages", {}, options)).pages
+  }
+
+  get(name: string, options: CallOptions = {}): Promise<Page> {
+    return this.transport.json("getPage", { path: { name } }, options)
+  }
+
+  /** gives the name up; false when it was already gone (a retry that finds it gone counts as this call's) */
+  delete(name: string, options: CallOptions = {}): Promise<boolean> {
+    return deleted(this.transport, "deletePage", { name }, options)
+  }
+
+  /** a one-time login URL for a private page */
+  login(name: string, options: CallOptions = {}): Promise<LoginResponse> {
+    return this.transport.json("createPageLogin", { path: { name } }, options)
   }
 }
 

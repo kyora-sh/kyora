@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { readFile, rm } from "node:fs/promises"
+import { mkdir, readFile, rename, rm, symlink } from "node:fs/promises"
 import { join } from "node:path"
+import { VmsClient } from "./api"
 import { McpServer, PROTOCOL_VERSIONS, redact, validate, type Frame } from "./mcp"
 import { kyoraTools, Tail, toolContext, type Tool } from "./mcp-tools"
 import { startFakeCloud, type FakeCloud } from "./testing/fake-cloud"
 import { startFakePlatform, TOKEN, type FakeVmd } from "./testing/fake-vmd"
-import { platformEnv, tempDir, waitFor, write } from "./testing/fixtures"
+import { platformEnv, sh, tempDir, waitFor, write } from "./testing/fixtures"
 
 const KYORA = join(import.meta.dir, "kyora.ts")
 
@@ -118,6 +119,41 @@ describe("kyora mcp: the tools", () => {
     expect((await call(server, "vms_list")).value.sandboxes.map((s: { id: string }) => s.id)).toContain(id)
     expect((await call(server, "vms_destroy", { sandboxes: ["mcp-box"] })).value).toEqual({ removed: [id], gone: [] })
     expect(platform.destroyed).toContain(id)
+  })
+
+  test("cancelling during runtime detection prevents the create", async () => {
+    const controller = new AbortController()
+    const api = new VmsClient({ url: platform.url, key: TOKEN })
+    api.kind = async () => {
+      controller.abort()
+      return "platform"
+    }
+    const before = platform.requests.length
+    await api.create({}, { signal: controller.signal }).catch(() => {})
+    expect(platform.requests.slice(before)).not.toContain("POST /v1/sandboxes")
+  })
+
+  test("cancelling a tool suppresses even a successful late answer", async () => {
+    let started = false
+    const late: Tool = {
+      name: "late", title: "late", description: "wait until cancelled",
+      inputSchema: { type: "object" }, annotations: {},
+      handler: (_args, { signal }) => new Promise<string>((resolve) => {
+        signal.addEventListener("abort", () => resolve("too late"))
+        started = true
+      }),
+    }
+    const server = serverFor(platform.url, [late])
+    const pending = server.line(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "late" } }))
+    await waitFor(() => started, 2_000, "handler")
+    await server.line(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } }))
+    expect(await pending).toEqual([])
+  })
+
+  test("granting uploads and changing a domain target are disclosed as writes", () => {
+    const tools = kyoraTools()
+    expect(tools.find((tool) => tool.name === "storage_presign")?.annotations.readOnlyHint).toBe(false)
+    expect(tools.find((tool) => tool.name === "domains_add")?.annotations.destructiveHint).toBe(true)
   })
 
   test("a VM that arrives after its create was cancelled is destroyed", async () => {
@@ -248,6 +284,43 @@ describe("kyora mcp: the tools", () => {
     const attempt = call(server, "storage_get", { bucket: "assets", key: "missing", file: "../elsewhere" })
     await expect(attempt).rejects.toThrow("server directory")
     expect(cloud.requests).toHaveLength(start)
+  })
+
+  test("project uploads refuse indexed paths under a directory that became a link", async () => {
+    const dir = join(root, "indexed")
+    await write(dir, "docs/page.txt", "sample")
+    sh(["git", "init", "-q"], dir)
+    sh(["git", "add", "docs"], dir)
+    await rename(join(dir, "docs"), join(root, "moved"))
+    await symlink("../moved", join(dir, "docs"))
+    const server = serverFor(platform.url)
+    const before = platform.requests.length
+    await call(server, "vms_run", { dir, command: "true" }).catch(() => {})
+    expect(platform.requests.slice(before)).not.toContain("POST /v1/sandboxes")
+  })
+
+  test("downloads reject destinations changed to links during the request", async () => {
+    const context = await toolContext(new AbortController().signal, platformEnv(platform.url), root)
+    const server = new McpServer({ tools: kyoraTools(), context: async () => context, secrets: () => [TOKEN] })
+    await mkdir(join(root, "elsewhere"))
+    context.storage.call = async () => {
+      await symlink("elsewhere", join(root, "download"))
+      return new Response("example")
+    }
+    const saved = await call(server, "storage_get", { bucket: "assets", key: "notes", file: "download/notes" }).catch(() => null)
+    expect(saved?.isError ?? true).toBe(true)
+    expect(await Bun.file(join(root, "elsewhere/notes")).exists()).toBe(false)
+    context.api.download = async () => {
+      await symlink("elsewhere", join(root, "pull"))
+      return new Response(new Uint8Array(1024))
+    }
+    const id = (await call(server, "vms_create")).value.id
+    try {
+      const result = await call(server, "vms_pull", { sandbox: id, paths: ["report"], to: "pull" })
+      expect(result.value.downloads[0].error).toBeDefined()
+    } finally {
+      await call(server, "vms_destroy", { sandboxes: [id] })
+    }
   })
 
   test("storage and pages", async () => {

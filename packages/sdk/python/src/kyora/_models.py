@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, constr
+from pydantic import model_validator, AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, constr
 from typing_extensions import TypeAliasType
 
 
@@ -209,6 +209,12 @@ class Sandbox(BaseModel):
     memory_mb: Annotated[int, Field(alias='memoryMb')]
     disk_gb: Annotated[int | None, Field(alias='diskGb')]
     image: str
+    os: Annotated[
+        Literal['macos', 'windows'] | str | None,
+        Field(
+            description='macos: a macOS (arm64) sandbox. windows: a Windows sandbox. Absent: Linux.'
+        ),
+    ] = None
     labels: Labels
     ttl_seconds: Annotated[
         int, Field(alias='ttlSeconds', description='0: no expiry.', ge=0)
@@ -1070,13 +1076,31 @@ class DomainList(BaseModel):
 
 
 class CreateDomainRequest(BaseModel):
+    """
+    Exactly one of label and page.
+    """
+
     model_config = ConfigDict(
-        extra='allow',
+        extra='forbid',
         populate_by_name=True,
     )
-    hostname: str | None = None
-    label: str | None = None
-    name: str | None = None
+    hostname: str
+    label: Annotated[str | None, Field(description='One of your public URL names.')] = (
+        None
+    )
+    page: Annotated[str | None, Field(description='One of your page names.')] = None
+    dcv: Annotated[
+        Literal['http', 'txt'] | str | None,
+        Field(
+            description='How the certificate is validated: http (the default) or txt. A domain already being validated keeps its method.'
+        ),
+    ] = None
+
+    @model_validator(mode='after')
+    def one_target(self) -> CreateDomainRequest:
+        if (self.label is None) == (self.page is None):
+            raise ValueError('give exactly one of label and page')
+        return self
 
 
 class Page(BaseModel):
@@ -1878,6 +1902,10 @@ class CreateUploadResponse(BaseModel):
     part_size: Annotated[int, Field(alias='partSize')]
     max_part_bytes: Annotated[int, Field(alias='maxPartBytes')]
     expires_at: Annotated[AwareDatetime, Field(alias='expiresAt')]
+    os: Annotated[
+        Literal['macos', 'windows'] | str | None,
+        Field(description="The sandbox's os. Absent: Linux."),
+    ] = None
 
 
 class UploadPartResponse(BaseModel):
@@ -2005,6 +2033,12 @@ class CreateSandboxRequest(BaseModel):
     idle_seconds: Annotated[int | None, Field(alias='idleSeconds', ge=0, le=28800)] = (
         None
     )
+    os: Annotated[
+        Literal['linux', 'macos', 'windows'] | str | None,
+        Field(
+            description="macos: macOS on arm64 (403 macos_not_enabled if unavailable to the account). It runs exec and file copies, on network open; its defaults are image macos-15, 6 vCPUs, 16384 MB and a 100 GB disk, and its one other shape is 12 vCPUs and 32768 MB. A field or shape it can't serve is 400 macos_unsupported; a create no Mac has room for is 503 no_capacity at once, never queued. windows: Windows Server (403 windows_not_enabled if unavailable to the account). It runs exec and file copies (under /work), on network open; its defaults are image windows-ci, 4 vCPUs, 12288 MB and a 150 GB disk. Explicit sizes of 4 vCPUs and 16384 MB or 8 vCPUs and 32768 MB are also supported. A field or shape it can't serve is 400 windows_unsupported."
+        ),
+    ] = 'linux'
     image: Annotated[
         str | None,
         Field(
