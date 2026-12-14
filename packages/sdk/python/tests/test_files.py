@@ -4,7 +4,7 @@ import time
 import pytest
 from fakes import domain, error, hang, json, page, sandbox
 
-from kyora import FileInput, KyoraError
+from kyora import FileInput, KyoraError, models
 from kyora._tar import pack_files, unpack
 
 pytestmark = pytest.mark.anyio
@@ -18,6 +18,16 @@ def small(monkeypatch):
     from kyora import _client
 
     monkeypatch.setattr(_client, "SINGLE_UPLOAD_BYTES", 256 * KiB)
+
+
+def test_domain_request_is_constructible_with_exactly_one_target():
+    host = "docs.example.com"
+    assert models.CreateDomainRequest(hostname=host, label="web").label == "web"
+    assert models.CreateDomainRequest(hostname=host, page="site", dcv="txt").page == "site"
+    with pytest.raises(ValueError):
+        models.CreateDomainRequest(hostname=host)
+    with pytest.raises(ValueError):
+        models.CreateDomainRequest(hostname=host, page="site", label="web")
 
 
 def test_packs_files_with_their_parent_directories_and_reads_them_back():
