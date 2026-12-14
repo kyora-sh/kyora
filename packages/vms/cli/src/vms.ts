@@ -22,6 +22,8 @@ import { storageMain, StorageUsage } from "./storage"
 import { tokensMain, TokenUsage } from "./tokens"
 import { create, exec, health, list, nodes, pullPaths, pushDir, remove } from "./session"
 import { domainCommand } from "./domains"
+import { networksCommand, parsePrivateNetworks, resolvePrivateNetworks } from "./networks"
+import { snapshotCommand } from "./snapshots"
 import { killSession, listSessions, shell } from "./shell"
 import { MAX_SHARDS } from "./shard"
 import { remotePath, WORK } from "./transfer"
@@ -67,11 +69,22 @@ more commands (every sandbox argument accepts a name, id or unique id prefix):
   kyora vms expose <id> <port> [--name label] [--public] [--trusted]   print a private URL through kyora cloud
   kyora vms expose [<id>] --list            list exposed ports, or all held names
   kyora vms unexpose [<id>] <label>         release a name (30-day cooldown for other accounts)
+  kyora vms snapshot <x> [--full] [--name N] [--ttl 7d] [--no-wait]
+                                            save a sandbox's files (--full: memory too, if allowed); prints snap_…
+  kyora vms snapshot ls | show <snap> | rm <snap>…
+                                            your snapshots (also kyora vms snapshots)
+  kyora vms restore <snap> [create options] [--no-resume]
+                                            a new sandbox from a snapshot; waits until it runs
+  kyora vms ls --label key=value            only sandboxes with that label (repeatable)
   kyora vms domain add <hostname> --to <label> [--dcv http|txt]
                                             serve a public name on your own domain: prints the DNS
                                             records to add (a CNAME to custom.kyora.run)
   kyora vms domain ls | status <hostname> | rm <hostname>
                                             your custom domains and their current status
+  kyora vms networks create <name> --cidr <cidr>
+                                            a private IPv4 subnet your sandboxes can join (--private-network)
+  kyora vms networks ls | show <id|name> | rm <id|name>
+                                            your private networks and their members (--json)
   kyora vms resize <id> --disk <size>       grow a running sandbox disk, for example --disk 60G
   kyora vms health                          is the host up, is the key accepted
   kyora vms regions [default <id>|global]   kyora cloud's regions, what is free in each, and
@@ -122,6 +135,7 @@ sandbox (run, create, new):
                     public URL labels must be exact for non-admins
                     TLS SNI filtering cannot prevent HTTP Host fronting between names sharing
                     a wildcard certificate, e.g. *.kyora.run, through any allowed name
+  --private-network ID[:IP]  join a private network by id or name, optionally at a fixed IPv4 address; repeat for several
   --cpus N          vCPUs (default 4)
   --allocated-cpus N Fractional CPU allocation (default --cpus)
   --cpu-limit N     CPU cap fraction (0.05-1, default 1)
@@ -167,7 +181,11 @@ run:
                     (1-${MAX_SHARDS}; cloud default: one per 256 MiB, up to 8; direct server default: 1)
   -o, --out PATH    download PATH (relative to /work) afterwards, whatever the exit code
   --to DIR          where --out lands (default --dir), laid out as under /work
-  --keep            keep the sandbox and print its id instead of destroying it
+  --keep            keep the sandbox and print its id instead of destroying it. Without it,
+                    an --out that failed to download (not a missing path) or a lost stream
+                    keeps it 1h (KYORA_VMS_KEEP_ON_FAILURE_TTL, seconds) for kyora vms pull,
+                    and a command its exec limit refused on every try (it never ran) keeps it
+                    as long, or until its idle timeout, for kyora vms exec or kyora vms rm
 
 shell (a persistent terminal):
   --name NAME       the session (default main); another name is another session
@@ -244,6 +262,8 @@ const OPTIONS = {
   out: { type: "string", short: "o", multiple: true },
   to: { type: "string" },
   dcv: { type: "string" },
+  cidr: { type: "string" },
+  "private-network": { type: "string", multiple: true },
   keep: { type: "boolean" },
   dest: { type: "string" },
   "no-git": { type: "boolean" },
@@ -274,6 +294,9 @@ const OPTIONS = {
   kill: { type: "string" },
   revoke: { type: "string" },
   clipboard: { type: "boolean" },
+  full: { type: "boolean" },
+  "no-resume": { type: "boolean" },
+  label: { type: "string", multiple: true },
   json: { type: "boolean" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
@@ -290,9 +313,9 @@ const COMMAND: Option[] = ["timeout", "env", "cwd", "stdin"]
 /** which flags each verb takes, so a typo'd or misplaced flag fails loudly instead of doing nothing */
 const VERBS: Record<string, Option[]> = {
   usage: [],
-  run: ["name", ...SANDBOX, ...COMMAND, "dir", "no-git", "git", "git-depth", "git-base", "shards", "out", "to", "keep"],
-  create: [...SANDBOX, "name"],
-  new: [...SANDBOX, "name", "env", "cwd", "clipboard"],
+  run: ["name", ...SANDBOX, "private-network", ...COMMAND, "dir", "no-git", "git", "git-depth", "git-base", "shards", "out", "to", "keep"],
+  create: [...SANDBOX, "private-network", "name"],
+  new: [...SANDBOX, "private-network", "name", "env", "cwd", "clipboard"],
   attach: ["view", "clipboard"],
   rename: [],
   ttl: [],
@@ -300,7 +323,10 @@ const VERBS: Record<string, Option[]> = {
   __complete: [],
   resize: ["disk"],
   network: ["allow", "no-registries", "none"],
-  ls: [],
+  snapshot: [...SANDBOX, "name", "full", "no-resume"],
+  snapshots: [...SANDBOX, "name", "full", "no-resume"],
+  restore: [...SANDBOX, "name", "no-resume"],
+  ls: ["label"],
   exec: COMMAND,
   push: ["dest", "no-git", "git", "git-depth", "git-base", "shards"],
   pull: ["to"],
@@ -315,6 +341,7 @@ const VERBS: Record<string, Option[]> = {
   expose: ["name", "private", "public", "trusted", "list"],
   unexpose: [],
   domain: ["to", "dcv"],
+  networks: ["cidr"],
   shell: ["name", "view", "list", "kill", "env", "cwd", "clipboard"],
   share: ["ttl", "list", "revoke", "socket", "xauthority", "quality", "mode", "keys", "record", "segment-seconds"],
   login: ["url", "org"],
@@ -349,7 +376,7 @@ function parseEnv(pairs: string[] = []): Record<string, string> | undefined {
   return env
 }
 
-function sandboxSpec(values: Values): CreateSpec {
+function sandboxSpec(values: Values, { image: withImage = true }: { image?: boolean } = {}): CreateSpec {
   const network = values.network as Network | undefined
   if (network !== undefined && !NETWORKS.includes(network)) usage(`--network must be one of ${NETWORKS.join(", ")}`)
   const spec: CreateSpec = {}
@@ -379,7 +406,7 @@ function sandboxSpec(values: Values): CreateSpec {
   if (values.ttl) spec.ttlSeconds = values.ttl === "none" ? 0 : parseSeconds(values.ttl, "--ttl")
   if (values.idle) spec.idleSeconds = values.idle === "none" ? 0 : parseSeconds(values.idle, "--idle")
   // an agent's wrapper sets KYORA_VMS_IMAGE once; --image still wins for one call
-  const image = values.image ?? (process.env.KYORA_VMS_IMAGE?.trim() || undefined)
+  const image = withImage ? values.image ?? (process.env.KYORA_VMS_IMAGE?.trim() || undefined) : undefined
   if (image !== undefined) {
     if (!IMAGE_PATTERN.test(image) && !isImageId(image) && !isPinnedRef(image)) usage(`${values.image === undefined ? "KYORA_VMS_IMAGE" : "--image"} must be a short lowercase name, e.g. desktop, or one of your account's images: name, name@N, name@sha256:… or img_…`)
     // a name kyora.image.lock pins here boots the pinned version, never whatever is newest
@@ -506,8 +533,15 @@ export async function vmsMain(argv: string[]): Promise<number> {
     return 0
   }
   const api = new VmsClient(config)
+  const wanted = values["private-network"] === undefined ? undefined : parsePrivateNetworks(values["private-network"], usage)
+  // built once, after the verb's own checks: the spec's flags first, then its network names looked up
+  let built: Promise<CreateSpec> | undefined
+  const spec = () => (built ??= (async () => {
+    const base = sandboxSpec(values)
+    return wanted ? { ...base, ...(await resolvePrivateNetworks(api, wanted)) } : base
+  })())
 
-  const ergonomic = await ergonomicCommand(api, { verb, positionals, tail, json: asJson, values, spec: () => sandboxSpec(values), wait: () => waitSeconds(values), env: () => parseEnv(values.env), usage })
+  const ergonomic = await ergonomicCommand(api, { verb, positionals, tail, json: asJson, values, spec, wait: () => waitSeconds(values), env: () => parseEnv(values.env), usage })
   if (ergonomic !== undefined) return ergonomic
 
   switch (verb) {
@@ -521,23 +555,38 @@ export async function vmsMain(argv: string[]): Promise<number> {
       const [id, portText, extra] = positionals
       if (extra || (values.private && values.public) || (values.list ? portText || values.name || values.private || values.public || values.trusted : !id || !portText)) usage("usage: kyora vms expose <sandbox> <port> [--name label] [--public] [--trusted], or expose [<sandbox>] --list")
       if (values.list) {
-        const result = await api.call<{ ports: Array<{ label: string; port: number; private: boolean; trusted?: boolean; running?: boolean; url: string }> }>("list exposed ports", "GET", id ? `/v1/sandboxes/${encodeURIComponent(id)}/ports` : "/v1/ports")
-        if (asJson) console.log(JSON.stringify(result))
-        else for (const port of result.ports) console.log(`${port.url}  ${port.port}  ${port.private ? "private" : "public"}${port.trusted ? "  trusted" : ""}${port.running === false ? "  not running" : ""}`)
+        const ports = await api.ports(id)
+        if (asJson) console.log(JSON.stringify({ ports }))
+        else for (const port of ports) console.log(`${port.url}  ${port.port}  ${port.private ? "private" : "public"}${port.trusted ? "  trusted" : ""}${port.running === false ? "  not running" : ""}`)
       } else {
         const port = positiveInt(portText!, "port")
         if (port > 65535) usage("port must be 1-65535")
-        const result = await api.call<{ url: string }>("expose port", "POST", `/v1/sandboxes/${encodeURIComponent(id!)}/ports`, { json: { port, ...(values.name ? { name: values.name } : {}), ...(values.public ? { public: true } : {}), ...(values.trusted ? { trusted: true } : {}) } })
+        const result = await api.expose(id!, port, { name: values.name, public: values.public, trusted: values.trusted })
         console.log(asJson ? JSON.stringify(result) : result.url)
       }
       return 0
     }
+    case "snapshot":
+    case "snapshots":
+    case "restore": {
+      const restoreRequested = verb === "restore" || positionals[0] === "restore"
+      let spec: CreateSpec | undefined
+      if (restoreRequested) {
+        if (values.image !== undefined) usage("restore boots the snapshot's image; --image does not go with restore")
+        // the snapshot's image boots: KYORA_VMS_IMAGE and kyora.image.lock aren't asked
+        spec = sandboxSpec(values, { image: false })
+      }
+      return snapshotCommand(api, { verb, positionals, json: asJson, full: Boolean(values.full), name: values.name, ttl: values.ttl, noWait: Boolean(values["no-wait"]), noResume: Boolean(values["no-resume"]), given: Object.keys(values), ...(spec ? { spec } : {}), ...(restoreRequested ? { wait: waitSeconds(values) } : {}) }, usage)
+    }
     case "domain":
       return domainCommand(api, { positionals, to: values.to, dcv: values.dcv, json: asJson }, usage)
+    case "networks":
+      return networksCommand(api, { positionals, cidr: values.cidr, json: asJson }, usage)
     case "unexpose": {
       const [id, label, extra] = positionals
       if (!id || extra) usage("usage: kyora vms unexpose [<sandbox>] <label>")
-      await api.call("unexpose port", "DELETE", label ? `/v1/sandboxes/${encodeURIComponent(id)}/ports/${encodeURIComponent(label)}` : `/v1/ports/${encodeURIComponent(id)}`, { accept: [204] })
+      if (label) await api.unexpose(id, label)
+      else await api.releaseName(id)
       if (asJson) console.log(JSON.stringify({ released: true, label: label ?? id }))
       return 0
     }
@@ -546,13 +595,16 @@ export async function vmsMain(argv: string[]): Promise<number> {
       const dir = resolve(values.dir ?? ".")
       const outs = (values.out ?? []).map((out) => remotePath(out))
       const upload = uploadOptions(values)
+      const history = historyOptions(values)
+      const wait = waitSeconds(values)
+      const request = await execRequest(values, tail ?? positionals)
       return run(api, {
         dir,
         git: !values["no-git"],
-        history: historyOptions(values),
-        spec: sandboxSpec(values),
-        wait: waitSeconds(values),
-        exec: await execRequest(values, tail ?? positionals),
+        history,
+        spec: await spec(),
+        wait,
+        exec: request,
         outs,
         to: resolve(values.to ?? dir),
         keep: Boolean(values.keep),
@@ -569,9 +621,11 @@ export async function vmsMain(argv: string[]): Promise<number> {
     }
     case "create": {
       if (positionals.length > 1 || (positionals.length > 0 && values.name !== undefined)) usage("usage: kyora vms create [name] [options]")
-      const spec = sandboxSpec(values)
-      if (positionals.length) spec.name = validName(positionals[0]!)
-      return create(api, spec, waitSeconds(values), asJson)
+      const name = positionals.length ? validName(positionals[0]!) : undefined
+      const wait = waitSeconds(values)
+      const made = await spec()
+      if (name !== undefined) made.name = name
+      return create(api, made, wait, asJson)
     }
     case "resize": {
       const [id, extra] = positionals
@@ -591,6 +645,17 @@ export async function vmsMain(argv: string[]): Promise<number> {
     }
     case "ls":
       if (positionals.length > 1) usage("ls takes at most one sandbox id")
+      if (values.label !== undefined) {
+        if (positionals.length) usage("ls --label takes no sandbox")
+        const labels: Record<string, string> = Object.create(null)
+        for (const pair of values.label) {
+          const eq = pair.indexOf("=")
+          if (eq <= 0) usage("--label takes key=value")
+          if (Object.hasOwn(labels, pair.slice(0, eq))) usage(`--label ${pair.slice(0, eq)} is given twice`)
+          labels[pair.slice(0, eq)] = pair.slice(eq + 1)
+        }
+        return list(api, undefined, asJson, await api.list({ labels }))
+      }
       if (bare) {
         const sandboxes = await api.list()
         await list(api, undefined, asJson, sandboxes)

@@ -64,6 +64,8 @@ usage:
   kyora-switch agy save <slot>          and for Antigravity (agy): manual loads only,
   kyora-switch agy load <slot>          never switched automatically
 
+  kyora-switch tokens --since <time>    tokens every harness on this machine used since then,
+                                        by message time, per model, hour and session
   kyora-switch status                   which account each CLI is logged into, and its data collection
   kyora-switch usage                    remaining quota across every stored account
   kyora-switch refresh                  renew the live logins and stale slots, then show usage
@@ -87,6 +89,9 @@ options:
   --force        load or save a slot in use by kyora cloud, or load agy while it runs
   --private      hide account emails for this command (KYORA_SWITCH_PRIVATE=1 too)
   --reveal       show them for this command, even in private mode
+  --since, --until  tokens: an ISO 8601 time (local time without an offset) or now
+  --prices openrouter  tokens --since: price each model at OpenRouter's public list
+  --project <dir>  tokens --since: only sessions run in this directory or below it
   -y, --yes      skip the confirmation on rm
   -h, --help     this help
 
@@ -95,6 +100,8 @@ load backs the outgoing login up first, so a switch made before saving is still
 recoverable.`
 
 const help = () => HELP.replaceAll("kyora-switch", programName())
+
+interface WindowArgs { since?: string; until?: string; prices?: string; project?: string }
 
 function die(message: string): never {
   console.error(`[kyora-switch] ${message}`)
@@ -830,6 +837,7 @@ async function runProvider(
   force: boolean,
   local: boolean,
   detailed = false,
+  window?: WindowArgs,
 ): Promise<void> {
   const [command = "list", first, second] = args
   switch (command) {
@@ -844,6 +852,7 @@ async function runProvider(
     case "usage":
       return await usage([provider], json, refresh)
     case "tokens":
+      if (window) return await (await import("./usage-report")).usageCommand([provider.id], { ...window, json })
       return await (await import("./tokens")).tokens([provider], json, local, detailed)
     case "refresh":
       return await usage([provider], json, true, true)
@@ -903,6 +912,10 @@ async function main(argv: string[]): Promise<void> {
         "no-renew": { type: "boolean" },
         local: { type: "boolean" },
         detailed: { type: "boolean" },
+        since: { type: "string" },
+        until: { type: "string" },
+        prices: { type: "string" },
+        project: { type: "string" },
         force: { type: "boolean" },
         private: { type: "boolean" },
         reveal: { type: "boolean" },
@@ -918,7 +931,8 @@ async function main(argv: string[]): Promise<void> {
 
   const { values, positionals } = parsed
   // --local and --detailed belong to `tokens` alone: anywhere else they fail exactly as they did before `tokens` existed
-  if ((values.local || values.detailed) && !(positionals[0] === "tokens" || (isProviderId(positionals[0] ?? "") && positionals[1] === "tokens"))) {
+  const windowed = [values.since, values.until, values.prices, values.project].some(value => value !== undefined)
+  if ((values.local || values.detailed || windowed) && !(positionals[0] === "tokens" || (isProviderId(positionals[0] ?? "") && positionals[1] === "tokens"))) {
     try {
       parseArgs({ args: argv, options: { json: { type: "boolean" }, refresh: { type: "boolean" }, "no-renew": { type: "boolean" }, force: { type: "boolean" }, private: { type: "boolean" }, reveal: { type: "boolean" }, yes: { type: "boolean", short: "y" }, help: { type: "boolean", short: "h" } }, allowPositionals: true, strict: true })
     } catch (error) {
@@ -926,6 +940,8 @@ async function main(argv: string[]): Promise<void> {
     }
   }
   if (values.help) return console.log(help())
+  if (windowed && values.detailed) die("--detailed splits by stored account; a window (--since) reports per model, hour and session instead")
+  const window: WindowArgs | undefined = windowed ? { since: values.since, until: values.until, prices: values.prices, project: values.project } : undefined
   if (values.private && values.reveal) die("--private and --reveal contradict each other")
   // --no-renew is accepted and changes nothing: usage never renews a login
   if (values["no-renew"] && (values.refresh || positionals[0] === "refresh" || (isProviderId(positionals[0] ?? "") && positionals[1] === "refresh"))) die("--no-renew and refresh contradict each other")
@@ -935,7 +951,7 @@ async function main(argv: string[]): Promise<void> {
   const env = process.env.KYORA_SWITCH_PRIVATE
   setPrivate(values.reveal ? false : values.private || env === "1" || (env !== "0" && (await storedPrivacy())))
   if (isProviderId(head)) {
-    return await runProvider(providerById(head), rest, Boolean(values.json), Boolean(values.yes), Boolean(values.refresh), Boolean(values.force), Boolean(values.local), Boolean(values.detailed))
+    return await runProvider(providerById(head), rest, Boolean(values.json), Boolean(values.yes), Boolean(values.refresh), Boolean(values.force), Boolean(values.local), Boolean(values.detailed), window)
   }
 
   switch (head) {
@@ -944,6 +960,7 @@ async function main(argv: string[]): Promise<void> {
     case "usage":
       return await usage(PROVIDERS, Boolean(values.json), Boolean(values.refresh))
     case "tokens":
+      if (window) return await (await import("./usage-report")).usageCommand(PROVIDERS.map(provider => provider.id), { ...window, json: Boolean(values.json) })
       return await (await import("./tokens")).tokens(PROVIDERS, Boolean(values.json), Boolean(values.local), Boolean(values.detailed))
     case "refresh":
       return await usage(PROVIDERS, Boolean(values.json), true)

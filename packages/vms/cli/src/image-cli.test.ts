@@ -146,6 +146,7 @@ test("images build <name> --from: a setup script and packages on gha-runner, the
   // `image` and --name are the same command; --allow is how it builds, not what it is
   const again = await cli(["image", "build", "--name", "ci-web", "--from", "gha-runner", "--package", "jq", "--package", "protobuf-compiler", "--file", join(root, "setup.sh"), "--allow", "example.com"], { cwd: "/", env: env() })
   expect([again.code, again.stdout.trim()]).toEqual([0, "ci-web@4"])
+  expect(cloud.created).toHaveLength(0)
 })
 
 test("images build <name> --from --allow: the hosts are the build sandbox's egress allowlist, as build.allow, from kyora vms images, image and kyora image", async () => {
@@ -156,6 +157,13 @@ test("images build <name> --from --allow: the hosts are the build sandbox's egre
     expect(cloud.created).toHaveLength(before + 1)
     expect(cloud.created.at(-1)).toMatchObject({ image: "gha-runner", network: "registries", egressAllow: ["example.com", "*.pkg.dev"] })
   }
+})
+
+test("images build --from accepts 32 hosts and sends them all to the builder", async () => {
+  const hosts = Array.from({ length: 32 }, (_, i) => `h${i}.example.com`)
+  await cli(["images", "build", "ci-web", "--from", "gha-runner", "--package", "jq", ...hosts.flatMap((host) => ["--allow", host])], { cwd: root, env: env() })
+  expect(cloud.created).toHaveLength(1)
+  expect(cloud.created[0]).toMatchObject({ network: "registries", egressAllow: hosts })
 })
 
 test("images build --from --allow: a bad host or too many is build.allow's error, and costs no sandbox", async () => {
