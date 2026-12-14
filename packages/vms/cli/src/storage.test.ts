@@ -25,12 +25,12 @@ function fakeCloud() {
     }
     if (method === "POST" && url.searchParams.has("uploads")) {
       uploads.set("u1", new Map())
-      return Response.json({ key, uploadId: "u1", maxPartBytes: 64 * 1024 * 1024 }, { status: 201 })
+      return Response.json({ key, uploadId: "u1", maxParts: 10000, maxPartBytes: 64 * 1024 * 1024 }, { status: 201 })
     }
     const uploadId = url.searchParams.get("uploadId")
     if (uploadId && method === "PUT") {
       uploads.get(uploadId)!.set(Number(url.searchParams.get("partNumber")), body)
-      return Response.json({ etag: `e${url.searchParams.get("partNumber")}` })
+      return Response.json({ partNumber: Number(url.searchParams.get("partNumber")), etag: `e${url.searchParams.get("partNumber")}` })
     }
     if (uploadId && method === "POST") {
       const { parts } = JSON.parse(new TextDecoder().decode(body)) as { parts: Array<{ partNumber: number }> }
@@ -63,6 +63,20 @@ describe("kyora vms storage", () => {
       "PUT /v1/storage/buckets/assets/o/big.bin?uploadId=u1&partNumber=3",
       "POST /v1/storage/buckets/assets/o/big.bin?uploadId=u1",
     ])
+  })
+
+  test("multipart rejects empty IDs, impossible limits and mismatched part receipts", async () => {
+    const data = Object.defineProperty(new Blob(), "size", { value: 150 * 1024 * 1024 })
+    for (const override of [{ uploadId: "" }, { maxParts: 1 }, {}]) {
+      const calls: string[] = []
+      const client = new StorageClient("https://cloud.test", "kysk_test", (async (_input: unknown, init?: RequestInit) => {
+        calls.push(init!.method!)
+        if (calls.length === 1) return Response.json({ key: "big", uploadId: "u1", maxPartBytes: 64 * 1024 * 1024, maxParts: 10000, ...override })
+        return Response.json({ partNumber: 2, etag: "part" })
+      }) as typeof fetch)
+      await expect(client.put("assets", "big", data, null)).rejects.toThrow()
+      expect(calls).toEqual("uploadId" in override ? ["POST"] : "maxParts" in override ? ["POST", "DELETE"] : ["POST", "PUT", "DELETE"])
+    }
   })
 
   test("ls follows the cursor, up to --limit", async () => {

@@ -152,10 +152,13 @@ export async function linkOrCopy(source: string, target: string, mode: number, l
 }
 
 /** `rename` maps member names (and hard link targets) before any safety check runs */
-export async function extractTar(stream: ReadableStream<Uint8Array>, dest: string, rename: (name: string) => string = (name) => name): Promise<ExtractResult> {
+export async function extractTar(stream: ReadableStream<Uint8Array>, dest: string, rename: (name: string) => string = (name) => name, checkDestination?: () => void): Promise<ExtractResult> {
+  checkDestination?.()
   await mkdir(dest, { recursive: true })
   const extractor = new Extractor(await realpath(dest), rename)
+  checkDestination?.()
   for await (const { entry, body } of readTar(stream)) {
+    checkDestination?.()
     extractor.result.entries++
     try {
       await extractor.add(entry, body)

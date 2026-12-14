@@ -386,7 +386,7 @@ async function downloadBody(api: VmsClient, response: Response, signal?: AbortSi
  * up to TRANSFER_ATTEMPTS times, or with `policy`, backing off as a reattach does until its
  * window runs out, each try cut off at the window's end.
  */
-export async function pull(api: VmsClient, id: string, path: string, to: string, signal?: AbortSignal, policy?: ReattachPolicy): Promise<PullResult> {
+export async function pull(api: VmsClient, id: string, path: string, to: string, signal?: AbortSignal, policy?: ReattachPolicy, checkDestination?: () => void): Promise<PullResult> {
   const started = Date.now()
   let failing: { since: number; deadline: number; delay: number; noted: number; last: unknown } | null = null
   const stillFailing = (error: unknown) => {
@@ -396,7 +396,7 @@ export async function pull(api: VmsClient, id: string, path: string, to: string,
   for (let attempt = 1; ; attempt++) {
     const window = failing ? AbortSignal.timeout(Math.max(0, failing.deadline - Date.now())) : null
     try {
-      return { ...(await pullOnce(api, id, path, to, window ? (signal ? AbortSignal.any([signal, window]) : window) : signal)), durationMs: Date.now() - started }
+      return { ...(await pullOnce(api, id, path, to, window ? (signal ? AbortSignal.any([signal, window]) : window) : signal, checkDestination)), durationMs: Date.now() - started }
     } catch (error) {
       if (signal?.aborted) throw error
       if (window?.aborted) throw stillFailing(failing!.last)
@@ -421,7 +421,7 @@ export async function pull(api: VmsClient, id: string, path: string, to: string,
   }
 }
 
-async function pullOnce(api: VmsClient, id: string, path: string, to: string, signal?: AbortSignal): Promise<Omit<PullResult, "durationMs">> {
+async function pullOnce(api: VmsClient, id: string, path: string, to: string, signal?: AbortSignal, checkDestination?: () => void): Promise<Omit<PullResult, "durationMs">> {
   const response = await api.download(id, [path], zstdAvailable, signal)
   const { body, ranged } = await downloadBody(api, response, signal)
   const source = watched(body)
@@ -435,7 +435,7 @@ async function pullOnce(api: VmsClient, id: string, path: string, to: string, si
     }),
   )
   try {
-    const result = await extractTar(await decompressIfZstd(counted), to, layoutFor(path))
+    const result = await extractTar(await decompressIfZstd(counted), to, layoutFor(path), checkDestination)
     return { ...result, path, to, received, ranged }
   } catch (error) {
     // whatever the extractor (or zstd) made of a body that broke off, the break is what happened

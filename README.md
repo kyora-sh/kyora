@@ -41,6 +41,10 @@ kyora vms run -- pwd
 
 For the full command list, see `kyora --help`, `kyora vms --help` or the [docs](https://docs.kyora.sh).
 
+## Pages and MCP
+
+`kyora publish ./report` serves a directory as a private page. Use `--public` to make it public. `kyora mcp` exposes VM, storage and publishing tools over standard input and output. See the [CLI guide](packages/vms/cli/README.md).
+
 ## Agent harness
 
 `kyora run` runs a task and `kyora tui` opens the terminal UI. Both require `kyora-harness` on your `PATH` and either Node.js 22.15 or later or Bun 1.3.14 or later. Deno lacks `process.execve`.

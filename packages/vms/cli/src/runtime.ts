@@ -48,9 +48,9 @@ export async function writeData(path: string, data: string | Uint8Array, mode?: 
 }
 
 /** streams `body` into `path`, making the directory first; the bytes written */
-export async function writeStream(path: string, body: ReadableStream<Uint8Array> | null): Promise<number> {
+export async function writeStream(path: string, body: ReadableStream<Uint8Array> | null, exclusive = false): Promise<number> {
   await mkdir(dirname(path), { recursive: true })
-  const out = createWriteStream(path)
+  const out = createWriteStream(path, exclusive ? { flags: "wx", mode: 0o600 } : {})
   if (!body) {
     await new Promise<void>((resolve, reject) => out.end((error?: Error | null) => (error ? reject(error) : resolve())))
     return 0

@@ -13,6 +13,7 @@ export interface PackEntry {
   rel: string
   abs: string
   stats: Stats
+  verifyIdentity?: boolean
 }
 
 export interface Listing {
@@ -172,7 +173,7 @@ async function* tarChunks(entries: PackEntry[], warn: (message: string) => void)
   // setuid/setgid/sticky mean nothing in the guest; exec bits are the point
   const mode = (stats: Stats) => stats.mode & 0o777
 
-  for (const { rel, abs, stats } of entries) {
+  for (const { rel, abs, stats, verifyIdentity } of entries) {
     if (stats.isDirectory()) {
       for (const block of headerBlocks({ name: `${rel}/`, type: "dir", mode: mode(stats) | 0o700, size: 0, mtime: mtime(stats) })) yield* out.add(block)
       continue
@@ -199,6 +200,7 @@ async function* tarChunks(entries: PackEntry[], warn: (message: string) => void)
     }
     try {
       const current = await handle.stat()
+      if (verifyIdentity && (!current.isFile() || current.ino !== stats.ino || current.dev !== stats.dev)) throw new Error(rel + " changed during upload")
       const size = current.size
       for (const block of headerBlocks({ name: rel, type: "file", mode: mode(current), size, mtime: mtime(current) })) yield* out.add(block)
       let left = size
