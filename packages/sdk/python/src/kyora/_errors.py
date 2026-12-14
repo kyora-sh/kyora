@@ -144,6 +144,11 @@ def retry_after_seconds(header: str | None, now: float) -> float | None:
     return None if seconds < 0 or seconds != seconds else round(seconds, 3)
 
 
+def final_refusal(error: KyoraError) -> bool:
+    """Only an explicit refusal rules out recovery of a possibly lost answer."""
+    return isinstance(error.body, dict) and error.body.get("retryable") is False
+
+
 def from_response(operation: str, status: int, text: str, retry_after_header: str | None, now: float) -> KyoraError:
     """The KyoraError a non-2xx answer stands for (errors.ts errorFromResponse)."""
     try:
@@ -161,10 +166,13 @@ def from_response(operation: str, status: int, text: str, retry_after_header: st
     else:
         after = retry_after_seconds(retry_after_header, now)
     retryable = fields.get("retryable") if isinstance(fields.get("retryable"), bool) else None
+    # a transient code the answer itself says waiting won't fix (a lifetime no machine allows) is a limit
+    final = retryable is False and classify(code, status)[0] == "transient"
     return make_error(
         f"{operation}: {message}",
         code=code,
         status=status,
+        class_="limit" if final else None,
         retryable=retryable,
         retry_after=after,
         operation=operation,

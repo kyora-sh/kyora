@@ -1,4 +1,4 @@
-import { ApiError } from "./api"
+import { ApiError, finalRefusal } from "./api"
 import { pause, retryable } from "./multipart"
 
 const MiB = 1024 * 1024
@@ -58,6 +58,7 @@ async function readWindow(response: Response, length: number, what: string): Pro
       try {
         next = await reader.read()
       } catch (error) {
+        if (finalRefusal(error)) throw error
         throw new ApiError(`${what} broke off: ${error instanceof Error ? error.message : String(error)}`, 0)
       }
       if (next.done) break

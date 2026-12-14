@@ -1,4 +1,4 @@
-import { ApiError, type ExecRequest, type StreamOffsets, type VmsClient } from "./api"
+import { ApiError, finalRefusal, type ExecRequest, type StreamOffsets, type VmsClient } from "./api"
 import { pause } from "./multipart"
 import { FAILED, note, write } from "./output"
 import { formatBytes, formatMs } from "./units"
@@ -196,6 +196,7 @@ export function reattachPolicy(): ReattachPolicy {
 
 /** worth another reattach: the network (a name that does not resolve too), a 5xx, a sandbox busy or starting (409), 408, 429 */
 export function reattachable(error: unknown): boolean {
+  if (finalRefusal(error)) return false
   if (error instanceof ApiError) return ["vmd_unavailable", "node_offline", "node_disconnected"].includes(error.code ?? "") || error.status === 0 || (error.status >= 500 && error.status !== 501) || error.status === 408 || error.status === 409 || error.status === 429
   // fetch can fail before the API wraps it (including during a test or another transport).
   if (error instanceof TypeError) return true

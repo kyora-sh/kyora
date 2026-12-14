@@ -472,14 +472,19 @@ export class ApiError extends Error {
     readonly retryAfterMs?: number,
     /** a 404's `ended`: why a sandbox that existed has ended, as the server says it */
     readonly ended?: string,
+    /** what the server's body said about asking again; false: waiting won't help, whatever the status */
+    readonly retryable?: boolean,
   ) {
     super(message)
   }
 }
 
+/** the server said asking again won't help: no retry loop goes on after it */
+export const finalRefusal = (error: unknown): boolean => error instanceof ApiError && error.retryable === false
+
 export class ApiResponseError extends ApiError {
   constructor(error: ApiError, readonly body: unknown) {
-    super(error.message, error.status, error.code, error.retryAfterMs, error.ended)
+    super(error.message, error.status, error.code, error.retryAfterMs, error.ended, error.retryable)
   }
 }
 
@@ -515,6 +520,7 @@ const CODE_HINTS: Record<string, string> = {
 /** codes both servers answer with, whose hint beats the one for their status; an empty one leaves the server's message alone */
 const SHARED_CODE_HINTS: Record<string, string> = {
   exec_limit: "the sandbox has reached its concurrent exec limit; wait for a command to finish or cancel it",
+  sandbox_limit: "you are at your limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`",
   rate_limited: "",
   share_disabled: "sharing is fixed when a sandbox is created (--no-share), and its snapshots and session sandboxes keep it",
   vmd_update_required: "update the machine software, then retry",
@@ -542,10 +548,10 @@ const isTicket = (body: unknown): body is QueueTicket =>
 
 /** worth asking again: nothing answered, or something in front of kyora cloud did, not kyora cloud itself */
 const transient = (error: unknown): boolean =>
-  error instanceof ApiError && (error.status === 0 || error.status === 502 || error.status === 504 || (error.status >= 500 && error.code === undefined) || error.code === "internal" || resetByServer(error))
+  error instanceof ApiError && !finalRefusal(error) && (error.status === 0 || error.status === 502 || error.status === 504 || (error.status >= 500 && error.code === undefined) || error.code === "internal" || resetByServer(error))
 
 /** kyora cloud restarted a part of itself while it answered and says to ask again (503 `do_reset`, with Retry-After) */
-const resetByServer = (error: unknown): boolean => error instanceof ApiError && error.status === 503 && error.code === "do_reset"
+const resetByServer = (error: unknown): boolean => error instanceof ApiError && error.status === 503 && error.code === "do_reset" && !finalRefusal(error)
 
 /** a safe call that was answered `do_reset` is asked again for this long at most, honouring Retry-After */
 const RESET_DEADLINE_MS = 15_000
@@ -599,11 +605,13 @@ async function apiError(action: string, response: Response, kind: Kind, hints = 
   let code: string | undefined
   let message: string | undefined
   let after: number | undefined
+  let said: boolean | undefined
   let ended: string | undefined
   try {
-    const body = JSON.parse(text) as { error?: unknown; message?: unknown; retryAfterMs?: unknown; ended?: unknown; ref?: unknown }
+    const body = JSON.parse(text) as { error?: unknown; message?: unknown; retryAfterMs?: unknown; ended?: unknown; ref?: unknown; retryable?: unknown }
     code = typeof body.error === "string" ? body.error : undefined
     if (response.status === 404 && typeof body.ended === "string" && body.ended) ended = body.ended
+    if (typeof body.retryable === "boolean") said = body.retryable
     message = typeof body.message === "string" ? body.message : code
     // kyora cloud's reference for an internal error: the line in its logs that says what happened
     if (message && typeof body.ref === "string" && /^[\w-]{1,64}$/.test(body.ref)) message = `${message} (ref ${body.ref})`
@@ -614,14 +622,15 @@ async function apiError(action: string, response: Response, kind: Kind, hints = 
     if (text.trim() && !text.trimStart().startsWith("<")) message = text.trim().slice(0, 200)
   }
   message ??= `the server request failed (HTTP ${response.status})`
+  const final = said === false
   // a private network's or a token constraint's refusal says itself what to do; a status's generic hint would mislead
   const own = code !== undefined && (/^(?:privnet|network)_/.test(code) || code === "token_constraint")
   const hint = hints && !own
     ? code === "image_unavailable"
       ? kind === "platform" ? "`kyora vms images` shows availability; choose an available region or ask an admin to build the profile" : "build this profile on the host before retrying"
-      : ((code === "quota_exceeded" && action.startsWith("snapshot ") ? SHARED_CODE_HINTS.snapshot_quota : undefined) ?? (kind === "platform" && code ? CODE_HINTS[code] : undefined) ?? (code ? SHARED_CODE_HINTS[code] : undefined) ?? HINTS[kind][response.status])
+      : ((code === "quota_exceeded" && action.startsWith("snapshot ") ? SHARED_CODE_HINTS.snapshot_quota : undefined) ?? (kind === "platform" && code ? CODE_HINTS[code] : undefined) ?? (code ? SHARED_CODE_HINTS[code] : undefined) ?? (final ? undefined : HINTS[kind][response.status]))
     : undefined
-  return new ApiError(`${action}: ${message}${hint ? `; ${hint}` : ""}`, response.status, code, after ?? retryAfterMs(response.headers.get("retry-after")), ended)
+  return new ApiError(`${action}: ${message}${hint ? `; ${hint}` : ""}`, response.status, code, after ?? retryAfterMs(response.headers.get("retry-after")), ended, said)
 }
 
 /**
@@ -918,7 +927,7 @@ export class VmsClient {
       if (response.ok) return response
       const error = await apiError("create sandbox", response.clone(), "platform")
       const keyed = response.headers.get("idempotency-key") === key && (error.code === "do_reset" || error.code === "internal")
-      if (!keyed || attempt >= KEYED_CREATE_TRIES) throw error
+      if (finalRefusal(error) || !keyed || attempt >= KEYED_CREATE_TRIES) throw error
       await pause(Math.min(RESET_MAX_WAIT_MS, Math.max(500, error.retryAfterMs ?? 2_000)), signal)
     }
   }
@@ -1094,7 +1103,7 @@ export class VmsClient {
         if (options.signal?.aborted) throw options.signal.reason
         if (!(error instanceof ApiError)) throw error
         if (error.status === 404) throw options.gone()
-        if (!(transient(error) || error.status === 429 || error.status === 503) || ++failures > POLL_RETRIES) throw error
+        if (finalRefusal(error) || !(transient(error) || error.status === 429 || error.status === 503) || ++failures > POLL_RETRIES) throw error
         wait = Math.max(delay, Math.min(error.retryAfterMs ?? 0, POLL_MAX_RETRY_AFTER_MS))
         continue
       }
@@ -1168,7 +1177,7 @@ export class VmsClient {
       // nothing half-restored is left behind, aborted or failed: the caller may never have heard its id
       const destroyed = await this.destroy(sandbox.id).then(() => true, () => false)
       if (!(error instanceof ApiError)) throw error
-      throw new ApiError(`${error.message}; ${destroyed ? `${sandbox.id} was destroyed` : `destroy ${sandbox.id} yourself (kyora vms rm ${sandbox.id}), it may still start`}`, error.status, error.code, error.retryAfterMs)
+      throw new ApiError(`${error.message}; ${destroyed ? `${sandbox.id} was destroyed` : `destroy ${sandbox.id} yourself (kyora vms rm ${sandbox.id}), it may still start`}`, error.status, error.code, error.retryAfterMs, error.ended, error.retryable)
     }
   }
 
@@ -1274,6 +1283,7 @@ export class VmsClient {
       try {
         return await this.send(`exec in ${id}`, "POST", `${sandboxPath(id)}/exec`, { json: request, signal, headersTimeout, headers: { "x-kyora-exec-heartbeats": "sources" } })
       } catch (error) {
+        if (finalRefusal(error)) throw error
         // the machine reconnected before it got the command: it never ran, so sending it again (with its key) is safe
         if (error instanceof ApiError && error.code === "exec_not_started" && attempt + 1 < EXEC_NOT_STARTED_TRIES && !signal?.aborted) {
           await pause(Math.min(2_000, 250 * 2 ** attempt), signal)
@@ -1515,9 +1525,16 @@ export class VmsClient {
   /** 428 while nobody has decided, 410 once denied or expired, 200 with the token */
   async devicePoll(deviceCode: string): Promise<DevicePoll> {
     const response = await this.send("login", "POST", "/v1/auth/device/token", { auth: false, json: { deviceCode }, timeout: TIMEOUTS.short, accept: [410, 428, 429] })
-    const body = (await response.json().catch(() => ({}))) as { error?: unknown; status?: unknown; message?: unknown; token?: unknown; login?: unknown; expiresAt?: unknown }
-    if (response.status === 428) return { status: "pending" }
-    if (response.status === 429 || body.error === "slow_down") return { status: "slow_down" }
+    if (response.status === 429 || response.status === 428) {
+      const refusal = await apiError("login", response, "platform", false)
+      if (finalRefusal(refusal)) throw refusal
+      return { status: response.status === 429 ? "slow_down" : "pending" }
+    }
+    const body = (await response.json().catch(() => ({}))) as { error?: unknown; status?: unknown; message?: unknown; token?: unknown; login?: unknown; expiresAt?: unknown; retryable?: unknown }
+    if (body.error === "slow_down") {
+      if (body.retryable === false) throw new ApiError(typeof body.message === "string" ? body.message : "login polling refused", response.status, "slow_down", undefined, undefined, false)
+      return { status: "slow_down" }
+    }
     if (response.status === 410) {
       const message = typeof body.message === "string" ? body.message : "the login was not approved"
       return { status: body.status === "denied" || body.error === "denied" ? "denied" : "expired", message }

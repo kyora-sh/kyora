@@ -7,6 +7,18 @@ const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 const exit = (code: number | null, extra: Record<string, unknown> = {}) => ({ type: "exit", code, signal: null, durationMs: 12, timedOut: false, ...extra })
 
 describe("exec stream", () => {
+  for (const [status, code] of [[500, "internal"], [404, "exec_key_unknown"]] as const) {
+    test(`a final ${code} stops exec even when following the key`, async () => {
+      const { kyora, requests } = client((_, index) => {
+        if (index === 0 && status === 404) return ndjson([])
+        if (index <= 1) return error(status, code, { retryable: false })
+        return ndjson([exit(0)])
+      })
+      await expect(kyora.exec.run("sb_1", { cmd: ["x"] })).rejects.toMatchObject({ code, retryable: false })
+      expect(requests).toHaveLength(status === 404 ? 2 : 1)
+    })
+  }
+
   test("collects stdout and stderr as bytes, text and base64 alike, across split chunks", async () => {
     const { kyora, requests } = client(() =>
       ndjson([
