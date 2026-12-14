@@ -1,4 +1,4 @@
-import { KyoraError, type KyoraErrorInit } from "./errors.js"
+import { finalRefusal, KyoraError, type KyoraErrorInit } from "./errors.js"
 import type { ExecCancelResponse, ExecExitFrame, ExecRequest as WireExecRequest } from "./generated/schemas.js"
 import { endOf, pause, randomKey, timeoutError, unref, type CallOptions, type Transport, type WaitOptions } from "./http.js"
 
@@ -268,13 +268,13 @@ async function readStream(response: Response, collector: Collector, idleMs: numb
 
 /** a failure that leaves open whether kyora started the command: no answer, a gateway, an internal error, a restart */
 function ambiguous(error: unknown): boolean {
-  if (!(error instanceof KyoraError)) return false
+  if (!(error instanceof KyoraError) || finalRefusal(error)) return false
   return error.status === 0 || error.status === 500 || error.status === 502 || error.status === 504 || error.code === "do_reset"
 }
 
 /** worth another reattach: no answer, a retryable error, or a key whose start kyora can't tell yet */
 function reattachable(error: unknown): boolean {
-  if (!(error instanceof KyoraError)) return false
+  if (!(error instanceof KyoraError) || finalRefusal(error)) return false
   return error.retryable || error.code === "exec_key_unknown"
 }
 

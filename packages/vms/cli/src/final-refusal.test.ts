@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { ApiError, ApiResponseError, finalRefusal, VmsClient } from "./api"
 import { reattachable } from "./exec"
 import { retryable } from "./multipart"
-import { transient } from "./transfer"
+import { pull, transient } from "./transfer"
 
 const realFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = realFetch })
@@ -10,13 +10,13 @@ afterEach(() => { globalThis.fetch = realFetch })
 const client = () => new VmsClient({ url: "https://cloud.test", key: "kyora_test" })
 const LIFETIME = "a lifetime of 36000 s is unavailable here (longest: 8h); choose a shorter --ttl"
 
-function serve(answer: (path: string) => Response): string[] {
+function serve(answer: (path: string, headers: Headers) => Response): string[] {
   const paths: string[] = []
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input)).pathname
     if (path === "/v1/health") return Response.json({ version: "kyora-cloud" })
     paths.push(path)
-    return answer(path)
+    return answer(path, new Headers(init?.headers))
   }) as typeof fetch
   return paths
 }
@@ -37,12 +37,44 @@ test("an error keeps what the body said about retrying, through a response error
 
 test("no retry predicate goes on after a final refusal", () => {
   for (const status of [0, 429, 502, 503, 504]) {
-    const said = new ApiError("refused", status, "no_capacity", undefined, false)
+    const said = new ApiError("refused", status, "no_capacity", undefined, undefined, false)
     const unsaid = new ApiError("refused", status, "no_capacity")
     expect([retryable(said), transient(said), reattachable(said)]).toEqual([false, false, false])
     expect(retryable(unsaid)).toBe(true)
-    if (status !== 429) expect(reattachable(unsaid)).toBe(true)
+    expect(reattachable(unsaid)).toBe(true)
   }
+})
+
+test("a keyed create stops at a final reset even when the key is echoed", async () => {
+  const paths = serve((_, headers) => {
+    const key = headers.get("idempotency-key")
+    expect(key).toBeTruthy()
+    return Response.json({ error: "do_reset", retryable: false, retryAfterMs: 0 }, { status: 503, headers: { "idempotency-key": key! } })
+  })
+  await expect(client().create({})).rejects.toMatchObject({ code: "do_reset", retryable: false })
+  expect(paths).toHaveLength(1)
+})
+
+for (const [status, code] of [[503, "exec_not_started"], [409, "exec_busy"]] as const) {
+  test(`a final ${code} stops the start even just after an exit`, async () => {
+    const api = client()
+    const paths = serve(() => Response.json({ error: code, retryable: false }, { status }))
+    api.execExited("sb_one")
+    await expect(api.exec("sb_one", { cmd: ["true"] })).rejects.toMatchObject({ code, retryable: false })
+    expect(paths).toHaveLength(1)
+  })
+}
+
+test("a final refusal while reading a download survives extraction", async () => {
+  const api = client()
+  let reads = 0
+  const refused = new ApiError("no", 503, "no_capacity", undefined, undefined, false)
+  api.download = async () => {
+    reads++
+    return new Response(new ReadableStream({ start(controller) { controller.error(refused) } }))
+  }
+  await expect(pull(api, "sb_one", "/work/out", ".")).rejects.toBe(refused)
+  expect(reads).toBe(1)
 })
 
 test("a GET answered do_reset with retryable: false is not asked again", async () => {

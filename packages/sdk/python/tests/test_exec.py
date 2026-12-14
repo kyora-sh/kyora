@@ -24,6 +24,22 @@ def attached(running=False):
     return {"type": "attached", "id": ID, "running": running}
 
 
+@pytest.mark.parametrize(("status", "code"), [(500, "internal"), (404, "exec_key_unknown")])
+async def test_final_refusal_stops_exec_even_when_following_the_key(client, status, code):
+    def handler(r, i):
+        if i == 0 and status == 404:
+            return ndjson([])
+        if i <= 1:
+            return error(status, code, {"retryable": False})
+        return ndjson([exit(0)])
+
+    kyora, requests = client(handler)
+    with pytest.raises(KyoraError) as caught:
+        await kyora.exec.run("sb_1", {"cmd": ["x"]})
+    assert (caught.value.code, caught.value.retryable) == (code, False)
+    assert len(requests) == (2 if status == 404 else 1)
+
+
 async def test_collects_stdout_and_stderr_as_bytes_text_and_base64_across_split_chunks(client):
     kyora, requests = client(
         lambda r, i: ndjson(

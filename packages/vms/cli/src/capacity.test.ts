@@ -26,7 +26,7 @@ test("a refusal the server calls final (retryable: false) keeps its own advice, 
   try {
     const api = new VmsClient({ url: server.url.toString(), key: "kyora_test", keySource: "test", urlSource: "test", credentials: "/dev/null" })
     const refused = await api.list().catch((error: Error) => error)
-    expect(refused).toMatchObject({ status: 503, code: "no_capacity" })
+    expect(refused).toMatchObject({ status: 503, code: "no_capacity", retryable: false })
     expect((refused as Error).message).toEndWith(message)
     expect((refused as Error).message).not.toContain("retry later")
   } finally {

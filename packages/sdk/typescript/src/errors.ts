@@ -60,6 +60,11 @@ export class KyoraError extends Error {
   }
 }
 
+/** Only an explicit refusal rules out recovery of a possibly lost answer. */
+export function finalRefusal(error: KyoraError): boolean {
+  return (error.body as { retryable?: unknown } | null)?.retryable === false
+}
+
 /** whether `error` is a KyoraError, optionally of one class */
 export function isKyoraError(error: unknown, errorClass?: ErrorClass): error is KyoraError {
   return error instanceof KyoraError && (errorClass === undefined || error.class === errorClass)
