@@ -572,7 +572,11 @@ export async function runExec(
   // every request, read and wait below ends at Ctrl-C or at the deadline; which one it was decides what follows
   const signal = expires ? (options.signal ? AbortSignal.any([options.signal, expires.signal]) : expires.signal) : options.signal
   let current = streamSignal(signal)
-  relay.probe = () => sandboxEnded(api, id, signal)
+  relay.probe = async () => {
+    const active = current.signal
+    const verdict = await sandboxEnded(api, id, active)
+    return active.aborted ? null : verdict
+  }
   // An agent takes the last note for the command's state: "reconnecting…" stands only while it is true,
   // "reattached" follows once a reattach gets somewhere, and a break that lasts (a hanging attach, one
   // that only kyora cloud keeps alive) says it still is one, on a timer of its own.
