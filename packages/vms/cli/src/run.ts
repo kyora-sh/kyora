@@ -38,6 +38,10 @@ export async function destroyQuietly(api: VmsClient, id: string, wait: (ms: numb
     await api.destroy(id)
     return true
   } catch (first) {
+    if (finalRefusal(first)) {
+      note(`WARNING: sandbox ${id} may still be running (destroy failed: ${message(first)}). Check \`kyora vms ls\` and stop it with \`kyora vms rm ${id}\``)
+      return false
+    }
     await wait(DESTROY_RETRY_MS)
     try {
       await api.destroy(id)

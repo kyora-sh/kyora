@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test"
 import { ApiError, ApiResponseError, finalRefusal, VmsClient } from "./api"
 import { reattachable } from "./exec"
 import { retryable } from "./multipart"
+import { destroyQuietly } from "./run"
+import { follow } from "./sessions/attach"
 import { pull, transient } from "./transfer"
 
 const realFetch = globalThis.fetch
@@ -43,6 +45,28 @@ test("no retry predicate goes on after a final refusal", () => {
     expect(retryable(unsaid)).toBe(true)
     expect(reattachable(unsaid)).toBe(true)
   }
+})
+
+test("a final refusal stops session attachment", async () => {
+  const paths = serve(() => Response.json({ error: "do_reset", message: "no", retryable: false }, { status: 503 }))
+  const result = await follow(client(), "sb_one", "command", { raw: true, signal: new AbortController().signal, windowMs: 100 })
+  expect(result.kind).toBe("lost")
+  expect(paths).toHaveLength(1)
+})
+
+test("a final 429 ends device polling while a normal 429 slows it down", async () => {
+  serve(() => Response.json({ error: "slow_down", retryable: false }, { status: 429 }))
+  await expect(client().devicePoll("test")).rejects.toMatchObject({ status: 429, retryable: false })
+  serve(() => Response.json({ error: "slow_down" }, { status: 429 }))
+  expect(await client().devicePoll("test")).toEqual({ status: "slow_down" })
+})
+
+test("a final refusal to destroy warns without a second attempt", async () => {
+  const paths = serve(() => Response.json({ error: "internal", retryable: false }, { status: 500 }))
+  let waited = false
+  expect(await destroyQuietly(client(), "sb_one", async () => { waited = true })).toBe(false)
+  expect(waited).toBe(false)
+  expect(paths).toHaveLength(1)
 })
 
 test("a keyed create stops at a final reset even when the key is echoed", async () => {

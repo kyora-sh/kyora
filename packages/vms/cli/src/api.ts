@@ -1525,9 +1525,13 @@ export class VmsClient {
   /** 428 while nobody has decided, 410 once denied or expired, 200 with the token */
   async devicePoll(deviceCode: string): Promise<DevicePoll> {
     const response = await this.send("login", "POST", "/v1/auth/device/token", { auth: false, json: { deviceCode }, timeout: TIMEOUTS.short, accept: [410, 428, 429] })
+    if (response.status === 429 || response.status === 428) {
+      const refusal = await apiError("login", response, "platform", false)
+      if (finalRefusal(refusal)) throw refusal
+      return { status: response.status === 429 ? "slow_down" : "pending" }
+    }
     const body = (await response.json().catch(() => ({}))) as { error?: unknown; status?: unknown; message?: unknown; token?: unknown; login?: unknown; expiresAt?: unknown }
-    if (response.status === 428) return { status: "pending" }
-    if (response.status === 429 || body.error === "slow_down") return { status: "slow_down" }
+    if (body.error === "slow_down") return { status: "slow_down" }
     if (response.status === 410) {
       const message = typeof body.message === "string" ? body.message : "the login was not approved"
       return { status: body.status === "denied" || body.error === "denied" ? "denied" : "expired", message }
