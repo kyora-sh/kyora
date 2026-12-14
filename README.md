@@ -1,0 +1,77 @@
+<p align="center">
+  <a href="https://kyora.sh">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-dark.svg">
+      <img src=".github/assets/logo-light.svg" alt="kyora" width="235" height="64">
+    </picture>
+  </a>
+</p>
+
+The kyora CLI runs commands in disposable VMs and lets you reconnect to interactive shells.
+
+## First sandbox
+
+Requires Bun 1.2.19 or later on your `PATH`.
+
+```sh
+bun add -g kyora
+```
+
+Run this from a directory you want to upload. Approve the login code in your browser.
+
+```sh
+kyora login
+kyora vms run -- pwd
+```
+
+`kyora vms run` uploads the current directory to a fresh VM, streams the command's output, then destroys the VM. Here, `pwd` prints `/work`.
+
+## Work in a named VM
+
+| Command | Action |
+| --- | --- |
+| `kyora vms new dev` | Start a VM named `dev` and enter its shell. Press Enter, then `~.` to detach. |
+| `kyora vms ls` | List your VMs. |
+| `kyora vms push dev` | Upload the current directory to `/work`. |
+| `kyora vms exec dev -- find .` | List the files and directories under `/work`. |
+| `kyora vms attach dev` | Reconnect to the same shell. |
+| `kyora vms rm dev` | Destroy the VM. |
+
+For the full command list, see `kyora --help`, `kyora vms --help` or the [docs](https://docs.kyora.sh).
+
+## Agent harness
+
+`kyora run` runs a task and `kyora tui` opens the terminal UI. Both require Bun 1.3.14 or later and `kyora-harness` on your `PATH`.
+
+```sh
+cargo install --locked --git https://github.com/kyora-sh/kyora kyora-cli
+```
+
+## Repository layout
+
+- [packages/vms/cli](packages/vms/cli/README.md) contains the kyora CLI.
+- [packages/switch/cli](packages/switch/cli/README.md) switches coding agent accounts.
+- `packages/sdk/` contains the TypeScript and Python SDKs.
+- `packages/shared/` contains hostname and usage libraries.
+- `crates/` contains the Rust harness. See [docs/](docs/) for design notes.
+
+## Build and test
+
+TypeScript packages (Bun 1.4.2)
+
+```sh
+bun install --frozen-lockfile
+bunx turbo run build
+bunx turbo run check-types
+bunx turbo run test
+```
+
+Rust harness (stable Rust, Python 3 for tests)
+
+```sh
+cargo build
+cargo test
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+[Apache-2.0](LICENSE) · [NOTICE](packages/vms/cli/NOTICE)

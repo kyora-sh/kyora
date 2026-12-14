@@ -1,10 +1,21 @@
-# kyora design
+# Recursive agent runtime design
 
-Status: draft for review, 2026-10-04. Background and sources: [research.md](research.md) (cited below as R§n).
+The Rust runtime runs a tree of agents. Each node has a conversation, a set of tools and a parent that owns its lifetime. A shared ledger admits work and charges model calls across the tree. The proposed Python layer lets a model keep large inputs in memory, call a model on a slice of the data and delegate a task to a child agent.
 
-kyora is an agent harness written in Rust whose distinguishing feature is a recursive runtime: the model drives a persistent Python REPL through a tool, and code in that REPL can call the model again (`kyora.llm`) or spawn full sub-agents (`kyora.agent`) that run through the same Rust core, recursively, under tree-wide limits. Large inputs live as REPL variables instead of in the prompt.
+## Reading this design
 
-This document is technical. Product naming and user-facing copy are out of scope.
+This document describes the target architecture. The milestone labels in [section 21](#21-milestones) group design decisions by subsystem. Code blocks illustrate interfaces, including proposals. The following references describe the implementation and the detailed specifications.
+
+| Area | Reference |
+| --- | --- |
+| Agent loop, tools, ledger and sessions | [Runtime](m1-runtime.md) and [core](../crates/core/src/lib.rs) |
+| Child ownership, messages and shutdown | [Agent messages](agent-messages.md) |
+| Model providers | [Providers](../crates/providers/src/lib.rs) |
+| MCP client and tool registration | [MCP](mcp.md) |
+| Terminal interface | [Offline TUI prototype](tui.md) |
+| Python API, IPC and execution backends | [Python RLM specification](rlm.md), including the design choices compared in [appendix A](rlm.md#appendix-a-prior-art-and-the-design-draft) |
+
+The Python kernel and OS sandbox are proposals. Sections 8 and 9 describe the design alternatives referenced by the RLM specification as D8 and D9. The RLM specification takes precedence for Python behavior. [Research notes](research.md) are cited as R§n.
 
 Contents:
 
@@ -29,7 +40,7 @@ Contents:
 19. [Testing](#19-testing)
 20. [npm distribution](#20-npm-distribution)
 21. [Milestones](#21-milestones)
-22. [Later: kyora cloud and CLI unification](#22-later-kyora-cloud-and-cli-unification)
+22. [Remote execution and CLI integration](#22-remote-execution-and-cli-integration)
 23. [Open questions](#23-open-questions)
 
 ## 1. Goals and non-goals
@@ -41,7 +52,7 @@ Goals:
 - Recursive model calls and sub-agents from Python code, with depth, token, agent-count and concurrency limits that hold for the whole tree, deterministic cancellation, and a trace of the recursion tree.
 - Anthropic Messages API first (Claude models), then OpenAI Responses and Chat-Completions-compatible endpoints including local servers.
 - Deterministic tests: every behavior above is testable with fake providers and no network.
-- Execution backends are pluggable so the REPL and sub-agents can later run in kyora vms (section 22). Local process execution is the only backend built now.
+- Execution backends are pluggable so the REPL and sub-agents can later run in kyora vms (section 22). The local shell runs as a child process.
 
 Non-goals for now: Windows support (the REPL process model is Unix-only until a later milestone), a plugin system, a web UI, training integration (trajectory export is noted in section 14 but not built), subscription-login auth.
 
@@ -70,7 +81,7 @@ Every node (agent or leaf LLM call) is created by the Rust `Runtime`, admitted a
 
 ## 3. Crate layout
 
-Directory names are short; package names carry the `kyora-` prefix.
+The runtime crates use the `kyora-` prefix. The Python and sandbox rows describe proposed components.
 
 | Dir | Package | Purpose | Depends on |
 |---|---|---|---|
@@ -80,16 +91,16 @@ Directory names are short; package names carry the `kyora-` prefix.
 | `crates/tools` | `kyora-tools` | Built-in tools: `shell`, `read_file`, `write_file`, `edit_file`, later `glob`, `grep`. | core |
 | `crates/repl` | `kyora-repl` | The `python` tool: REPL process host, IPC codec and pumps, embedded Python package (`python/kyora/`), result formatting. | core |
 | `crates/sandbox` | `kyora-sandbox` | M3. Path policy for host file operations; Seatbelt profiles (macOS), bubblewrap and seccomp or Landlock (Linux) for processes. | (none) |
-| `crates/mcp` | `kyora-mcp` | M3. MCP client (official `rmcp` crate), stdio and Streamable HTTP, exposing server tools through the registry. | core |
-| `crates/tui` | `kyora-tui` | M4. ratatui + crossterm frontend, consumes the event stream. | core |
-| `crates/cli` | `kyora-cli` | Binary `kyora`: clap commands, wiring of providers, tools and REPL into a `Runtime`, human and JSON output. | all |
-| `npm/` | | M5. `kyora` launcher package and per-platform binary packages. | |
+| `crates/mcp` | `kyora-mcp` | MCP client (official `rmcp` crate), stdio and Streamable HTTP, exposing server tools through the registry. | core |
+| `crates/tui` | `kyora-tui` | ratatui and crossterm frontend with a scripted event stream. | core |
+| `crates/cli` | `kyora-cli` | Binary `kyora-harness` with clap commands, provider and tool configuration, human and JSON output. | runtime crates |
+| `packages/vms/cli` | `kyora` | CLI entry point for VM commands and the agent harness. | |
 
 Rules: `protocol` has no IO. `core` knows nothing about Python or specific tools; tools and the REPL plug in through traits, which keeps the dependency graph acyclic (the REPL needs `core` to spawn sub-agents; `core` gets the REPL through a `ToolsetFactory` supplied by the CLI). `unsafe_code` is denied workspace-wide; the sandbox crate may opt out locally when it needs `pre_exec`.
 
 ## 4. Core data model
 
-All types below live in `kyora-protocol` unless noted (the scaffold PR already contains the message types).
+All types below live in `kyora-protocol` unless noted.
 
 ```rust
 pub enum Role { User, Assistant }
@@ -248,7 +259,7 @@ Raw HTTP (no official Rust SDK) with `reqwest` (rustls) and a small SSE parser o
 
 ### 6.4 Fake providers
 
-`kyora-providers::fake` (exists in the scaffold) provides `ScriptedProvider` (rules with matchers on depth, system text and last user text, each with a list of canned responses) and `FnProvider` (closure). Change for M1: a rule's response is selected by the conversation's assistant-turn index (`responses[n]` where `n` = number of assistant messages in the request) instead of a mutable queue, so the provider is stateless and identical concurrent sub-agents get identical scripts regardless of scheduling. The CLI accepts `--fake-script <file>` (hidden flag, also `KYORA_FAKE_SCRIPT`) to run the whole binary against a script.
+`kyora-providers::fake` provides `ScriptedProvider` (rules with matchers on depth, system text and last user text, each with a list of canned responses) and `FnProvider` (closure). A rule's response is selected by the conversation's assistant-turn index (`responses[n]` where `n` = number of assistant messages in the request) instead of a mutable queue, so the provider is stateless and identical concurrent sub-agents get identical scripts regardless of scheduling. The CLI accepts `--fake-script <file>` (hidden flag, also `KYORA_FAKE_SCRIPT`) to run the whole binary against a script.
 
 ## 7. Tools
 
@@ -287,6 +298,8 @@ MCP (M3): each configured server's tools are registered as `mcp__<server>__<tool
 Default tool sets: the root gets all built-ins plus `python`. Sub-agents get `python` and `read_file` (plus `glob` and `grep` from M2) unless the spawning code asks for more, and can only receive tools their parent has (capability attenuation, section 18).
 
 ## 8. The recursive runtime
+
+The runtime implements [child agents and mailboxes](agent-messages.md). The Python API below explores a synchronous interface. The [Python API specification](rlm.md#3-the-python-api) uses `run` for blocking work and `spawn` for children that belong to a cell unless the caller requests persistence.
 
 ### 8.1 Model-facing behavior
 
@@ -401,6 +414,8 @@ The child agent runs the same loop (section 5) as a Tokio task with a toolset bu
 - REPL state is in-memory only. After a REPL crash or kill (and after resume, M2), the next `python` call starts a new REPL generation, preloaded file variables are reloaded (their path and sha256 were recorded), and a notice listing the lost variables is appended to the conversation. Snapshotting REPL state is deliberately not attempted; Prime and nano-rlm do not reconstruct kernels either (R§2).
 
 ## 9. REPL IPC protocol
+
+This section evaluates a stdio transport. The [wire protocol specification](rlm.md#4-wire-protocol) uses a separate socketpair with 1 MiB requests and 16 MiB responses. This keeps kernel output separate from control messages.
 
 ### 9.1 Process, transport and framing
 
@@ -688,7 +703,7 @@ pub trait ExecBackend: Send + Sync {
 }
 ```
 
-`LocalBackend` is the only implementation now. Because the REPL protocol is a byte stream on stdin and stdout, a remote backend only has to provide those streams (section 22).
+`LocalBackend` is the local design. Because the REPL protocol is a byte stream on stdin and stdout, a remote backend only has to provide those streams (section 22).
 
 ## 14. Observability
 
@@ -709,7 +724,7 @@ pub trait ExecBackend: Send + Sync {
 
 ## 15. TUI
 
-M4, optional. `kyora` with no arguments on a TTY opens it. Built with ratatui and crossterm as a pure consumer of `TraceEvent`s plus a sender of operations (`UserTurn`, `Interrupt`, `CancelNode(id)`, `Approve(id, decision)`), the same split Codex uses between its TUI and core (R§3).
+The [offline prototype](tui.md) opens with `kyora tui`. The interactive design below connects it to a live runtime. Built with ratatui and crossterm as a pure consumer of `TraceEvent`s plus a sender of operations (`UserTurn`, `Interrupt`, `CancelNode(id)`, `Approve(id, decision)`), the same split Codex uses between its TUI and core (R§3).
 
 Layout:
 
@@ -732,67 +747,29 @@ Layout:
 
 ## 16. CLI surface
 
-M1:
+The [harness](../crates/cli/src/main.rs) exposes three commands. The top-level CLI forwards `run` and `tui` to `kyora-harness` on the user's PATH.
 
-```
-kyora run [OPTIONS] <TASK>       non-interactive; final answer on stdout
-  -m, --model <provider/model>     root model
-      --llm-model <provider/model> default model for kyora.llm
-      --agent-model <provider/model>  default model for sub-agents (default: parent's)
-      --effort <low|medium|high|xhigh|max>
-      --context-file <PATH>        preload REPL variable `context`
-      --var <NAME=@PATH|NAME=VALUE>  preload other variables (repeatable)
-      --max-depth <N>              --budget <TOKENS>         --max-turns <N>
-      --max-agents <N>             (total per session)       --max-live-agents <N>
-      --timeout <DURATION>         root deadline (default 2h)
-      --no-repl  --no-llm          ablations
-      --tools <list>               restrict the root's tools
-  -C, --cd <DIR>                   working directory
-      --json                       NDJSON events on stdout instead of the answer
-      --show-thinking              request summarized thinking and print it to stderr
-      --quiet                      no progress output on stderr
-      --no-session                 do not write a session log
-kyora sessions [--json]            list sessions
-kyora trace <SESSION> [--json]     recursion tree of a session
+```text
+kyora run [OPTIONS] <TASK>       run a task and print the answer
+kyora tui [--demo]               open the offline terminal interface
+kyora-harness sessions [--json]  list recorded sessions
 ```
 
-M2 adds `kyora resume <SESSION> [MESSAGE]` (`--last`), `kyora fork`, `trace --node/--cells`, `--trace-payloads <full|none>`, and flags for the remaining limits (`--max-llm-calls`, `--max-inflight`, `--max-output-tokens`, `--cell-timeout`, `--tool-output-chars`). All numeric flags are validated as in 10.1. M4: `kyora` without arguments opens the TUI; until then it prints help.
+`run` takes `--model`, `--llm-model`, `--effort`, `--base-url`, `--budget`, `--max-turns`, `--max-depth`, `--max-agents`, `--max-live-agents`, `--timeout`, `--tools` and `--cd`. Use `--json` for the event stream, `--quiet` to suppress progress, `--show-thinking` to show the thinking summary and `--no-session` to skip the session log.
 
-Exit codes: 0 completed; 1 runtime failure (provider error after retries, internal error); 2 usage error; 3 stopped by a limit (`max_turns`, `budget_exhausted`, `timeout`, `context_exhausted`; the partial answer is printed); 4 refused; 130 interrupted.
-
-Progress goes to stderr: one line per tool call and per node start or end, indented by depth. `--json` replaces both with the event stream.
+Proposed extensions include Python context inputs, session resume and fork, and trace views by node and cell.
 
 ## 17. Configuration
 
-`$KYORA_HOME/config.toml` (M2), overridden by `KYORA_*` environment variables, overridden by flags. M1 needs only the environment (`ANTHROPIC_API_KEY`, optional `KYORA_HOME`, `KYORA_PYTHON`) and flags.
+Flags take precedence over environment variables, then `$KYORA_HOME/config.toml`, then [built-in defaults](../crates/core/src/defaults.rs). The default home is `~/.kyora`. Model selection uses `KYORA_MODEL`, `KYORA_LLM_MODEL` and `KYORA_EFFORT`. The [configuration reader](../crates/cli/src/config.rs) resolves Anthropic settings.
 
 ```toml
 model = "anthropic/claude-opus-5-5"
 llm_model = "anthropic/claude-sonnet-5-5"
-# agent_model = "anthropic/claude-opus-5-5"     # default: inherit from parent
 effort = "high"
 
-[limits]
-max_depth = 2
-budget_tokens = 20_000_000
-max_agents_total = 100
-max_agents_live = 16
-max_inflight_requests = 16
-
-[repl]
-python = "python3"            # any interpreter, e.g. a venv with numpy/pandas
-cell_timeout_s = 1800
-memory_limit_mb = 4096        # Linux RLIMIT_AS
-
 [providers.anthropic]
-kind = "anthropic"
 api_key_env = "ANTHROPIC_API_KEY"
-# base_url = "https://api.anthropic.com"
-
-[providers.local]
-kind = "openai-chat"
-base_url = "http://localhost:11434/v1"
-api_key_env = ""
 ```
 
 **Trust classes.** Security settings can only come from the user's own config, environment or flags: provider definitions (`kind`, `base_url`, `api_key_env`, headers), the Python interpreter path, environment allowlist extras, sandbox policy, sensitive paths, writable roots, and limits. A project file (`.kyora/config.toml`, M3) may set only non-security settings (models, effort, prompts, tool selection within the user's policy); security settings found there are ignored with a warning. Otherwise a malicious repository could redirect API keys to its own endpoint or pick the interpreter that runs.
@@ -815,7 +792,7 @@ Threat model: the model and everything it reads are untrusted. Long-context work
 
 ## 19. Testing
 
-All tests run without network or API keys. Real-model smoke tests exist but run only with `KYORA_LIVE_TESTS=1` and a key in the environment.
+The test design uses offline fixtures. Proposed real-model smoke tests run only with `KYORA_LIVE_TESTS=1` and a key in the environment.
 
 - **Unit (Rust):** SSE parser (chunk boundaries split anywhere), accumulator (including invalid and truncated tool input), retry policy and `retry-after` handling, Anthropic request building (golden JSON per feature: caching, eager streaming, thinking configuration, opaque replay, `usage.iterations` summation), ledger arithmetic (property tests with `proptest`: random concurrent admissions, reservations and settlements, including failures, cancellations and settlements above the reservation, check that dispatch never exceeds headroom, settlement is exact, a settlement that makes `used + reserved > limit` closes the scope, the final overshoot never exceeds the bound of 10.2 (including the case of two 5,000-token reservations under a 10,000 limit where the first settles at 9,000), and recovery from a log truncated at any line charges each attempt exactly once; simultaneous sibling reservations and spawns exactly at the limit), IPC codec (random frame splits, oversized and malformed frames, stalled frames), output truncation, tool implementations against temp dirs.
 - **Provider integration:** a local mock HTTP server (`wiremock`) serving recorded SSE transcripts: tool-use round trips, thinking with signatures, mid-stream `overloaded_error`, 429 with and without `retry-after`, idle timeout, prefix-mismatch rejection and the switch to `drop_block`. Codex tests its core the same way (R§3).
@@ -829,49 +806,30 @@ All tests run without network or API keys. Real-model smoke tests exist but run 
 
 ## 20. npm distribution
 
-M5, following Codex's model (R§3) without publishing anything until the owner decides:
-
-- `npm/kyora/`: the `kyora` package with `bin/kyora.js`, a small Node launcher that maps `process.platform` and `process.arch` to a target, resolves the matching optional dependency, and execs the binary with stdio inherited and signals forwarded.
-- Per-platform packages, one per target: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `x86_64-apple-darwin`, `aarch64-apple-darwin` (Windows when supported). Names are an open question (section 23).
-- The optional dependencies are injected by a packaging script at release time, as Codex does, so the checked-in manifest stays clean.
-- A release workflow builds static musl Linux and macOS binaries on tag, runs the test suite against each artifact, and produces npm tarballs as build artifacts. Publishing is a separate, manual, owner-run step.
-- The old `kyora@0.0.3` on npm is superseded by the first real release; nothing is unpublished.
+The [TypeScript CLI](../packages/vms/cli/README.md) provides the `kyora` command. The Rust executable is installed separately as `kyora-harness`. A distribution that bundles it could use optional dependencies for each supported OS and architecture. The launcher would select the matching binary and pass through the arguments, working directory, stdio and signals.
 
 ## 21. Milestones
 
-**M1: core loop and recursion (local, Anthropic).** Delivered in three stages, each a small set of PRs with its own tests:
+The labels in this design identify groups of capabilities. Some groups include both existing and proposed features.
 
-- **M1.1 Loop.** Stateless scripted fake provider; Anthropic provider (streaming, SSE, retries with per-attempt settlement, caching, thinking configuration and opaque replay, `usage.iterations`, model info); `kyora-core` with the runtime, the sequential agent loop and admission rules of 5.2, the ledger with atomic admission, reservation estimates and write-ahead attempt settlement, run and node deadlines, the cancellation tree, the trace sink and JSONL session writer with the session lock; tools `shell`, `read_file`, `write_file`, `edit_file`; `kyora run` and `kyora sessions`.
-- **M1.2 REPL.** The `python` tool: process spawn and boot, fd remapping and drained output, IPC codec, pumps, watchdog and bounds of 9.5, cells with generations, context-captured cell ownership, cell exit cleanup and wall-clock timeouts, `kyora.llm`, `llm_batch`, `final`, `budget`, `log`; variable preloading (`--context-file`, `--var`).
-- **M1.3 Recursion.** `kyora.agent`, `spawn`, handles and `gather`; cell-owned and node-owned children; node shutdown sequence; depth, live and total agent limits; subtree budgets; `kyora trace` tree view; the three-level scripted recursion test; a manual smoke run against the real API.
+| Label | Scope |
+| --- | --- |
+| M1 | Local loop, Anthropic provider, ledger, tools, sessions, child agents and the proposed Python integration |
+| M2 | Additional providers, compaction, session resume and concurrent reads |
+| M3 | Isolation, path policy, permissions, MCP and structured outputs |
+| M4 | Terminal UI and live control of the agent tree |
+| M5 | Binary distribution and evaluation of long-context tasks |
 
-The four file and shell tools and `kyora sessions` stay in M1 because M1 is defined to include basic tools and JSONL sessions; they are small and independent of the recursion work.
+## 22. Remote execution and CLI integration
 
-Exit criterion for M1: a scripted three-level recursion (root, children with `llm_batch`, grandchildren) runs end to end in CI with exact accounting (the trace's per-node charges sum to the session total), and a manual smoke run against the real API succeeds.
+A remote executor could run a kernel in a disposable VM and carry control and output on separate channels. The host owns the model calls and keeps provider credentials local. Child agents can use independent workspaces. The [executor specification](rlm.md#6-executors-kernels-on-other-machines) defines renewal, loss, fencing and cleanup.
 
-**M2: providers, context and sessions.** OpenAI Responses, Chat Completions for compatible and local servers, `apply_patch` for GPT models; config file; compaction (Anthropic server-side, client-side elsewhere); `kyora resume` and `fork`; parallel read-only tool dispatch; `glob` and `grep`; refusal fallback with replay projection; task budget passthrough; `trace --node/--cells`; `cargo deny`.
-
-**M3: isolation and integrations.** OS sandbox and path policy (13.2); permission modes; MCP client (stdio and Streamable HTTP via `rmcp`); structured outputs (`schema=` for `llm` and `agent`); dollar budgets with a price table; content-addressed blobs for large values over IPC; project config with trust classes.
-
-**M4: TUI.** Interactive sessions, live recursion tree, node inspection and cancellation, interactive approvals, `kyora` without arguments opens it.
-
-**M5: distribution and evaluation.** npm launcher and per-platform packages, release workflow (artifacts only), evaluation harness with small long-context tasks (needle-in-haystack and aggregation style, after S-NIAH and OOLONG, R§1) comparing no REPL, REPL without sub-calls, and depths 1 to 3, reporting accuracy, tokens and tail latency.
-
-## 22. Later: kyora cloud and CLI unification
-
-Not built now; recorded so current interfaces do not block it.
-
-- **kyora vms as an execution backend.** A `VmsBackend` implementing `ExecBackend`: the REPL runs inside a kyora vm and the IPC protocol runs over the sandbox exec session's stdin and stdout (the vms client already streams stdin for `exec`); the workspace is synced with the existing `session up` / `pull` mechanics. Sub-agents can each get their own VM for wide fan-out. Model credentials stay on the host; VMs receive none.
-- **One CLI.** The `kyora` npm package becomes the entry point for all kyora tools. Proposal: Git-style external subcommands, where `kyora vms ...` and `kyora switch ...` exec `kyora-vms` and `kyora-switch` found on `PATH` (today TypeScript CLIs on Bun), with `kyora help` listing what is installed. A later step can port them into the Rust binary. This avoids bundling a JavaScript runtime into the Rust binary.
+The `kyora` entry point already routes VM commands, account switching and harness commands. A remote executor should use the same sandbox lifecycle as a local executor, with explicit confirmation that an old kernel stopped before a replacement starts.
 
 ## 23. Open questions
 
-1. **Default models (provisional).** Proposal: root `claude-opus-5-5`, `kyora.llm` defaults to `claude-sonnet-5-5`, sub-agents inherit the parent's model. Acceptable, or should sub-calls default to the root model?
-2. **Default limits (provisional).** Proposal: `max_depth` 2, `budget_tokens` 20M processed tokens per session (cache reads included; enforced at dispatch with estimates, 10.2), 100 agents total, 16 live, 2 h run timeout. The research suggests depth 1 is the safe baseline and deeper recursion is model dependent (R§1).
-3. **Milestone order.** M2 (OpenAI and local providers, compaction, resume) before M3 (OS sandbox and MCP), or sandbox first? M1 runs model-written code without a sandbox (13.1).
-4. **npm names.** Per-platform package names, for example `@kyora-sh/kyora-darwin-arm64`, and whether `kyora` should later also dispatch to the switch and vms CLIs as proposed in section 22.
-5. **Data directory.** Share `~/.kyora` with kyora-switch (sessions under `~/.kyora/sessions`), or use a separate directory?
-6. **Auth.** M1 uses API keys from the environment only. Should subscription logins (as managed by kyora-switch for other tools) ever be a provider auth source? This needs a terms-of-service check first.
-7. **Python.** System `python3` (3.9+) by default with a configurable interpreter, or should kyora manage an interpreter (for example via `uv`)?
-8. **REPL by default.** The `python` tool is enabled for every `kyora run` unless `--no-repl`. Confirm.
-9. **TUI priority.** The TUI is planned as M4 and optional; confirm it stays after providers and isolation.
+- Should the Python tool be available by default, or enabled explicitly for a task?
+- How should a project select its interpreter and installed dependencies?
+- Which workspace changes should a remote child return to its parent, and when should they be applied?
+
+The [RLM defaults](rlm.md#9-defaults-pending-owner-confirmation) cover kernel lifetime and output limits.
