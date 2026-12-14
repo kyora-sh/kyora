@@ -145,6 +145,25 @@ for (const [what, runtimes, expected, bunVersion] of cases) test(`the launcher r
   expect((await Bun.file(ran).text()).trim()).toBe(expected)
 })
 
+test("the launcher checks each runtime against the requested command", async () => {
+  for (const [command, bun, node, expected] of [
+    ["--help", "1.3.2", "v20.19.0", "bun"],
+    ["--help", "1.2.18", "v22.14.0", "none"],
+    ["run", "1.3.13", "v22.15.0", "node"],
+    ["tui", "1.3.14", "v22.15.0", "bun"],
+  ] as const) {
+    const dir = await tempDir("launcher-versions")
+    for (const [name, version] of [["bun", bun], ["node", node]] as const) {
+      const file = join(dir, name)
+      await Bun.write(file, `#!/bin/sh\nif [ "$1" = --version ]; then echo ${version}; else echo ${name}; fi\n`)
+      await chmod(file, 0o755)
+    }
+    const child = Bun.spawn([join(cwd, "dist", "kyora.js"), command], { env: { PATH: dir }, stdout: "pipe", stderr: "ignore" })
+    expect(await child.exited).toBe(expected === "none" ? 127 : 0)
+    expect((await new Response(child.stdout).text()).trim()).toBe(expected === "none" ? "" : expected)
+  }
+})
+
 test("the launcher says what it needs when neither runtime is on PATH", async () => {
   const { path } = await onlyOnPath({})
   const child = Bun.spawn([join(cwd, "dist", "kyora.js"), "--version"], { env: { PATH: path }, stdout: "pipe", stderr: "pipe" })
