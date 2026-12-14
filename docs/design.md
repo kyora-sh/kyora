@@ -289,13 +289,13 @@ pub struct ToolOutput { pub content: Vec<ToolResultPart>, pub is_error: bool,
 
 All tool outputs pass through one truncation helper: above the cap (default 20,000 characters) the head and tail are kept around `[... N characters omitted ...]`.
 
-File tools run in the kyora process, not in a sandboxed child. From M3 they apply the same policy as sandboxed processes (13.2): paths are canonicalized with symlinks resolved, reads of sensitive paths are refused, writes outside writable roots are refused. In M1 they act with the user's full authority, like the shell.
+File tools run in the kyora process. They confine paths to `AgentSpec::cwd` and reject paths outside it and symlinks supplied by the tool caller. The proposed OS sandbox (13.2) extends policy enforcement to child processes.
 
 GPT models are trained on Codex's `apply_patch` grammar (R§3); an `apply_patch` tool is added with the OpenAI providers in M2 and offered only to those models.
 
 MCP (M3): each configured server's tools are registered as `mcp__<server>__<tool>`, `ReadOnly` only when the server marks them `readOnlyHint`. The tool list is resolved when the node starts and stays frozen for that node (append-only rule).
 
-Default tool sets: the root gets all built-ins plus `python`. Sub-agents get `python` and `read_file` (plus `glob` and `grep` from M2) unless the spawning code asks for more, and can only receive tools their parent has (capability attenuation, section 18).
+[Default child tools](../crates/core/src/defaults.rs) include `python`, `read_file`, `spawn_agent`, `send_message`, `receive`, `wait` and `cancel_agent`. The runtime intersects the requested set with the parent's capabilities (section 18). The Python tool depends on the proposed integration.
 
 ## 8. The recursive runtime
 
@@ -676,7 +676,7 @@ What M1 does:
 - Shell commands and the REPL run as separate processes in their own process group, with the node's cwd, a scrubbed environment (allowlist: `PATH`, `HOME`, `LANG`, `LC_*`, `TERM`, `TMPDIR`, `USER`, plus configured extras; provider keys are never passed), and user stdin `/dev/null` (the REPL keeps its original stdin pipe for the protocol, 9.1).
 - The REPL boot script lowers its own resource limits before running user code, setting soft and hard together so user code cannot raise them: `RLIMIT_CORE` 0, `RLIMIT_NOFILE` 1024, `RLIMIT_CPU` (a generous backstop), and `RLIMIT_AS` on Linux (default 4 GiB).
 
-What M1 does not do: there is no filesystem or network sandbox. The REPL, the shell and the file tools act with the user's full authority: they can read any file the user can (including credential files on disk), use the network, and start processes that escape their process group. Environment scrubbing only keeps keys out of child environments. Until M3, run kyora only on trusted inputs, or inside a disposable container or VM.
+File-tool path checks do not isolate the shell or the proposed REPL. Without an OS sandbox, child processes have the user's filesystem and network access. Environment scrubbing limits what they inherit. Use trusted inputs or run the runtime in a disposable container or VM.
 
 ### 13.2 M3: OS sandbox and path policy
 
@@ -785,7 +785,7 @@ Threat model: the model and everything it reads are untrusted. Long-context work
 | Runaway recursion or spend | Atomic admission and pre-dispatch reservations; crash-safe accounting; overshoot limited to attempts that were unsettled when a scope closed, with a numerical bound for M1 (10.2); depth, agent, call and turn caps; finite deadlines on every wait; cancellation through the whole token tree. | Same, plus dollar budgets. |
 | Capability escalation through sub-agents | A child's tools are a subset of its parent's; its budget and deadline are bounded by its ancestors; its depth is parent + 1; request parameters cannot raise any of these. | Policies are inherited and can only narrow. |
 | Malicious or buggy REPL traffic | Private pipes only (no listening sockets), framing and progress deadlines, frame, queue, request and batch quotas, schema validation, stale-cell rejection, kill on protocol violation (9.5). | Same. |
-| Injection via sub-agent results | Child answers return into Python variables as data; they reach the parent's context only through bounded printed output. | Same. |
+| Injection via sub-agent results | Code can consume child answers as data and print bounded excerpts. Node-owned children also send results to the parent's mailbox. The parent sees those messages as user-role text even when the code prints nothing. | Treat mailbox content and printed excerpts as untrusted input. |
 | Data at rest | Session files 0600 in 0700 directories, exclusive session lock, `--trace-payloads=none` and `--no-session`; no telemetry. | Same. |
 | Untrusted configuration | Only user config, env and flags are read. | Project config limited to non-security settings (17). |
 | Supply chain | Python runtime is stdlib-only and embedded; Rust dependencies pinned via `Cargo.lock`. | `cargo deny` (licenses, advisories) in CI from M2. |
