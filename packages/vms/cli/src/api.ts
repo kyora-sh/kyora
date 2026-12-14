@@ -1530,8 +1530,11 @@ export class VmsClient {
       if (finalRefusal(refusal)) throw refusal
       return { status: response.status === 429 ? "slow_down" : "pending" }
     }
-    const body = (await response.json().catch(() => ({}))) as { error?: unknown; status?: unknown; message?: unknown; token?: unknown; login?: unknown; expiresAt?: unknown }
-    if (body.error === "slow_down") return { status: "slow_down" }
+    const body = (await response.json().catch(() => ({}))) as { error?: unknown; status?: unknown; message?: unknown; token?: unknown; login?: unknown; expiresAt?: unknown; retryable?: unknown }
+    if (body.error === "slow_down") {
+      if (body.retryable === false) throw new ApiError(typeof body.message === "string" ? body.message : "login polling refused", response.status, "slow_down", undefined, undefined, false)
+      return { status: "slow_down" }
+    }
     if (response.status === 410) {
       const message = typeof body.message === "string" ? body.message : "the login was not approved"
       return { status: body.status === "denied" || body.error === "denied" ? "denied" : "expired", message }

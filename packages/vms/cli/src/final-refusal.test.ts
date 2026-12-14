@@ -61,6 +61,13 @@ test("a final 429 ends device polling while a normal 429 slows it down", async (
   expect(await client().devicePoll("test")).toEqual({ status: "slow_down" })
 })
 
+test("a slow_down body cannot restart polling after a final refusal", async () => {
+  for (const status of [200, 410]) {
+    serve(() => Response.json({ error: "slow_down", retryable: false }, { status }))
+    await expect(client().devicePoll("test")).rejects.toMatchObject({ status, code: "slow_down", retryable: false })
+  }
+})
+
 test("a final refusal to destroy warns without a second attempt", async () => {
   const paths = serve(() => Response.json({ error: "internal", retryable: false }, { status: 500 }))
   let waited = false

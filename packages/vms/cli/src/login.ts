@@ -71,6 +71,7 @@ export async function login(api: VmsClient, config: Config, asJson: boolean, org
         if (Date.now() >= expires) throw expired("")
         break
       case "slow_down":
+        if (Date.now() >= expires) throw expired("")
         interval += 5000
         break
       case "denied":
