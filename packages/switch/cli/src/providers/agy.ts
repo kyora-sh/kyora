@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path"
 import { jwtPayload } from "../identity"
 import { keychainDelete, keychainRead, keychainSupported, keychainWrite } from "../keychain"
 import { tokenRequest } from "../renewal"
+import { run } from "../runtime"
 import type { Identity, Provider, QuotaUnavailable, Renewal, Snapshot } from "../types"
 
 /** the macOS keychain item agy keeps its login in, through go-keyring */
@@ -148,12 +149,7 @@ type AgyRunner = { run: () => Promise<boolean>; read: () => Promise<string | nul
 
 const agyRunner: AgyRunner = {
   async run() {
-    try {
-      const proc = Bun.spawn(["agy", "models"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 60_000 })
-      return (await proc.exited) === 0
-    } catch {
-      return false
-    }
+    return (await run(["agy", "models"], { timeoutMs: 60_000 })).code === 0
   },
   read: () => (keychainSupported() ? keychainRead(AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT) : Promise.resolve(null)),
 }
@@ -175,13 +171,8 @@ type AgyUsageRunner = { usage: () => Promise<string | null>; read: () => Promise
 
 const agyUsageRunner: AgyUsageRunner = {
   async usage() {
-    try {
-      const proc = Bun.spawn(["agy", "-p", "/usage", "--output-format", "json"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 30_000 })
-      const [code, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
-      return code === 0 ? out : null
-    } catch {
-      return null
-    }
+    const { code, stdout } = await run(["agy", "-p", "/usage", "--output-format", "json"], { timeoutMs: 30_000 })
+    return code === 0 ? stdout : null
   },
   read: () => agyRunner.read(),
 }

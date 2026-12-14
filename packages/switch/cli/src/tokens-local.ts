@@ -1,12 +1,12 @@
-import { constants as sqlite, Database } from "bun:sqlite"
 import { constants, createReadStream, existsSync, statSync } from "node:fs"
-import { chmod, mkdir, open, opendir, stat } from "node:fs/promises"
+import { chmod, mkdir, open, opendir, readFile, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { agyDir } from "./providers/agy"
 import { claudeDir } from "./providers/claude"
 import { codexDir } from "./providers/codex"
 import { grokHome } from "./providers/grok"
+import { type Database, openDatabase, readHead } from "./runtime"
 import { readSnapshot, rootDir, type Slot } from "./store"
 import { identityKey, readHistory, subscriptionPrints } from "./token-history"
 import type { ProviderId } from "./types"
@@ -368,10 +368,10 @@ async function* codexEvents(path: string, skipped: () => void, end: number, inde
 async function* grokEvents(path: string, skipped: () => void, end: number, sessions: Sessions): AsyncGenerator<Event> {
   if (end > MAX_RECORD) { skipped(); return }
   let summary
-  try { summary = object(await Bun.file(join(dirname(path), "summary.json")).json()) } catch { summary = {} }
+  try { summary = object(JSON.parse(await readFile(join(dirname(path), "summary.json"), "utf8"))) } catch { summary = {} }
   if (typeof summary.session_kind === "string" && summary.session_kind.startsWith("subagent")) return
   let file
-  try { file = object(JSON.parse(await Bun.file(path).slice(0, end).text())) } catch (error) { if (gone(error)) throw error; skipped(); return }
+  try { file = object(JSON.parse(await readHead(path, end))) } catch (error) { if (gone(error)) throw error; skipped(); return }
   if (!Array.isArray(file.turns)) { skipped(); return }
   const session = text(file.sessionId) ?? basename(dirname(path))
   sessions(session, { project: text(summary.cwd) })
@@ -406,7 +406,7 @@ async function* transcriptEvents(provider: ProviderId, path: string, skipped: ()
   if (provider === "opencode") {
     if (end > MAX_RECORD) { skipped(); return }
     let row
-    try { row = object(await Bun.file(path).json()) } catch (error) { if (gone(error)) throw error; skipped(); return }
+    try { row = object(JSON.parse(await readFile(path, "utf8"))) } catch (error) { if (gone(error)) throw error; skipped(); return }
     const event = opencodeEvent(row, path, undefined, sessions)
     if (event) yield event
     return
@@ -502,7 +502,7 @@ function opencodeQuery(db: Database): string | null {
 }
 
 function* databaseEvents(path: string, skipped: () => void, sessions: Sessions = noSessions): Generator<Event> {
-  const db = new Database(path, { readonly: true })
+  const db = openDatabase(path, { readonly: true })
   try {
     const query = opencodeQuery(db)
     if (!query) { skipped(); return }
@@ -596,7 +596,7 @@ export function* agyEvents(path: string, skipped: () => void, sessions: Sessions
   // open fails (macOS) or creates side files it cannot remove (Linux), so a database with no WAL is read as
   // immutable; one with a WAL is being written by a running agy, whose side files the read shares
   // URI names are off by default in some SQLite builds (Bun's own on Linux), so the flag turns them on
-  const immutable = () => new Database(`file:${path.replace(/[%?#]/g, char => `%${char.charCodeAt(0).toString(16)}`)}?immutable=1`, sqlite.SQLITE_OPEN_READONLY | sqlite.SQLITE_OPEN_URI)
+  const immutable = () => openDatabase(`file:${path.replace(/[%?#]/g, char => `%${char.charCodeAt(0).toString(16)}`)}?immutable=1`, { readonly: true })
   const mtime = () => statSync(path, { throwIfNoEntry: false })?.mtimeMs
   const before = mtime()
   const walBefore = existsSync(`${path}-wal`)
@@ -604,7 +604,7 @@ export function* agyEvents(path: string, skipped: () => void, sessions: Sessions
   if (!walBefore) db = immutable()
   else {
     try {
-      db = new Database(path, { readonly: true })
+      db = openDatabase(path, { readonly: true })
       try { db.prepare("PRAGMA schema_version").get() } catch (error) { db.close(); throw error }
     } catch {
       // what is still only in the WAL is not read: partial
@@ -708,7 +708,7 @@ export function cachePath(): string {
 export async function openCache(): Promise<Database> {
   const path = cachePath()
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  const db = new Database(path, { create: true })
+  const db = openDatabase(path, { create: true })
   await chmod(path, 0o600)
   try {
     db.exec("PRAGMA busy_timeout = 30000; PRAGMA cache_size = -4096; PRAGMA temp_store = FILE")
@@ -785,7 +785,7 @@ export async function scanProvider(db: Database, provider: ProviderId, result: S
       : provider === "agy" ? [join(agyDir(), "conversations")]
       : []
     const opencodeDb = roots[0] ? resolve(dirname(dirname(roots[0])), "opencode.db") : ""
-    if (provider === "opencode" && await Bun.file(opencodeDb).exists()) await scan(opencodeDb, true)
+    if (provider === "opencode" && (await stat(opencodeDb).catch(() => null))?.isFile()) await scan(opencodeDb, true)
     else {
       const paths: string[] = []
       for (const root of roots) {

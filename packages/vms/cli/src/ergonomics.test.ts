@@ -4,7 +4,7 @@ import { completion, completionNames } from "./completion"
 import { attachSandbox, newSandbox, selectSandbox } from "./ergonomics"
 import { friendlyName, resolveDestructiveTarget, resolveTarget, resolveSandbox, sandboxArgs, shortIds, validName } from "./names"
 import { KEY, startFakeVmd, type FakeVmd } from "./testing/fake-vmd"
-import { baseEnv, cli, ENTRY } from "./testing/fixtures"
+import { baseEnv, cli, cliCommand } from "./testing/fixtures"
 
 let vmd: FakeVmd | undefined
 afterEach(async () => { await vmd?.stop() })
@@ -184,7 +184,7 @@ finally:
 `
   const terminal = async (args: string[], extra: Record<string, string> = {}) => {
     const env = Object.fromEntries(Object.entries(baseEnv(vmd!.url, { TERM: "xterm-256color", ...extra })).filter(([, value]) => value !== undefined)) as Record<string, string>
-    const proc = Bun.spawn(["python3", "-c", script, process.execPath, "--no-env-file", ENTRY, ...args], { env, stdout: "pipe", stderr: "pipe" })
+    const proc = Bun.spawn(["python3", "-c", script, ...cliCommand(), ...args], { env, stdout: "pipe", stderr: "pipe" })
     const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
     expect([code, err]).toEqual([0, ""])
     const report = JSON.parse(out) as { code: number; seen: string }

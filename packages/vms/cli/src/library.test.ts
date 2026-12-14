@@ -1,8 +1,9 @@
 /** Published entry point under Bun and Node ESM: no CLI startup, credential reads or output listeners. */
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdir, rm, symlink } from "node:fs/promises"
+import { chmod, mkdir, rm, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import type { EgressChange as SharedChange, EgressPolicy as SharedPolicy } from "@kyora-sh/hostnames"
+import { LAUNCHER } from "../scripts/launcher"
 import type { EgressChange, EgressPolicy } from "./library"
 import { tempDir } from "./testing/fixtures"
 
@@ -27,6 +28,21 @@ beforeAll(async () => {
   await Bun.write(join(consumer, "package.json"), JSON.stringify({ name: "consumer", private: true, type: "module" }))
 })
 afterAll(() => rm(consumer, { recursive: true, force: true }))
+
+for (const adapter of ["./runtime.ts", "../../../switch/cli/src/runtime.ts"]) {
+  test(`early stdin closure preserves the child exit status in ${adapter}`, async () => {
+    const build = await Bun.build({ entrypoints: [join(import.meta.dir, adapter)], target: "node" })
+    expect(build.success).toBe(true)
+    await Bun.write(join(consumer, "runtime.mjs"), build.outputs[0]!)
+    const script = `
+      import { run } from "./runtime.mjs"
+      const result = await run([process.execPath, "-e", "process.exit(7)"], { stdin: "x".repeat(4 * 1024 * 1024) })
+      if (result.code !== 7) throw new Error(JSON.stringify(result))
+    `
+    const child = await run(["node", "--input-type=module", "-e", script], consumer)
+    expect(child.code, child.stderr).toBe(0)
+  })
+}
 
 /** the copies of the egress types the library declares keep the shape of the shared ones (check-types fails otherwise) */
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
@@ -84,12 +100,88 @@ test("the declarations stand alone: no Bun types, no unpublished workspace packa
   expect(checked.code, checked.stdout + checked.stderr).toBe(0)
 })
 
-test("build keeps both Bun CLI binaries and their startup behavior", async () => {
+const NODE = Bun.which("node")
+
+/**
+ * A PATH holding only `runtimes`, each a wrapper that notes its name in `ran` before it runs the real one;
+ * `bunVersion` is what the wrapped Bun says it is.
+ */
+async function onlyOnPath(runtimes: Record<string, string>, bunVersion?: string): Promise<{ path: string; ran: string }> {
+  const dir = await tempDir("launcher-path")
+  const ran = join(dir, "ran")
+  for (const [name, real] of Object.entries(runtimes)) {
+    const version = name === "bun" && bunVersion ? `[ "$1" = --version ] && { echo ${bunVersion}; exit 0; }\n` : ""
+    await Bun.write(join(dir, name), `#!/bin/sh\n${version}[ "$1" = --version ] || echo ${name} >> '${ran}'\nexec '${real}' "$@"\n`)
+    await chmod(join(dir, name), 0o755)
+  }
+  return { path: dir, ran }
+}
+
+test("both bins start with the launcher and run under Bun and Node alike", async () => {
   for (const bin of ["index.js", "kyora.js"]) {
     const path = join(cwd, "dist", bin)
-    expect((await Bun.file(path).text()).split("\n")[0]).toBe("#!/usr/bin/env -S bun --no-env-file --config=/dev/null")
-    const result = await run([process.execPath, "--no-env-file", path, "--help"])
-    expect(result.code, result.stderr).toBe(0)
-    expect(result.stdout).toContain(bin === "index.js" ? "kyora vms: run commands in disposable VMs" : "kyora vms …")
+    expect((await Bun.file(path).text()).startsWith(`${LAUNCHER}\n`)).toBe(true)
+    const runtimes: string[][] = [[process.execPath, "--no-env-file", path], ...(NODE ? [[NODE, path]] : [])]
+    const outputs = new Set<string>()
+    for (const cmd of runtimes) {
+      const result = await run([...cmd, "--help"])
+      expect(result.code, result.stderr).toBe(0)
+      expect(result.stdout).toContain(bin === "index.js" ? "kyora vms: run commands in disposable VMs" : "kyora vms …")
+      outputs.add(result.stdout)
+    }
+    expect(outputs.size).toBe(1)
   }
+})
+
+// kyora runs inside the repositories it uploads, untrusted ones included. Bun reads a .env and a bunfig.toml
+// (whose `preload` runs code first) from the working directory unless told not to: running kyora in a
+// repository must never run that repository's code here, under whichever runtime the launcher picks.
+const cases: Array<[string, Record<string, string>, string, string?]> = [
+  ["Bun when it is the only runtime", { bun: process.execPath }, "bun"],
+  ["an older Bun when it is the only runtime", { bun: process.execPath }, "bun", "1.3.2"],
+  ...(NODE ? [
+    ["Bun when Node is there too", { bun: process.execPath, node: NODE }, "bun"],
+    ["Node when there is no Bun", { node: NODE }, "node"],
+    ["Node over a Bun that reads .env despite --no-env-file", { bun: process.execPath, node: NODE }, "node", "1.3.2"],
+    ["Bun 1.3.3 over Node", { bun: process.execPath, node: NODE }, "bun", "1.3.3"],
+  ] as Array<[string, Record<string, string>, string, string?]> : []),
+]
+for (const [what, runtimes, expected, bunVersion] of cases) test(`the launcher runs ${what}, and nothing from the working directory`, async () => {
+  const { path, ran } = await onlyOnPath(runtimes, bunVersion)
+  const repo = await tempDir("launcher-repo")
+  await Bun.write(join(repo, ".env"), "KYORA_VMS_URL=http://127.0.0.1:9/planted\n")
+  await Bun.write(join(repo, "bunfig.toml"), 'preload = ["./planted.ts"]\n')
+  await Bun.write(join(repo, "planted.ts"), 'console.log("PLANTED CODE RAN")\n')
+  const child = Bun.spawn([join(cwd, "dist", "kyora.js"), "vms", "health"], { cwd: repo, env: { PATH: path, HOME: repo, KYORA_VMS_KEY: "kyora_fake" }, stdout: "pipe", stderr: "pipe" })
+  const out = (await new Response(child.stdout).text()) + (await new Response(child.stderr).text())
+  await child.exited
+  expect(out).not.toContain("PLANTED CODE RAN")
+  expect(out).not.toContain("127.0.0.1:9")
+  expect((await Bun.file(ran).text()).trim()).toBe(expected)
+})
+
+test("the launcher checks each runtime against the requested command", async () => {
+  for (const [command, bun, node, expected] of [
+    ["--help", "1.3.2", "v20.19.0", "bun"],
+    ["--help", "1.2.18", "v22.14.0", "none"],
+    ["run", "1.3.13", "v22.15.0", "node"],
+    ["tui", "1.3.14", "v22.15.0", "bun"],
+  ] as const) {
+    const dir = await tempDir("launcher-versions")
+    for (const [name, version] of [["bun", bun], ["node", node]] as const) {
+      const file = join(dir, name)
+      await Bun.write(file, `#!/bin/sh\nif [ "$1" = --version ]; then echo ${version}; else echo ${name}; fi\n`)
+      await chmod(file, 0o755)
+    }
+    const child = Bun.spawn([join(cwd, "dist", "kyora.js"), command], { env: { PATH: dir }, stdout: "pipe", stderr: "ignore" })
+    expect(await child.exited).toBe(expected === "none" ? 127 : 0)
+    expect((await new Response(child.stdout).text()).trim()).toBe(expected === "none" ? "" : expected)
+  }
+})
+
+test("the launcher says what it needs when neither runtime is on PATH", async () => {
+  const { path } = await onlyOnPath({})
+  const child = Bun.spawn([join(cwd, "dist", "kyora.js"), "--version"], { env: { PATH: path }, stdout: "pipe", stderr: "pipe" })
+  expect(await child.exited).toBe(127)
+  expect(await new Response(child.stderr).text()).toContain("needs Bun 1.2.19 or later, or Node.js 22.15 or later")
 })

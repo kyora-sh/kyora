@@ -192,7 +192,7 @@ async function stage(spec: ImageSpec, dir: string, script: string): Promise<void
   // path that now leads out of the spec's directory, stops the build before anything goes up
   for (const [i, file] of spec.files.entries()) {
     try {
-      await Bun.write(join(dir, "files", String(i)), await readChecked(file, spec.root))
+      await writeFile(join(dir, "files", String(i)), await readChecked(file, spec.root))
     } catch (error) {
       if (error instanceof FileChanged) throw new BuildFailure(error.message, 2, "file_changed")
       throw error

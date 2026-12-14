@@ -4,7 +4,7 @@ import { mkdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { startCutProxy } from "./testing/cut-proxy"
 import { KEY, TOKEN, startFakePlatform, startFakeVmd, type FakeVmd } from "./testing/fake-vmd"
-import { alive, baseEnv, cli, ENTRY, makeRepo, platformEnv, tempDir, transcripts, waitFor, write } from "./testing/fixtures"
+import { alive, baseEnv, cli, cliCommand, makeRepo, platformEnv, tempDir, transcripts, waitFor, write } from "./testing/fixtures"
 import { formatBytes } from "./units"
 
 // real processes over real HTTP, with streams cut and reattached on the way
@@ -60,7 +60,7 @@ interface RawResult {
 /** the CLI with its output as bytes (the fixtures decode text, which would hide a byte out of place) */
 function spawnRaw(args: string[], env: Record<string, string | undefined>, cwd = root) {
   const proc = Bun.spawn({
-    cmd: [process.execPath, "--no-env-file", ENTRY, ...args],
+    cmd: [...cliCommand(), ...args],
     cwd,
     env: Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined)) as Record<string, string>,
     stdin: "ignore",

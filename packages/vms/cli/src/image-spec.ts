@@ -3,6 +3,7 @@ import { realpath, stat } from "node:fs/promises"
 import { dirname, isAbsolute, posix, resolve, sep } from "node:path"
 import { ACCOUNT_IMAGE_NAME, FLEET_IMAGE_NAMES, isReservedAccountImageName } from "../../shared/image-chunks"
 import { SIZES } from "./ergonomics"
+import { isFile, readBytes, readText } from "./runtime"
 import { diskGb, parseSeconds } from "./units"
 
 /**
@@ -129,11 +130,10 @@ export function canonicalJson(value: unknown): string {
  * hashed. `name` overrides the spec's name.
  */
 export async function loadSpec(path: string, overrides: { name?: string } = {}): Promise<ImageSpec> {
-  const file = Bun.file(path)
-  if (!(await file.exists())) throw new SpecError([{ field: "spec", message: `no such file (write a ${SPEC_FILE})` }], path)
+  if (!(await isFile(path))) throw new SpecError([{ field: "spec", message: `no such file (write a ${SPEC_FILE})` }], path)
   let raw: unknown
   try {
-    raw = JSON.parse(await file.text())
+    raw = JSON.parse(await readText(path))
   } catch (error) {
     throw new SpecError([{ field: "spec", message: `not valid JSON: ${error instanceof Error ? error.message : String(error)}` }], path)
   }
@@ -381,7 +381,7 @@ async function parseFiles(value: unknown, dir: string, problem: (field: string, 
       continue
     }
     // read through the real path checked above, never the name again
-    const bytes = await Bun.file(local).bytes()
+    const bytes = await readBytes(local)
     files.push({ path: real, given: from, from: local, mode, sha256: sha256Hex(bytes), bytes: bytes.byteLength })
   }
   return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
@@ -400,7 +400,7 @@ export async function readChecked(file: FileEntry, root: string): Promise<Uint8A
   const real = await realpath(file.from).catch(() => null)
   if (real === null) throw changed("it is gone")
   if (real !== file.from || !inside(real, root)) throw changed(`it now leads to ${real}, not the file checked in the spec's directory`)
-  const bytes = await Bun.file(real).bytes().catch(() => null)
+  const bytes = await readBytes(real).catch(() => null)
   if (bytes === null) throw changed("it can't be read")
   if (bytes.byteLength !== file.bytes || sha256Hex(bytes) !== file.sha256) throw changed("its content is not what was checked")
   return bytes

@@ -142,25 +142,30 @@ test("a locked keychain does not sync stale file credentials into a slot", async
   expect(await Bun.file(slot("work")).text()).toBe(credentials("work"))
 })
 
-test("load retries a silent interactive keychain failure through argv", async () => {
+test("load stops on an unverified interactive write without retrying through argv", async () => {
   await seed("work")
   expect((await cli("save", "work")).code).toBe(0)
   await seed("home")
   env.FAKE_STDIN_FAILURE = "1"
-  expect((await cli("load", "work")).code).toBe(0)
-  expect(await Bun.file(keychain()).text()).toBe(credentials("work"))
-  expect(await Bun.file(disk()).text()).toBe(credentials("work"))
+  const result = await cli("load", "work")
+  expect(result.code).not.toBe(0)
+  expect(result.output).toContain("keychain write verification failed")
+  expect(await Bun.file(keychain()).text()).toBe(credentials("home"))
+  expect(await Bun.file(disk()).text()).toBe(credentials("stale-file"))
 })
 
-test("credentials too long for `security -i` load through argv", async () => {
+test("credentials too long for interactive input leave the active login alone", async () => {
   await seed("work")
   const long = JSON.stringify({ claudeAiOauth: { accessToken: "x".repeat(2800), refreshToken: "work", expiresAt: 1 } })
   await Bun.write(keychain(), long)
   expect((await cli("save", "work")).code).toBe(0)
   await seed("home")
-  expect((await cli("load", "work")).code).toBe(0)
-  expect(await Bun.file(keychain()).text()).toBe(long)
-  expect(await Bun.file(disk()).text()).toBe(long)
+  const result = await cli("load", "work")
+  expect(result.code).not.toBe(0)
+  expect(result.output).toContain("too large for the keychain")
+  expect(result.output).not.toContain("x".repeat(100))
+  expect(await Bun.file(keychain()).text()).toBe(credentials("home"))
+  expect(await Bun.file(disk()).text()).toBe(credentials("stale-file"))
 })
 
 test("load reports an unverified keychain write and leaves the file and account alone", async () => {

@@ -1,6 +1,7 @@
 import { chmod, mkdir, open, rename, rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { note } from "./output"
+import { isFile, readText } from "./runtime"
 
 /** an org token (`kyora vms org use` or `login --org`): it acts as the org, minted by `actor` */
 export interface StoredOrgLogin {
@@ -46,11 +47,10 @@ const isLogin = (value: unknown): value is StoredLogin =>
 
 /** the file as it is, so entries this CLI does not understand survive a rewrite */
 async function readRaw(path: string): Promise<Record<string, unknown>> {
-  const file = Bun.file(path)
-  if (!(await file.exists())) return {}
+  if (!(await isFile(path))) return {}
   let parsed: unknown
   try {
-    parsed = JSON.parse(await file.text())
+    parsed = JSON.parse(await readText(path))
   } catch {
     // a damaged file is ignored, loudly, rather than failing every command
     note(`ignoring ${path}: it is not valid JSON (\`kyora vms login\` writes a fresh one)`)

@@ -2,11 +2,13 @@
 
 Run commands in disposable VMs from your terminal.
 
-Requires Bun 1.2.19 or later on your `PATH`.
+Install with Node.js 22.15 or later or Bun 1.2.19 or later. The command prefers Bun 1.3.3 or later on your `PATH`, then Node.js, then older Bun.
 
 ```sh
-bun add -g kyora
+npm install -g kyora  # or bun add -g kyora
 ```
+
+You can also run `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`.
 
 Run this from a directory you want to upload. Approve the login code in your browser.
 
@@ -34,6 +36,8 @@ On enabled accounts, `kyora vms create` and `kyora vms run` take `--os macos` or
 | `kyora vms exec dev -- find .` | List the files and directories under `/work`. |
 | `kyora vms attach dev` | Reconnect to the same shell. |
 | `kyora vms rm dev` | Destroy the VM. |
+
+`kyora switch` serializes changes to saved accounts across runtimes. Only Bun can take the native lock for Grok’s login file. `kyora run` and `kyora tui` require Bun 1.3.14 or later or Node.js 22.15 or later. Bun versions before 1.3.3 load a local `.env` even with `--no-env-file`.
 
 ## Build an image
 

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { VmsClient } from "./api"
 import { isFullId } from "./names"
+import { readJson, writeData } from "./runtime"
 
 export const SUBCOMMANDS = "new ls usage top attach rm run create shell share ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore"
 const safeName = (name: unknown): name is string => typeof name === "string" && /^[a-z0-9-]{1,32}$/.test(name)
@@ -19,13 +20,13 @@ export async function completionNames(api: VmsClient, key: string): Promise<stri
   const digest = createHash("sha256").update(key).digest("hex")
   const path = join(tmpdir(), `kyora-vms-completion-${process.getuid?.() ?? "user"}-${digest}.json`)
   try {
-    const cached = await Bun.file(path).json() as { at: number; names: string[] }
+    const cached = await readJson(path) as { at: number; names: string[] }
     if (Date.now() - cached.at >= 0 && Date.now() - cached.at < 5000 && Array.isArray(cached.names) && cached.names.every(safeCandidate)) return cached.names
   } catch {}
   const names = (await api.list()).flatMap((s) => s.name ? (safeName(s.name) ? [s.name] : []) : (typeof s.id === "string" && isFullId(s.id) ? [s.id] : []))
   const staging = `${path}.${randomUUID()}`
   try {
-    await Bun.write(staging, JSON.stringify({ at: Date.now(), names }), { mode: 0o600 })
+    await writeData(staging, JSON.stringify({ at: Date.now(), names }), 0o600)
     await chmod(staging, 0o600)
     await rename(staging, path)
   } finally {

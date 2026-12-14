@@ -981,4 +981,4 @@ export async function run(argv: string[], program = "kyora-switch"): Promise<voi
   await main(argv).catch((error: Error) => die(error.message))
 }
 
-if (import.meta.main) void run(Bun.argv.slice(2))
+if (import.meta.main) void run(process.argv.slice(2))

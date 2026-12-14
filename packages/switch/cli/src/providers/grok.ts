@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import { lstat, mkdir, realpath, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { parse as parseToml } from "smol-toml"
 import { readTextIfExists, writeFileAtomic } from "../fsx"
 import { grokIdentity } from "../identity"
 import { acquireLock, LockUnavailable, LoginLockBusy, releaseLock } from "../lock"
@@ -87,7 +88,7 @@ function tableOver(table: unknown, base: IdentityProvider | undefined): Identity
 export function grokLoginConfig(env: NodeJS.ProcessEnv = process.env): Entry | undefined {
   let config: Entry | undefined
   try {
-    config = record(Bun.TOML.parse(readFileSync(join(grokHome(env), "config.toml"), "utf8")))
+    config = record(parseToml(readFileSync(join(grokHome(env), "config.toml"), "utf8")))
   } catch {
     return undefined
   }

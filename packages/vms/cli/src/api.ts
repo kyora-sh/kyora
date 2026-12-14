@@ -675,8 +675,11 @@ async function apiError(action: string, response: Response, kind: Kind, hints = 
  * the same fixed-length body the bytes would make (no chunked encoding), but a Uint8Array
  * body it first copies whole, so each part in flight would cost its size twice.
  */
+/** Deno's fetch sends a stream body chunked whatever its Content-Length says; Bun's and Node's keep the length */
+const STREAM_BODY_KEEPS_LENGTH = !("Deno" in globalThis)
+
 function fixedLength(part: Uint8Array<ArrayBuffer>): { body: ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>; headers: Record<string, string> } {
-  if (part.length === 0) return { body: part, headers: {} }
+  if (part.length === 0 || !STREAM_BODY_KEEPS_LENGTH) return { body: part, headers: {} }
   const slice = 1024 * 1024
   let offset = 0
   const body = new ReadableStream<Uint8Array>(
@@ -821,7 +824,9 @@ export class VmsClient {
         redirect: "manual",
         signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
         ...(options.fresh ? { keepalive: false } : {}),
-      })
+        // Node's fetch refuses a stream body without it
+        ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
+      } as RequestInit)
     } catch (error) {
       if (options.signal?.aborted) throw options.signal.reason ?? error
       const waited = start?.signal.aborted ? options.headersTimeout! : options.timeout

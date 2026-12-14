@@ -2,6 +2,7 @@ import { parseArgs } from "node:util"
 import { ApiError, VERSION } from "./api"
 import { loadConfig } from "./config"
 import { note, printJson, write } from "./output"
+import { fileBlob, isFile, mimeType, stdinBytes, writeStream } from "./runtime"
 
 /**
  * `kyora vms storage …`: kyora cloud's managed object storage. Private
@@ -243,9 +244,9 @@ export async function storageMain(argv: string[], env: Record<string, string | u
     case "put": {
       if (rest.length !== 3) usage("usage: kyora vms storage put <bucket> <key> <file|->")
       const [bucket, objectKey, source] = rest as [string, string, string]
-      const data = source === "-" ? new Blob([await Bun.stdin.arrayBuffer()]) : Bun.file(source)
-      if (source !== "-" && !(await (data as ReturnType<typeof Bun.file>).exists())) throw new Error(`no such file: ${source}`)
-      const stored = await client.put(bucketArg(bucket, "put"), objectKey, data, values["content-type"] ?? (source === "-" ? null : (data as ReturnType<typeof Bun.file>).type.split(";")[0] || null))
+      if (source !== "-" && !(await isFile(source))) throw new Error(`no such file: ${source}`)
+      const data = source === "-" ? new Blob([await stdinBytes()]) : await fileBlob(source)
+      const stored = await client.put(bucketArg(bucket, "put"), objectKey, data, values["content-type"] ?? (source === "-" ? null : mimeType(source)))
       if (asJson) printJson(stored)
       else console.log(`${stored.key}  ${human(stored.size)}`)
       return 0
@@ -258,7 +259,7 @@ export async function storageMain(argv: string[], env: Record<string, string | u
         const reader = response.body?.getReader()
         if (reader) for (let part = await reader.read(); !part.done; part = await reader.read()) await write(process.stdout, part.value)
       } else {
-        const size = await Bun.write(target, response)
+        const size = await writeStream(target, response.body)
         if (!asJson) note(`${target}  ${human(size)}`)
         else printJson({ key: objectKey, file: target, size })
       }

@@ -3,7 +3,7 @@ import { mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readJsonIfExists, readTextIfExists, writeFileAtomic } from "./fsx"
-import { acquireLock, LockUnavailable, releaseLock } from "./lock"
+import { acquireLock, acquireSlotLock, LockUnavailable, releaseLock } from "./lock"
 import { isPrivate, type Identity, type ProviderId, type Snapshot } from "./types"
 
 const NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
@@ -203,27 +203,28 @@ const heldLocks = new AsyncLocalStorage<ReadonlySet<ProviderId>>()
  * Runs `change` holding kyora-switch's own lock on a provider's slots, across processes. A refresh
  * spends a slot's single-use refresh token and writes the rotated one back, and a load puts a slot
  * live: each reads the slot inside the lock, so neither acts on what the other is about to replace.
- * Without the provider's slot directory there is no slot to guard, and where the platform has no
- * flock there is no lock: `change` then runs as it did before there was one.
+ * Every runtime takes the directory lock. Bun also takes the native file lock for older clients.
  */
 export async function withSwitchLock<T>(provider: ProviderId, change: () => Promise<T>, timeoutMs = SWITCH_LOCK_TIMEOUT_MS): Promise<T> {
   const held = heldLocks.getStore()
   if (held?.has(provider)) return await change()
-  let fd: number
+  const busy = (holder: string) => new SwitchLockBusy(`another kyora-switch${holder} is changing ${provider} slots; try again once it is done`)
+  const path = join(rootDir(), provider, ".switch.lock")
+  const end = Date.now() + timeoutMs
+  await mkdir(join(rootDir(), provider), { recursive: true, mode: 0o700 })
+  const release = await acquireSlotLock(`${path}.d`, timeoutMs, busy)
   try {
-    fd = await acquireLock(
-      join(rootDir(), provider, ".switch.lock"),
-      timeoutMs,
-      (holder) => new SwitchLockBusy(`another kyora-switch${holder} is changing ${provider} slots; try again once it is done`),
-    )
-  } catch (error) {
-    if (error instanceof LockUnavailable || (error as NodeJS.ErrnoException)?.code === "ENOENT") return await change()
-    throw error
-  }
-  try {
-    return await heldLocks.run(new Set([...(held ?? []), provider]), change)
+    const fd = await acquireLock(path, Math.max(0, end - Date.now()), busy).catch((error) => {
+      if (error instanceof LockUnavailable) return undefined
+      throw error
+    })
+    try {
+      return await heldLocks.run(new Set([...(held ?? []), provider]), change)
+    } finally {
+      if (fd !== undefined) releaseLock(fd)
+    }
   } finally {
-    releaseLock(fd)
+    await release()
   }
 }
 

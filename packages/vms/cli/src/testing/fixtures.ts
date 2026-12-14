@@ -9,6 +9,22 @@ export const ENTRY = join(import.meta.dir, "..", "index.ts")
 export const KYORA_ENTRY = join(import.meta.dir, "..", "kyora.ts")
 
 /**
+ * The command that runs `entry`: Bun on the sources, or, with KYORA_TEST_RUNTIME set to a command as a JSON
+ * array (["node"], ["deno", "run", "-A"]), the built bins under that runtime, so the same tests drive Node and
+ * Deno (`bun run build` first).
+ */
+/** the CLI under test is the built bins under Deno */
+export const UNDER_DENO = (process.env.KYORA_TEST_RUNTIME ?? "").includes("deno")
+
+export function cliCommand(entry = ENTRY, loadDotenv = false): string[] {
+  const runtime = process.env.KYORA_TEST_RUNTIME
+  // the runtime by its full path: some tests narrow PATH (no git) for the CLI they start
+  const [bin, ...flags] = runtime ? (JSON.parse(runtime) as string[]) : []
+  if (bin && (entry === ENTRY || entry === KYORA_ENTRY)) return [Bun.which(bin) ?? bin, ...flags, join(import.meta.dir, "..", "..", "dist", entry === ENTRY ? "index.js" : "kyora.js")]
+  return [process.execPath, ...(loadDotenv ? [] : ["--no-env-file"]), entry]
+}
+
+/**
  * The CLI under test gets a HOME of its own even when the package's test preload
  * did not run (a `bun test` from the repo root), so it can never find the
  * developer's real ~/.config/kyora-vms/env.
@@ -112,7 +128,7 @@ export function platformEnv(url: string, extra: Record<string, string | undefine
 
 export function spawnCli(args: string[], options: CliOptions & { env: Record<string, string | undefined> }) {
   const proc = Bun.spawn({
-    cmd: [process.execPath, ...(options.loadDotenv ? [] : ["--no-env-file"]), options.entry ?? ENTRY, ...args],
+    cmd: [...cliCommand(options.entry, options.loadDotenv), ...args],
     cwd: options.cwd,
     env: Object.fromEntries(Object.entries(options.env).filter(([, value]) => value !== undefined)) as Record<string, string>,
     stdin: options.stdin !== undefined ? Buffer.from(options.stdin) : "ignore",
