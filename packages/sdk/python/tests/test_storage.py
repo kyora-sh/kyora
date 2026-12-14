@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 import pytest
 from fakes import BASE, Fake, error, json
@@ -113,6 +115,27 @@ async def test_a_bucket_goes_to_the_clients_region_unless_the_create_names_one(c
     await kyora.storage.buckets.create("site")
     await kyora.storage.buckets.create("site", region="us")
     assert [r.json for r in requests] == [{"name": "site", "region": "eu"}, {"name": "site", "region": "us"}]
+
+
+async def test_force_must_be_boolean_before_sending_a_bucket_delete(client):
+    finished = {"name": "site", "deleted": True, "objectsDeleted": 0, "done": True}
+    kyora, requests = client(lambda r, i: json(200, finished))
+    with pytest.raises(TypeError):
+        await kyora.storage.buckets.delete("site", force="false")
+    assert requests == []
+
+
+async def test_bucket_deletion_shares_one_client_timeout_across_progress_responses(client):
+    async def handler(r, i):
+        await asyncio.sleep(0.02)
+        if i < 10:
+            return json(202, {"name": "site", "deleted": False, "objectsDeleted": 1, "done": False, "message": "more"})
+        return json(200, {"name": "site", "deleted": True, "objectsDeleted": 0, "done": True})
+
+    kyora, _ = client(handler, timeout=0.1)
+    with pytest.raises(KyoraError) as caught:
+        await kyora.storage.buckets.delete("site", force=True)
+    assert caught.value.code == "timeout"
 
 
 async def test_a_forced_bucket_delete_is_called_again_until_kyora_answers_it_deleted_counting_every_object(client):
@@ -245,9 +268,10 @@ async def test_a_view_of_wider_items_goes_up_byte_for_byte(client, small):
 async def test_a_failed_part_aborts_the_multipart_upload(client, small):
     kyora, requests = client(multipart(fail_parts=True))
     with pytest.raises(KyoraError) as caught:
-        await kyora.storage.objects.put("site", "big", bytes(512 * KiB))
+        await kyora.storage.objects.put("site", "big", bytes(512 * KiB), headers={"x-scope": "test"})
     assert caught.value.code == "invalid_request"
     assert route(requests[-1]) == "DELETE /v1/storage/buckets/site/o/big?uploadId=up_1"
+    assert requests[-1].headers["x-scope"] == "test"
 
 
 async def test_an_upload_past_kyoras_part_count_is_refused_and_aborted(client, small):

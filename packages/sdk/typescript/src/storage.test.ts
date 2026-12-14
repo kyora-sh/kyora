@@ -53,6 +53,20 @@ describe("storage", () => {
     expect(requests.map((request) => request.json)).toEqual([{ name: "site", region: "eu" }, { name: "site", region: "us" }])
   })
 
+  test("force must be a boolean before sending a bucket delete", async () => {
+    const { kyora, requests } = client(() => json(200, { name: "site", deleted: true, objectsDeleted: 0, done: true }))
+    await expect(kyora.storage.buckets.delete("site", { force: "false" as unknown as boolean })).rejects.toThrow(TypeError)
+    expect(requests).toHaveLength(0)
+  })
+
+  test("bucket deletion shares one client timeout across progress responses", async () => {
+    const { kyora } = client(async (_, index) => {
+      await Bun.sleep(20)
+      return index < 10 ? json(202, { name: "site", deleted: false, objectsDeleted: 1, done: false, message: "more" }) : json(200, { name: "site", deleted: true, objectsDeleted: 0, done: true })
+    }, { timeoutMs: 100 })
+    await expect(kyora.storage.buckets.delete("site", { force: true })).rejects.toMatchObject({ code: "timeout" })
+  })
+
   test("a forced bucket delete is called again until kyora answers it deleted, counting every object", async () => {
     const { kyora, requests } = client((_, index) => (index < 2 ? json(202, { name: "site", deleted: false, objectsDeleted: 1000, done: false, message: "more" }) : json(200, { name: "site", deleted: true, objectsDeleted: 7, done: true })))
     expect(await kyora.storage.buckets.delete("site", { force: true })).toEqual({ name: "site", deleted: true, objectsDeleted: 2007, done: true })
@@ -145,8 +159,9 @@ describe("storage", () => {
       if (request.method === "DELETE") return json(204, null)
       return error(400, "invalid_request")
     })
-    await expect(kyora.storage.objects.put("site", "big", new Uint8Array(65 * MiB))).rejects.toMatchObject({ code: "invalid_request" })
+    await expect(kyora.storage.objects.put("site", "big", new Uint8Array(65 * MiB), { headers: { "x-scope": "test" } })).rejects.toMatchObject({ code: "invalid_request" })
     expect(route(requests.at(-1)!)).toBe("DELETE /v1/storage/buckets/site/o/big?uploadId=up_2")
+    expect(requests.at(-1)!.headers.get("x-scope")).toBe("test")
   })
 
   test("an upload past kyora's part count is refused, and aborted", async () => {
