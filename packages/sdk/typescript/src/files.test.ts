@@ -179,6 +179,19 @@ describe("snapshots, ports and tokens", () => {
     expect(requests.some((request) => request.method === "DELETE")).toBe(false)
   })
 
+  test("a replay callback failure cleans up only an owned restore", async () => {
+    for (const header of ["false", "true", undefined]) {
+      const { kyora, requests } = client((request) => request.method === "POST"
+        ? json(202, sandbox("sb_r", { status: "starting" }), header ? { "Idempotent-Replayed": header } : {})
+        : json(204, null))
+      await expect(kyora.snapshots.restore("snap_1", {}, {
+        idempotencyKey: "job-42",
+        onReplayed: () => { throw new Error("stop") },
+      })).rejects.toThrow("stop")
+      expect(requests.map((request) => request.method)).toEqual(header === "false" ? ["POST", "DELETE"] : ["POST"])
+    }
+  })
+
   test("a restore under the caller's key that kyora says this call made is destroyed when it fails", async () => {
     const { kyora, requests } = client((request) => {
       if (request.method === "POST") return json(202, sandbox("sb_r", { status: "starting" }), { "idempotent-replayed": "false" })

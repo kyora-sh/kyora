@@ -318,6 +318,7 @@ class Sandboxes:
 
         key = caller_key("createSandbox", idempotency_key, options.get("headers"))
         queued: str | None = None
+        sandbox: Sandbox | None = None
         replayed: bool | None = None
 
         async def read(response: httpx.Response, _: int) -> tuple[int, Any]:
@@ -339,9 +340,17 @@ class Sandboxes:
                 return sandbox
             ticket = load(QueueTicket, answer, "createSandbox")
             await self._transport.within(notify(on_replayed, replayed), until, "createSandbox")
-        except BaseException:
-            if queued is not None and (not key or replayed is False):
-                await self._leave_line(queued)
+        except BaseException as error:
+            if not key or replayed is False:
+                if queued is not None:
+                    await self._leave_line(queued)
+                elif sandbox is not None:
+                    try:
+                        await self._transport.race(self.delete(sandbox.id), CLEANUP_TIMEOUT)
+                    except (KyoraError, asyncio.TimeoutError):
+                        pass
+            elif sandbox is not None and isinstance(error, KyoraError):
+                error.sandbox_id = sandbox.id
             raise
         return await self._wait_in_line(ticket, until, on_queued, owned=not key or replayed is False)
 

@@ -378,6 +378,22 @@ async def test_a_restore_given_two_different_keys_sends_nothing(client):
     assert requests == []
 
 
+@pytest.mark.parametrize("header", ["false", "true", None])
+async def test_a_replay_callback_failure_cleans_up_only_an_owned_restore(client, header):
+    def handler(r, i):
+        if r.method == "POST":
+            return json(202, sandbox("sb_r", status="starting"), {"Idempotent-Replayed": header} if header else {})
+        return json(204)
+
+    async def stop(value):
+        raise RuntimeError("stop")
+
+    kyora, requests = client(handler)
+    with pytest.raises(RuntimeError, match="stop"):
+        await kyora.snapshots.restore("snap_1", idempotency_key="job-42", on_replayed=stop)
+    assert [r.method for r in requests] == (["POST", "DELETE"] if header == "false" else ["POST"])
+
+
 async def test_a_restore_under_the_callers_key_that_kyora_says_this_call_made_is_destroyed_when_it_fails(client):
     def handler(r, i):
         if r.method == "POST":

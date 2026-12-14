@@ -97,7 +97,7 @@ const next = page.nextCursor ? await kyora.sandboxes.list({ labels: { run: "42" 
 for await (const found of kyora.sandboxes.iterate({ labels: { run: "42" } })) await kyora.sandboxes.delete(found.id)
 ```
 
-Set `wait` in seconds to queue a create when capacity is full. `onQueued` sees each ticket. The SDK cancels the ticket if the wait fails or you cancel. If you supply an idempotency key it only cancels when `Idempotent-Replayed` is `false` on the create response. Otherwise another caller may still be waiting on that ticket.
+Set `wait` in seconds to queue a create when capacity is full. `onQueued` sees each ticket. The SDK cancels the ticket if the wait fails or you cancel. If you supply an idempotency key it only cancels when `Idempotent-Replayed` is `false` on the create response. Otherwise another caller may still be waiting on that ticket. The same ownership rule applies to removing a new sandbox if the replay callback fails.
 
 ## Exec
 

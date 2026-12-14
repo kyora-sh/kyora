@@ -375,7 +375,13 @@ export class Sandboxes {
     if (!answer || typeof answer !== "object" || !("id" in answer) || typeof answer.id !== "string" || !answer.id) {
       throw new KyoraError({ code: "bad_response", status, message: "createSandbox: expected a sandbox or queue ticket", operation: "createSandbox" })
     }
-    options.onReplayed?.(replayed)
+    try {
+      options.onReplayed?.(replayed)
+    } catch (error) {
+      if (!key || replayed === false) await this.delete(answer.id).catch(() => false)
+      else if (error instanceof KyoraError) error.sandboxId = answer.id
+      throw error
+    }
     return answer as Sandbox
   }
 
