@@ -460,3 +460,29 @@ test("the waits between reattaches double up to the cap, jittered by up to half,
   expect(at.length).toBeLessThanOrEqual(policy.windowMs / (policy.maxDelayMs / 2) + 10)
   expect(at.at(-1)! - at[0]!).toBeLessThanOrEqual(policy.windowMs)
 })
+
+test("a detach before started resumes from the command header only", async () => {
+  const id = "b".repeat(32)
+  for (const [header, started] of [[id, false], ["invalid", false], [null, false], [id, true]] as const) {
+    const resume = header === id && !started
+    const attempts: unknown[] = []
+    const output: string[] = []
+    const api = {
+      exec: async () => {
+        const response = lines(...(started ? [{ type: "started", id, resumable: false }] : []), { type: "detached", reason: "stream unavailable" })
+        response.headers.set("x-kyora-exec", "a".repeat(32))
+        if (header) response.headers.set("x-kyora-exec-id", header)
+        return response
+      },
+      attach: async (_sandbox: string, command: string, offsets: object) => {
+        attempts.push([command, { ...offsets }])
+        return lines(attached, { type: "stdout", data: "done" }, { type: "exit", code: 7, bytes: { stdout: 4, stderr: 0 } })
+      },
+      execExited: () => {},
+    } as unknown as VmsClient
+    const result = await runExec(api, "sb_test", { cmd: ["true"] }, { json: false, policy, output: (_, data) => void output.push(String(data)) })
+    expect(result.code).toBe(resume ? 7 : 125)
+    expect(attempts).toEqual(resume ? [[id, { stdout: 0, stderr: 0 }]] : [])
+    expect(output.join("")).toBe(resume ? "done" : "")
+  }
+})

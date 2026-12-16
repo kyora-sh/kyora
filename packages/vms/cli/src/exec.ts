@@ -303,6 +303,7 @@ class Relay {
     let exit: ExitEvent | null = null
     let failed: string | null = null
     let detached: string | null = null
+    let sawStart = false
     /** bytes of the command's output this response wrote: control lines (attached, detached, pings, gaps) are no progress */
     let written = 0
     /**
@@ -349,6 +350,7 @@ class Relay {
         this.bytes[event.type] += byteLength(data)
         written += byteLength(data)
       } else if (event.type === "started") {
+        sawStart = true
         if (typeof event.id === "string" && EXEC_ID.test(event.id)) {
           this.label = event.id
           if (event.resumable === true) this.execId = event.id
@@ -356,6 +358,8 @@ class Relay {
       } else if (event.type === "gap") {
         this.gap(event)
       } else if (event.type === "detached") {
+        const id = response.headers.get(COMMAND_ID_HEADER)
+        if (!sawStart && id && EXEC_ID.test(id)) this.execId ??= id
         detached = typeof event.reason === "string" && event.reason ? event.reason : "the server let go of the stream"
       } else if (event.type === "exit") {
         exit = event as unknown as ExitEvent
