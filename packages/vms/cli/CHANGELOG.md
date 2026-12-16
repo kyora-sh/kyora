@@ -1,5 +1,21 @@
 # kyora
 
+## 0.6.0
+
+### Minor Changes
+
+- 88f9897: The `kyora` CLI runs under Node.js (22.15 or later) and Deno as well as Bun: `npx kyora`, `npm i -g kyora`, `bunx kyora` and `deno run -A npm:kyora` all work, from the same package. The installed command uses Bun 1.3.3 or later when it is on your PATH and Node.js otherwise; under either, nothing is read from the working directory's `.env` or `bunfig.toml`. (Bun before 1.3.3 reads a `.env` despite `--no-env-file`; with no Node.js beside it, it still runs, and kyora refuses a `KYORA_*` value such a file planted, as before.)
+- c83ffa8: Add `kyora vms desktop <sandbox> [--no-open] [--stop]` to open or end a sandbox's browser desktop link, and `kyora vms share <sandbox> screen --control [--ttl 2h] [--json]` to print a full-control desktop link that works until its end (`--ttl`, 2 hours by default, 24 hours at most), listed and revocable, for accounts that have it, and the 60-second sign-in link for the others. `kyora vms create` also gains `--open` to open a new sandbox's desktop, `--arch arm64` for arm64 Linux sandboxes on kyora cloud, and `--stealth` for Linux or Windows sandboxes with a dedicated GPU passed through on kyora cloud (they boot that system's desktop image, `windows-desktop` on Windows, with or without `--open`, and wait long enough for its first start).
+- c043ddf: `kyora mcp` serves the CLI as an MCP server on stdio (`claude mcp add kyora -- kyora mcp`). `kyora publish <dir|file>` publishes a static page at its own URL, private unless `--public`, and `kyora pages ls|show|rm|login` manages them.
+- 04b5f4a: macOS and Windows sandboxes: `--os macos|windows` on `kyora vms create` and `kyora vms run`, and `os` on the SDKs' create request and sandbox, for accounts they are enabled for. The error catalogs gain `macos_not_enabled`, `macos_unsupported`, `windows_not_enabled` and `windows_unsupported`. `kyora vms exec` and `run` also end cleanly when the sandbox no longer exists and say why it ended, and `run` names the missing and the fetched paths when an `--out` is missing.
+- 77aef91: `kyora switch agy save`, `load` and `clear` work with unified Antigravity logins on macOS, so you can switch between accounts without signing in again. `load` checks with agy that the saved account is active, and puts the previous login back when it is not. kyora-switch never renews a unified login: agy does, once it is loaded.
+
+### Patch Changes
+
+- 7a8c0c6: A refusal the API marks `retryable: false` under a code that is usually transient (for example a `503 no_capacity` for a lifetime no machine allows) is now treated as final. The CLI prints the server's own advice without appending its generic capacity hint ("ask for less or retry later"). Both SDKs class it as `limit` instead of `transient` (Python: a `LimitError`), with `retryable` false, so code that retries transient errors leaves it alone.
+- 77445d4: `kyora vms images build <name> --from <base>` takes a repeatable `--allow HOST`, the build's `build.allow`: hosts the build sandbox reaches beyond the package registries.
+- 5b5a085: `kyora switch agy` recognizes unified Antigravity logins on macOS. Save a reference to the current account, check the active slot and see its remaining quota. To change accounts, sign in through agy and use `load` to verify the slot.
+
 ## 0.5.0
 
 ### Minor Changes

@@ -1,5 +1,20 @@
 # @kyora-sh/sdk
 
+## 0.3.0
+
+### Minor Changes
+
+- 4e50ebf: `sandboxes.create` and `snapshots.restore` take `onReplayed` (Python: `on_replayed`), called once the create answers its sandbox or its ticket (never for an error) with that answer's `Idempotent-Replayed` header. It is `true` when the answer is a create that an earlier request under the same key started, `false` when this call's request made it, and `null` (Python: `None`) when kyora doesn't say. A restore under your own `idempotencyKey` (Python: `idempotency_key`) now destroys a sandbox whose wait fails when kyora says this call made it. It still never destroys one that is replayed or one kyora says nothing about. Both SDKs apply the same ownership rule when a callback fails after a sandbox or queue ticket is returned. The vendored API spec includes the `Idempotent-Replayed` response header.
+- 04b5f4a: macOS and Windows sandboxes: `--os macos|windows` on `kyora vms create` and `kyora vms run`, and `os` on the SDKs' create request and sandbox, for accounts they are enabled for. The error catalogs gain `macos_not_enabled`, `macos_unsupported`, `windows_not_enabled` and `windows_unsupported`. `kyora vms exec` and `run` also end cleanly when the sandbox no longer exists and say why it ended, and `run` names the missing and the fetched paths when an `--out` is missing.
+- 3c43cda: `kyora.pages` publishes a bucket prefix as a static site (`publish`, which repoints a page you hold at once), and lists, gets, deletes and logs in to pages. `kyora.domains` serves one of your public URL names or public pages on a hostname of yours (`create`, with the DNS records to add), and lists, gets and deletes domains. A delete answers `false` when the page or domain was already gone. The same helpers land in the Python SDK.
+  
+  Breaking in both SDKs: `CreateDomainRequest` needs `hostname` and exactly one of `label` (one of your public URL names) or `page` (one of your pages), and refuses unknown fields. If you passed `name`, pass `label` or `page` instead.
+- f9c5752: `kyora.storage` covers object storage: `buckets` (list, create, in the client's `region` unless the call names one, get, delete, and CORS with `cors`, `setCors`, `clearCors`; a `force` delete removes the bucket's objects first, calling again until kyora answers it deleted), `objects` (list a page or `iterate` every object under a prefix, `get` the bytes, `getStream`, `head`, `put` one PUT up to 64 MiB and a multipart upload past that, aborted if any part fails, `delete`, and `presign` a URL), `keys` (S3 keys: list, create, revoke) and `audit()`. The same helpers land in the Python SDK (`set_cors`, `clear_cors`, `get_stream`). Python's `files.upload_tar` now sends a `memoryview` of wider items (a `cast("I")` view, say) byte for byte instead of misreading its parts.
+
+### Patch Changes
+
+- 7a8c0c6: A refusal the API marks `retryable: false` under a code that is usually transient (for example a `503 no_capacity` for a lifetime no machine allows) is now treated as final. The CLI prints the server's own advice without appending its generic capacity hint ("ask for less or retry later"). Both SDKs class it as `limit` instead of `transient` (Python: a `LimitError`), with `retryable` false, so code that retries transient errors leaves it alone.
+
 ## 0.2.0
 
 ### Minor Changes
