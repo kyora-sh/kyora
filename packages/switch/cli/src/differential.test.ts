@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
 import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -273,7 +274,8 @@ async function tree(dir: string, prefix = ""): Promise<string[]> {
   for (const name of names) {
     if (NEW_FILES.test(name)) continue
     const path = join(dir, name)
-    const shown = `${prefix}${STAMP.test(name) ? `<backup ${stamps.indexOf(name)}>` : name}`
+    const lockOwner = prefix.endsWith("/.switch.lock.d/") && /^\d+-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name)
+    const shown = `${prefix}${lockOwner ? "<lock owner>" : STAMP.test(name) ? `<backup ${stamps.indexOf(name)}>` : name}`
     const info = await lstat(path)
     const mode = (info.mode & 0o7777).toString(8)
     if (info.isSymbolicLink()) out.push(`${shown} -> ${await readlink(path)}`)
@@ -345,10 +347,12 @@ test.skipIf(!base)(`existing commands print and write exactly what ${base} does$
   const repo = (await Bun.$`git -C ${import.meta.dir} rev-parse --show-toplevel`.quiet().text()).trim()
   const old = join(root, "base")
   await mkdir(old)
-  await Bun.$`git -C ${repo} archive --format=tar -o ${join(root, "base.tar")} ${base!} packages/switch/cli/src packages/shared/usage`.quiet()
+  await Bun.$`git -C ${repo} archive --format=tar -o ${join(root, "base.tar")} ${base!} packages/switch/cli/src packages/switch/cli/package.json packages/shared/usage`.quiet()
   await Bun.$`tar -xf ${join(root, "base.tar")} -C ${old}`.quiet()
   await mkdir(join(old, "packages/switch/cli/node_modules/@kyora-sh"), { recursive: true })
   await symlink(join(old, "packages/shared/usage"), join(old, "packages/switch/cli/node_modules/@kyora-sh/usage"))
+  const toml = [join(repo, "packages/switch/cli/node_modules/smol-toml"), join(repo, "node_modules/smol-toml")].find(existsSync)
+  if (toml) await symlink(toml, join(old, "packages/switch/cli/node_modules/smol-toml"))
   const builds = { base: join(old, "packages/switch/cli/src/index.ts"), next: join(import.meta.dir, "index.ts") }
   if (bundled) {
     for (const build of ["base", "next"] as const) {

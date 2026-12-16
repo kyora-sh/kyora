@@ -51,13 +51,16 @@ kyora-switch grok load private
 
 The account login in `auth.json` beats `XAI_API_KEY` (and the older `GROK_CODE_XAI_API_KEY`) in grok, so a loaded slot wins over an exported key; only `GROK_AUTH`, an inline login, beats every slot, and `save`, `load`, `clear`, `status` and `doctor` say so while it is set.
 
-And Antigravity (`agy`), on macOS, where it keeps its login in the keychain:
+For Antigravity (`agy`) on macOS, save the current account and check its quota.
 
 ```bash
 agy                           # sign in
 kyora-switch agy save work
-kyora-switch agy load private
+kyora-switch agy list
+kyora-switch agy usage
 ```
+
+For unified logins, `save` stores an account reference. To switch accounts, sign in through agy first. Then `kyora-switch agy load work` verifies that the active account matches the slot.
 
 Antigravity's terms rule out automated account rotation on consumer plans, so agy slots move only when you run `load` yourself: kyora-switch never switches them on its own. `AGY_LLM_GATEWAY_API_KEY`, `AGY_ADC_AUTH` or `GOOGLE_CLOUD_PROJECT` can make agy sign in some other way, and `save`, `load`, `clear` and `status` say so while one is set.
 
@@ -150,11 +153,11 @@ opencode: OpenCode
 | OpenCode Go | `opencode.ai/zen/go/v1/usage`, authenticated with the Go key itself |
 | Muse | `dev.meta.ai/api/portal/teams/<team>/subscription-quota`, the endpoint its usage page reads: the five-hour and weekly windows and the tier, for the team `muse team` set, else the login's only team |
 | Grok Build | `cli-chat-proxy.grok.com/v1/billing?format=credits`, the endpoint `/usage` reads: the share of included credits used this period |
-| Antigravity | `daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist` (the host agy itself calls) for the login's project and tier, then `retrieveUserQuotaSummary` (the buckets agy's `/usage` shows), else `retrieveUserQuota` |
+| Antigravity | `agy usage --json` for the active unified account. Legacy slots use agy's `/usage` or Code Assist's `loadCodeAssist`, then `retrieveUserQuotaSummary` or `retrieveUserQuota`. |
 
 Claude and Codex usage includes plan and model-specific limits.
 
-`usage` only reads: it never renews a login, the live one included, and calls no token server. Quota is read live on every run, never cached. An expired login shows as expired, with a hint to run `refresh`:
+`usage` reads quota live on every run. Kyora calls no token server during this read. For unified Antigravity accounts, agy manages its own login. An expired stored login shows as expired, with a hint to run `refresh`:
 
 ```bash
 kyora-switch refresh           # renew the live logins and stale slots, then show usage
@@ -292,9 +295,10 @@ Grok Build logins are shown by account email with their team, or as `key …a1b2
 
 **Antigravity**
 
-- the macOS keychain item agy keeps its login in (service `gemini`, account `antigravity`), stored as it is. Its settings, conversations and `~/.gemini` files stay untouched; `~/.gemini/oauth_creds.json` belongs to Gemini CLI, not agy.
+- Unified slots store only a hash of the account reported by `agy login --status`. Only the active account has quota available. Handle sign-out in agy. Use a new slot name to keep an existing legacy login.
+- Legacy slots store the macOS keychain item (service `gemini`, account `antigravity`). Settings, conversations and `~/.gemini` files stay untouched.
 
-Antigravity logins are shown by the email in their ID token. agy renews its own token while it runs and writes it back to the keychain, so `load` refuses while agy runs (`--force` loads anyway; restart agy after). When agy has left a `keyring-marker-*` file, it may be keeping its login in a file instead of the keychain; `status` and `doctor` say so.
+Legacy Antigravity logins are shown by the email in their ID token. agy renews its own token while it runs and writes it back to the keychain, so a legacy `load` refuses while agy runs (`--force` loads anyway; restart agy after). When agy has left a `keyring-marker-*` file, it may be keeping its login in a file instead of the keychain; `status` and `doctor` say so.
 
 ## How hot is "hot"
 

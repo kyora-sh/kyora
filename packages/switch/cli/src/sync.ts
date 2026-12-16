@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { isAgyReference } from "./providers/agy"
 import { isCloudOwned, listSlots, readSnapshot, SWITCH_LOCK_TIMEOUT_MS, SwitchLockBusy, withSwitchLock, writeBackup, writeSnapshot, type Slot } from "./store"
 import { accountKey, type Provider, type Snapshot } from "./types"
 
@@ -59,6 +60,7 @@ export async function findLiveSlot(provider: Provider, active: Snapshot | null, 
     if (found) return found
   }
   const byEmail = sameEmail(slots, active)
+  if (isAgyReference(active)) return byEmail[0] ?? null
   return byEmail.length === 1 ? byEmail[0]! : null
 }
 
@@ -102,6 +104,7 @@ async function readLiveState(provider: Provider): Promise<{ state: LiveState; wr
   if (isCloudOwned(match)) return { state: { active, slots, synced: null, live: match, skipped: match.name, ambiguous: [] } }
 
   const state: LiveState = { active, slots, synced: null, live: match, skipped: null, ambiguous: [] }
+  if (isAgyReference(active)) return { state }
   const stored = await readSnapshot(provider.id, match.name)
   if (stored && sameFiles(stored, active)) return { state }
   // a renewal kyora-switch wrote here spent the live login's grant: copying the live login back would put the spent token over it
