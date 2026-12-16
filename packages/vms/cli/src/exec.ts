@@ -104,6 +104,8 @@ const KEEPALIVE_LINES = new Set(["ping", "started", "attached"])
 /** a relay's own opening and end: no sign the command's machine got anywhere, wherever they came from */
 const RELAY_LINES = new Set(["started", "attached", "detached"])
 
+const COMMAND_LINES = new Set(["started", "attached", "stdout", "stderr", "gap", "exit"])
+
 function payload(event: { data?: unknown; b64?: unknown }): Uint8Array | string {
   if (typeof event.b64 === "string") return Buffer.from(event.b64, "base64")
   return typeof event.data === "string" ? event.data : ""
@@ -277,6 +279,7 @@ class Relay {
   readonly bytes: StreamOffsets = { stdout: 0, stderr: 0 }
   execId: string | null = null
   sawLine = false
+  commandConfirmed = false
   /** what names the command in a failure: its exec id from `started`, or the response's header */
   label: string | null = null
   /** kyora cloud's id for the exec's history row, which names the command in a failure before `label` does */
@@ -330,6 +333,7 @@ class Relay {
         // not an event: written out with --json all the same
       }
       if (event) {
+        if (COMMAND_LINES.has(event.type as string)) this.commandConfirmed = true
         const machine = fromMachine(event, watch)
         if (machine) watch.machine = Date.now()
         if (machine && !(event.type === "ping" && event.source === "node")) watch.guest = Date.now()
@@ -657,7 +661,7 @@ export async function runExec(
           if (signal?.aborted) throw signal.reason ?? error
           if (attempt.signal.aborted) continue
           if (!reattachable(error)) {
-            const unknown = !relay.sawLine && error instanceof ApiError && error.status === 404 && error.code === "exec_not_found"
+            const unknown = !relay.commandConfirmed && error instanceof ApiError && error.status === 404 && error.code === "exec_not_found"
             const why = unknown ? "Kyora can't tell whether the command ran" : "it can't be reattached"
             return ended({ code: FAILED, exit: null, error: `lost the command's stream (${last}), and ${why}: ${message(error)}`, lost: true })
           }

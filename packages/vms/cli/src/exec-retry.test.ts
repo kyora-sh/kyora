@@ -170,23 +170,30 @@ test("a history id that is not kyora cloud's form, or looks like a guest's exec 
   }
 })
 
-test("--json's started line carries the command's id as id and the header's history id as historyId, never one the line itself named", async () => {
-  const lines: string[] = []
+async function jsonEvents(body: () => Promise<unknown>): Promise<Record<string, unknown>[]> {
+  let text = ""
   const stdout = process.stdout.write.bind(process.stdout)
   process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
-    lines.push(...String(chunk).split("\n").filter(Boolean))
+    text += String(chunk)
     ;(rest.find((arg) => typeof arg === "function") as (() => void) | undefined)?.()
     return true
   }) as typeof process.stdout.write
   try {
+    await body()
+  } finally {
+    process.stdout.write = stdout
+  }
+  return text.trimEnd().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>)
+}
+
+test("--json's started line carries the command's id as id and the header's history id as historyId, never one the line itself named", async () => {
+  const events = await jsonEvents(async () => {
     await runExec(answering(() => historyNdjson({ "x-kyora-exec-history": HISTORY }, {})), "sb_test", { cmd: ["true"] }, { json: true, policy })
     await runExec(answering(() => historyNdjson({}, { historyId: HISTORY })), "sb_test", { cmd: ["true"] }, { json: true, policy })
     await runExec(answering(() => historyNdjson({ "x-kyora-exec-history": OTHER_HISTORY }, { historyId: HISTORY })), "sb_test", { cmd: ["true"] }, { json: true, policy })
     await runExec(answering(() => historyNdjson({}, {})), "sb_test", { cmd: ["true"] }, { json: true, policy })
-  } finally {
-    process.stdout.write = stdout
-  }
-  const started = lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((event) => event.type === "started")
+  })
+  const started = events.filter((event) => event.type === "started")
   expect(started).toHaveLength(4)
   expect(started[0]).toEqual({ type: "started", id: "a".repeat(32), resumable: true, historyId: HISTORY })
   expect(started[1]).toEqual({ type: "started", id: "a".repeat(32), resumable: true })
@@ -541,11 +548,11 @@ test("a break before the first line does not extend the reattach window", async 
   expect(value).toMatchObject({ code: 125, lost: true, error: expect.stringContaining("could not reattach within 200ms") })
 })
 
-test("a break before the first line never sends exec twice, even if the command is unknown", async () => {
+test("a break before started never sends exec twice, even if the command is unknown", async () => {
   const id = "b".repeat(32)
   const start = "POST /v1/sandboxes/sb_test/exec"
   const attach = `GET /v1/sandboxes/sb_test/execs/${id}/stream?from=0,0`
-  for (const known of [true, false]) {
+  for (const [body, known] of [["", true], ["", false], ['{"type":"detached"}\n', false]] as const) {
     const requests: string[] = []
     const output: string[] = []
     const server = Bun.serve({
@@ -554,7 +561,7 @@ test("a break before the first line never sends exec twice, even if the command 
       fetch(request) {
         const url = new URL(request.url)
         requests.push(`${request.method} ${url.pathname}${url.search}`)
-        if (requests.length === 1) return new Response("", { headers: { "x-kyora-exec-id": id } })
+        if (requests.length === 1) return new Response(body, { headers: { "x-kyora-exec-id": id } })
         if (!known) return Response.json({ error: "exec_not_found", message: "no such exec in this sandbox" }, { status: 404 })
         if (requests.length === 2) return Response.json({ error: "node_offline", message: "offline" }, { status: 503 })
         return lines(attached, { type: "stdout", data: "done" }, { type: "exit", code: 7 })
@@ -571,4 +578,37 @@ test("a break before the first line never sends exec twice, even if the command 
       server.stop(true)
     }
   }
+})
+
+test("cancelling during the first break neither reattaches nor starts the command again", async () => {
+  const id = "b".repeat(32)
+  const caller = new AbortController()
+  const reason = new Error("cancelled")
+  const calls: string[] = []
+  const api = {
+    exec: async () => {
+      calls.push("exec")
+      setTimeout(() => caller.abort(reason), 1)
+      return new Response("", { headers: { "x-kyora-exec-id": id } })
+    },
+    attach: async () => {
+      calls.push("attach")
+      return lines(attached, { type: "exit", code: 0 })
+    },
+    cancelExec: async (_sandbox: string, command: string) => void calls.push(`cancel ${command}`),
+  } as unknown as VmsClient
+  await expect(onFakeTime(() => runExec(api, "sb_test", { cmd: ["true"] }, { json: false, policy, signal: caller.signal }))).rejects.toBe(reason)
+  expect(calls).toEqual(["exec", `cancel ${id}`])
+})
+
+test("--json after a break before the first line writes one JSON event per line and one exit", async () => {
+  const output = { type: "stdout", data: "done\n" }
+  const exit = { type: "exit", code: 7 }
+  const api = {
+    exec: async () => new Response("", { headers: { "x-kyora-exec-id": "b".repeat(32) } }),
+    attach: async () => lines(attached, output, exit),
+    execExited: () => {},
+  } as unknown as VmsClient
+  const events = await jsonEvents(() => runExec(api, "sb_test", { cmd: ["true"] }, { json: true, policy }))
+  expect(events).toEqual([attached, output, exit])
 })
