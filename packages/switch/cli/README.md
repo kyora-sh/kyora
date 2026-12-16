@@ -51,16 +51,17 @@ kyora-switch grok load private
 
 The account login in `auth.json` beats `XAI_API_KEY` (and the older `GROK_CODE_XAI_API_KEY`) in grok, so a loaded slot wins over an exported key; only `GROK_AUTH`, an inline login, beats every slot, and `save`, `load`, `clear`, `status` and `doctor` say so while it is set.
 
-For Antigravity (`agy`) on macOS, save the current account and check its quota.
+And Antigravity (`agy`), on macOS, where it keeps its login in the keychain:
 
 ```bash
 agy                           # sign in
 kyora-switch agy save work
-kyora-switch agy list
-kyora-switch agy usage
+kyora-switch agy clear        # sign out here only, then sign in to the next account with agy
+kyora-switch agy save private
+kyora-switch agy load work
 ```
 
-For unified logins, `save` stores an account reference. To switch accounts, sign in through agy first. Then `kyora-switch agy load work` verifies that the active account matches the slot.
+Use `clear`, not `agy logout`, between accounts: a logout may revoke the login you just saved.
 
 Antigravity's terms rule out automated account rotation on consumer plans, so agy slots move only when you run `load` yourself: kyora-switch never switches them on its own. `AGY_LLM_GATEWAY_API_KEY`, `AGY_ADC_AUTH` or `GOOGLE_CLOUD_PROJECT` can make agy sign in some other way, and `save`, `load`, `clear` and `status` say so while one is set.
 
@@ -153,11 +154,11 @@ opencode: OpenCode
 | OpenCode Go | `opencode.ai/zen/go/v1/usage`, authenticated with the Go key itself |
 | Muse | `dev.meta.ai/api/portal/teams/<team>/subscription-quota`, the endpoint its usage page reads: the five-hour and weekly windows and the tier, for the team `muse team` set, else the login's only team |
 | Grok Build | `cli-chat-proxy.grok.com/v1/billing?format=credits`, the endpoint `/usage` reads: the share of included credits used this period |
-| Antigravity | `agy usage --json` for the active unified account. Legacy slots use agy's `/usage` or Code Assist's `loadCodeAssist`, then `retrieveUserQuotaSummary` or `retrieveUserQuota`. |
+| Antigravity | `agy usage --json` for the active unified login. Other slots use agy's `/usage` or Code Assist's `loadCodeAssist`, then `retrieveUserQuotaSummary` or `retrieveUserQuota`. |
 
 Claude and Codex usage includes plan and model-specific limits.
 
-`usage` reads quota live on every run. Kyora calls no token server during this read. For unified Antigravity accounts, agy manages its own login. An expired stored login shows as expired, with a hint to run `refresh`:
+`usage` reads quota live on every run. Kyora calls no token server during this read. agy renews a unified Antigravity login itself. An expired stored login shows as expired, with a hint to run `refresh`:
 
 ```bash
 kyora-switch refresh           # renew the live logins and stale slots, then show usage
@@ -165,7 +166,7 @@ kyora-switch claude refresh    # the same for one CLI
 kyora-switch usage --refresh   # same as refresh
 ```
 
-Refresh updates saved logins for accounts that are not in use locally, and renews the live Claude Code, Grok Build or Antigravity login once its access token runs out (or is inside the margin the CLI renews it at), but only while that CLI is not running: a running CLI renews its own login, and when kyora-switch cannot tell whether it runs, it leaves the login alone. A login whose renewal failed is left alone for an hour, unless you run `refresh` for that CLI alone; one whose refresh token was refused stays refused until you save it again. `--no-renew` is accepted and changes nothing. Expired or revoked logins require signing in again. An Antigravity login is renewed for the OAuth client its ID token names; where Google wants that client's secret and none is set in `KYORA_AGY_OAUTH_CLIENT_SECRET`, refresh has agy renew the live login itself by running `agy models`, which sends no prompt; a saved slot that is not live then needs agy run with it loaded. Codex slots generally last around ten days. OpenCode Go keys do not expire; Zen has no quota windows.
+Refresh updates saved logins for accounts that are not in use locally, and renews the live Claude Code, Grok Build or Antigravity login once its access token runs out (or is inside the margin the CLI renews it at), but only while that CLI is not running: a running CLI renews its own login, and when kyora-switch cannot tell whether it runs, it leaves the login alone. A login whose renewal failed is left alone for an hour, unless you run `refresh` for that CLI alone; one whose refresh token was refused stays refused until you save it again. `--no-renew` is accepted and changes nothing. Expired or revoked logins require signing in again. A unified Antigravity login is never renewed by kyora-switch: agy renews it once it is loaded. An older Antigravity login is renewed for the OAuth client its ID token names; where Google wants that client's secret and none is set in `KYORA_AGY_OAUTH_CLIENT_SECRET`, refresh has agy renew the live login itself by running `agy models`, which sends no prompt; a saved slot that is not live then needs agy run with it loaded. Codex slots generally last around ten days. OpenCode Go keys do not expire; Zen has no quota windows.
 
 ## Web sessions
 
@@ -295,10 +296,10 @@ Grok Build logins are shown by account email with their team, or as `key …a1b2
 
 **Antigravity**
 
-- Unified slots store only a hash of the account reported by `agy login --status`. Only the active account has quota available. Handle sign-out in agy. Use a new slot name to keep an existing legacy login.
-- Legacy slots store the macOS keychain item (service `gemini`, account `antigravity`). Settings, conversations and `~/.gemini` files stay untouched.
+- the macOS keychain item agy keeps its login in (service `gemini`, account `antigravity-unified`, or `antigravity` for the older form), stored as it is. Settings, conversations and `~/.gemini` files stay untouched. The two forms do not mix: an older slot loads only while agy uses the older form.
+- when agy keeps a unified login anywhere else, the slot holds only a reference to the account, and `load` checks that it is the active one.
 
-Legacy Antigravity logins are shown by the email in their ID token. agy renews its own token while it runs and writes it back to the keychain, so a legacy `load` refuses while agy runs (`--force` loads anyway; restart agy after). When agy has left a `keyring-marker-*` file, it may be keeping its login in a file instead of the keychain; `status` and `doctor` say so.
+Antigravity logins are shown by account email. After loading a unified login, kyora-switch asks `agy login --status` for the account, and puts the previous login back if it is not the slot's. Other Antigravity apps share a unified login, so quit them before a `load` or `clear`. agy renews its own token while it runs and writes it back to the keychain, so `load` refuses while agy runs (`--force` loads anyway; restart agy after). When agy has left a `keyring-marker-*` file, it may be keeping its login in a file instead of the keychain; `status` and `doctor` say so.
 
 ## How hot is "hot"
 

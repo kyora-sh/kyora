@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { isAgyReference } from "./providers/agy"
+import { isAgyReference, sameLoginForm } from "./providers/agy"
 import { isCloudOwned, listSlots, readSnapshot, SWITCH_LOCK_TIMEOUT_MS, SwitchLockBusy, withSwitchLock, writeBackup, writeSnapshot, type Slot } from "./store"
 import { accountKey, type Provider, type Snapshot } from "./types"
 
@@ -41,8 +41,9 @@ export function grantFingerprint(provider: Provider, snapshot: Snapshot): string
  * account email, only among slots kyora cloud doesn't own, and only when one slot has that email:
  * two `/login`s of one email are two grants, and an email match would copy one over the other.
  */
-export async function findLiveSlot(provider: Provider, active: Snapshot | null, slots: Slot[]): Promise<Slot | null> {
+export async function findLiveSlot(provider: Provider, active: Snapshot | null, all: Slot[]): Promise<Slot | null> {
   if (!active) return null
+  const slots = all.filter((slot) => sameLoginForm(slot, active))
   const live = grantFingerprint(provider, active)
   if (live) {
     const matches: Slot[] = []
@@ -61,7 +62,9 @@ export async function findLiveSlot(provider: Provider, active: Snapshot | null, 
   }
   const byEmail = sameEmail(slots, active)
   if (isAgyReference(active)) return byEmail[0] ?? null
-  return byEmail.length === 1 ? byEmail[0]! : null
+  const held = byEmail.filter((slot) => !isAgyReference(slot))
+  if (held.length === 0) return byEmail[0] ?? null
+  return held.length === 1 ? held[0]! : null
 }
 
 /** the slots kyora cloud doesn't own that have the live login's account (its email, or its stable id) */
@@ -104,7 +107,8 @@ async function readLiveState(provider: Provider): Promise<{ state: LiveState; wr
   if (isCloudOwned(match)) return { state: { active, slots, synced: null, live: match, skipped: match.name, ambiguous: [] } }
 
   const state: LiveState = { active, slots, synced: null, live: match, skipped: null, ambiguous: [] }
-  if (isAgyReference(active)) return { state }
+  // a slot saved as a reference never gains a login by itself: only a save stores one
+  if (isAgyReference(active) || isAgyReference(match)) return { state }
   const stored = await readSnapshot(provider.id, match.name)
   if (stored && sameFiles(stored, active)) return { state }
   // a renewal kyora-switch wrote here spent the live login's grant: copying the live login back would put the spent token over it

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Snapshot } from "../types"
@@ -318,7 +318,7 @@ test("unified agy save, list, load and usage follow the account reported by agy"
   await unifiedSession()
   const saved = await cli("agy", "save", "work")
   expect(saved.output).toContain('saved agy "work"')
-  expect(saved.output).toContain("sign in through agy")
+  expect(saved.output).toContain("account reference only")
   expect(saved.output).not.toContain("@")
   expect(await Bun.file(env.FAKE_USED!).exists()).toBe(false)
   const slot = join(dir, "switch", "agy", "work")
@@ -395,6 +395,186 @@ test("unified agy rejects ambiguous or signed-out status and never echoes diagno
   env.FAKE_EXIT = "1"
   expect((await cli("agy", "save", "work")).output).toContain("not logged in")
   expect((await cli("agy", "list", "--json")).output.trim()).toBe("[]")
+})
+
+const unifiedItem = async (): Promise<string | undefined> => (await Bun.file(items()).json().catch(() => ({})))["gemini/antigravity-unified"]
+const setUnified = async (blob: string) => Bun.write(items(), JSON.stringify({ "gemini/antigravity-unified": blob }))
+const marker = () => join(dir, "gemini", "antigravity-unified-session")
+
+function unifiedLogin(name: string, extra: { expiry?: string; access?: string; email?: string | null } = {}): string {
+  return encodeAgyLogin({
+    token: { access_token: extra.access ?? `fake-access-${name}`, token_type: "Bearer", refresh_token: `fake-refresh-${name}`, expiry: extra.expiry ?? "2099-01-01T10:00:00Z" },
+    auth_method: "unified",
+    ...(extra.email === null ? {} : { id_token_email: extra.email ?? `${name}@example.test` }),
+  })
+}
+
+/** a fake agy that names the account its keychain item holds; a login called `revoked` is refused and the marker dropped, as a sign-out does */
+async function unifiedKeychain(): Promise<void> {
+  await mkdir(join(dir, "gemini"), { recursive: true })
+  await writeFile(marker(), "", { mode: 0o600 })
+  env.AGY_MARKER = marker()
+  await Bun.write(join(dir, "bin", "agy"), `#!${process.execPath}
+import { rmSync } from "node:fs"
+const args = process.argv.slice(2).join(" ")
+const path = process.env.FAKE_KEYCHAIN
+const store = await Bun.file(path).json().catch(() => ({}))
+const item = store["gemini/antigravity-unified"]
+if (!item) process.exit(1)
+const doc = JSON.parse(Buffer.from(item.slice("go-keyring-base64:".length), "base64").toString())
+const name = doc.token.refresh_token.replace("fake-refresh-", "")
+if (args === "login --status") {
+  if (name === "revoked") { rmSync(process.env.AGY_MARKER); process.exit(1) }
+  if (process.env.FAKE_RENEW === name) {
+    doc.token.access_token = "fake-renewed-" + name
+    store["gemini/antigravity-unified"] = "go-keyring-base64:" + Buffer.from(JSON.stringify(doc)).toString("base64")
+    await Bun.write(path, JSON.stringify(store))
+  }
+  console.log("Signed in as " + (process.env.FAKE_ACCOUNT ?? name + "@example.test") + ".")
+} else if (args === "usage --json") {
+  console.log(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Models", buckets: [{ id: "short", window: "5h", remaining_fraction: 0.25 }] }] } } }))
+} else process.exit(2)
+`)
+  await chmod(join(dir, "bin", "agy"), 0o700)
+}
+
+const stored = (slot: string) => Bun.file(join(dir, "switch", "agy", slot, "unified.txt")).text()
+const agyBackups = async () => {
+  const root = join(dir, "switch", "backups", "agy")
+  return await Promise.all((await readdir(root).catch(() => [])).sort().map((stamp) => Bun.file(join(root, stamp, "unified.txt")).text()))
+}
+
+async function twoUnifiedSlots(): Promise<void> {
+  await setUpCli()
+  await unifiedKeychain()
+  for (const name of ["work", "home"]) {
+    await setUnified(unifiedLogin(name))
+    expect((await cli("agy", "save", name)).output).toContain(`saved agy "${name}": ${name}@example.test`)
+  }
+}
+
+test("unified logins save, load and list byte for byte, in private files, backing the outgoing one up", async () => {
+  await twoUnifiedSlots()
+  const slot = join(dir, "switch", "agy", "work")
+  expect((await stat(slot)).mode & 0o777).toBe(0o700)
+  expect((await stat(join(slot, "unified.txt"))).mode & 0o777).toBe(0o600)
+  const loaded = await cli("agy", "load", "work")
+  expect(loaded.code).toBe(0)
+  expect(loaded.output).not.toContain("fake-")
+  expect(await unifiedItem()).toBe(unifiedLogin("work"))
+  expect((await cli("agy", "list")).output).toMatch(/work\s+work@example\.test {2}\(active\)/)
+  expect(await agyBackups()).toEqual([unifiedLogin("home")])
+  expect(await live()).toBeUndefined()
+})
+
+test("a unified load while agy runs changes nothing", async () => {
+  await twoUnifiedSlots()
+  await agyRunning(true)
+  expect((await cli("agy", "load", "work")).output).toContain("Antigravity is running")
+  expect(await unifiedItem()).toBe(unifiedLogin("home"))
+  expect(await agyBackups()).toEqual([])
+})
+
+test("a unified load keeps what agy renewed while the outgoing login was live", async () => {
+  await twoUnifiedSlots()
+  const renewed = unifiedLogin("home", { access: "fake-agy-own" })
+  await setUnified(renewed)
+  expect((await cli("agy", "load", "work")).code).toBe(0)
+  expect(await stored("home")).toBe(renewed)
+  expect((await cli("agy", "load", "home")).code).toBe(0)
+  expect(await unifiedItem()).toBe(renewed)
+})
+
+test("a unified login agy refuses is rolled back, its session marker included", async () => {
+  await twoUnifiedSlots()
+  await setUnified(unifiedLogin("revoked"))
+  expect((await cli("agy", "save", "revoked")).code).toBe(0)
+  await setUnified(unifiedLogin("home"))
+  const refused = await cli("agy", "load", "revoked")
+  expect(refused.code).not.toBe(0)
+  expect(refused.output).toContain("the previous login is back in place")
+  expect(await unifiedItem()).toBe(unifiedLogin("home"))
+  expect(await Bun.file(marker()).exists()).toBe(true)
+  expect((await stat(marker())).mode & 0o777).toBe(0o600)
+  expect((await cli("agy", "list")).output).toMatch(/home\s+home@example\.test {2}\(active\)/)
+})
+
+test("a unified load that leaves agy on another account is rolled back, keeping a renewal agy made meanwhile", async () => {
+  await twoUnifiedSlots()
+  env.FAKE_ACCOUNT = "other@example.test"
+  env.FAKE_RENEW = "work"
+  const failed = await cli("agy", "load", "work")
+  expect(failed.code).not.toBe(0)
+  expect(failed.output).toContain("signed in to another account")
+  expect(await unifiedItem()).toBe(unifiedLogin("home"))
+  expect(await agyBackups()).toEqual([unifiedLogin("home"), unifiedLogin("work", { access: "fake-renewed-work" })])
+})
+
+test("a failed unified load from a signed-out agy leaves it signed out", async () => {
+  await twoUnifiedSlots()
+  expect((await cli("agy", "clear")).code).toBe(0)
+  expect(await unifiedItem()).toBeUndefined()
+  expect(await stored("home")).toBe(unifiedLogin("home"))
+  env.FAKE_ACCOUNT = "other@example.test"
+  expect((await cli("agy", "load", "work")).code).not.toBe(0)
+  expect(await unifiedItem()).toBeUndefined()
+  env.FAKE_ACCOUNT = undefined
+  expect((await cli("agy", "load", "work")).code).toBe(0)
+  expect(await unifiedItem()).toBe(unifiedLogin("work"))
+})
+
+test("a unified load is refused before any write once agy has left its unified session", async () => {
+  await twoUnifiedSlots()
+  await rm(marker())
+  expect((await cli("agy", "load", "work")).output).toContain("not using a unified login")
+  expect(await unifiedItem()).toBe(unifiedLogin("home"))
+  expect(await agyBackups()).toEqual([])
+})
+
+test("kyora-switch never renews a unified login, live or stored", async () => {
+  await setUpCli()
+  await unifiedKeychain()
+  for (const name of ["work", "home"]) {
+    await setUnified(unifiedLogin(name, { expiry: "2001-01-01T00:00:00Z" }))
+    await cli("agy", "save", name)
+  }
+  let calls = 0
+  const server = Bun.serve({ port: 0, fetch: () => (calls++, Response.json({ access_token: "fake-renewed", expires_in: 3600 })) })
+  servers.push(server)
+  env.KYORA_AGY_TOKEN_URL = server.url.href
+  env.KYORA_AGY_USAGE_URL = server.url.href
+  const rows = JSON.parse((await cli("agy", "usage", "--json")).output).agy
+  expect(rows).toMatchObject([{ slot: "home", live: true, quota: { remainingPct: 25 } }, { slot: "work", live: false, quota: null }])
+  expect((await cli("agy", "refresh")).output).toContain("load the slot to renew it")
+  expect(calls).toBe(0)
+  expect(await unifiedItem()).toBe(unifiedLogin("home", { expiry: "2001-01-01T00:00:00Z" }))
+})
+
+test("a unified slot, an older slot and a reference never replace each other by a sync, even for one account", async () => {
+  await setUpCli()
+  await setLive(login("work"))
+  await cli("agy", "save", "old")
+  await unifiedKeychain()
+  await Bun.write(items(), JSON.stringify({ "gemini/antigravity-unified": "unknown encoding" }))
+  await Bun.write(join(dir, "bin", "agy"), '#!/bin/sh\necho "Signed in as work@example.test."\n')
+  expect((await cli("agy", "save", "ref")).output).toContain("account reference only")
+  await setUnified(unifiedLogin("work"))
+  expect((await cli("agy", "sync")).code).toBe(0)
+  expect(await readdir(join(dir, "switch", "agy", "ref"))).toEqual(["slot.json"])
+  expect((await readdir(join(dir, "switch", "agy", "old"))).sort()).toEqual(["keychain.txt", "slot.json"])
+  expect((await cli("agy", "save", "old")).code).not.toBe(0)
+  expect((await cli("agy", "save", "ref")).code).toBe(0)
+  expect(await stored("ref")).toBe(unifiedLogin("work"))
+  await Bun.write(items(), JSON.stringify({ "gemini/antigravity-unified": "unknown encoding" }))
+  expect((await cli("agy", "save", "ref")).code).not.toBe(0)
+  expect(await stored("ref")).toBe(unifiedLogin("work"))
+})
+
+test("a unified login that names no account is named by agy", async () => {
+  await setUpCli()
+  await unifiedKeychain()
+  await setUnified(unifiedLogin("work", { email: null }))
+  expect((await cli("agy", "save", "work")).output).toContain("work@example.test")
 })
 
 test("save, load and list move agy's keychain login between slots, backing the outgoing one up", async () => {

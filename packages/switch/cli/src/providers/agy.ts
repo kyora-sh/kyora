@@ -1,19 +1,25 @@
 import { AGY_UNAUTHORIZED, agyUsage, parseAgyQuota, vendorUrl, type LiveUsage } from "@kyora-sh/usage"
 import { createHash } from "node:crypto"
 import { readdirSync, statSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import { jwtPayload } from "../identity"
+import { writeFileAtomic } from "../fsx"
 import { keychainDelete, keychainRead, keychainSupported, keychainWrite } from "../keychain"
 import { tokenRequest } from "../renewal"
 import { run } from "../runtime"
+import { writeBackup } from "../store"
 import type { Identity, Provider, QuotaUnavailable, Renewal, Snapshot } from "../types"
 
 /** the macOS keychain item agy keeps its login in, through go-keyring */
 export const AGY_KEYCHAIN_SERVICE = "gemini"
 export const AGY_KEYCHAIN_ACCOUNT = "antigravity"
+/** the account of the item agy keeps a unified login in, under the same service and in the same encoding */
+export const AGY_UNIFIED_ACCOUNT = "antigravity-unified"
 const KEYCHAIN_FILE = "keychain.txt"
+const UNIFIED_FILE = "unified.txt"
 const PREFIX = "go-keyring-base64:"
 /** golang.org/x/oauth2 renews a token this long before it expires */
 const EXPIRY_DELTA_MS = 10_000
@@ -32,17 +38,32 @@ export function agyDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(agyGeminiDir(env), "antigravity-cli")
 }
 
+const unifiedMarker = (): string => join(agyGeminiDir(), "antigravity-unified-session")
+
 function unifiedSession(): boolean {
-  return statSync(join(agyGeminiDir(), "antigravity-unified-session"), { throwIfNoEntry: false })?.isFile() ?? false
+  return statSync(unifiedMarker(), { throwIfNoEntry: false })?.isFile() ?? false
 }
 
 const REFERENCE_PREFIX = "agy:unified:"
 
+/** a slot that names a unified account without holding its login: only a saved login carries the account's email */
 export function isAgyReference(slot: Pick<Snapshot, "provider" | "identity">): boolean {
-  return slot.provider === "agy" && typeof slot.identity.id === "string" && slot.identity.id.startsWith(REFERENCE_PREFIX)
+  return slot.provider === "agy" && slot.identity.account === undefined && typeof slot.identity.id === "string" && slot.identity.id.startsWith(REFERENCE_PREFIX)
 }
 
-async function unifiedIdentity(): Promise<Identity | null> {
+const isUnified = (slot: Pick<Snapshot, "identity">): boolean => slot.identity.id?.startsWith(REFERENCE_PREFIX) ?? false
+
+/** agy's older and unified logins are never each other's slot, even when they share an account or a refresh token */
+export const sameLoginForm = (a: Pick<Snapshot, "identity">, b: Pick<Snapshot, "identity">): boolean => isUnified(a) === isUnified(b)
+
+/** a save may renew a slot in its own form or turn a reference into a login, never drop a login of another form */
+export const replaceableAgySlot = (previous: Pick<Snapshot, "provider" | "identity">, next: Snapshot): boolean =>
+  sameLoginForm(previous, next) && (isAgyReference(previous) || !isAgyReference(next))
+
+const unifiedHash = (email: string): string => createHash("sha256").update(REFERENCE_PREFIX + email.toLowerCase()).digest("hex")
+
+/** the email of the account agy says it is signed in as, or null when it is signed out */
+async function unifiedEmail(): Promise<string | null> {
   const { code, stdout, stderr } = await run(["agy", "login", "--status"], { timeoutMs: 10_000 })
   if (code === 1) return null
   const lines = stripVTControlCharacters(`${stdout}\n${stderr}`).split(/\r?\n/)
@@ -51,12 +72,69 @@ async function unifiedIdentity(): Promise<Identity | null> {
     return match ? [match[1]!] : []
   })
   if (code !== 0 || accounts.length !== 1) throw new Error("could not identify the unified Antigravity account with `agy login --status`")
-  const hash = createHash("sha256").update(REFERENCE_PREFIX + accounts[0]!.toLowerCase()).digest("hex")
-  return { id: REFERENCE_PREFIX + hash, name: `unified account #${hash.slice(0, 8)}` }
+  return accounts[0]!
+}
+
+async function unifiedReference(): Promise<Snapshot | null> {
+  const email = await unifiedEmail()
+  if (email === null) return null
+  const hash = unifiedHash(email)
+  return { provider: "agy", identity: { id: REFERENCE_PREFIX + hash, name: `unified account #${hash.slice(0, 8)}` }, files: {}, capturedAt: Date.now() }
+}
+
+const readUnified = (): Promise<string | null> => keychainRead(AGY_KEYCHAIN_SERVICE, AGY_UNIFIED_ACCOUNT)
+
+/** a unified item that can be put back as it is: go-keyring's encoding around a login with a refresh token */
+const loadable = (blob: string): boolean => blob.startsWith(PREFIX) && Boolean(str(record(decodeAgyLogin(blob)?.token)?.refresh_token))
+
+/** the unified login agy holds, or a reference to its account when agy keeps the login where this cannot read it */
+async function captureUnified(): Promise<Snapshot | null> {
+  const blob = await readUnified()
+  if (blob === null || !loadable(blob)) return await unifiedReference()
+  const doc = decodeAgyLogin(blob)
+  let email = str(doc?.id_token_email) ?? str(claimsOf(doc).email)
+  if (!email) {
+    email = (await unifiedEmail()) ?? undefined
+    if (!email || (await readUnified()) !== blob) throw new Error("could not tell which account the unified Antigravity login belongs to, try again")
+  }
+  return { provider: "agy", identity: { account: email, id: REFERENCE_PREFIX + unifiedHash(email) }, files: { [UNIFIED_FILE]: blob }, capturedAt: Date.now() }
+}
+
+async function putUnified(blob: string | null): Promise<void> {
+  if (blob === null) await keychainDelete(AGY_KEYCHAIN_SERVICE, AGY_UNIFIED_ACCOUNT)
+  else await keychainWrite(blob, AGY_KEYCHAIN_SERVICE, AGY_UNIFIED_ACCOUNT, { ascii: true })
+}
+
+/**
+ * Puts a unified login live and has agy confirm the account. If agy does not, the item that was
+ * live goes back exactly as it was, after a backup of any renewal agy made of the new one meanwhile.
+ * agy drops its unified-session marker along with a login it refuses, so the marker goes back too.
+ */
+async function restoreUnified(snapshot: Snapshot, blob: string): Promise<void> {
+  const before = await readUnified()
+  const marker = await readFile(unifiedMarker(), "utf8")
+  try {
+    await putUnified(blob)
+    const email = await unifiedEmail()
+    if (email === null) throw new Error("agy does not accept the login in this slot: sign in to that account in agy and save it again")
+    if (REFERENCE_PREFIX + unifiedHash(email) !== snapshot.identity.id) throw new Error("agy is signed in to another account after the load, so it may keep its login outside the keychain")
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    let kept = ""
+    try {
+      const now = await readUnified()
+      if (now !== null && now !== blob && now !== before) kept = `; the login agy renewed meanwhile is in ${await writeBackup({ ...snapshot, files: { [UNIFIED_FILE]: now } })}`
+      if (now !== before) await putUnified(before)
+      if (!unifiedSession()) await writeFileAtomic(unifiedMarker(), marker, 0o600)
+    } catch (failure) {
+      throw new Error(`${reason}; the previous login could not be put back (${failure instanceof Error ? failure.message : String(failure)}): it is in the agy backups${kept}`)
+    }
+    throw new Error(`${reason}; the previous login is back in place${kept}`)
+  }
 }
 
 function requireLegacySession(): void {
-  if (unifiedSession()) throw new Error("Antigravity uses a shared login. Sign in to the desired account in agy and save it under a new slot name.")
+  if (unifiedSession()) throw new Error("agy uses a unified login now and this slot holds the older form. Sign in to the account in agy and save it under a new slot name.")
 }
 
 type Doc = Record<string, unknown>
@@ -82,7 +160,7 @@ export function encodeAgyLogin(doc: Doc): string {
   return `${PREFIX}${Buffer.from(JSON.stringify(doc), "utf8").toString("base64")}`
 }
 
-const loginOf = (snapshot: Snapshot): Doc | null => decodeAgyLogin(snapshot.files[KEYCHAIN_FILE])
+const loginOf = (snapshot: Snapshot): Doc | null => decodeAgyLogin(snapshot.files[UNIFIED_FILE] ?? snapshot.files[KEYCHAIN_FILE])
 
 function claimsOf(doc: Doc | null): Doc {
   const idToken = str(doc?.id_token)
@@ -119,7 +197,7 @@ export const agyBypassNote = (marker: string): string =>
 
 function agyNotes(snapshot?: Snapshot | null): string[] {
   const notes = agyGatewayEnv() ? [AGY_ENV_NOTE] : []
-  if (snapshot && isAgyReference(snapshot)) return [...notes, "Unified slots save an account reference only. To change accounts, sign in through agy."]
+  if (snapshot && isAgyReference(snapshot)) return [...notes, "This login is not in the keychain item kyora-switch can save, so the slot is an account reference only. To change accounts, sign in through agy."]
   const marker = agyKeyringBypass()
   return marker ? [...notes, agyBypassNote(marker)] : notes
 }
@@ -259,7 +337,7 @@ export const agyProvider: Provider = {
   loginHint: "run `agy` and sign in",
 
   locations() {
-    if (keychainSupported() && unifiedSession()) return ["unified Antigravity login (`agy login --status`)"]
+    if (keychainSupported() && unifiedSession()) return [`macOS keychain: ${AGY_KEYCHAIN_SERVICE} (${AGY_UNIFIED_ACCOUNT})`, ...agyNotes()]
     const locations = keychainSupported() ? [`macOS keychain: ${AGY_KEYCHAIN_SERVICE} (${AGY_KEYCHAIN_ACCOUNT})`] : ["macOS keychain (not available on this platform)"]
     return [...locations, ...agyNotes()]
   },
@@ -268,35 +346,43 @@ export const agyProvider: Provider = {
 
   async capture(): Promise<Snapshot | null> {
     if (!keychainSupported()) return null
-    if (unifiedSession()) {
-      const identity = await unifiedIdentity()
-      return identity && { provider: "agy", identity, files: {}, capturedAt: Date.now() }
-    }
+    if (unifiedSession()) return await captureUnified()
     const blob = await keychainRead(AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT)
     if (blob === null) return null
     return { provider: "agy", identity: agyIdentity(decodeAgyLogin(blob)), files: { [KEYCHAIN_FILE]: blob }, capturedAt: Date.now() }
   },
 
   async forget(): Promise<void> {
-    requireLegacySession()
+    if (keychainSupported() && unifiedSession()) return await putUnified(null)
     if (keychainSupported()) await keychainDelete(AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT)
   },
 
   async checkRestore(snapshot: Snapshot): Promise<void> {
+    const unified = snapshot.files[UNIFIED_FILE]
+    if (unified !== undefined) {
+      if (!keychainSupported()) throw new Error("agy keeps its login in the macOS keychain, which kyora-switch cannot write on this platform")
+      if (!unifiedSession()) throw new Error("agy is not using a unified login now: sign in through agy once, then load this slot")
+      if (!loadable(unified)) throw new Error("the stored login is unreadable: sign in to that account in agy and save it again")
+      return
+    }
     requireLegacySession()
     slotBlob(snapshot)
     if (!keychainSupported()) throw new Error("agy keeps its login in the macOS keychain, which kyora-switch cannot write on this platform")
   },
 
   async restore(snapshot: Snapshot): Promise<void> {
+    const unified = snapshot.files[UNIFIED_FILE]
+    if (unified !== undefined) return await restoreUnified(snapshot, unified)
     await writeLive(slotBlob(snapshot))
   },
 
   credentialExpiry: expiryOf,
 
   grant(snapshot: Snapshot): string | undefined {
-    return str(record(loginOf(snapshot)?.token)?.refresh_token) ?? snapshot.files[KEYCHAIN_FILE]
+    return str(record(loginOf(snapshot)?.token)?.refresh_token) ?? snapshot.files[UNIFIED_FILE] ?? snapshot.files[KEYCHAIN_FILE]
   },
+
+  renewsItself: (snapshot) => snapshot.files[UNIFIED_FILE] !== undefined,
 
   async refresh(snapshot: Snapshot): Promise<Renewal> {
     const blob = snapshot.files[KEYCHAIN_FILE]
@@ -316,22 +402,24 @@ export const agyProvider: Provider = {
   },
 
   async quotaWithReason(snapshot: Snapshot): Promise<LiveUsage | QuotaUnavailable | null> {
-    if (isAgyReference(snapshot)) {
-      if (!keychainSupported() || !unifiedSession()) return null
+    const unified = snapshot.files[UNIFIED_FILE]
+    const live = keychainSupported() && unifiedSession()
+    if (isAgyReference(snapshot) || (unified !== undefined && live && (await readUnified()) === unified)) {
+      if (!live) return null
       const result = await run(["agy", "usage", "--json"], { timeoutMs: 30_000 })
       const quota = result.code === 0 && parseUsageOutput(result.stdout)
       if (!quota) return { unavailable: "could not read quota with `agy usage --json`" }
-      if ((await unifiedIdentity())?.id !== snapshot.identity.id) return { unavailable: "Antigravity account changed while reading quota" }
+      if ((await captureUnified())?.identity.id !== snapshot.identity.id) return { unavailable: "Antigravity account changed while reading quota" }
       return quota
     }
     const token = str(record(loginOf(snapshot)?.token)?.access_token)
     if (!token) return null
     const expiry = expiryOf(snapshot)
     if (expiry !== undefined && expiry <= Date.now()) return null
-    const live = await agyQuotaThroughAgy(snapshot.files[KEYCHAIN_FILE])
-    if (live) return live
+    const own = await agyQuotaThroughAgy(snapshot.files[KEYCHAIN_FILE])
+    if (own) return own
     const usage = await agyUsage(token)
-    if (usage === AGY_UNAUTHORIZED) return { unavailable: "Google refused the stored access token: run agy once, or refresh this slot" }
+    if (usage === AGY_UNAUTHORIZED) return { unavailable: unified !== undefined ? "Google refused the stored access token: load this slot and run agy once" : "Google refused the stored access token: run agy once, or refresh this slot" }
     return usage
   },
 }

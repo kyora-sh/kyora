@@ -28,7 +28,7 @@ import { duration, LiveWriteError } from "./renewal"
 import { grantFingerprint, type LiveState, sameFiles, syncLiveSlot } from "./sync"
 import { beginSwitch, recordSwitch } from "./token-history"
 import { dataCollection, type DataCollection } from "./data-collection"
-import { isAgyReference } from "./providers/agy"
+import { isAgyReference, replaceableAgySlot } from "./providers/agy"
 import { readMuseTeam, writeMuseTeam } from "./providers/muse"
 import { deleteWebSession, findBrowser, moveWebSession, NO_BROWSER, webLogin, writeWebSession } from "./web-session"
 import { accountKey, describeIdentity, isProviderId, programName, scrub, scrubDeep, setPrivate, setProgramName, shownIdentity, type Identity, type Provider, type ProviderId, type Snapshot } from "./types"
@@ -62,8 +62,8 @@ usage:
   kyora-switch grok save <slot>         and for Grok Build
   kyora-switch grok load <slot>
 
-  kyora-switch agy save <slot>          save an Antigravity login or unified account reference
-  kyora-switch agy load <slot>          verify a unified account or load a legacy login
+  kyora-switch agy save <slot>          and for Antigravity (agy): manual loads only,
+  kyora-switch agy load <slot>          never switched automatically
 
   kyora-switch tokens --since <time>    tokens every harness on this machine used since then,
                                         by message time, per model, hour and session
@@ -149,7 +149,7 @@ async function save(provider: Provider, name: string, force: boolean): Promise<v
       note(`"${name}" stays marked as kyora cloud's: \`kyora session creds return --slot ${name}\` will see the slot changed here and leave it alone without --force`)
     }
     const previous = await readSlot(provider.id, name)
-    if (previous && isAgyReference(previous) !== isAgyReference(snapshot)) {
+    if (provider.id === "agy" && previous && !replaceableAgySlot(previous, snapshot)) {
       throw new Error(`"${name}" uses a different Antigravity login format. Save under a new slot name to keep both.`)
     }
     if (provider.webSession && previous && accountKey(previous.identity) !== accountKey(snapshot.identity) && (await deleteWebSession(provider.id, name))) {
