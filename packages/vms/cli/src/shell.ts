@@ -1,6 +1,7 @@
 import { ApiError, finalRefusal, type TtySession, type VmsClient } from "./api"
 import { sandboxArgument } from "./names"
 import { reattachable, reattachPolicy } from "./exec"
+import { shouldHandleSignal } from "./interrupt"
 import { pause } from "./multipart"
 import { FAILED, notePrefix, printJson } from "./output"
 import { runSync } from "./runtime"
@@ -230,7 +231,7 @@ export function processIo(): TerminalIo {
     status: (text) => process.stderr.write(`\r\n${notePrefix()} ${text}\r\n`),
     onSignal(listener) {
       // raw mode sends no signal from the keys: these come from outside (kill, a closed terminal)
-      const handlers = (Object.keys(SIGNAL_EXIT) as TerminalSignal[]).map((signal) => [signal, () => listener(signal)] as const)
+      const handlers = (Object.keys(SIGNAL_EXIT) as TerminalSignal[]).filter(shouldHandleSignal).map((signal) => [signal, () => listener(signal)] as const)
       for (const [signal, handler] of handlers) process.on(signal, handler)
       return () => {
         for (const [signal, handler] of handlers) process.off(signal, handler)
