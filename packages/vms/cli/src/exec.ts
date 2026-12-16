@@ -647,7 +647,8 @@ export async function runExec(
         } catch (error) {
           next.close()
           if (signal?.aborted) throw signal.reason ?? error
-          if (!attempt.signal.aborted && !reattachable(error)) return ended({ code: FAILED, exit: null, error: `lost the command's stream (${last}), and it can't be reattached: ${message(error)}`, lost: true })
+          if (attempt.signal.aborted) continue
+          if (!reattachable(error)) return ended({ code: FAILED, exit: null, error: `lost the command's stream (${last}), and it can't be reattached: ${message(error)}`, lost: true })
           last = message(error)
           state.why = last
         } finally {
