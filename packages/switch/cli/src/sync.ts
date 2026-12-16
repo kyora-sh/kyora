@@ -62,16 +62,17 @@ export async function findLiveSlot(provider: Provider, active: Snapshot | null, 
   }
   const byEmail = sameEmail(slots, active)
   if (isAgyReference(active)) return byEmail[0] ?? null
-  const held = byEmail.filter((slot) => !isAgyReference(slot))
-  if (held.length === 0) return byEmail[0] ?? null
-  return held.length === 1 ? held[0]! : null
+  return byEmail.length === 1 ? byEmail[0]! : null
 }
 
-/** the slots kyora cloud doesn't own that have the live login's account (its email, or its stable id) */
+/**
+ * the slots kyora cloud doesn't own that have the live login's account (its email, or its stable id);
+ * an account reference holds no login, so it never counts as the slot of one
+ */
 const sameEmail = (slots: Slot[], active: Snapshot) => {
   const account = accountKey(active.identity)
   if (typeof account !== "string" || account.length === 0) return []
-  return slots.filter((slot) => !isCloudOwned(slot) && accountKey(slot.identity) === account)
+  return slots.filter((slot) => !isCloudOwned(slot) && accountKey(slot.identity) === account && (isAgyReference(active) || !isAgyReference(slot)))
 }
 
 /**
@@ -107,8 +108,7 @@ async function readLiveState(provider: Provider): Promise<{ state: LiveState; wr
   if (isCloudOwned(match)) return { state: { active, slots, synced: null, live: match, skipped: match.name, ambiguous: [] } }
 
   const state: LiveState = { active, slots, synced: null, live: match, skipped: null, ambiguous: [] }
-  // a slot saved as a reference never gains a login by itself: only a save stores one
-  if (isAgyReference(active) || isAgyReference(match)) return { state }
+  if (isAgyReference(active)) return { state }
   const stored = await readSnapshot(provider.id, match.name)
   if (stored && sameFiles(stored, active)) return { state }
   // a renewal kyora-switch wrote here spent the live login's grant: copying the live login back would put the spent token over it
