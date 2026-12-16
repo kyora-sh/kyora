@@ -1,6 +1,6 @@
 import { sandboxArgument } from "./names"
 import { ApiError, finalRefusal, type CreateSpec, type ExecRequest, type Sandbox, type VmsClient } from "./api"
-import { execDeadline, positiveEnv, reattachPolicy, runExec, sandboxEnded, timeoutGraceMs, type ExecOutcome } from "./exec"
+import { execDeadline, positiveEnv, queueGraceOverride, reattachPolicy, runExec, sandboxEnded, timeoutGraceMs, type ExecOutcome } from "./exec"
 
 export { sandboxEnded }
 import { describeHistory, historyHint, installHistory, prepareHistory, withHistory, type History, type HistoryOptions } from "./history"
@@ -225,7 +225,7 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
     // the id of); a wait in line for room is, and Ctrl-C then takes the create out of line
     const create = (asked: CreateSpec) => api.create(asked, {
       wait: options.wait,
-      graceMs: timeoutGraceMs(),
+      ...queueGraceOverride(),
       signal: interrupt.signal,
       onQueued: (ticket) => {
         queuedAt ??= Date.now()

@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import type { Server } from "bun"
 import { existsSync, readFileSync } from "node:fs"
 import { chmod, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { completion } from "./completion"
 import { VmsClient, type DesktopLink } from "./library"
+import { create } from "./session"
 import { baseEnv, cli, platformEnv, spawnCli, tempDir, waitFor } from "./testing/fixtures"
 
 setDefaultTimeout(30_000)
@@ -16,6 +17,7 @@ let refusal: { status: number; error: string; message: string; retryable?: boole
 let refusals: number | null = null
 let signIn = true
 let hold = false
+let queued: (() => void) | null = null
 let ended: string | null = null
 const id = "sb_abcdef_abcdefghijklmnop"
 const created = { id, name: "desk", status: "running", network: "none", image: "desktop", vcpus: 4, memoryMb: 8192, diskGb: 30, createdAt: "2026-12-13T00:00:00.000Z", expiresAt: null }
@@ -28,6 +30,7 @@ beforeEach(async () => {
   refusals = null
   signIn = true
   hold = false
+  queued = null
   ended = null
   created.name = "desk"
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
@@ -35,6 +38,11 @@ beforeEach(async () => {
     const body = request.method === "POST" ? await request.json() : null
     calls.push({ method: request.method, path, body })
     if (path.endsWith("/resolve")) return Response.json({ id })
+    if (path === "/v1/sandboxes" && request.method === "POST" && queued) {
+      queued()
+      return Response.json({ status: "queued", ticket: "desktop", ahead: 0 }, { status: 202 })
+    }
+    if (path === "/v1/queue/desktop") return request.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(created)
     if (path === "/v1/sandboxes" && request.method === "POST") return Response.json(created, { status: 201 })
     if (path === "/v1/sandboxes") return Response.json({ sandboxes: [{ id, name: "desk" }] })
     if (path !== `/v1/sandboxes/${id}/desktop`) return ended ? Response.json({ error: "not_found", message: `sandbox ${id} has ended`, ended }, { status: 404 }) : Response.json({ id, name: "desk" })
@@ -155,13 +163,114 @@ test("create --arch arm64 --open prints the Linux desktop login, independent of 
   expect(JSON.parse(result.stdout).desktopLink).toEqual(link)
   const explicitLinux = await cli(["create", "--os", "linux", "--arch", "arm64"], { cwd: root, env: cloudEnv })
   expect(explicitLinux.code).toBe(0)
-  for (const args of [["create", "--os", "windows", "--arch", "arm64"], ["create", "--os", "macos", "--arch", "arm64"], ["create", "--arch", "aarch64"], ["run", "--arch", "arm64", "--", "true"]]) {
+  for (const args of [["create", "--os", "windows", "--arch", "arm64"], ["create", "--os", "macos", "--arch", "arm64"], ["create", "--arch", "aarch64"], ["create", "--arch", "arm64", "--stealth"], ["run", "--arch", "arm64", "--", "true"]]) {
     expect((await cli(args, { cwd: root, env: cloudEnv })).code).not.toBe(0)
   }
   const direct = await run(["create", "--arch", "arm64"])
   expect(direct.code).not.toBe(0)
   expect(direct.stderr).toContain("--arch arm64 needs kyora cloud")
   expect(calls.filter((call) => call.path === "/v1/sandboxes")).toHaveLength(2)
+})
+
+test("create --stealth --open uses the cloud GPU image even with a default Linux image", async () => {
+  const env = platformEnv(server.url.toString(), { HOME: root, KYORA_VMS_IMAGE: "full" })
+  for (const args of [["create", "--stealth", "--open", "--json"], ["create", "--os", "linux", "--stealth", "--open", "--json"]]) {
+    calls.length = 0
+    const result = await cli(args, { cwd: root, env })
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout).desktopLink).toEqual(link)
+    const body = calls.find((call) => call.path === "/v1/sandboxes" && call.method === "POST")!.body
+    expect(body).toMatchObject({ stealth: true })
+    expect(body).not.toHaveProperty("image")
+    expect(body).not.toHaveProperty("os")
+  }
+  calls.length = 0
+  const mac = await cli(["create", "--os", "macos", "--stealth"], { cwd: root, env })
+  expect(mac.code).not.toBe(0)
+  expect(mac.stderr).toContain("--stealth requires Linux or Windows")
+  const runStealth = await cli(["run", "--stealth", "--", "true"], { cwd: root, env })
+  expect(runStealth.code).not.toBe(0)
+  const direct = await run(["create", "--stealth"])
+  expect(direct.code).not.toBe(0)
+  expect(direct.stderr).toContain("--stealth needs kyora cloud")
+  expect(calls.filter((call) => call.method === "POST")).toHaveLength(0)
+})
+
+test("create --os windows --stealth --open selects windows-desktop and returns its sign-in link", async () => {
+  const args = ["create", "--os", "windows", "--stealth", "--open", "--json"]
+  expect((await run(args)).code).not.toBe(0)
+  expect(calls).toHaveLength(0)
+  const result = await cli(args, { cwd: root, env: platformEnv(server.url.toString(), { HOME: root, KYORA_VMS_IMAGE: "full" }) })
+  expect(result.code).toBe(0)
+  expect(calls[0]?.body).toMatchObject({ os: "windows", stealth: true, image: "windows-desktop" })
+  expect(JSON.parse(result.stdout).desktopLink).toEqual(link)
+  expect(desktopCalls()).toHaveLength(1)
+})
+
+test("Windows creates keep the server default without both --stealth and --open and honor --image", async () => {
+  const env = platformEnv(server.url.toString(), { HOME: root, KYORA_VMS_IMAGE: "full" })
+  for (const flags of [[], ["--stealth"], ["--open"], ["--stealth", "--open", "--image", "windows-ci"]]) {
+    calls.length = 0
+    const result = await cli(["create", "--os", "windows", ...flags], { cwd: root, env })
+    expect(result.code).toBe(0)
+    if (flags.includes("--image")) expect(calls[0]?.body).toMatchObject({ image: "windows-ci" })
+    else expect(calls[0]?.body).not.toHaveProperty("image")
+  }
+})
+
+test("create --os macos --open supports default and explicit desktop images", async () => {
+  const env = platformEnv(server.url.toString(), { HOME: root, KYORA_VMS_IMAGE: "full" })
+  const defaultImg = await cli(["create", "--os", "macos", "--open", "--json"], { cwd: root, env })
+  expect(defaultImg.code).toBe(0)
+  expect(calls[0]?.body).toMatchObject({ os: "macos" })
+  expect(calls[0]?.body).not.toHaveProperty("image")
+  expect(JSON.parse(defaultImg.stdout).desktopLink).toEqual(link)
+  calls.length = 0
+  const namedImg = await cli(["create", "--os", "macos", "--image", "macos-15", "--open", "--json"], { cwd: root, env })
+  expect(namedImg.code).toBe(0)
+  expect(calls[0]?.body).toMatchObject({ os: "macos", image: "macos-15" })
+  expect(JSON.parse(namedImg.stdout).desktopLink).toEqual(link)
+})
+
+test("a queued desktop can finish booting well after --wait without the CLI cancelling it", async () => {
+  const client = new VmsClient({ url: server.url.origin, key: "kyora_test" })
+  const start = Date.now()
+  const now = spyOn(Date, "now").mockReturnValue(start)
+  queued = () => now.mockReturnValue(start + 230_000)
+  try {
+    expect(await create(client, { os: "windows", stealth: true, image: "windows-desktop" }, 1, true)).toBe(0)
+    expect(calls.filter((call) => call.path === "/v1/queue/desktop").map((call) => call.method)).toEqual(["GET"])
+  } finally {
+    now.mockRestore()
+  }
+})
+
+test("direct vmd desktop requests can omit os and still have time for two boots", async () => {
+  const client = new VmsClient({ url: server.url.origin, key: "kvms_test" })
+  const timeouts = spyOn(AbortSignal, "timeout")
+  try {
+    await client.create({ image: "windows-desktop" })
+    expect(timeouts).toHaveBeenCalledWith(300_000)
+    timeouts.mockClear()
+    await client.create({ image: "windows-ci" })
+    expect(timeouts).toHaveBeenCalledWith(120_000)
+  } finally {
+    timeouts.mockRestore()
+  }
+})
+
+test("the desktop create allows two boots without changing the CI timeout", async () => {
+  const client = new VmsClient({ url: server.url.origin, key: "kyora_test" })
+  const timeouts = spyOn(AbortSignal, "timeout")
+  try {
+    await client.create({ os: "windows", stealth: true, image: "windows-desktop" })
+    expect(timeouts.mock.calls.some(([ms]) => ms >= 270_000)).toBe(true)
+    timeouts.mockClear()
+    await client.create({ os: "windows", image: "windows-ci" })
+    expect(timeouts).toHaveBeenCalledWith(120_000)
+  } finally {
+    timeouts.mockRestore()
+  }
 })
 
 test("create --open: the new sandbox's desktop in the browser, and still only the id on stdout", async () => {
@@ -245,11 +354,14 @@ test("create --open on a sandbox without a desktop fails once, and names it by i
   expect(calls.some((call) => call.method === "DELETE")).toBe(false)
 })
 
-test("library client exposes openDesktop, endDesktop and arch", async () => {
+test("library client exposes openDesktop, endDesktop, arch and stealth", async () => {
   const client = new VmsClient({ url: server.url.origin, key: "kyora_test" })
   const sandbox = await client.create({ arch: "arm64" })
   expect(sandbox.id).toBe(id)
   expect(calls.find((call) => call.path === "/v1/sandboxes")?.body).toMatchObject({ arch: "arm64" })
+  const stealth = await client.create({ os: "windows", stealth: true, image: "windows-desktop" })
+  expect(stealth.id).toBe(id)
+  expect(calls.filter((call) => call.path === "/v1/sandboxes")[1]?.body).toMatchObject({ os: "windows", stealth: true, image: "windows-desktop" })
   const opened: DesktopLink = await client.openDesktop(id)
   expect(opened).toEqual(link)
   const shared: DesktopLink = await client.openDesktop(id, undefined, { share: true })
@@ -260,6 +372,14 @@ test("library client exposes openDesktop, endDesktop and arch", async () => {
     { method: "POST", path: `/v1/sandboxes/${id}/desktop`, body: { share: true } },
     { method: "DELETE", path: `/v1/sandboxes/${id}/desktop`, body: null },
   ])
+})
+
+test("help documents --stealth for users", async () => {
+  const result = await run(["--help"])
+  expect(result.code).toBe(0)
+  expect(result.stdout).toContain("--stealth")
+  expect(result.stdout).toContain("dedicated GPU")
+  expect(result.stdout).toContain("windows-desktop")
 })
 
 test("completion includes desktop as a subcommand and sandbox target", () => {

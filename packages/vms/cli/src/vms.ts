@@ -1,7 +1,7 @@
 import { userEgressAllow } from "@kyora-sh/hostnames"
 import { resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { NETWORKS, VERSION, VmsClient, type CreateSpec, type ExecRequest, type Network } from "./api"
+import { NETWORKS, VERSION, VmsClient, WINDOWS_DESKTOP, type CreateSpec, type ExecRequest, type Network } from "./api"
 import { completion, completionNames } from "./completion"
 import { confirmAll, ergonomicCommand, SIZES } from "./ergonomics"
 import { resolveDestructiveTarget, resolveTarget, sandboxArgs, validName } from "./names"
@@ -170,6 +170,8 @@ sandbox (run, create, new):
                     4/16G or 8/32G), disk 150G. Exec and files under /work, which
                     is D:\\work (no --git, terminal, snapshots or hibernation).
                     Access depends on the account. A direct server boots its own image.
+  --stealth         create only, kyora cloud sandbox with a dedicated GPU passed through (Linux or
+                    Windows, limited access, open network); --os windows --open uses windows-desktop
   --display WxH     a desktop image's screen size, e.g. 1024x768 (default 1280x800, at most 2560x1440)
   --region ID       kyora cloud: run in this region and only there (eu, us, apac; default:
                     $KYORA_VMS_REGION, else your default). global, or none: a region is
@@ -265,6 +267,7 @@ const OPTIONS = {
   image: { type: "string" },
   os: { type: "string" },
   arch: { type: "string" },
+  stealth: { type: "boolean" },
   cpus: { type: "string" },
   "allocated-cpus": { type: "string" },
   "cpu-limit": { type: "string" },
@@ -343,7 +346,7 @@ const COMMAND: Option[] = ["timeout", "env", "cwd", "stdin"]
 const VERBS: Record<string, Option[]> = {
   usage: [],
   run: ["name", ...SANDBOX, "os", "private-network", ...COMMAND, "dir", "no-git", "git", "git-depth", "git-base", "shards", "out", "to", "keep"],
-  create: [...SANDBOX, "os", "arch", "private-network", "name", "open"],
+  create: [...SANDBOX, "os", "arch", "stealth", "private-network", "name", "open"],
   new: [...SANDBOX, "private-network", "name", "env", "cwd", "clipboard"],
   attach: ["view", "clipboard"],
   rename: [],
@@ -439,16 +442,20 @@ function sandboxSpec(values: Values, { image: withImage = true }: { image?: bool
   if (values.os !== undefined && values.os !== "linux" && values.os !== "macos" && values.os !== "windows") usage("--os is linux, macos or windows")
   const guest = values.os === "macos" || values.os === "windows" ? values.os : null
   if (guest) spec.os = guest
+  if (values.stealth) {
+    if (guest === "macos") usage("--stealth requires Linux or Windows")
+    spec.stealth = true
+  }
   if (values.arch !== undefined) {
-    if (values.arch !== "arm64" || guest) usage("--arch arm64 is for Linux sandboxes")
+    if (values.arch !== "arm64" || guest || values.stealth) usage("--arch arm64 is for Linux sandboxes without stealth")
     spec.arch = "arm64"
   }
-  // KYORA_VMS_IMAGE names a Linux image: a macOS, Windows or arm64 sandbox boots its own unless --image says otherwise
-  const image = withImage ? values.image ?? (guest || spec.arch ? undefined : process.env.KYORA_VMS_IMAGE?.trim() || undefined) : undefined
+  // KYORA_VMS_IMAGE names a Linux image: a macOS, Windows, arm64 or stealth sandbox boots its own unless --image says otherwise
+  const image = withImage ? values.image ?? (guest || spec.arch || spec.stealth ? undefined : process.env.KYORA_VMS_IMAGE?.trim() || undefined) : undefined
   if (image !== undefined) {
     if (!IMAGE_PATTERN.test(image) && !isImageId(image) && !isPinnedRef(image)) usage(`${values.image === undefined ? "KYORA_VMS_IMAGE" : "--image"} must be a short lowercase name, e.g. desktop, or one of your account's images: name, name@N, name@sha256:… or img_…`)
     // a name kyora.image.lock pins here boots the pinned version, never whatever is newest; the lock pins account images, which are Linux x64
-    try { spec.image = guest || spec.arch ? image : lockedImage(image, process.cwd(), note) } catch (error) { usage(error instanceof Error ? error.message : String(error)) }
+    try { spec.image = guest || spec.arch || spec.stealth ? image : lockedImage(image, process.cwd(), note) } catch (error) { usage(error instanceof Error ? error.message : String(error)) }
   }
   if (values.display !== undefined) spec.display = parseDisplay(values.display)
   // like the image: an agent's wrapper sets KYORA_VMS_REGION once, --region wins for one call
@@ -671,6 +678,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
       const name = positionals.length ? validName(positionals[0]!) : undefined
       const wait = waitSeconds(values)
       const made = await spec()
+      if (made.os === "windows" && made.stealth && values.open) made.image ??= WINDOWS_DESKTOP
       if (name !== undefined) made.name = name
       return create(api, made, wait, asJson, Boolean(values.open))
     }
