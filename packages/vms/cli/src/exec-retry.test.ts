@@ -402,6 +402,21 @@ test("a blip longer than the window gives up as before: 125, saying how long it 
   expect(elapsed).toBe(600_000)
 })
 
+test("a reattach aborted at the window keeps the last server error", async () => {
+  let attempts = 0
+  const api = {
+    exec: async () => initial(),
+    attach: async (_id: string, _exec: string, _from: unknown, signal: AbortSignal) => {
+      if (++attempts === 1) throw new ApiError("offline", 503, "node_offline")
+      return new Promise<Response>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
+    },
+  } as unknown as VmsClient
+  const { value, elapsed } = await onFakeTime(() => runExec(api, "sb_test", { cmd: ["true"] }, { json: false, policy }))
+  expect(attempts).toBe(2)
+  expect(elapsed).toBe(policy.windowMs)
+  expect(value).toMatchObject({ code: 125, lost: true, error: expect.stringContaining("lost the command's stream (offline) and could not reattach") })
+})
+
 test("a command gone mid-blip stops the retries at once", async () => {
   let attempts = 0
   let goneAt = 0
