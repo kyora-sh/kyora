@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       npm: ${{ steps.npm.outputs.npm }}
+      attestations: ${{ steps.npm.outputs.attestations }}
       crates: ${{ steps.crates.outputs.crates }}
       pypi: ${{ steps.pypi.outputs.pypi }}
     steps:
@@ -174,6 +175,7 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: packages/sdk/python/dist
+          attestations: ${{ needs.preflight.outputs.attestations }}
           # dist holds only the files PyPI lacked; this covers one it shows late
           skip-existing: true
       - run: bun .github/scripts/release.ts pypi-finish

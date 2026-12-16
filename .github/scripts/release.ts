@@ -1,6 +1,6 @@
 // Release steps for .github/workflows/release.yml.
 //   npm-preflight    public workspace packages whose version is not on npm: build, pack, check, npm publish --dry-run
-//   npm-publish      the same packages: pack, publish with provenance, tag and create a GitHub release
+//   npm-publish      the same packages: pack, publish with provenance for public sources, tag and create a GitHub release
 //   crates-preflight publishable crates whose version is not on crates.io: cargo publish --dry-run
 //   crates-publish   the same crates: cargo publish, then tag
 //   pypi-version-sync  sets the Python SDK's version (pyproject.toml, uv.lock) to @kyora-sh/sdk's, run by version-packages
@@ -110,8 +110,16 @@ async function pendingPackages(): Promise<Pkg[]> {
   return pending.sort((a, b) => a.name.localeCompare(b.name))
 }
 
+export function releasePolicy(visibility: string) {
+  if (visibility === "public") return { provenance: "true", flag: "--provenance" }
+  if (visibility === "private") return { provenance: "false", flag: "--no-provenance" }
+  throw new Error("Cannot determine repository visibility for publication")
+}
+
+const repositoryPolicy = async () => releasePolicy((await $`gh api repos/kyora-sh/kyora --jq .visibility`.quiet().text()).trim())
+
 /** builds the package with turbo and packs it with bun, which rewrites workspace: ranges; the manifest records this commit as gitHead */
-async function pack(pkg: Pkg, commit: string) {
+async function pack(pkg: Pkg, commit: string, policy: ReturnType<typeof releasePolicy>) {
   await $`bunx turbo run build --filter=${pkg.name}`
   const out = await mkdtemp(join(tmpdir(), "kyora-pack-"))
   const manifestFile = join(pkg.dir, "package.json")
@@ -129,9 +137,10 @@ async function pack(pkg: Pkg, commit: string) {
   if (manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error(`${pkg.name}: packed ${manifest.name}@${manifest.version}`)
   if (manifest.gitHead !== commit) throw new Error(`${pkg.name}: the packed package.json does not record gitHead ${commit}`)
   if (JSON.stringify(manifest).includes("workspace:")) throw new Error(`${pkg.name}: the packed package.json still has workspace: ranges`)
-  // provenance needs the package to name this public repository
-  const repository = typeof manifest.repository === "string" ? manifest.repository : manifest.repository?.url
-  if (!/github\.com[/:]kyora-sh\/kyora(\.git)?$/.test(repository ?? "")) throw new Error(`${pkg.name}: repository must point at github.com/kyora-sh/kyora for provenance`)
+  if (policy.provenance === "true") {
+    const repository = typeof manifest.repository === "string" ? manifest.repository : manifest.repository?.url
+    if (!/github\.com[/:]kyora-sh\/kyora(\.git)?$/.test(repository ?? "")) throw new Error(`${pkg.name}: repository must point at github.com/kyora-sh/kyora for provenance`)
+  }
   return tarball
 }
 
@@ -139,14 +148,17 @@ const prerelease = (version: string) => version.includes("-")
 const distTag = (version: string) => (prerelease(version) ? "next" : "latest")
 
 async function npmPreflight() {
+  const policy = await repositoryPolicy()
+  await output("attestations", policy.provenance)
   const pending = await pendingPackages()
   const commit = await head()
   for (const pkg of pending) {
     if (pkg.published) {
+      if (!(await tagged(`${pkg.name}@${pkg.version}`))) await npmCommit(pkg)
       await summary(`- npm: ${pkg.name}@${pkg.version} is published but its tag or GitHub release is missing`)
       continue
     }
-    const tarball = await pack(pkg, commit)
+    const tarball = await pack(pkg, commit, policy)
     await $`npm publish ${tarball} --dry-run --access public --tag ${distTag(pkg.version)}`
     await summary(`- npm: ${pkg.name}@${pkg.version} ready${pkg.isNew ? " (new package: the first publish needs NPM_TOKEN)" : ""}`)
   }
@@ -210,18 +222,19 @@ async function tag(name: string, commit: () => Promise<string>, version: string,
 }
 
 async function npmPublish() {
+  const policy = await repositoryPolicy()
   const pending = await pendingPackages()
   const needToken = pending.filter(pkg => pkg.isNew)
   const toPublish = pending.filter(pkg => !pkg.published)
   if (needToken.length && !Bun.env.NODE_AUTH_TOKEN) throw new Error(`new packages need NPM_TOKEN for their first publish: ${needToken.map(pkg => pkg.name).join(", ")}`)
   const commit = await head()
   const tarballs = new Map<string, string>()
-  for (const pkg of toPublish) tarballs.set(pkg.name, await pack(pkg, commit))
+  for (const pkg of toPublish) tarballs.set(pkg.name, await pack(pkg, commit, policy))
   // published by this run's npm publish, so from this commit; anything else is looked up on npm
   const ours = new Set<string>()
   for (const pkg of toPublish) {
     await retry(`publish ${pkg.name}`, async () => {
-      const publish = await $`npm publish ${tarballs.get(pkg.name)!} --access public --provenance --tag ${distTag(pkg.version)}`.nothrow()
+      const publish = await $`NPM_CONFIG_PROVENANCE=${policy.provenance} npm publish ${tarballs.get(pkg.name)!} --access public ${policy.flag} --tag ${distTag(pkg.version)}`.nothrow()
       const outcome = publishOutcome(publish.exitCode, publish.exitCode === 0 ? undefined : await npmState(pkg.name, pkg.version))
       if (outcome === "failed") throw new Error(`npm publish exited ${publish.exitCode}`)
       if (outcome === "ours") ours.add(pkg.name)
@@ -441,6 +454,7 @@ async function pypiState() {
   const isTagged = await tagged(name)
   const release = isTagged ? undefined : await pypiInfo(python)
   const progress = pypiProgress(python, isTagged, release)
+  if (release && progress.published) publishedCommit(name, sourceCommit(release.projectUrls), "PyPI's Source project URL")
   const isReleased = isTagged && (await released(name))
   // a partial upload is finished from the commit its first file was built from, never from HEAD
   const commit = async () => (progress.partial ? publishedCommit(name, sourceCommit(release?.projectUrls), "PyPI's Source project URL") : head())
