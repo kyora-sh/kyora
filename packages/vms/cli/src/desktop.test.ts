@@ -321,8 +321,6 @@ test("create --stealth --open uses the cloud GPU image even with a default Linux
   const mac = await cli(["create", "--os", "macos", "--stealth"], { cwd: root, env })
   expect(mac.code).not.toBe(0)
   expect(mac.stderr).toContain("--stealth requires Linux or Windows")
-  const runStealth = await cli(["run", "--stealth", "--", "true"], { cwd: root, env })
-  expect(runStealth.code).not.toBe(0)
   const direct = await run(["create", "--stealth"])
   expect(direct.code).not.toBe(0)
   expect(direct.stderr).toContain("--stealth needs kyora cloud")
@@ -340,14 +338,16 @@ test("create --os windows --stealth --open selects windows-desktop and returns i
   expect(desktopCalls()).toHaveLength(1)
 })
 
-test("Windows creates keep the server default without both --stealth and --open and honor --image", async () => {
+test("Windows creates choose the stealth desktop independently of --open and honor --image", async () => {
   const env = platformEnv(server.url.toString(), { HOME: root, KYORA_VMS_IMAGE: "full" })
-  for (const flags of [[], ["--stealth"], ["--open"], ["--stealth", "--open", "--image", "windows-ci"]]) {
+  for (const flags of [[], ["--stealth"], ["--open"], ["--stealth", "--image", "desktop"], ["--stealth", "--image", "windows-ci"], ["--stealth", "--open", "--image", "windows-ci"]]) {
     calls.length = 0
     const result = await cli(["create", "--os", "windows", ...flags], { cwd: root, env })
     expect(result.code).toBe(0)
-    if (flags.includes("--image")) expect(calls[0]?.body).toMatchObject({ image: "windows-ci" })
+    if (flags.includes("windows-ci")) expect(calls[0]?.body).toMatchObject({ image: "windows-ci" })
+    else if (flags.includes("--stealth")) expect(calls[0]?.body).toMatchObject({ image: "windows-desktop" })
     else expect(calls[0]?.body).not.toHaveProperty("image")
+    expect(desktopCalls()).toHaveLength(flags.includes("--open") ? 1 : 0)
   }
 })
 
@@ -363,6 +363,48 @@ test("create --os macos --open supports default and explicit desktop images", as
   expect(namedImg.code).toBe(0)
   expect(calls[0]?.body).toMatchObject({ os: "macos", image: "macos-15" })
   expect(JSON.parse(namedImg.stdout).desktopLink).toEqual(link)
+})
+
+test("Linux stealth uses the cloud desktop by default and for --image desktop", async () => {
+  const env = platformEnv(server.url.href, { HOME: root, KYORA_VMS_IMAGE: "full" })
+  for (const flags of [[], ["--image", "desktop"], ["--image", "desktop", "--open", "--json"]]) {
+    calls.length = 0
+    expect((await cli(["create", "--stealth", ...flags], { cwd: root, env })).code).toBe(0)
+    expect(calls[0]?.body).toMatchObject({ stealth: true })
+    expect(calls[0]?.body).not.toHaveProperty("image")
+    expect(desktopCalls()).toHaveLength(flags.includes("--open") ? 1 : 0)
+  }
+})
+
+test("stealth honors a fleet image even with a matching account image lock", async () => {
+  const env = platformEnv(server.url.href, { HOME: root })
+  await writeFile(join(root, "kyora.image.lock"), JSON.stringify({ version: 1, images: { custom: { ref: "custom@1", digest: `sha256:${"0".repeat(64)}` } } }))
+  expect((await cli(["create", "--stealth", "--image", "custom"], { cwd: root, env })).code).toBe(0)
+  expect(calls[0]?.body).toMatchObject({ stealth: true, image: "custom" })
+})
+
+test("only create accepts --stealth", async () => {
+  for (const verb of ["run", "new"]) {
+    const result = await run([verb, "--stealth", "--", "true"])
+    expect(result.code).toBe(125)
+    expect(result.stderr).toContain(`${verb} does not take --stealth`)
+  }
+  expect(calls).toHaveLength(0)
+})
+
+test("Linux stealth gets the desktop timeout for creation and the queue", async () => {
+  const client = new VmsClient({ url: server.url.origin, key: "kyora_test" })
+  const start = Date.now()
+  const now = spyOn(Date, "now").mockReturnValue(start)
+  const timeouts = spyOn(AbortSignal, "timeout")
+  queued = () => now.mockReturnValue(start + 230_000)
+  try {
+    expect((await client.create({ stealth: true }, { wait: 1 })).id).toBe(id)
+    expect(timeouts).toHaveBeenCalledWith(300_000)
+  } finally {
+    timeouts.mockRestore()
+    now.mockRestore()
+  }
 })
 
 test("a queued desktop can finish booting well after --wait without the CLI cancelling it", async () => {

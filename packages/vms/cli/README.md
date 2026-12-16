@@ -26,6 +26,10 @@ On enabled accounts, `kyora vms create` and `kyora vms run` take `--os macos` or
 - macOS uses `macos-15` on arm64 with 6 vCPUs and 16 GB of memory, or 12 vCPUs and 32 GB. A full fleet refuses the create immediately.
 - Windows uses `windows-ci` or `--image windows-desktop` with 4 vCPUs and 12 or 16 GB, or 8 vCPUs and 32 GB. Use paths under `/work` and omit `--git`.
 
+`kyora vms create --stealth` requests a Linux desktop with a dedicated GPU and open networking on enabled accounts. Add `--os windows` for `windows-desktop` (64 GB disk). Add `--open` to open the desktop in your browser.
+
+With `--stealth`, `--image desktop` selects the default GPU desktop for that OS. Other explicit image names take precedence. The CLI ignores `KYORA_VMS_IMAGE` and account image locks for stealth guests.
+
 ## Work in a named VM
 
 | Command | Action |
