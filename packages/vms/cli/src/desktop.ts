@@ -35,7 +35,7 @@ export interface ControlLink {
 
 // whether an answer's share has all that a person needs to use the link and to end it
 const complete = (share: DesktopLink["share"] | null): share is NonNullable<DesktopLink["share"]> =>
-  typeof share?.id === "string" && /^share_[A-Za-z0-9_-]{16}$/.test(share.id)
+  share?.control === true && typeof share.id === "string" && /^share_[A-Za-z0-9_-]{16}$/.test(share.id)
   && typeof share.url === "string" && /^https?:\/\/[^\s#]+#kctl_\S+$/.test(share.url)
   && typeof share.expiresAt === "string" && !Number.isNaN(Date.parse(share.expiresAt))
 
@@ -51,6 +51,7 @@ export async function controlLink(api: VmsClient, id: string, ttlSeconds = CONTR
     if (error.code !== "control_links_not_enabled") throw error
   }
   const link = await api.openDesktop(id, undefined, { share: true })
-  if (!link.loginUrl?.startsWith(`${link.url}/_kyora/login#`)) throw new Error("the sandbox did not return a desktop sign-in link")
+  const login = `${link.url}/_kyora/login#`
+  if (!link.loginUrl?.startsWith(login) || !/^\S+$/.test(link.loginUrl.slice(login.length))) throw new Error("the sandbox did not return a desktop sign-in link")
   return { url: link.loginUrl }
 }

@@ -195,6 +195,33 @@ test("a control link is success only when the answer is complete, and the error 
   expect(empty.stderr).toContain("incomplete control link")
 })
 
+test("a share without full control is not reported as a control link", async () => {
+  const { control: _control, ...missing } = control
+  for (const share of [missing, { ...control, control: false }, { ...control, control: "true" }]) {
+    answer = { url: link.url, share }
+    const result = await run(["share", id, "screen", "--control"])
+    expect([result.code === 0, result.stdout]).toEqual([false, ""])
+    expect(result.stderr).toContain("incomplete control link")
+    expect(result.stderr).not.toContain("kctl_")
+  }
+})
+
+test("the 60 s link needs a ticket without white space, and the error never shows it", async () => {
+  durable = "off"
+  const whole = link.loginUrl
+  try {
+    for (const ticket of ["", " ", "ticket t1", "ticket-t1\n", "\tticket-t1"]) {
+      link.loginUrl = `${link.url}/_kyora/login#${ticket}`
+      const result = await run(["share", id, "screen", "--control"])
+      expect([ticket, result.code === 0, result.stdout]).toEqual([ticket, false, ""])
+      expect(result.stderr).toContain("did not return a desktop sign-in link")
+      expect(result.stderr).not.toContain("/_kyora/login")
+    }
+  } finally {
+    link.loginUrl = whole
+  }
+})
+
 test("share --revoke says which link ended, and --json stays one object", async () => {
   const result = await run(["share", id, "--revoke", control.id])
   expect([result.code, result.stdout]).toEqual([0, ""])
