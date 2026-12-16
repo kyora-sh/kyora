@@ -12,6 +12,7 @@ import {
   pypiRelease,
   pypiTag,
   pyprojectVersion,
+  releasePolicy,
   sourceCommit,
   vcsInfoCommit,
   withGitHead,
@@ -46,6 +47,14 @@ test("a version with no recorded commit is never tagged on a guess", () => {
   expect(publishedCommit("kyora@1.2.3", sha, "npm's gitHead")).toBe(sha)
   for (const missing of [undefined, "", "HEAD", sha.slice(0, 12)]) {
     expect(() => publishedCommit("kyora@1.2.3", missing, "npm's gitHead")).toThrow("kyora@1.2.3: npm's gitHead names no commit")
+  }
+})
+
+test("only a private GitHub repository disables provenance", () => {
+  expect(releasePolicy("public")).toEqual({ provenance: "true", flag: "--provenance" })
+  expect(releasePolicy("private")).toEqual({ provenance: "false", flag: "--no-provenance" })
+  for (const visibility of ["", "internal", "unknown", "null", "PRIVATE", "private\npublic"]) {
+    expect(() => releasePolicy(visibility)).toThrow("repository visibility")
   }
 })
 
@@ -168,4 +177,21 @@ test("a version is published only with both files on PyPI, or once tagged", () =
   expect(pypiProgress("1.2.3", false, undefined)).toEqual({ uploaded: [], missing: ["kyora-1.2.3-py3-none-any.whl", "kyora-1.2.3.tar.gz"], published: false, partial: false })
   expect(pypiProgress("1.2.3", false, pypiRelease(pypiJson(["kyora-1.2.2.tar.gz"])))).toMatchObject({ published: false, partial: false })
   expect(pypiProgress("1.2.3", true, undefined)).toMatchObject({ missing: [], published: true, partial: false })
+})
+
+test("after npm succeeds and PyPI fails, only missing release work remains", () => {
+  const published = npmPublished("published", false)
+  expect(published).toBe(true)
+  expect(needsRelease({ published, tagged: true, released: true })).toBe(false)
+  expect(needsRelease({ published, tagged: false, released: false })).toBe(true)
+
+  const wheel = "kyora-0.3.0-py3-none-any.whl"
+  const sdist = "kyora-0.3.0.tar.gz"
+  expect(pypiProgress("0.3.0", false).missing).toEqual([wheel, sdist])
+  for (const [first, remaining] of [[wheel, sdist], [sdist, wheel]] as const) {
+    const partial = pypiRelease(pypiJson([first]))
+    expect(pypiProgress("0.3.0", false, partial).missing).toEqual([remaining])
+    expect(sourceCommit(partial.projectUrls)).toBe(sha)
+  }
+  expect(pypiProgress("0.3.0", false, pypiRelease(pypiJson([wheel, sdist]))).missing).toEqual([])
 })
