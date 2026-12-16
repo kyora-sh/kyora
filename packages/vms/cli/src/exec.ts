@@ -276,6 +276,7 @@ export type OutputSink = (stream: "stdout" | "stderr", data: Uint8Array | string
 class Relay {
   readonly bytes: StreamOffsets = { stdout: 0, stderr: 0 }
   execId: string | null = null
+  sawLine = false
   /** what names the command in a failure: its exec id from `started`, or the response's header */
   label: string | null = null
   /** kyora cloud's id for the exec's history row, which names the command in a failure before `label` does */
@@ -320,6 +321,7 @@ class Relay {
     if (historyHeader !== null && HISTORY_ID.test(historyHeader)) this.historyId ??= historyHeader
 
     const handle = async (line: string) => {
+      this.sawLine = true
       if (!line.trim()) return
       let event: Record<string, unknown> | null = null
       try {
@@ -358,8 +360,6 @@ class Relay {
       } else if (event.type === "gap") {
         this.gap(event)
       } else if (event.type === "detached") {
-        const id = response.headers.get(COMMAND_ID_HEADER)
-        if (!sawStart && id && EXEC_ID.test(id)) this.execId ??= id
         detached = typeof event.reason === "string" && event.reason ? event.reason : "the server let go of the stream"
       } else if (event.type === "exit") {
         exit = event as unknown as ExitEvent
@@ -438,6 +438,10 @@ class Relay {
     if (exit) return { kind: "exit", exit }
     if (failed !== null) return { kind: "error", message: failed }
     if (this.gone) return { kind: "gone", message: this.gone.message }
+    if ((!this.sawLine && !signal?.aborted) || (detached !== null && !sawStart)) {
+      const id = response.headers.get(COMMAND_ID_HEADER)
+      if (id && EXEC_ID.test(id)) this.execId ??= id
+    }
     // A reattach got somewhere once it wrote some of the command's output, or once the machine itself
     // was heard from again (a quiet command's stream carries kyora-vmd's keepalive every 20 s). How
     // long it held, or how it ended, says nothing: one that says attached and is let go of at once
@@ -652,7 +656,11 @@ export async function runExec(
           next.close()
           if (signal?.aborted) throw signal.reason ?? error
           if (attempt.signal.aborted) continue
-          if (!reattachable(error)) return ended({ code: FAILED, exit: null, error: `lost the command's stream (${last}), and it can't be reattached: ${message(error)}`, lost: true })
+          if (!reattachable(error)) {
+            const unknown = !relay.sawLine && error instanceof ApiError && error.status === 404 && error.code === "exec_not_found"
+            const why = unknown ? "Kyora can't tell whether the command ran" : "it can't be reattached"
+            return ended({ code: FAILED, exit: null, error: `lost the command's stream (${last}), and ${why}: ${message(error)}`, lost: true })
+          }
           last = message(error)
           state.why = last
         } finally {
