@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
-import { mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises"
+import { constants } from "node:fs"
+import { access, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readJsonIfExists, readTextIfExists, writeFileAtomic } from "./fsx"
@@ -162,15 +163,27 @@ export async function writeSnapshot(name: string, snapshot: Snapshot, options: {
   if (live) slot.live = live
   if (options.renewedFrom) slot.renewedFrom = options.renewedFrom
   // written whole beside the slot first, so a failed write leaves the slot as it was
-  const staged = join(rootDir(), snapshot.provider, `.${name}.${randomUUID()}`)
+  const staged = join(rootDir(), snapshot.provider, `.${randomUUID()}`)
+  const replaced = `${staged}.old`
+  // a rename would move a read-only slot that a delete refuses to touch
+  if (existing) await access(dir, constants.W_OK | constants.X_OK)
   try {
     await mkdir(staged, { recursive: true, mode: 0o700 })
     for (const [file, contents] of Object.entries(snapshot.files)) {
       await writeFileAtomic(join(staged, file), contents, 0o600)
     }
     await writeFileAtomic(join(staged, META_FILE), `${JSON.stringify({ ...extra, ...slot }, null, 2)}\n`, 0o600)
-    await rm(dir, { recursive: true, force: true })
-    await rename(staged, dir)
+    const had = await rename(dir, replaced).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return false
+      throw error
+    })
+    try {
+      await rename(staged, dir)
+    } catch (error) {
+      if (had) await rename(replaced, dir)
+      throw error
+    }
+    if (had) await rm(replaced, { recursive: true, force: true })
   } catch (error) {
     await rm(staged, { recursive: true, force: true }).catch(() => {})
     throw error

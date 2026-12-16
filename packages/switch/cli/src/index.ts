@@ -181,7 +181,10 @@ async function keepRotation(provider: Provider, before: LiveState): Promise<void
       const { active: now, live: found } = await syncLiveSlot(provider)
       if (!now || found || isAgyReference(now) || accountKey(now.identity) !== accountKey(active.identity)) return
       const stored = await readSnapshot(provider.id, live.name)
-      if (stored && grantFingerprint(provider, stored) === grantFingerprint(provider, active)) await writeSnapshot(live.name, now, { live: grantFingerprint(provider, now) })
+      if (!stored || grantFingerprint(provider, stored) !== grantFingerprint(provider, active)) return
+      // a rotation can't be told from a new sign-in to the same account, so what the slot held stays recoverable
+      await writeBackup(stored, "sync")
+      await writeSnapshot(live.name, now, { live: grantFingerprint(provider, now) })
     }, READ_SYNC_TIMEOUT_MS)
   } catch (error) {
     if (!(error instanceof SwitchLockBusy)) throw error
@@ -209,8 +212,7 @@ async function load(provider: Provider, name: string, force: boolean): Promise<v
     checkCloudOwned(provider, current, force, isCloudOwned(slot))
     if (isAgyReference(current)) {
       const before = await syncLiveSlot(provider)
-      const active = await unifiedReference()
-      await keepRotation(provider, before)
+      const active = await unifiedReference().finally(() => keepRotation(provider, before))
       if (!active || active.identity.id !== current.identity.id) {
         throw new Error(`"${name}" is an Antigravity account reference. Sign in to that account in agy, then run \`${programName()} agy load ${name}\` again.`)
       }

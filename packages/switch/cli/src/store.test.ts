@@ -81,6 +81,16 @@ test("re-saving a slot drops files the new snapshot no longer has", async () => 
   expect(Object.keys((await readSnapshot("codex", "work"))!.files)).toEqual(["auth.json"])
 })
 
+test("a failed save leaves the slot as it was and nothing beside it, and a long slot name still saves", async () => {
+  const name = "n".repeat(218)
+  await writeSnapshot(name, snapshot())
+  await expect(writeSnapshot(name, snapshot({ files: { "auth.json": "new", ["f".repeat(300)]: "too long" } }))).rejects.toThrow()
+  expect((await readSnapshot("codex", name))!.files).toEqual({ "auth.json": '{"tokens":{}}' })
+  await writeSnapshot(name, snapshot({ files: { "auth.json": "new" } }))
+  expect((await readSnapshot("codex", name))!.files).toEqual({ "auth.json": "new" })
+  expect(await readdir(join(dir, "codex"))).toEqual([name])
+})
+
 test("createdAt survives a re-save", async () => {
   const first = await writeSnapshot("work", snapshot())
   const second = await writeSnapshot("work", snapshot({ capturedAt: 999 }))

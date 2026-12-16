@@ -135,7 +135,9 @@ async function restoreUnified(snapshot: Snapshot, blob: string): Promise<Snapsho
     if (!now?.files[UNIFIED_FILE] || now.identity.id !== snapshot.identity.id) throw new Error("the Antigravity login changed while it was being loaded")
     if (now.files[UNIFIED_FILE] !== blob) return now
   } catch (error) {
-    const now = await readUnified().catch(() => undefined)
+    const now = await readUnified().catch((failure) => {
+      throw new Error(`${messageOf(error)}; the live login could not be read (${messageOf(failure)}), so it was left as it is${before === null ? "" : "; the previous login is in the agy backups"}`)
+    })
     let kept = ""
     if (now && now !== blob && now !== before) {
       const email = emailOf(decodeAgyLogin(now))
@@ -434,7 +436,9 @@ export const agyProvider: Provider = {
       const result = await run(["agy", "usage", "--json"], { timeoutMs: 30_000 })
       const quota = result.code === 0 && parseUsageOutput(result.stdout)
       if (!quota) return { unavailable: "could not read quota with `agy usage --json`" }
-      if ((await unifiedReference())?.identity.id !== snapshot.identity.id) return { unavailable: "Antigravity account changed while reading quota" }
+      const reported = await unifiedReference().catch(() => undefined)
+      if (reported === undefined) return { unavailable: "could not confirm the account with `agy login --status`" }
+      if (reported?.identity.id !== snapshot.identity.id) return { unavailable: "Antigravity account changed while reading quota" }
       return quota
     }
     const token = str(record(loginOf(snapshot)?.token)?.access_token)

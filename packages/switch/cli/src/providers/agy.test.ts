@@ -626,6 +626,19 @@ test("a token agy rotates while usage is read goes into the slot that was live",
   expect(await stored("work-b")).toBe((await unifiedItem())!)
   expect(await stored("work-b")).toBe(unifiedLogin("work", { access: "fake-renewed-work", refresh: "fake-refresh-work-2" }))
   expect(await stored("work")).toBe(unifiedLogin("work"))
+  const replaced = await readdir(join(dir, "switch", "sync-backups", "agy"))
+  expect(await Bun.file(join(dir, "switch", "sync-backups", "agy", replaced.at(-1)!, "unified.txt")).text()).toBe(unifiedLogin("work", { refresh: "fake-refresh-work-1" }))
+})
+
+test("a rotation is kept even when agy's answer about the account is unusable", async () => {
+  await twoUnifiedSlots()
+  env.KYORA_AGY_USAGE_URL = "http://127.0.0.1:9"
+  await setUnified(unifiedLogin("work", { refresh: "fake-refresh-work-1" }))
+  await cli("agy", "save", "work-b")
+  env.FAKE_RENEW = "work"
+  env.FAKE_ACCOUNT = "not an email"
+  expect((await cli("agy", "usage")).output).toContain("could not confirm the account")
+  expect(await stored("work-b")).toBe((await unifiedItem())!)
 })
 
 test("a login another app writes during a load is backed up, never put in the loaded slot", async () => {
