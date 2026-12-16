@@ -45,15 +45,22 @@ export async function keychainDelete(service = KEYCHAIN_SERVICE, account = keych
   }
 }
 
+const asciiCommand = (secret: string, service: string, account: string): string => `add-generic-password -U -a "${account}" -s "${service}" -w "${secret}"\n`
+
+const ASCII_VALUE = /^[\x21\x23-\x5b\x5d-\x7e]+$/
+
+/** whether an `ascii` keychainWrite of this value would be taken, so nothing is replaced that could not be put back */
+export const keychainWritable = (secret: string, service: string, account: string): boolean =>
+  ASCII_VALUE.test(secret) && Buffer.byteLength(asciiCommand(secret, service, account)) <= STDIN_LIMIT
+
 /** Sends the value over stdin only. The keychain's interactive mode truncates lines past 4096 bytes. */
 export async function keychainWrite(secret: string, service = KEYCHAIN_SERVICE, account = keychainAccount(), options: { ascii?: boolean } = {}): Promise<void> {
   if (/["\\\r\n]/.test(account) || /["\\\r\n]/.test(service)) {
     throw new Error(`cannot quote keychain account "${account}" or service "${service}"`)
   }
-  if (options.ascii && !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(secret)) throw new Error("keychain value is not plain ASCII")
+  if (options.ascii && !ASCII_VALUE.test(secret)) throw new Error("keychain value is not plain ASCII")
 
-  const value = options.ascii ? ["-w", secret] : ["-X", Buffer.from(secret, "utf8").toString("hex")]
-  const command = `add-generic-password -U -a "${account}" -s "${service}" ${options.ascii ? `-w "${secret}"` : value.join(" ")}\n`
+  const command = options.ascii ? asciiCommand(secret, service, account) : `add-generic-password -U -a "${account}" -s "${service}" -X ${Buffer.from(secret, "utf8").toString("hex")}\n`
 
   if (Buffer.byteLength(command) > STDIN_LIMIT) throw new KeychainTooLarge("too large for the keychain's stdin")
   const { code } = await run(["security", "-i"], { stdin: command })

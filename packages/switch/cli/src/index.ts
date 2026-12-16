@@ -28,7 +28,7 @@ import { duration, LiveWriteError } from "./renewal"
 import { grantFingerprint, type LiveState, sameFiles, syncLiveSlot } from "./sync"
 import { beginSwitch, recordSwitch } from "./token-history"
 import { dataCollection, type DataCollection } from "./data-collection"
-import { isAgyReference } from "./providers/agy"
+import { isAgyReference, replaceableAgySlot, sameLoginForm, unifiedReference } from "./providers/agy"
 import { readMuseTeam, writeMuseTeam } from "./providers/muse"
 import { deleteWebSession, findBrowser, moveWebSession, NO_BROWSER, webLogin, writeWebSession } from "./web-session"
 import { accountKey, describeIdentity, isProviderId, programName, scrub, scrubDeep, setPrivate, setProgramName, shownIdentity, type Identity, type Provider, type ProviderId, type Snapshot } from "./types"
@@ -62,8 +62,8 @@ usage:
   kyora-switch grok save <slot>         and for Grok Build
   kyora-switch grok load <slot>
 
-  kyora-switch agy save <slot>          save an Antigravity login or unified account reference
-  kyora-switch agy load <slot>          verify a unified account or load a legacy login
+  kyora-switch agy save <slot>          and for Antigravity (agy): manual loads only,
+  kyora-switch agy load <slot>          never switched automatically
 
   kyora-switch tokens --since <time>    tokens every harness on this machine used since then,
                                         by message time, per model, hour and session
@@ -149,7 +149,7 @@ async function save(provider: Provider, name: string, force: boolean): Promise<v
       note(`"${name}" stays marked as kyora cloud's: \`kyora session creds return --slot ${name}\` will see the slot changed here and leave it alone without --force`)
     }
     const previous = await readSlot(provider.id, name)
-    if (previous && isAgyReference(previous) !== isAgyReference(snapshot)) {
+    if (provider.id === "agy" && previous && !replaceableAgySlot(previous, snapshot)) {
       throw new Error(`"${name}" uses a different Antigravity login format. Save under a new slot name to keep both.`)
     }
     if (provider.webSession && previous && accountKey(previous.identity) !== accountKey(snapshot.identity) && (await deleteWebSession(provider.id, name))) {
@@ -167,6 +167,28 @@ async function save(provider: Provider, name: string, force: boolean): Promise<v
   console.log(`saved ${provider.id} "${name}": ${describeIdentity(snapshot.identity)}`)
   console.log(`  ${slotDir(provider.id, name)}`)
   warnNotes(provider, snapshot)
+}
+
+/**
+ * agy may rotate the live login while it answers a question about it. The slot that held the login
+ * before gets the new one, which neither its token nor, with two slots of one account, its email finds.
+ */
+async function keepRotation(provider: Provider, before: LiveState): Promise<void> {
+  const { active, live } = before
+  if (provider.id !== "agy" || !active || !live || isAgyReference(active)) return
+  try {
+    await withSwitchLock(provider.id, async () => {
+      const { active: now, live: found } = await syncLiveSlot(provider)
+      if (!now || found || isAgyReference(now) || accountKey(now.identity) !== accountKey(active.identity)) return
+      const stored = await readSnapshot(provider.id, live.name)
+      if (!stored || grantFingerprint(provider, stored) !== grantFingerprint(provider, active)) return
+      // a rotation can't be told from a new sign-in to the same account, so what the slot held stays recoverable
+      await writeBackup(stored, "sync")
+      await writeSnapshot(live.name, now, { live: grantFingerprint(provider, now) })
+    }, READ_SYNC_TIMEOUT_MS)
+  } catch (error) {
+    if (!(error instanceof SwitchLockBusy)) throw error
+  }
 }
 
 /** runs a capture, backup and switch under the provider's own lock on its login store, when it has one */
@@ -189,7 +211,8 @@ async function load(provider: Provider, name: string, force: boolean): Promise<v
     if (!current) throw new Error(`no ${provider.id} slot "${name}"`)
     checkCloudOwned(provider, current, force, isCloudOwned(slot))
     if (isAgyReference(current)) {
-      const active = await provider.capture()
+      const before = await syncLiveSlot(provider)
+      const active = await unifiedReference().finally(() => keepRotation(provider, before))
       if (!active || active.identity.id !== current.identity.id) {
         throw new Error(`"${name}" is an Antigravity account reference. Sign in to that account in agy, then run \`${programName()} agy load ${name}\` again.`)
       }
@@ -218,8 +241,9 @@ async function load(provider: Provider, name: string, force: boolean): Promise<v
     }
 
     await beginSwitch(provider.id)
+    let renewed: Snapshot | void
     try {
-      await provider.restore(incoming)
+      renewed = await provider.restore(incoming)
     } catch (error) {
       // a restore that left the live login as it was: the switch never happened, so it ends on the login still live
       const now = await provider.capture().catch(() => undefined)
@@ -228,8 +252,11 @@ async function load(provider: Provider, name: string, force: boolean): Promise<v
     }
     await recordSwitch(provider.id, name)
     // the slot holds the live login now: what the next sync finds in it is that login's own past
-    const loaded = grantFingerprint(provider, incoming)
-    if (loaded) await markLive(provider.id, name, loaded)
+    const loaded = grantFingerprint(provider, renewed ?? incoming)
+    if (renewed) {
+      await writeSnapshot(name, renewed, { live: loaded }).catch((error) =>
+        note(`agy renewed the login, but "${name}" could not be written (${messageOf(error)}): \`${programName()} ${provider.id} save ${name}\` stores the live login`))
+    } else if (loaded) await markLive(provider.id, name, loaded)
     return incoming
   }))
   if (!snapshot) return
@@ -323,6 +350,17 @@ const renewsLive = (provider: Provider, snapshot: Snapshot): boolean =>
 const spentBy = (provider: Provider, renewed: Snapshot, grant: string | null): string | null =>
   grant && grantFingerprint(provider, renewed) !== grant ? grant : null
 
+/** the slot of agy's other login form that holds this grant: renewing it would spend that slot's token too */
+async function heldInOtherForm(provider: Provider, snapshot: Snapshot): Promise<string | undefined> {
+  const grant = grantFingerprint(provider, snapshot)
+  for (const slot of await listSlots(provider.id)) {
+    if (sameLoginForm(slot, snapshot)) continue
+    const held = await readSnapshot(provider.id, slot.name)
+    if (held && grant !== null && grantFingerprint(provider, held) === grant) return slot.name
+  }
+  return undefined
+}
+
 const messageOf = (error: unknown): string => scrub(error instanceof Error ? error.message : String(error))
 
 /**
@@ -397,6 +435,8 @@ async function renewLiveLogin(provider: Provider, explicit: boolean): Promise<Li
       if (state.spent && state.live) return { failure: `a renewal already spent its token and is in "${state.live.name}": \`${programName()} ${provider.id} load ${state.live.name}\` puts it live` }
       if (!before || state.skipped || !due(provider, before) || !renewsLive(provider, before)) return null
       const spent = grantFingerprint(provider, before)
+      const shared = await heldInOtherForm(provider, before)
+      if (shared) return { failure: `"${shared}" holds the same token in ${provider.label}'s other login form` }
       const held = await heldBack(provider.id, spent, explicit)
       if (held !== undefined) return { failure: held }
       const renewal = await refresh(before)
@@ -481,6 +521,11 @@ async function refreshSlot(provider: Provider, name: string, failed: Map<string,
         return snapshot
       }
 
+      const shared = await heldInOtherForm(provider, snapshot)
+      if (shared) {
+        note(`${provider.id} "${name}": login not renewed: "${shared}" holds the same token in ${provider.label}'s other login form`)
+        return snapshot
+      }
       const earlier = grant ? (failed.get(grant) ?? (await heldBack(provider.id, grant, explicit))) : undefined
       const renewal = earlier !== undefined ? { failure: earlier } : await refresh(snapshot)
       if (earlier === undefined) await recordRenewal(provider.id, grant, "failure" in renewal ? renewal.failure : undefined)
@@ -547,8 +592,8 @@ async function usageRows(provider: Provider, refresh: boolean, explicit: boolean
     const live = Boolean(active && state.live?.name === slot.name)
     let referenceHint: string | undefined
     if (!live && isAgyReference(slot)) {
-      referenceHint = active?.identity.id === slot.identity.id && state.live
-        ? `same account as "${state.live.name}"`
+      referenceHint = active?.identity.id === slot.identity.id
+        ? state.live ? `same account as "${state.live.name}"` : `same account as the live login; \`${programName()} agy save ${slot.name}\` stores it`
         : "sign in to this account in agy to see its quota"
     }
     let snapshot = live ? active : referenceHint ? null : await readSnapshot(provider.id, slot.name)
@@ -570,6 +615,8 @@ async function usageRows(provider: Provider, refresh: boolean, explicit: boolean
         : {}),
     })
   }
+
+  await keepRotation(provider, state)
 
   if (active && !rows.some((row) => row.live)) {
     rows.unshift({
@@ -655,8 +702,13 @@ async function usage(providers: Provider[], json: boolean, refresh: boolean, exp
   if (unreadable) process.exitCode = 1
 }
 
-async function clear(provider: Provider): Promise<void> {
+async function clear(provider: Provider, force: boolean): Promise<void> {
   const outgoing = await withSwitchLock(provider.id, () => exclusively(provider, async () => {
+    if (provider.loadsOnlyWhenIdle && !force) {
+      const sessions = await runningSessions(provider)
+      if ("unknown" in sessions) die(`could not tell whether ${provider.label} is running (${sessions.unknown}): quit it first, or --force signs out anyway`)
+      if (isRunning(sessions)) die(`${provider.label} is running and would write its login back: quit it first, or --force signs out anyway`)
+    }
     // the live login's latest tokens go into its slot first, so the slot keeps what the CLI last rotated to
     const state = await syncLiveSlot(provider)
     const outgoing = state.active
@@ -670,7 +722,7 @@ async function clear(provider: Provider): Promise<void> {
     }
 
     await beginSwitch(provider.id)
-    await provider.forget()
+    await provider.forget(outgoing)
     await recordSwitch(provider.id, null)
     return outgoing
   }))
@@ -889,7 +941,7 @@ async function runProvider(
       return await rename(provider, first ?? die("rename needs the current name"), second ?? die("rename needs the new name"))
     case "clear":
     case "signout":
-      return await clear(provider)
+      return await clear(provider, force)
     case "team":
       if (provider.id !== "muse") die(`team is a muse command`)
       return await museTeam(first ?? die("team needs a slot name"), second)

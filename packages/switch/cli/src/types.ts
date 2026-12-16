@@ -40,8 +40,10 @@ export interface Provider {
   loginHint: string
   locations(): string[]
   capture(): Promise<Snapshot | null>
-  forget(): Promise<void>
-  restore(snapshot: Snapshot): Promise<void>
+  /** signs out on this machine; `outgoing` is the live login that was backed up */
+  forget(outgoing?: Snapshot): Promise<void>
+  /** puts a login live; returns it as it is now when the CLI renewed it while confirming it */
+  restore(snapshot: Snapshot): Promise<Snapshot | void>
   /** throws what `restore` would refuse the snapshot over, before a switch begins, changing nothing */
   checkRestore?(snapshot: Snapshot): Promise<void>
   quota?(snapshot: Snapshot): Promise<LiveUsage | null>

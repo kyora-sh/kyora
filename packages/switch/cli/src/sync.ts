@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { isAgyReference } from "./providers/agy"
+import { isAgyReference, sameLoginForm } from "./providers/agy"
 import { isCloudOwned, listSlots, readSnapshot, SWITCH_LOCK_TIMEOUT_MS, SwitchLockBusy, withSwitchLock, writeBackup, writeSnapshot, type Slot } from "./store"
 import { accountKey, type Provider, type Snapshot } from "./types"
 
@@ -41,8 +41,9 @@ export function grantFingerprint(provider: Provider, snapshot: Snapshot): string
  * account email, only among slots kyora cloud doesn't own, and only when one slot has that email:
  * two `/login`s of one email are two grants, and an email match would copy one over the other.
  */
-export async function findLiveSlot(provider: Provider, active: Snapshot | null, slots: Slot[]): Promise<Slot | null> {
+export async function findLiveSlot(provider: Provider, active: Snapshot | null, all: Slot[]): Promise<Slot | null> {
   if (!active) return null
+  const slots = all.filter((slot) => sameLoginForm(slot, active))
   const live = grantFingerprint(provider, active)
   if (live) {
     const matches: Slot[] = []
@@ -64,11 +65,14 @@ export async function findLiveSlot(provider: Provider, active: Snapshot | null, 
   return byEmail.length === 1 ? byEmail[0]! : null
 }
 
-/** the slots kyora cloud doesn't own that have the live login's account (its email, or its stable id) */
+/**
+ * the slots kyora cloud doesn't own that have the live login's account (its email, or its stable id);
+ * an account reference holds no login, so it never counts as the slot of one
+ */
 const sameEmail = (slots: Slot[], active: Snapshot) => {
   const account = accountKey(active.identity)
   if (typeof account !== "string" || account.length === 0) return []
-  return slots.filter((slot) => !isCloudOwned(slot) && accountKey(slot.identity) === account)
+  return slots.filter((slot) => !isCloudOwned(slot) && accountKey(slot.identity) === account && (isAgyReference(active) || !isAgyReference(slot)))
 }
 
 /**
