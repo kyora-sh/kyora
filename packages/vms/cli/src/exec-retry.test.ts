@@ -170,23 +170,30 @@ test("a history id that is not kyora cloud's form, or looks like a guest's exec 
   }
 })
 
-test("--json's started line carries the command's id as id and the header's history id as historyId, never one the line itself named", async () => {
-  const lines: string[] = []
+async function jsonEvents(body: () => Promise<unknown>): Promise<Record<string, unknown>[]> {
+  let text = ""
   const stdout = process.stdout.write.bind(process.stdout)
   process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
-    lines.push(...String(chunk).split("\n").filter(Boolean))
+    text += String(chunk)
     ;(rest.find((arg) => typeof arg === "function") as (() => void) | undefined)?.()
     return true
   }) as typeof process.stdout.write
   try {
+    await body()
+  } finally {
+    process.stdout.write = stdout
+  }
+  return text.trimEnd().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>)
+}
+
+test("--json's started line carries the command's id as id and the header's history id as historyId, never one the line itself named", async () => {
+  const events = await jsonEvents(async () => {
     await runExec(answering(() => historyNdjson({ "x-kyora-exec-history": HISTORY }, {})), "sb_test", { cmd: ["true"] }, { json: true, policy })
     await runExec(answering(() => historyNdjson({}, { historyId: HISTORY })), "sb_test", { cmd: ["true"] }, { json: true, policy })
     await runExec(answering(() => historyNdjson({ "x-kyora-exec-history": OTHER_HISTORY }, { historyId: HISTORY })), "sb_test", { cmd: ["true"] }, { json: true, policy })
     await runExec(answering(() => historyNdjson({}, {})), "sb_test", { cmd: ["true"] }, { json: true, policy })
-  } finally {
-    process.stdout.write = stdout
-  }
-  const started = lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((event) => event.type === "started")
+  })
+  const started = events.filter((event) => event.type === "started")
   expect(started).toHaveLength(4)
   expect(started[0]).toEqual({ type: "started", id: "a".repeat(32), resumable: true, historyId: HISTORY })
   expect(started[1]).toEqual({ type: "started", id: "a".repeat(32), resumable: true })
@@ -485,4 +492,123 @@ test("a detach before started resumes from the command header only", async () =>
     expect(attempts).toEqual(resume ? [[id, { stdout: 0, stderr: 0 }]] : [])
     expect(output.join("")).toBe(resume ? "done" : "")
   }
+})
+
+test("a break before the first line resumes only a command named in the header, from zero", async () => {
+  const id = "b".repeat(32)
+  const headers = { "x-kyora-exec-id": id, "x-kyora-exec": "a".repeat(32) }
+  for (const [response, code, resume] of [
+    [new Response("", { headers }), 7, true],
+    [new Response(new ReadableStream({ start: (stream) => stream.error(new Error("reset")) }), { headers }), 7, true],
+    [new Response(new ReadableStream(), { headers: { ...headers, "x-kyora-keepalive-ms": "20" } }), 7, true],
+    [new Response(""), 125, false],
+    [new Response("", { headers: { "x-kyora-exec": id } }), 125, false],
+    [new Response("", { headers: { ...headers, "x-kyora-exec-id": "bad" } }), 125, false],
+    [new Response('{"type":"started","resumable":false}\n', { headers }), 125, false],
+    [new Response('{"type":"ping"}\n', { headers }), 125, false],
+    [new Response('{"type":"error","message":"gone"}\n', { headers }), 125, false],
+    [new Response('{"type":"exit","code":3}\n', { headers }), 3, false],
+  ] as const) {
+    const attempts: unknown[] = []
+    const api = {
+      exec: async () => response,
+      attach: async (_sandbox: string, command: string, offsets: object) => {
+        attempts.push([command, { ...offsets }])
+        return lines(attached, { type: "exit", code: 7 })
+      },
+      execExited: () => {},
+    } as unknown as VmsClient
+    const { value } = await onFakeTime(() => runExec(api, "sb_test", { cmd: ["true"] }, { json: false, policy }))
+    expect(value.code).toBe(code)
+    expect(attempts).toEqual(resume ? [[id, { stdout: 0, stderr: 0 }]] : [])
+  }
+})
+
+test("a break before the first line stops at a host that cannot resume the command", async () => {
+  const id = "b".repeat(32)
+  let attempts = 0
+  const api = {
+    exec: async () => new Response("", { headers: { "x-kyora-exec-id": id } }),
+    attach: async () => {
+      attempts++
+      throw new ApiError("this sandbox's guest agent can't resume execs (an older image)", 501, "unsupported")
+    },
+  } as unknown as VmsClient
+  const { value, elapsed } = await onFakeTime(() => runExec(api, "sb_test", { cmd: ["true"] }, { json: false, policy }))
+  expect(attempts).toBe(1)
+  expect(elapsed).toBeLessThanOrEqual(policy.baseDelayMs)
+  expect(value).toMatchObject({ code: 125, lost: true, error: expect.stringContaining("can't be reattached: this sandbox's guest agent can't resume execs") })
+})
+
+test("a break before the first line does not extend the reattach window", async () => {
+  const empty = () => new Response("", { headers: { "x-kyora-exec-id": "b".repeat(32) } })
+  const api = { exec: empty, attach: empty } as unknown as VmsClient
+  const { value, elapsed } = await onFakeTime(() => runExec(api, "sb_test", { cmd: ["true"] }, { json: false, policy }))
+  expect(elapsed).toBe(policy.windowMs)
+  expect(value).toMatchObject({ code: 125, lost: true, error: expect.stringContaining("could not reattach within 200ms") })
+})
+
+test("a break before started never sends exec twice, even if the command is unknown", async () => {
+  const id = "b".repeat(32)
+  const start = "POST /v1/sandboxes/sb_test/exec"
+  const attach = `GET /v1/sandboxes/sb_test/execs/${id}/stream?from=0,0`
+  for (const [body, known] of [["", true], ["", false], ['{"type":"detached"}\n', false]] as const) {
+    const requests: string[] = []
+    const output: string[] = []
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url)
+        requests.push(`${request.method} ${url.pathname}${url.search}`)
+        if (requests.length === 1) return new Response(body, { headers: { "x-kyora-exec-id": id } })
+        if (!known) return Response.json({ error: "exec_not_found", message: "no such exec in this sandbox" }, { status: 404 })
+        if (requests.length === 2) return Response.json({ error: "node_offline", message: "offline" }, { status: 503 })
+        return lines(attached, { type: "stdout", data: "done" }, { type: "exit", code: 7 })
+      },
+    })
+    try {
+      const client = new VmsClient({ url: `http://127.0.0.1:${server.port}`, key: "kyora_test" })
+      const result = await runExec(client, "sb_test", { cmd: ["true"] }, { json: false, policy: { ...policy, windowMs: 10_000 }, output: (_, data) => void output.push(String(data)) })
+      expect(requests).toEqual(known ? [start, attach, attach] : [start, attach])
+      expect(output).toEqual(known ? ["done"] : [])
+      expect(result.code).toBe(known ? 7 : 125)
+      if (!known) expect(result.error).toContain("can't tell whether the command ran")
+    } finally {
+      server.stop(true)
+    }
+  }
+})
+
+test("cancelling during the first break neither reattaches nor starts the command again", async () => {
+  const id = "b".repeat(32)
+  const caller = new AbortController()
+  const reason = new Error("cancelled")
+  const calls: string[] = []
+  const api = {
+    exec: async () => {
+      calls.push("exec")
+      setTimeout(() => caller.abort(reason), 1)
+      return new Response("", { headers: { "x-kyora-exec-id": id } })
+    },
+    attach: async () => {
+      calls.push("attach")
+      return lines(attached, { type: "exit", code: 0 })
+    },
+    cancelExec: async (_sandbox: string, command: string) => void calls.push(`cancel ${command}`),
+  } as unknown as VmsClient
+  await expect(onFakeTime(() => runExec(api, "sb_test", { cmd: ["true"] }, { json: false, policy, signal: caller.signal }))).rejects.toBe(reason)
+  expect(calls).toEqual(["exec", `cancel ${id}`])
+})
+
+test("--json after a break before the first line writes one JSON event per line and one exit", async () => {
+  const output = { type: "stdout", data: "done\n" }
+  const exit = { type: "exit", code: 7 }
+  const api = {
+    exec: async () => new Response("", { headers: { "x-kyora-exec-id": "b".repeat(32) } }),
+    attach: async () => lines(attached, output, exit),
+    execExited: () => {},
+  } as unknown as VmsClient
+  const events = await jsonEvents(() => runExec(api, "sb_test", { cmd: ["true"] }, { json: true, policy }))
+  expect(events).toEqual([attached, output, exit])
 })
