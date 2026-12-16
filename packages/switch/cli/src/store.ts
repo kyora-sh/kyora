@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import { randomUUID } from "node:crypto"
 import { mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -148,12 +149,6 @@ export async function writeSnapshot(name: string, snapshot: Snapshot, options: {
   const existing = await readSlot(snapshot.provider, name)
   // fields other tools keep in slot.json (kyora session's cloudOwned) outlive a re-save
   const kept = (await readJsonIfExists(join(dir, META_FILE)).catch(() => null)) ?? {}
-  await rm(dir, { recursive: true, force: true })
-  await mkdir(dir, { recursive: true, mode: 0o700 })
-
-  for (const [file, contents] of Object.entries(snapshot.files)) {
-    await writeFileAtomic(join(dir, file), contents, 0o600)
-  }
   const slot: Slot = {
     name,
     provider: snapshot.provider,
@@ -166,7 +161,20 @@ export async function writeSnapshot(name: string, snapshot: Snapshot, options: {
   const live = options.live === undefined ? (typeof wasLive === "string" ? wasLive : undefined) : (options.live ?? undefined)
   if (live) slot.live = live
   if (options.renewedFrom) slot.renewedFrom = options.renewedFrom
-  await writeFileAtomic(join(dir, META_FILE), `${JSON.stringify({ ...extra, ...slot }, null, 2)}\n`, 0o600)
+  // written whole beside the slot first, so a failed write leaves the slot as it was
+  const staged = join(rootDir(), snapshot.provider, `.${name}.${randomUUID()}`)
+  try {
+    await mkdir(staged, { recursive: true, mode: 0o700 })
+    for (const [file, contents] of Object.entries(snapshot.files)) {
+      await writeFileAtomic(join(staged, file), contents, 0o600)
+    }
+    await writeFileAtomic(join(staged, META_FILE), `${JSON.stringify({ ...extra, ...slot }, null, 2)}\n`, 0o600)
+    await rm(dir, { recursive: true, force: true })
+    await rename(staged, dir)
+  } catch (error) {
+    await rm(staged, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
   return slot
 }
 
@@ -247,7 +255,7 @@ export async function writeBackup(snapshot: Snapshot, kind: "load" | "sync" = "l
     await writeFileAtomic(join(dir, file), contents, 0o600)
   }
   await writeFileAtomic(join(dir, META_FILE), `${JSON.stringify(snapshot.identity, null, 2)}\n`, 0o600)
-  await pruneBackups(snapshot.provider, kind)
+  await pruneBackups(snapshot.provider, kind).catch(() => {})
   return dir
 }
 

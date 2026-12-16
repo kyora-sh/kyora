@@ -299,7 +299,7 @@ Grok Build logins are shown by account email with their team, or as `key …a1b2
 - the macOS keychain item agy keeps its login in (service `gemini`, account `antigravity-unified`, or `antigravity` for the older form), stored as it is. Settings, conversations and `~/.gemini` files stay untouched. The two forms do not mix: an older slot loads only while agy uses the older form.
 - when agy keeps a unified login anywhere else, the slot holds only a reference to the account, and `load` checks that it is the active one.
 
-Antigravity logins are shown by account email. After loading a unified login, kyora-switch asks `agy login --status` for the account, and puts the previous login back if it is not the slot's. Other Antigravity apps share a unified login, so quit them before a `load` or `clear`. agy renews its own token while it runs and writes it back to the keychain, so `load` refuses while agy runs (`--force` loads anyway; restart agy after). When agy has left a `keyring-marker-*` file, it may be keeping its login in a file instead of the keychain; `status` and `doctor` say so.
+Antigravity logins are shown by account email. After loading a unified login, kyora-switch asks `agy login --status` for the account, and puts the previous login back if it is not the slot's. Other Antigravity apps share a unified login, so quit them before a `load` or `clear`. agy renews its own token while it runs and writes it back to the keychain, so `load` and `clear` refuse while agy runs (`--force` goes on anyway; restart agy after). When agy has left a `keyring-marker-*` file, it may be keeping its login in a file instead of the keychain; `status` and `doctor` say so.
 
 ## How hot is "hot"
 

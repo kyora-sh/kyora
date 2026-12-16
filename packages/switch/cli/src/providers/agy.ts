@@ -93,7 +93,7 @@ async function captureUnified(): Promise<Snapshot | null> {
   const blob = await readUnified()
   if (blob === null || !loadable(blob)) return await unifiedReference()
   const doc = decodeAgyLogin(blob)
-  let email = str(doc?.id_token_email) ?? str(claimsOf(doc).email)
+  let email = emailOf(doc)
   if (!email) {
     email = (await unifiedEmail()) ?? undefined
     if (!email || (await readUnified()) !== blob) throw new Error("could not tell which account the unified Antigravity login belongs to, try again")
@@ -106,6 +106,8 @@ async function putUnified(blob: string | null): Promise<void> {
   else await keychainWrite(blob, AGY_KEYCHAIN_SERVICE, AGY_UNIFIED_ACCOUNT, { ascii: true })
 }
 
+const emailOf = (doc: Doc | null): string | undefined => str(doc?.id_token_email) ?? str(claimsOf(doc).email)
+
 /** the live unified item, refusing one that was not saved and could not be put back */
 async function replaceableUnified(): Promise<string | null> {
   const blob = await readUnified()
@@ -117,7 +119,8 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 
 /**
  * Puts a unified login live and has agy confirm the account. If agy does not, the item that was
- * live goes back exactly as it was, then any renewal agy made of the new one meanwhile is backed up.
+ * live goes back exactly as it was, after a backup of any login agy wrote meanwhile: one that cannot
+ * be backed up stays live, since it may be the only copy of a rotated token.
  * agy drops its unified-session marker along with a login it refuses, so the marker goes back too.
  */
 async function restoreUnified(snapshot: Snapshot, blob: string): Promise<Snapshot | void> {
@@ -128,21 +131,23 @@ async function restoreUnified(snapshot: Snapshot, blob: string): Promise<Snapsho
     const email = await unifiedEmail()
     if (email === null) throw new Error("agy does not accept the login in this slot: sign in to that account in agy and save it again")
     if (REFERENCE_PREFIX + unifiedHash(email) !== snapshot.identity.id) throw new Error("agy is signed in to another account after the load, so it may keep its login outside the keychain")
-    const now = await readUnified()
-    if (now === null) throw new Error("agy dropped the login in this slot: sign in to that account in agy and save it again")
-    if (now !== blob) return { ...snapshot, files: { [UNIFIED_FILE]: now }, capturedAt: Date.now() }
+    const now = await captureUnified()
+    if (!now?.files[UNIFIED_FILE] || now.identity.id !== snapshot.identity.id) throw new Error("the Antigravity login changed while it was being loaded")
+    if (now.files[UNIFIED_FILE] !== blob) return now
   } catch (error) {
-    const failures: string[] = []
     const now = await readUnified().catch(() => undefined)
-    if (now !== before) await putUnified(before).catch((failure) => failures.push(messageOf(failure)))
-    if (!unifiedSession()) await writeFileAtomic(unifiedMarker(), marker, 0o600).catch((failure) => failures.push(messageOf(failure)))
     let kept = ""
     if (now && now !== blob && now !== before) {
-      kept = await writeBackup({ ...snapshot, files: { [UNIFIED_FILE]: now } }).then(
-        (path) => `; the login agy renewed meanwhile is in ${path}`,
-        (failure) => `; the login agy renewed meanwhile could not be backed up (${messageOf(failure)})`,
-      )
+      const email = emailOf(decodeAgyLogin(now))
+      try {
+        kept = `; the login agy wrote meanwhile is in ${await writeBackup({ ...snapshot, identity: email ? { account: email } : {}, files: { [UNIFIED_FILE]: now } })}`
+      } catch (failure) {
+        throw new Error(`${messageOf(error)}; agy wrote a new login meanwhile that could not be backed up (${messageOf(failure)}), so it was left live${before === null ? "" : "; the previous login is in the agy backups"}`)
+      }
     }
+    const failures: string[] = []
+    if (now !== before) await putUnified(before).catch((failure) => failures.push(messageOf(failure)))
+    if (!unifiedSession()) await writeFileAtomic(unifiedMarker(), marker, 0o600).catch((failure) => failures.push(messageOf(failure)))
     const back = failures.length === 0 ? "the previous login is back in place" : `the previous login could not be put back (${failures.join("; ")}): it is in the agy backups`
     throw new Error(`${messageOf(error)}; ${back}${kept}`)
   }
@@ -406,6 +411,7 @@ export const agyProvider: Provider = {
   async refresh(snapshot: Snapshot): Promise<Renewal> {
     const blob = snapshot.files[KEYCHAIN_FILE]
     if (blob === undefined) return { failure: "no login is stored: log in to agy again and save" }
+    if (unifiedSession()) return { failure: "agy uses a unified login now, so a login of the older form is left as it is" }
     const renewed = await refreshAgyLogin(blob)
     if ("blob" in renewed) return { snapshot: { ...snapshot, files: { ...snapshot.files, [KEYCHAIN_FILE]: renewed.blob } } }
     const viaAgy = renewed.clientRefused ? await renewThroughAgy(blob) : undefined

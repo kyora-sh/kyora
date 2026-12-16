@@ -564,6 +564,7 @@ test("a unified slot, an older slot and a reference never replace each other by 
   await Bun.write(join(dir, "bin", "agy"), '#!/bin/sh\necho "Signed in as work@example.test."\n')
   expect((await cli("agy", "save", "ref")).output).toContain("account reference only")
   await setUnified(unifiedLogin("work"))
+  env.KYORA_AGY_USAGE_URL = "http://127.0.0.1:9"
   expect((await cli("agy", "sync")).output).toContain("is in no slot")
   expect((await cli("agy", "usage")).output).toContain("agy save ref")
   expect(await readdir(join(dir, "switch", "agy", "ref"))).toEqual(["slot.json"])
@@ -588,7 +589,7 @@ test("a login agy holds in a form that could not be put back is never replaced",
   }
 })
 
-test("a rollback comes before the backup of a renewal, so a failed backup does not stop it", async () => {
+test("a token agy rotated stays live when a failed load cannot back it up", async () => {
   await setUpCli()
   await unifiedKeychain()
   await setUnified(unifiedLogin("work"))
@@ -598,8 +599,9 @@ test("a rollback comes before the backup of a renewal, so a failed backup does n
   await writeFile(join(dir, "switch", "backups"), "in the way")
   env.FAKE_ACCOUNT = "other@example.test"
   env.FAKE_RENEW = "work"
-  expect((await cli("agy", "load", "work")).output).toContain("the previous login is back in place; the login agy renewed meanwhile could not be backed up")
-  expect(await unifiedItem()).toBeUndefined()
+  expect((await cli("agy", "load", "work")).output).toContain("could not be backed up")
+  expect(await unifiedItem()).toBe(unifiedLogin("work", { access: "fake-renewed-work", refresh: "fake-refresh-work-2" }))
+  expect(await stored("work")).toBe(unifiedLogin("work"))
 })
 
 test("a token agy rotates while confirming a load goes into the loaded slot, even with two slots of one account", async () => {
@@ -612,6 +614,52 @@ test("a token agy rotates while confirming a load goes into the loaded slot, eve
   expect(await stored("work")).toBe((await unifiedItem())!)
   expect(await stored("work")).toBe(unifiedLogin("work", { access: "fake-renewed-work", refresh: "fake-refresh-work-2" }))
   expect(await stored("work-b")).toBe(unifiedLogin("work", { refresh: "fake-refresh-work-1" }))
+})
+
+test("a token agy rotates while usage is read goes into the slot that was live", async () => {
+  await twoUnifiedSlots()
+  env.KYORA_AGY_USAGE_URL = "http://127.0.0.1:9"
+  await setUnified(unifiedLogin("work", { refresh: "fake-refresh-work-1" }))
+  await cli("agy", "save", "work-b")
+  env.FAKE_RENEW = "work"
+  expect((await cli("agy", "usage")).output).toContain("25% left")
+  expect(await stored("work-b")).toBe((await unifiedItem())!)
+  expect(await stored("work-b")).toBe(unifiedLogin("work", { access: "fake-renewed-work", refresh: "fake-refresh-work-2" }))
+  expect(await stored("work")).toBe(unifiedLogin("work"))
+})
+
+test("a login another app writes during a load is backed up, never put in the loaded slot", async () => {
+  await twoUnifiedSlots()
+  const other = unifiedLogin("other")
+  const path = join(dir, "bin", "agy")
+  await Bun.write(path, (await Bun.file(path).text()).replace('if (args === "login --status") {', `if (args === "login --status") {
+  store["gemini/antigravity-unified"] = ${JSON.stringify(other)}
+  await Bun.write(path, JSON.stringify(store))`))
+  expect((await cli("agy", "load", "work")).output).toContain("changed while it was being loaded")
+  expect(await stored("work")).toBe(unifiedLogin("work"))
+  expect(await unifiedItem()).toBe(unifiedLogin("home"))
+  expect(await agyBackups()).toContain(other)
+})
+
+test("clear is refused while agy runs", async () => {
+  await twoUnifiedSlots()
+  await agyRunning(true)
+  expect((await cli("agy", "clear")).output).toContain("would write its login back")
+  expect(await unifiedItem()).toBe(unifiedLogin("home"))
+})
+
+test("an older slot is not renewed while agy uses a unified login", async () => {
+  await setUpCli()
+  await setLive(login("old", { expiry: "2001-01-01T00:00:00Z" }))
+  await cli("agy", "save", "old")
+  await unifiedKeychain()
+  await setUnified(unifiedLogin("old", { padding: "x".repeat(4096) }))
+  let calls = 0
+  const server = Bun.serve({ port: 0, fetch: () => (calls++, Response.json({ access_token: "fake-renewed", expires_in: 3600 })) })
+  servers.push(server)
+  env.KYORA_AGY_TOKEN_URL = server.url.href
+  expect((await cli("agy", "refresh")).output).toContain("older form is left as it is")
+  expect(calls).toBe(0)
 })
 
 test("a reference load and the live quota follow the account agy reports, not the one in the keychain", async () => {
