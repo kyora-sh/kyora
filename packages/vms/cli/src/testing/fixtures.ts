@@ -103,6 +103,7 @@ export interface CliResult {
 }
 
 export interface CliOptions {
+  nohup?: boolean
   cwd?: string
   /** replaces the default URL/key env entirely when given */
   env?: Record<string, string | undefined>
@@ -128,7 +129,7 @@ export function platformEnv(url: string, extra: Record<string, string | undefine
 
 export function spawnCli(args: string[], options: CliOptions & { env: Record<string, string | undefined> }) {
   const proc = Bun.spawn({
-    cmd: [...cliCommand(options.entry, options.loadDotenv), ...args],
+    cmd: [...(options.nohup ? ["nohup"] : []), ...cliCommand(options.entry, options.loadDotenv), ...args],
     cwd: options.cwd,
     env: Object.fromEntries(Object.entries(options.env).filter(([, value]) => value !== undefined)) as Record<string, string>,
     stdin: options.stdin !== undefined ? Buffer.from(options.stdin) : "ignore",

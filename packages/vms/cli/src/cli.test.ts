@@ -246,6 +246,29 @@ describe("kyora vms run", () => {
     expect(vmd.destroyed).toHaveLength(2)
   })
 
+  test("SIGHUP cancels the command and destroys the sandbox", async () => {
+    const running = spawnCli(["run", "--", "sh", "-c", "echo started; exec sleep 30"], { cwd: root, env: env() })
+    await waitFor(() => running.stdout().includes("started"))
+    running.proc.kill("SIGHUP")
+    expect((await running.done).code).toBe(129)
+    expect(vmd.cancels).toHaveLength(1)
+    expect(vmd.destroyed).toEqual([vmd.execs[0]!.id])
+  })
+
+  const runtime = process.env.KYORA_TEST_RUNTIME
+  test.skipIf(Boolean(runtime && !runtime.includes("bun")))("under nohup, SIGHUP lets the command finish and download its output", async () => {
+    await write(root, "hold", "")
+    const cmd = "echo started; while [ -e hold ]; do sleep 0.05; done; printf done > result"
+    const running = spawnCli(["run", "--out", "result", "--", "sh", "-c", cmd], { cwd: root, env: env(), nohup: true })
+    await waitFor(() => running.stdout().includes("started"))
+    running.proc.kill("SIGHUP")
+    await rm(join(vmd.work(vmd.execs[0]!.id), "hold"), { force: true })
+    expect((await running.done).code).toBe(0)
+    expect(vmd.cancels).toHaveLength(0)
+    expect(await Bun.file(join(root, "result")).text()).toBe("done")
+    expect(vmd.destroyed).toEqual([vmd.execs[0]!.id])
+  })
+
   test("Ctrl-C cancels the command by its id and drops the stream, the command dies, the sandbox is destroyed", async () => {
     const repo = await makeRepo(root)
     const running = spawnCli(["run", "--", "sh", "-c", "echo started; exec sleep 30"], { cwd: repo, env: env() })

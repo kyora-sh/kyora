@@ -19,6 +19,8 @@ kyora vms run -- pwd
 
 The CLI uploads the current directory to a fresh VM. After `pwd` prints `/work`, the CLI destroys the VM.
 
+On Node.js, closing the terminal stops `kyora vms run` and destroys the VM even with `nohup`. Use `nohup` on Bun or, on Linux with either runtime, start a detached run with `setsid -f kyora vms run --out result -- ./build.sh </dev/null >run.log 2>&1`.
+
 ## Choose the guest OS
 
 On enabled accounts, `kyora vms create` and `kyora vms run` take `--os macos` or `--os windows`. Linux is the default. Both guests use open networking and support commands and file transfers.
