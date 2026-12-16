@@ -18,6 +18,8 @@ let refusals: number | null = null
 let signIn = true
 let hold = false
 let queued: (() => void) | null = null
+let durable: "on" | "off" | "older" = "on"
+const control = { id: "share_abcdefghijklmnop", url: "https://pc.kyora.run/#kctl_test-key", control: true, expiresAt: "2026-12-16T04:00:00.000Z" }
 let ended: string | null = null
 const id = "sb_abcdef_abcdefghijklmnop"
 const created = { id, name: "desk", status: "running", network: "none", image: "desktop", vcpus: 4, memoryMb: 8192, diskGb: 30, createdAt: "2026-12-13T00:00:00.000Z", expiresAt: null }
@@ -32,6 +34,7 @@ beforeEach(async () => {
   hold = false
   queued = null
   ended = null
+  durable = "on"
   created.name = "desk"
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname
@@ -45,10 +48,16 @@ beforeEach(async () => {
     if (path === "/v1/queue/desktop") return request.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(created)
     if (path === "/v1/sandboxes" && request.method === "POST") return Response.json(created, { status: 201 })
     if (path === "/v1/sandboxes") return Response.json({ sandboxes: [{ id, name: "desk" }] })
+    if (path.endsWith("/shares")) return Response.json({ shares: new URL(request.url).searchParams.get("control") === "1" ? [{ id: control.id, stream: "screen", session: null, control: true, expiresAt: control.expiresAt }] : [] })
     if (path !== `/v1/sandboxes/${id}/desktop`) return ended ? Response.json({ error: "not_found", message: `sandbox ${id} has ended`, ended }, { status: 404 }) : Response.json({ id, name: "desk" })
     if (hold) await new Promise(() => {})
     if (refusal && (refusals === null || refusals-- > 0)) return Response.json({ error: refusal.error, message: refusal.message, ...(refusal.retryable === undefined ? {} : { retryable: refusal.retryable }) }, { status: refusal.status })
     if (request.method === "DELETE") return new Response(null, { status: 204 })
+    if (body && "ttlSeconds" in body) {
+      if (durable === "on") return Response.json({ url: link.url, share: control }, { status: 201 })
+      if (durable === "off") return Response.json({ error: "control_links_not_enabled", message: "Durable control links aren't enabled for this account." }, { status: 403 })
+      return Response.json({ error: "invalid_request", message: "use {} for your desktop or {share: true} to share control" }, { status: 400 })
+    }
     return Response.json(signIn ? link : { url: link.url }, { status: 201 })
   } })
 })
@@ -101,27 +110,49 @@ test("--json prints the API's answer and opens nothing", async () => {
   expect(open.opened()).toBeNull()
 })
 
-test("share screen --control prints the private desktop sign-in link without opening it", async () => {
+test("share screen --control prints a durable link without opening it, and how to end it", async () => {
   const open = await browser()
   const result = await run(["share", "desk", "screen", "--control"], { BROWSER: open.command })
   expect(result.code).toBe(0)
-  expect(result.stdout.trim()).toBe(link.loginUrl)
-  expect(result.stderr).toContain("60 s")
-  expect(result.stderr).toContain("desktop")
-  expect(result.stderr).toContain("--stop")
-  expect(result.stderr).not.toContain(link.loginUrl)
+  expect(result.stdout.trim()).toBe(control.url)
+  expect(result.stderr).toContain(control.expiresAt)
+  expect(result.stderr).toContain(`--revoke ${control.id}`)
+  expect(result.stderr).not.toContain("kctl_")
   expect(open.opened()).toBeNull()
-  expect(desktopCalls()).toEqual([{ method: "POST", path: `/v1/sandboxes/${id}/desktop`, body: { share: true } }])
+  expect(desktopCalls()).toEqual([{ method: "POST", path: `/v1/sandboxes/${id}/desktop`, body: { share: true, ttlSeconds: 7200 } }])
+  const json = await run(["share", id, "screen", "--control", "--ttl", "30m", "--json"])
+  expect(JSON.parse(json.stdout)).toEqual({ url: control.url, control: true, sandboxId: id, id: control.id, expiresAt: control.expiresAt })
+  expect(desktopCalls().at(-1)!.body).toEqual({ share: true, ttlSeconds: 1800 })
+})
+
+test("an account without durable links gets the 60 s link and is told so; an older server is one plain sentence", async () => {
+  durable = "off"
+  const short = await run(["share", id, "screen", "--control"])
+  expect(short.code).toBe(0)
+  expect(short.stdout.trim()).toBe(link.loginUrl)
+  expect(short.stderr).toContain("lasts 60 s")
+  expect(short.stderr).not.toContain(link.loginUrl)
   const json = await run(["share", id, "screen", "--control", "--json"])
   expect(JSON.parse(json.stdout)).toEqual({ url: link.loginUrl, control: true, sandboxId: id })
   signIn = false
   const missing = await run(["share", id, "screen", "--control"])
   expect(missing.code).not.toBe(0)
   expect(missing.stdout).toBe("")
+  durable = "older"
+  const older = await run(["share", id, "screen", "--control"])
+  expect(older.code).not.toBe(0)
+  expect(older.stdout).toBe("")
+  expect(older.stderr).toContain("too old for durable control links")
+})
+
+test("share --list says which links have control", async () => {
+  const listed = await run(["share", id, "--list"])
+  expect(listed.code).toBe(0)
+  expect(listed.stdout).toContain(`${control.id}  control  ${control.expiresAt}`)
 })
 
 test("control is explicit and cannot be combined with view-only share options", async () => {
-  for (const args of [["tty:main"], ["--list"], ["--revoke", "share_abcdefghijklmnop"], ["screen", "--ttl", "2h"], ["screen", "--socket", "/tmp/X1"], ["screen", "--mode", "vnc"], ["screen", "--quality", "low"], ["screen", "--keys", "full"], ["screen", "--record", "demo"], ["screen", "--segment-seconds", "2"]]) {
+  for (const args of [["tty:main"], ["--list"], ["--revoke", "share_abcdefghijklmnop"], ["screen", "--ttl", "25h"], ["screen", "--ttl", "0"], ["screen", "--socket", "/tmp/X1"], ["screen", "--mode", "vnc"], ["screen", "--quality", "low"], ["screen", "--keys", "full"], ["screen", "--record", "demo"], ["screen", "--segment-seconds", "2"]]) {
     expect((await run(["share", id, "--control", ...args])).code).not.toBe(0)
   }
   expect(desktopCalls()).toHaveLength(0)

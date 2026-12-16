@@ -26,6 +26,8 @@ export interface Share {
   url?: string
   wsUrl?: string
   stream: "screen" | "tty"
+  /** a link to the desktop with full control; every other share is view only */
+  control?: boolean
   session: string | null
   /** a screen share's display: null for kyora's own desktop */
   display?: ShareDisplay | null
@@ -233,7 +235,12 @@ export interface Snapshot {
 export interface Exposure { label: string; port: number; private: boolean; trusted?: boolean; url: string; sandboxId?: string; running?: boolean }
 
 // a sandbox's desktop link: url behind kyora's login, loginUrl signs this browser in within 60 s
-export interface DesktopLink { url: string; loginUrl?: string; expiresAt?: string | null }
+export interface DesktopLink {
+  url: string
+  loginUrl?: string
+  expiresAt?: string | null
+  share?: { id: string; url: string; control: true; expiresAt: string }
+}
 
 export interface ListOptions { labels?: Record<string, string>; signal?: AbortSignal }
 
@@ -1286,7 +1293,7 @@ export class VmsClient {
   }
 
   // open or create the sandbox's desktop link and start the guest viewer
-  async openDesktop(id: string, signal?: AbortSignal, options: { share?: boolean } = {}): Promise<DesktopLink> {
+  async openDesktop(id: string, signal?: AbortSignal, options: { share?: boolean; ttlSeconds?: number } = {}): Promise<DesktopLink> {
     const response = await this.send("open the sandbox's desktop", "POST", `${sandboxPath(id)}/desktop`, { json: options, timeout: TIMEOUTS.create, signal })
     return (await response.json()) as DesktopLink
   }
@@ -1462,7 +1469,7 @@ export class VmsClient {
   }
 
   async listShares(id: string): Promise<{ shares: Share[] }> {
-    return this.call("list sandbox shares", "GET", `${sandboxPath(id)}/shares`)
+    return this.call("list sandbox shares", "GET", `${sandboxPath(id)}/shares?control=1`)
   }
 
   async revokeShare(id: string, shareId: string): Promise<void> {

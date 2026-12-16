@@ -10,7 +10,7 @@ import { imageCommand, isImageId } from "./account-images"
 import { isPinnedRef, lockedImage } from "./image-refs"
 import { checkUrl, loadConfig } from "./config"
 import { gitMax, type HistoryOptions } from "./history"
-import { showSignIn } from "./desktop"
+import { controlLink, showSignIn } from "./desktop"
 import { login, logout, whoami } from "./login"
 import { orgList, orgUse } from "./orgs"
 import { FAILED, json, note, printJson, write } from "./output"
@@ -69,8 +69,8 @@ more commands (every sandbox argument accepts a name, id or unique id prefix):
                                             --record BUCKET[/PREFIX] keeps it as fMP4 and HLS in your bucket (a broadcast),
                                             in segments of --segment-seconds N (2-10, default 10)
   kyora vms share <x> --list|--revoke ID   list active shares or revoke one and close its viewers
-  kyora vms share <x> screen --control      print a full-control desktop link. Open within 60 s.
-                                            desktop <x> --stop closes all desktop sessions
+  kyora vms share <x> screen --control      print a link to the desktop with full control (--ttl 2h, at most 24h);
+                                            --list shows it, --revoke ID ends it, desktop <x> --stop ends all
   kyora vms desktop <x> [--no-open]         open a desktop sandbox's screen in your browser, full control, behind
                                             your kyora login; prints its URL (run it again to sign in again);
                                             --no-open and --json print the 60 s sign-in link instead of opening it
@@ -775,14 +775,17 @@ export async function vmsMain(argv: string[]): Promise<number> {
     case "share": {
       const [target, stream, extra] = positionals
       if (values.control) {
-        if (!target || positionals.length !== 2 || stream !== "screen" || Object.keys(values).some((name) => name !== "control" && name !== "json")) usage("usage: kyora vms share <sandbox> screen --control [--json]")
+        if (!target || positionals.length !== 2 || stream !== "screen" || Object.keys(values).some((name) => name !== "control" && name !== "json" && name !== "ttl")) usage("usage: kyora vms share <sandbox> screen --control [--ttl 2h] [--json]")
+        const ttl = values.ttl ? parseSeconds(values.ttl, "--ttl") : undefined
+        if (ttl !== undefined && ttl > 86400) usage("share --ttl is at most 24h")
         const id = await resolveTarget(api, target)
-        const link = await api.openDesktop(id, undefined, { share: true })
-        if (!link.loginUrl?.startsWith(`${link.url}/_kyora/login#`)) throw new Error("the sandbox did not return a desktop sign-in link")
-        if (asJson) printJson({ url: link.loginUrl, control: true, sandboxId: id })
+        const link = await controlLink(api, id, ttl)
+        if (asJson) printJson({ url: link.url, control: true, sandboxId: id, ...(link.id ? { id: link.id, expiresAt: link.expiresAt } : {}) })
         else {
-          note(`Anyone with this link can take full control within 60 s. End all desktop sessions with kyora vms desktop ${id} --stop`)
-          console.log(link.loginUrl)
+          note(link.id
+            ? `Anyone with this link has full control until ${link.expiresAt}. End it with kyora vms share ${id} --revoke ${link.id}`
+            : `Durable control links aren't enabled for this account, so this link lasts 60 s. Anyone who opens it in time gets full control. End all desktop sessions with kyora vms desktop ${id} --stop`)
+          console.log(link.url)
         }
         return 0
       }
@@ -819,7 +822,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
       if (values.list) {
         const listed = await api.listShares(id)
         if (asJson) printJson(listed)
-        else for (const share of listed.shares) console.log(`${share.id}  ${share.stream === "tty" ? `tty:${share.session}` : share.display ? `screen:${share.display.socket}` : "screen"}${share.quality === "low" ? " (low)" : ""}${share.mode === "broadcast" ? " (broadcast)" : ""}${share.keys === "full" ? " (keys full)" : ""}${share.recording ? ` (recording ${share.recording.state}: ${share.recording.bucket}/${share.recording.path})` : ""}  ${share.expiresAt}`)
+        else for (const share of listed.shares) console.log(`${share.id}  ${share.control ? "control" : share.stream === "tty" ? `tty:${share.session}` : share.display ? `screen:${share.display.socket}` : "screen"}${share.quality === "low" ? " (low)" : ""}${share.mode === "broadcast" ? " (broadcast)" : ""}${share.keys === "full" ? " (keys full)" : ""}${share.recording ? ` (recording ${share.recording.state}: ${share.recording.bucket}/${share.recording.path})` : ""}  ${share.expiresAt}`)
       } else if (values.revoke) {
         await api.revokeShare(id, values.revoke)
         if (asJson) printJson({ revoked: values.revoke })
