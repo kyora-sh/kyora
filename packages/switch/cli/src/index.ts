@@ -28,6 +28,7 @@ import { duration, LiveWriteError } from "./renewal"
 import { grantFingerprint, type LiveState, sameFiles, syncLiveSlot } from "./sync"
 import { beginSwitch, recordSwitch } from "./token-history"
 import { dataCollection, type DataCollection } from "./data-collection"
+import { isAgyReference } from "./providers/agy"
 import { readMuseTeam, writeMuseTeam } from "./providers/muse"
 import { deleteWebSession, findBrowser, moveWebSession, NO_BROWSER, webLogin, writeWebSession } from "./web-session"
 import { accountKey, describeIdentity, isProviderId, programName, scrub, scrubDeep, setPrivate, setProgramName, shownIdentity, type Identity, type Provider, type ProviderId, type Snapshot } from "./types"
@@ -61,8 +62,8 @@ usage:
   kyora-switch grok save <slot>         and for Grok Build
   kyora-switch grok load <slot>
 
-  kyora-switch agy save <slot>          and for Antigravity (agy): manual loads only,
-  kyora-switch agy load <slot>          never switched automatically
+  kyora-switch agy save <slot>          save an Antigravity login or unified account reference
+  kyora-switch agy load <slot>          verify a unified account or load a legacy login
 
   kyora-switch tokens --since <time>    tokens every harness on this machine used since then,
                                         by message time, per model, hour and session
@@ -148,6 +149,9 @@ async function save(provider: Provider, name: string, force: boolean): Promise<v
       note(`"${name}" stays marked as kyora cloud's: \`kyora session creds return --slot ${name}\` will see the slot changed here and leave it alone without --force`)
     }
     const previous = await readSlot(provider.id, name)
+    if (previous && isAgyReference(previous) !== isAgyReference(snapshot)) {
+      throw new Error(`"${name}" uses a different Antigravity login format. Save under a new slot name to keep both.`)
+    }
     if (provider.webSession && previous && accountKey(previous.identity) !== accountKey(snapshot.identity) && (await deleteWebSession(provider.id, name))) {
       note(`dropped "${name}"'s web session: it belonged to the slot's previous account`)
     }
@@ -181,7 +185,18 @@ async function load(provider: Provider, name: string, force: boolean): Promise<v
   checkCloudOwned(provider, slot, force, false)
 
   const snapshot = await withSwitchLock(provider.id, () => exclusively(provider, async () => {
-    checkCloudOwned(provider, await readSlot(provider.id, name), force, isCloudOwned(slot))
+    const current = await readSlot(provider.id, name)
+    if (!current) throw new Error(`no ${provider.id} slot "${name}"`)
+    checkCloudOwned(provider, current, force, isCloudOwned(slot))
+    if (isAgyReference(current)) {
+      const active = await provider.capture()
+      if (!active || active.identity.id !== current.identity.id) {
+        throw new Error(`"${name}" is an Antigravity account reference. Sign in to that account in agy, then run \`${programName()} agy load ${name}\` again.`)
+      }
+      await recordSwitch(provider.id, name)
+      console.log(`agy "${name}" is already active: ${describeIdentity(active.identity)}`)
+      return null
+    }
     if (provider.loadsOnlyWhenIdle && !force) {
       const sessions = await runningSessions(provider)
       if ("unknown" in sessions) die(`could not tell whether ${provider.label} is running (${sessions.unknown}): quit it first, or --force loads anyway`)
@@ -217,6 +232,7 @@ async function load(provider: Provider, name: string, force: boolean): Promise<v
     if (loaded) await markLive(provider.id, name, loaded)
     return incoming
   }))
+  if (!snapshot) return
   console.log(`${provider.id} → "${name}": ${describeIdentity(snapshot.identity)}`)
   warnNotes(provider, snapshot)
   const sessions = await runningSessions(provider)
@@ -529,7 +545,13 @@ async function usageRows(provider: Provider, refresh: boolean, explicit: boolean
 
   for (const slot of slots) {
     const live = Boolean(active && state.live?.name === slot.name)
-    let snapshot = live ? active : await readSnapshot(provider.id, slot.name)
+    let referenceHint: string | undefined
+    if (!live && isAgyReference(slot)) {
+      referenceHint = active?.identity.id === slot.identity.id && state.live
+        ? `same account as "${state.live.name}"`
+        : "sign in to this account in agy to see its quota"
+    }
+    let snapshot = live ? active : referenceHint ? null : await readSnapshot(provider.id, slot.name)
     if (!live && refresh && snapshot && stale(provider, snapshot)) snapshot = (await refreshSlot(provider, slot.name, failed, explicit)) ?? snapshot
     const skippedRefresh = !live && refresh && snapshot !== null && stale(provider, snapshot)
     rows.push({
@@ -537,7 +559,7 @@ async function usageRows(provider: Provider, refresh: boolean, explicit: boolean
       slot: slot.name,
       account: describeIdentity(slot.identity),
       live,
-      ...(snapshot ? await readQuota(provider, snapshot, slot.identity, slot.name) : { quota: null }),
+      ...(snapshot ? await readQuota(provider, snapshot, slot.identity, slot.name) : { quota: null, unavailable: referenceHint }),
       expiresAt: snapshot ? provider.credentialExpiry?.(snapshot) : undefined,
       renewal: !snapshot || isCloudOwned(slot) ? undefined : live ? await renewalOf(snapshot) : failedRenewal(snapshot),
       ...(isCloudOwned(slot)
@@ -639,6 +661,7 @@ async function clear(provider: Provider): Promise<void> {
     const state = await syncLiveSlot(provider)
     const outgoing = state.active
     if (!outgoing) return null
+    if (isAgyReference(outgoing)) throw new Error("Antigravity shares this login across apps. Manage sign-out in agy.")
     warnOwned(provider, state)
 
     const backup = await writeBackup(outgoing)

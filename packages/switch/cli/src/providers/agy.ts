@@ -1,7 +1,9 @@
 import { AGY_UNAUTHORIZED, agyUsage, parseAgyQuota, vendorUrl, type LiveUsage } from "@kyora-sh/usage"
-import { readdirSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { readdirSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
+import { stripVTControlCharacters } from "node:util"
 import { jwtPayload } from "../identity"
 import { keychainDelete, keychainRead, keychainSupported, keychainWrite } from "../keychain"
 import { tokenRequest } from "../renewal"
@@ -28,6 +30,33 @@ export function agyGeminiDir(env: NodeJS.ProcessEnv = process.env): string {
 /** agy's app data: settings.json and the conversations it records */
 export function agyDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(agyGeminiDir(env), "antigravity-cli")
+}
+
+function unifiedSession(): boolean {
+  return statSync(join(agyGeminiDir(), "antigravity-unified-session"), { throwIfNoEntry: false })?.isFile() ?? false
+}
+
+const REFERENCE_PREFIX = "agy:unified:"
+
+export function isAgyReference(slot: Pick<Snapshot, "provider" | "identity">): boolean {
+  return slot.provider === "agy" && typeof slot.identity.id === "string" && slot.identity.id.startsWith(REFERENCE_PREFIX)
+}
+
+async function unifiedIdentity(): Promise<Identity | null> {
+  const { code, stdout, stderr } = await run(["agy", "login", "--status"], { timeoutMs: 10_000 })
+  if (code === 1) return null
+  const lines = stripVTControlCharacters(`${stdout}\n${stderr}`).split(/\r?\n/)
+  const accounts = lines.flatMap((line) => {
+    const match = /^Signed in as ([^\s@()]+@[^\s@()]+\.[^\s@().]+)(?: \([^()]+\))?\.$/.exec(line.trim())
+    return match ? [match[1]!] : []
+  })
+  if (code !== 0 || accounts.length !== 1) throw new Error("could not identify the unified Antigravity account with `agy login --status`")
+  const hash = createHash("sha256").update(REFERENCE_PREFIX + accounts[0]!.toLowerCase()).digest("hex")
+  return { id: REFERENCE_PREFIX + hash, name: `unified account #${hash.slice(0, 8)}` }
+}
+
+function requireLegacySession(): void {
+  if (unifiedSession()) throw new Error("Antigravity uses a shared login. Sign in to the desired account in agy and save it under a new slot name.")
 }
 
 type Doc = Record<string, unknown>
@@ -88,9 +117,11 @@ export function agyKeyringBypass(env: NodeJS.ProcessEnv = process.env): string |
 export const agyBypassNote = (marker: string): string =>
   `agy's keyring-bypass marker is at ${marker}: agy may keep its login in a file instead of the keychain, so slot switches may not change what agy runs as`
 
-function agyNotes(): string[] {
+function agyNotes(snapshot?: Snapshot | null): string[] {
+  const notes = agyGatewayEnv() ? [AGY_ENV_NOTE] : []
+  if (snapshot && isAgyReference(snapshot)) return [...notes, "Unified slots save an account reference only. To change accounts, sign in through agy."]
   const marker = agyKeyringBypass()
-  return [...(agyGatewayEnv() ? [AGY_ENV_NOTE] : []), ...(marker ? [agyBypassNote(marker)] : [])]
+  return marker ? [...notes, agyBypassNote(marker)] : notes
 }
 
 export function agyGatewayEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -151,7 +182,7 @@ const agyRunner: AgyRunner = {
   async run() {
     return (await run(["agy", "models"], { timeoutMs: 60_000 })).code === 0
   },
-  read: () => (keychainSupported() ? keychainRead(AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT) : Promise.resolve(null)),
+  read: () => (keychainSupported() && !unifiedSession() ? keychainRead(AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT) : Promise.resolve(null)),
 }
 
 /**
@@ -185,16 +216,24 @@ const agyUsageRunner: AgyUsageRunner = {
  */
 export async function agyQuotaThroughAgy(blob: string | undefined, runner: AgyUsageRunner = agyUsageRunner): Promise<LiveUsage | null> {
   if (blob === undefined || (await runner.read()) !== blob) return null
-  const out = await runner.usage()
+  return parseUsageOutput(await runner.usage())
+}
+
+function parseUsageOutput(out: string | null): LiveUsage | null {
   if (!out) return null
   try {
-    return parseAgyQuota(record(record(JSON.parse(out))?.command)?.data ?? null)
+    const result = record(JSON.parse(out))
+    const command = record(result?.command)
+    if (result?.status && result.status !== "SUCCESS") return null
+    if (command?.name && command.name !== "usage") return null
+    return parseAgyQuota(command?.data ?? result)
   } catch {
     return null
   }
 }
 
 async function writeLive(blob: string): Promise<void> {
+  requireLegacySession()
   if (!keychainSupported()) throw new Error("agy keeps its login in the macOS keychain, which kyora-switch cannot write on this platform")
   await keychainWrite(blob, AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT, { ascii: true })
 }
@@ -220,6 +259,7 @@ export const agyProvider: Provider = {
   loginHint: "run `agy` and sign in",
 
   locations() {
+    if (keychainSupported() && unifiedSession()) return ["unified Antigravity login (`agy login --status`)"]
     const locations = keychainSupported() ? [`macOS keychain: ${AGY_KEYCHAIN_SERVICE} (${AGY_KEYCHAIN_ACCOUNT})`] : ["macOS keychain (not available on this platform)"]
     return [...locations, ...agyNotes()]
   },
@@ -228,16 +268,22 @@ export const agyProvider: Provider = {
 
   async capture(): Promise<Snapshot | null> {
     if (!keychainSupported()) return null
+    if (unifiedSession()) {
+      const identity = await unifiedIdentity()
+      return identity && { provider: "agy", identity, files: {}, capturedAt: Date.now() }
+    }
     const blob = await keychainRead(AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT)
     if (blob === null) return null
     return { provider: "agy", identity: agyIdentity(decodeAgyLogin(blob)), files: { [KEYCHAIN_FILE]: blob }, capturedAt: Date.now() }
   },
 
   async forget(): Promise<void> {
+    requireLegacySession()
     if (keychainSupported()) await keychainDelete(AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT)
   },
 
   async checkRestore(snapshot: Snapshot): Promise<void> {
+    requireLegacySession()
     slotBlob(snapshot)
     if (!keychainSupported()) throw new Error("agy keeps its login in the macOS keychain, which kyora-switch cannot write on this platform")
   },
@@ -270,6 +316,14 @@ export const agyProvider: Provider = {
   },
 
   async quotaWithReason(snapshot: Snapshot): Promise<LiveUsage | QuotaUnavailable | null> {
+    if (isAgyReference(snapshot)) {
+      if (!keychainSupported() || !unifiedSession()) return null
+      const result = await run(["agy", "usage", "--json"], { timeoutMs: 30_000 })
+      const quota = result.code === 0 && parseUsageOutput(result.stdout)
+      if (!quota) return { unavailable: "could not read quota with `agy usage --json`" }
+      if ((await unifiedIdentity())?.id !== snapshot.identity.id) return { unavailable: "Antigravity account changed while reading quota" }
+      return quota
+    }
     const token = str(record(loginOf(snapshot)?.token)?.access_token)
     if (!token) return null
     const expiry = expiryOf(snapshot)

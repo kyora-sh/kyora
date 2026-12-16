@@ -290,6 +290,113 @@ if (args[0] === "find-generic-password") {
   }
 }
 
+async function unifiedSession() {
+  await mkdir(join(dir, "gemini"), { recursive: true })
+  await writeFile(join(dir, "gemini", "antigravity-unified-session"), "")
+  env.FAKE_STATUS = "Signed in as work@example.test (Google)."
+  env.FAKE_USED = join(dir, "used")
+  env.FAKE_QUOTA = JSON.stringify({
+    status: "SUCCESS",
+    command: { name: "usage", data: { groups: [{ name: "Models", buckets: [
+      { id: "weekly", window: "weekly", remaining_fraction: 0.6 },
+      { id: "short", window: "5h", remaining_fraction: 0.25 },
+    ] }] } },
+  })
+  await writeFile(join(dir, "bin", "agy"), `#!/bin/sh
+case "$*" in
+  "login --status")
+    if [ -f "$FAKE_USED" ] && [ -n "$FAKE_AFTER" ]; then echo "$FAKE_AFTER"; else echo "$FAKE_STATUS"; fi
+    exit "\${FAKE_EXIT:-0}" ;;
+  "usage --json") echo "$FAKE_QUOTA"; echo used > "$FAKE_USED" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 })
+}
+
+test("unified agy save, list, load and usage follow the account reported by agy", async () => {
+  await setUpCli()
+  await unifiedSession()
+  const saved = await cli("agy", "save", "work")
+  expect(saved.output).toContain('saved agy "work"')
+  expect(saved.output).toContain("sign in through agy")
+  expect(saved.output).not.toContain("@")
+  expect(await Bun.file(env.FAKE_USED!).exists()).toBe(false)
+  const slot = join(dir, "switch", "agy", "work")
+  expect(await readdir(slot)).toEqual(["slot.json"])
+  expect(await Bun.file(join(slot, "slot.json")).text()).not.toContain("@")
+  expect((await cli("agy", "list")).output).toMatch(/work\s+.*\(active\)/)
+  expect((await cli("agy", "list", "--private")).output).not.toContain("unified account #")
+  const status = JSON.parse((await cli("status", "--json")).output)
+  expect(status.find((row: { provider: string }) => row.provider === "agy")).toMatchObject({ slot: "work" })
+  await agyRunning(true)
+  expect((await cli("agy", "load", "work")).code).toBe(0)
+  const usage = await cli("agy", "usage", "--json")
+  expect(JSON.parse(usage.output).agy).toMatchObject([{ slot: "work", live: true, quota: { remainingPct: 25 } }])
+  env.FAKE_STATUS = "Signed in as home@example.test."
+  expect((await cli("agy", "list")).output).not.toContain("(active)")
+  const rows = JSON.parse((await cli("agy", "usage", "--json")).output).agy
+  expect(rows).toMatchObject([{ slot: null, live: true, quota: { remainingPct: 25 } }, { slot: "work", live: false, quota: null }])
+  const different = await cli("agy", "load", "work", "--force")
+  expect(different.code).not.toBe(0)
+  expect(different.output).toContain("Sign in to that account in agy")
+  expect(await readdir(join(dir, "switch", "agy"))).not.toContain(".switch.lock.d")
+  expect(await live()).toBeUndefined()
+})
+
+test("unified agy reports the live quota once when two slots refer to the same account", async () => {
+  await setUpCli()
+  await unifiedSession()
+  for (const name of ["first", "second"]) expect((await cli("agy", "save", name)).code).toBe(0)
+  const rows = JSON.parse((await cli("agy", "usage", "--json")).output).agy
+  expect(rows).toMatchObject([{ slot: "first", live: true, quota: { remainingPct: 25 } }, { slot: "second", live: false, quota: null }])
+})
+
+test("unified agy discards quota if the login changes during the call", async () => {
+  await setUpCli()
+  await unifiedSession()
+  env.FAKE_AFTER = "Signed in as another@example.test."
+  const usage = await cli("agy", "usage", "--json")
+  expect(JSON.parse(usage.output).agy).toMatchObject([{ live: true, quota: null, unavailable: expect.stringContaining("account changed") }])
+})
+
+test("unified agy does not relay bad quota output or use a failed response", async () => {
+  await setUpCli()
+  await unifiedSession()
+  for (const bad of [env.FAKE_QUOTA!.replace("SUCCESS", "ERROR"), "unexpected private diagnostic"]) {
+    env.FAKE_QUOTA = bad
+    const usage = await cli("agy", "usage")
+    expect(usage.output).toContain("could not read quota")
+    expect(usage.output).not.toContain("private diagnostic")
+  }
+})
+
+test("unified agy leaves legacy slots and the old keychain item alone", async () => {
+  await setUpCli()
+  await setLive(login("work"))
+  expect((await cli("agy", "save", "old")).code).toBe(0)
+  await unifiedSession()
+  expect((await cli("agy", "list")).output).not.toContain("(active)")
+  expect((await cli("agy", "load", "old")).code).not.toBe(0)
+  expect((await cli("agy", "save", "old")).code).not.toBe(0)
+  expect((await cli("agy", "clear")).code).not.toBe(0)
+  expect(await live()).toBe(login("work"))
+  expect(await Bun.file(join(dir, "switch", "agy", "old", "keychain.txt")).text()).toBe(login("work"))
+})
+
+test("unified agy rejects ambiguous or signed-out status and never echoes diagnostics", async () => {
+  await setUpCli()
+  await unifiedSession()
+  env.FAKE_STATUS = "unexpected private diagnostic"
+  const unknown = await cli("agy", "save", "work")
+  expect(unknown.code).not.toBe(0)
+  expect(unknown.output).not.toContain("private diagnostic")
+  env.FAKE_STATUS = "Signed in as work@example.test.\nSigned in as home@example.test."
+  expect((await cli("agy", "save", "work")).code).not.toBe(0)
+  env.FAKE_EXIT = "1"
+  expect((await cli("agy", "save", "work")).output).toContain("not logged in")
+  expect((await cli("agy", "list", "--json")).output.trim()).toBe("[]")
+})
+
 test("save, load and list move agy's keychain login between slots, backing the outgoing one up", async () => {
   await setUpCli()
   await setLive(login("work"))
