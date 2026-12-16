@@ -19,6 +19,7 @@ let signIn = true
 let hold = false
 let queued: (() => void) | null = null
 let durable: "on" | "off" | "older" = "on"
+let answer: unknown
 const control = { id: "share_abcdefghijklmnop", url: "https://pc.kyora.run/#kctl_test-key", control: true, expiresAt: "2026-12-16T04:00:00.000Z" }
 let ended: string | null = null
 const id = "sb_abcdef_abcdefghijklmnop"
@@ -35,6 +36,7 @@ beforeEach(async () => {
   queued = null
   ended = null
   durable = "on"
+  answer = undefined
   created.name = "desk"
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname
@@ -49,10 +51,12 @@ beforeEach(async () => {
     if (path === "/v1/sandboxes" && request.method === "POST") return Response.json(created, { status: 201 })
     if (path === "/v1/sandboxes") return Response.json({ sandboxes: [{ id, name: "desk" }] })
     if (path.endsWith("/shares")) return Response.json({ shares: new URL(request.url).searchParams.get("control") === "1" ? [{ id: control.id, stream: "screen", session: null, control: true, expiresAt: control.expiresAt }] : [] })
+    if (path.includes("/shares/")) return new Response(null, { status: 204 })
     if (path !== `/v1/sandboxes/${id}/desktop`) return ended ? Response.json({ error: "not_found", message: `sandbox ${id} has ended`, ended }, { status: 404 }) : Response.json({ id, name: "desk" })
     if (hold) await new Promise(() => {})
     if (refusal && (refusals === null || refusals-- > 0)) return Response.json({ error: refusal.error, message: refusal.message, ...(refusal.retryable === undefined ? {} : { retryable: refusal.retryable }) }, { status: refusal.status })
     if (request.method === "DELETE") return new Response(null, { status: 204 })
+    if (answer !== undefined) return Response.json(answer, { status: 201 })
     if (body && "ttlSeconds" in body) {
       if (durable === "on") return Response.json({ url: link.url, share: control }, { status: 201 })
       if (durable === "off") return Response.json({ error: "control_links_not_enabled", message: "Durable control links aren't enabled for this account." }, { status: 403 })
@@ -130,7 +134,8 @@ test("an account without durable links gets the 60 s link and is told so; an old
   const short = await run(["share", id, "screen", "--control"])
   expect(short.code).toBe(0)
   expect(short.stdout.trim()).toBe(link.loginUrl)
-  expect(short.stderr).toContain("lasts 60 s")
+  expect(short.stderr).toContain("must be opened within 60 s")
+  expect(short.stderr).not.toContain("--ttl")
   expect(short.stderr).not.toContain(link.loginUrl)
   const json = await run(["share", id, "screen", "--control", "--json"])
   expect(JSON.parse(json.stdout)).toEqual({ url: link.loginUrl, control: true, sandboxId: id })
@@ -143,6 +148,76 @@ test("an account without durable links gets the 60 s link and is told so; an old
   expect(older.code).not.toBe(0)
   expect(older.stdout).toBe("")
   expect(older.stderr).toContain("too old for durable control links")
+})
+
+test("the 60 s link says that --ttl did not apply, with --json too, and never shows the link on stderr", async () => {
+  durable = "off"
+  for (const flags of [[], ["--json"]]) {
+    const result = await run(["share", id, "screen", "--control", "--ttl", "30m", ...flags])
+    expect(result.code).toBe(0)
+    if (flags.length) expect(JSON.parse(result.stdout)).toEqual({ url: link.loginUrl, control: true, sandboxId: id })
+    else expect(result.stdout.trim()).toBe(link.loginUrl)
+    expect(result.stderr).toContain("must be opened within 60 s")
+    expect(result.stderr).toContain("--ttl did not apply")
+    expect(result.stderr).not.toContain("ticket-t1")
+  }
+})
+
+test("an empty value of any share flag is refused before a request", async () => {
+  for (const args of [
+    ["screen", "--control", "--ttl", ""], ["screen", "--control", "--ttl="], ["screen", "--ttl", ""], ["screen", "--ttl", " "],
+    ["screen", "--revoke", ""], ["--revoke", ""], ["--list", "--revoke", ""], ["--list", "--ttl", ""],
+    ["screen", "--socket", ""], ["screen", "--xauthority", ""], ["screen", "--quality", ""], ["screen", "--mode", ""],
+    ["screen", "--keys", ""], ["screen", "--record", ""], ["screen", "--record", "demo", "--segment-seconds", ""],
+  ]) {
+    const result = await run(["share", "desk", ...args])
+    expect([args.join(" "), result.code, result.stdout]).toEqual([args.join(" "), 125, ""])
+  }
+  expect(calls).toHaveLength(0)
+})
+
+test("a control link is success only when the answer is complete, and the error never shows it", async () => {
+  const { id: _id, ...noId } = control
+  const { url: _url, ...noUrl } = control
+  const { expiresAt: _end, ...noEnd } = control
+  for (const share of [undefined, null, {}, noId, noUrl, noEnd, { ...control, id: "" }, { ...control, url: "https://pc.kyora.run/" }, { ...control, url: 7 }, { ...control, expiresAt: "soon" }]) {
+    for (const flags of [[], ["--json"]]) {
+      answer = { url: link.url, share }
+      const result = await run(["share", id, "screen", "--control", ...flags])
+      expect([JSON.stringify(share), result.code === 0, result.stdout]).toEqual([JSON.stringify(share), false, ""])
+      expect(result.stderr).toContain("incomplete control link")
+      expect(result.stderr).not.toContain("kctl_")
+    }
+  }
+  answer = null
+  const empty = await run(["share", id, "screen", "--control"])
+  expect(empty.code).not.toBe(0)
+  expect(empty.stderr).toContain("incomplete control link")
+})
+
+test("share --revoke says which link ended, and --json stays one object", async () => {
+  const result = await run(["share", id, "--revoke", control.id])
+  expect([result.code, result.stdout]).toEqual([0, ""])
+  expect(result.stderr).toContain(`ended ${control.id}`)
+  const json = await run(["share", id, "--revoke", control.id, "--json"])
+  expect(JSON.parse(json.stdout)).toEqual({ revoked: control.id })
+  expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual(Array(2).fill(`/v1/sandboxes/${id}/shares/${control.id}`))
+})
+
+test("an image of another system is refused before the create; a plain Linux sandbox's image is left to the server", async () => {
+  const env = platformEnv(server.url.toString(), { HOME: root })
+  for (const args of [
+    ["--os", "windows", "--stealth", "--image", "macos-15"], ["--os", "windows", "--image", "desktop"], ["--os", "macos", "--image", "windows-desktop"],
+    ["--os", "macos", "--image", "desktop"], ["--stealth", "--image", "windows-desktop"], ["--os", "linux", "--stealth", "--image", "macos-15-desktop"], ["--arch", "arm64", "--image", "windows-ci"],
+  ]) {
+    const result = await cli(["create", ...args], { cwd: root, env })
+    expect([args.join(" "), result.code]).toEqual([args.join(" "), 125])
+    expect(result.stderr).toContain(`--image ${args.at(-1)} is a`)
+  }
+  expect(calls).toHaveLength(0)
+  for (const args of [["--image", "macos-15"], ["--os", "linux", "--image", "windows-tools"], ["--os", "windows", "--stealth", "--image", "windows-desktop"], ["--os", "macos", "--image", "macos-15-desktop"], ["--arch", "arm64", "--image", "desktop"], ["--stealth", "--image", "desktop"]]) {
+    expect([args.join(" "), (await cli(["create", ...args], { cwd: root, env })).code]).toEqual([args.join(" "), 0])
+  }
 })
 
 test("share --list says which links have control", async () => {

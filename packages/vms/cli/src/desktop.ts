@@ -33,11 +33,17 @@ export interface ControlLink {
   expiresAt?: string
 }
 
+// whether an answer's share has all that a person needs to use the link and to end it
+const complete = (share: DesktopLink["share"] | null): share is NonNullable<DesktopLink["share"]> =>
+  typeof share?.id === "string" && /^share_[A-Za-z0-9_-]{16}$/.test(share.id)
+  && typeof share.url === "string" && /^https?:\/\/[^\s#]+#kctl_\S+$/.test(share.url)
+  && typeof share.expiresAt === "string" && !Number.isNaN(Date.parse(share.expiresAt))
+
 // a link to a desktop with full control: durable where the account has those, else the 60 s sign-in link
 export async function controlLink(api: VmsClient, id: string, ttlSeconds = CONTROL_TTL_SECONDS): Promise<ControlLink> {
   try {
-    const { share } = await api.openDesktop(id, undefined, { share: true, ttlSeconds })
-    if (!share) throw new Error("the sandbox did not return a control link")
+    const share = (await api.openDesktop(id, undefined, { share: true, ttlSeconds }) as DesktopLink | null)?.share
+    if (!complete(share)) throw new Error(`the server answered with an incomplete control link. If it made one, kyora vms share ${id} --list shows it`)
     return { url: share.url, id: share.id, expiresAt: share.expiresAt }
   } catch (error) {
     if (!(error instanceof ApiError)) throw error
