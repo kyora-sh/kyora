@@ -172,8 +172,10 @@ sandbox (run, create, new):
                     4/16G or 8/32G), disk 150G. Exec and files under /work, which
                     is D:\\work (no --git, terminal, snapshots or hibernation).
                     Access depends on the account. A direct server boots its own image.
-  --stealth         create only, kyora cloud sandbox with a dedicated GPU passed through (Linux or
-                    Windows, limited access, open network); --os windows --open uses windows-desktop
+  --stealth         create only, a cloud desktop with a dedicated GPU and open network
+                    (limited access). Defaults to the Linux GPU desktop or, with --os windows,
+                    windows-desktop (64G disk). --image desktop selects the same default.
+                    Ignores KYORA_VMS_IMAGE and kyora.image.lock.
   --display WxH     a desktop image's screen size, e.g. 1024x768 (default 1280x800, at most 2560x1440)
   --region ID       kyora cloud: run in this region and only there (eu, us, apac; default:
                     $KYORA_VMS_REGION, else your default). global, or none: a region is
@@ -454,7 +456,9 @@ function sandboxSpec(values: Values, { image: withImage = true }: { image?: bool
   }
   // KYORA_VMS_IMAGE names a Linux image: a macOS, Windows, arm64 or stealth sandbox boots its own unless --image says otherwise
   const image = withImage ? values.image ?? (guest || spec.arch || spec.stealth ? undefined : process.env.KYORA_VMS_IMAGE?.trim() || undefined) : undefined
-  if (image !== undefined) {
+  if (spec.stealth && (image === undefined || image === "desktop")) {
+    if (guest === "windows") spec.image = WINDOWS_DESKTOP
+  } else if (image !== undefined) {
     if (!IMAGE_PATTERN.test(image) && !isImageId(image) && !isPinnedRef(image)) usage(`${values.image === undefined ? "KYORA_VMS_IMAGE" : "--image"} must be a short lowercase name, e.g. desktop, or one of your account's images: name, name@N, name@sha256:… or img_…`)
     const system = guest || spec.arch || spec.stealth ? imageSystem(image) : null
     if (system && system !== (guest ?? "linux")) usage(`--image ${image} is a ${SYSTEMS[system]} image, and this sandbox is ${SYSTEMS[guest ?? "linux"]}`)
@@ -688,7 +692,6 @@ export async function vmsMain(argv: string[]): Promise<number> {
       const name = positionals.length ? validName(positionals[0]!) : undefined
       const wait = waitSeconds(values)
       const made = await spec()
-      if (made.os === "windows" && made.stealth && values.open) made.image ??= WINDOWS_DESKTOP
       if (name !== undefined) made.name = name
       return create(api, made, wait, asJson, Boolean(values.open))
     }

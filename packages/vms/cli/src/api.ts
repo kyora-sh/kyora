@@ -249,7 +249,7 @@ export interface CreateOptions {
   wait?: number
   /**
    * ms past `wait` the client keeps polling before it gives up on a line that never answers and
-   * takes the create out of it (default 60 s, 300 s for Windows desktop)
+   * takes the create out of it (default 60 s, 300 s for Linux stealth and Windows desktop)
    */
   graceMs?: number
   /** aborting it while the create waits in line takes it out (a sandbox it was just given goes too) */
@@ -611,9 +611,9 @@ export const WINDOWS_DESKTOP = "windows-desktop"
 
 const TIMEOUTS = { short: 30_000, create: 120_000, desktopCreate: 300_000, exec: 120_000, computer: 120_000 }
 
-// a windows desktop restarts once while it sets up, so create and queue grace need time for two boots
-const desktopCreate = (spec: Pick<CreateSpec, "image" | "os">): boolean => spec.image === WINDOWS_DESKTOP && (spec.os === undefined || spec.os === "windows")
-const createTimeout = (spec: Pick<CreateSpec, "image" | "os">): number => desktopCreate(spec) ? TIMEOUTS.desktopCreate : TIMEOUTS.create
+const desktopCreate = (spec: CreateSpec): boolean =>
+  (spec.stealth === true && spec.os !== "windows") || (spec.image === WINDOWS_DESKTOP && (spec.os === undefined || spec.os === "windows"))
+const createTimeout = (spec: CreateSpec): number => desktopCreate(spec) ? TIMEOUTS.desktopCreate : TIMEOUTS.create
 
 /** a queued create's long poll: the server answers within this many seconds, sooner with news */
 const QUEUE_POLL_S = 25
