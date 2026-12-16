@@ -1,6 +1,7 @@
 import { resolveTarget, shortIds } from "./names"
 import { ApiError, type CreateSpec, type ExecRequest, type Health, type NodeInfo, type Sandbox, type VmsClient } from "./api"
 import type { Config } from "./config"
+import { newDesktop, showSignIn } from "./desktop"
 import { execDeadline, reattachPolicy, runExec, timeoutGraceMs } from "./exec"
 import { describeHistory, historyHint, installHistory, prepareHistory, withHistory, type History, type HistoryOptions } from "./history"
 import { Interrupt } from "./interrupt"
@@ -25,24 +26,47 @@ export function printTable(rows: string[][]): void {
 /**
  * Prints only the id on stdout, so `id=$(kyora vms create)` works. With no room on kyora cloud it
  * waits in line up to `wait` seconds; Ctrl-C meanwhile takes it out of line, and a sandbox that
- * arrives after a Ctrl-C is destroyed rather than printed.
+ * arrives after a Ctrl-C is destroyed rather than printed. With `open`, also opens its desktop as
+ * `kyora vms desktop` does; the sandbox stays and is printed when that fails.
  */
-export async function create(api: VmsClient, spec: CreateSpec, wait: number, asJson: boolean): Promise<number> {
+export async function create(api: VmsClient, spec: CreateSpec, wait: number, asJson: boolean, open = false): Promise<number> {
   const interrupt = new Interrupt()
+  let sandbox: Sandbox
   try {
-    const sandbox = await api.create(spec, { wait, graceMs: timeoutGraceMs(), signal: interrupt.signal, onQueued: queueNotes(wait) })
+    sandbox = await api.create(spec, { wait, graceMs: timeoutGraceMs(), signal: interrupt.signal, onQueued: queueNotes(wait) })
     if (interrupt.interrupted) {
       await destroyQuietly(api, sandbox.id)
       return interrupt.code!
     }
-    if (asJson) printJson(sandbox)
-    else {
+    if (asJson && !open) printJson(sandbox)
+    else if (!asJson) {
       console.log(sandbox.id)
       note(`${sandbox.name ? `${sandbox.name} · ` : ""}${sandbox.id} ${describe(sandbox)}`)
       regionNote(sandbox)
     }
+  } catch (error) {
+    if (interrupt.interrupted) return interrupt.code!
+    throw error
+  } finally {
+    interrupt.dispose()
+  }
+  return open ? openNew(api, sandbox, asJson) : 0
+}
+
+// open the desktop of a newly created sandbox; the sandbox stays and is printed on failure or Ctrl-C
+async function openNew(api: VmsClient, sandbox: Sandbox, asJson: boolean): Promise<number> {
+  const { id } = sandbox
+  const interrupt = new Interrupt("not waiting for the desktop")
+  try {
+    const link = await newDesktop(api, id, interrupt.signal)
+    if (asJson) printJson({ ...sandbox, desktopLink: link })
+    else if (link.loginUrl) showSignIn(link, true)
+    else note(`desktop: ${link.url}`)
     return 0
   } catch (error) {
+    if (asJson) printJson(sandbox)
+    const gone = error instanceof ApiError && error.status === 404 ? await sandboxEnded(api, id, interrupt.signal) : null
+    note(gone ?? `${id} is running, its desktop is not open: try kyora vms desktop ${id}, or end it with kyora vms rm ${id}`)
     if (interrupt.interrupted) return interrupt.code!
     throw error
   } finally {
