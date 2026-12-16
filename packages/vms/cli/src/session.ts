@@ -2,7 +2,7 @@ import { resolveTarget, shortIds } from "./names"
 import { ApiError, type CreateSpec, type ExecRequest, type Health, type NodeInfo, type Sandbox, type VmsClient } from "./api"
 import type { Config } from "./config"
 import { newDesktop, showSignIn } from "./desktop"
-import { execDeadline, reattachPolicy, runExec, timeoutGraceMs } from "./exec"
+import { execDeadline, queueGraceOverride, reattachPolicy, runExec } from "./exec"
 import { describeHistory, historyHint, installHistory, prepareHistory, withHistory, type History, type HistoryOptions } from "./history"
 import { Interrupt } from "./interrupt"
 import { FAILED, note, printJson, queueNotes, regionNote, summarizeList } from "./output"
@@ -33,7 +33,7 @@ export async function create(api: VmsClient, spec: CreateSpec, wait: number, asJ
   const interrupt = new Interrupt()
   let sandbox: Sandbox
   try {
-    sandbox = await api.create(spec, { wait, graceMs: timeoutGraceMs(), signal: interrupt.signal, onQueued: queueNotes(wait) })
+    sandbox = await api.create(spec, { wait, ...queueGraceOverride(), signal: interrupt.signal, onQueued: queueNotes(wait) })
     if (interrupt.interrupted) {
       await destroyQuietly(api, sandbox.id)
       return interrupt.code!

@@ -1,7 +1,7 @@
 import { userEgressAllow } from "@kyora-sh/hostnames"
 import { resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { NETWORKS, VERSION, VmsClient, type CreateSpec, type ExecRequest, type Network } from "./api"
+import { NETWORKS, VERSION, VmsClient, WINDOWS_DESKTOP, type CreateSpec, type ExecRequest, type Network } from "./api"
 import { completion, completionNames } from "./completion"
 import { confirmAll, ergonomicCommand, SIZES } from "./ergonomics"
 import { resolveDestructiveTarget, resolveTarget, sandboxArgs, validName } from "./names"
@@ -10,7 +10,7 @@ import { imageCommand, isImageId } from "./account-images"
 import { isPinnedRef, lockedImage } from "./image-refs"
 import { checkUrl, loadConfig } from "./config"
 import { gitMax, type HistoryOptions } from "./history"
-import { showSignIn } from "./desktop"
+import { controlLink, showSignIn } from "./desktop"
 import { login, logout, whoami } from "./login"
 import { orgList, orgUse } from "./orgs"
 import { FAILED, json, note, printJson, write } from "./output"
@@ -69,8 +69,10 @@ more commands (every sandbox argument accepts a name, id or unique id prefix):
                                             --record BUCKET[/PREFIX] keeps it as fMP4 and HLS in your bucket (a broadcast),
                                             in segments of --segment-seconds N (2-10, default 10)
   kyora vms share <x> --list|--revoke ID   list active shares or revoke one and close its viewers
-  kyora vms share <x> screen --control      print a full-control desktop link. Open within 60 s.
-                                            desktop <x> --stop closes all desktop sessions
+  kyora vms share <x> screen --control      print a link to the desktop with full control (--ttl 2h, at most 24h);
+                                            --list shows it, --revoke ID ends it, desktop <x> --stop ends all;
+                                            an account without durable links gets one that must be opened
+                                            within 60 s, and --ttl does not apply to it
   kyora vms desktop <x> [--no-open]         open a desktop sandbox's screen in your browser, full control, behind
                                             your kyora login; prints its URL (run it again to sign in again);
                                             --no-open and --json print the 60 s sign-in link instead of opening it
@@ -170,6 +172,8 @@ sandbox (run, create, new):
                     4/16G or 8/32G), disk 150G. Exec and files under /work, which
                     is D:\\work (no --git, terminal, snapshots or hibernation).
                     Access depends on the account. A direct server boots its own image.
+  --stealth         create only, kyora cloud sandbox with a dedicated GPU passed through (Linux or
+                    Windows, limited access, open network); --os windows --open uses windows-desktop
   --display WxH     a desktop image's screen size, e.g. 1024x768 (default 1280x800, at most 2560x1440)
   --region ID       kyora cloud: run in this region and only there (eu, us, apac; default:
                     $KYORA_VMS_REGION, else your default). global, or none: a region is
@@ -265,6 +269,7 @@ const OPTIONS = {
   image: { type: "string" },
   os: { type: "string" },
   arch: { type: "string" },
+  stealth: { type: "boolean" },
   cpus: { type: "string" },
   "allocated-cpus": { type: "string" },
   "cpu-limit": { type: "string" },
@@ -343,7 +348,7 @@ const COMMAND: Option[] = ["timeout", "env", "cwd", "stdin"]
 const VERBS: Record<string, Option[]> = {
   usage: [],
   run: ["name", ...SANDBOX, "os", "private-network", ...COMMAND, "dir", "no-git", "git", "git-depth", "git-base", "shards", "out", "to", "keep"],
-  create: [...SANDBOX, "os", "arch", "private-network", "name", "open"],
+  create: [...SANDBOX, "os", "arch", "stealth", "private-network", "name", "open"],
   new: [...SANDBOX, "private-network", "name", "env", "cwd", "clipboard"],
   attach: ["view", "clipboard"],
   rename: [],
@@ -439,16 +444,22 @@ function sandboxSpec(values: Values, { image: withImage = true }: { image?: bool
   if (values.os !== undefined && values.os !== "linux" && values.os !== "macos" && values.os !== "windows") usage("--os is linux, macos or windows")
   const guest = values.os === "macos" || values.os === "windows" ? values.os : null
   if (guest) spec.os = guest
+  if (values.stealth) {
+    if (guest === "macos") usage("--stealth requires Linux or Windows")
+    spec.stealth = true
+  }
   if (values.arch !== undefined) {
-    if (values.arch !== "arm64" || guest) usage("--arch arm64 is for Linux sandboxes")
+    if (values.arch !== "arm64" || guest || values.stealth) usage("--arch arm64 is for Linux sandboxes without stealth")
     spec.arch = "arm64"
   }
-  // KYORA_VMS_IMAGE names a Linux image: a macOS, Windows or arm64 sandbox boots its own unless --image says otherwise
-  const image = withImage ? values.image ?? (guest || spec.arch ? undefined : process.env.KYORA_VMS_IMAGE?.trim() || undefined) : undefined
+  // KYORA_VMS_IMAGE names a Linux image: a macOS, Windows, arm64 or stealth sandbox boots its own unless --image says otherwise
+  const image = withImage ? values.image ?? (guest || spec.arch || spec.stealth ? undefined : process.env.KYORA_VMS_IMAGE?.trim() || undefined) : undefined
   if (image !== undefined) {
     if (!IMAGE_PATTERN.test(image) && !isImageId(image) && !isPinnedRef(image)) usage(`${values.image === undefined ? "KYORA_VMS_IMAGE" : "--image"} must be a short lowercase name, e.g. desktop, or one of your account's images: name, name@N, name@sha256:… or img_…`)
+    const system = guest || spec.arch || spec.stealth ? imageSystem(image) : null
+    if (system && system !== (guest ?? "linux")) usage(`--image ${image} is a ${SYSTEMS[system]} image, and this sandbox is ${SYSTEMS[guest ?? "linux"]}`)
     // a name kyora.image.lock pins here boots the pinned version, never whatever is newest; the lock pins account images, which are Linux x64
-    try { spec.image = guest || spec.arch ? image : lockedImage(image, process.cwd(), note) } catch (error) { usage(error instanceof Error ? error.message : String(error)) }
+    try { spec.image = guest || spec.arch || spec.stealth ? image : lockedImage(image, process.cwd(), note) } catch (error) { usage(error instanceof Error ? error.message : String(error)) }
   }
   if (values.display !== undefined) spec.display = parseDisplay(values.display)
   // like the image: an agent's wrapper sets KYORA_VMS_REGION once, --region wins for one call
@@ -468,6 +479,12 @@ const ORG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/
 const REGION_PATTERN = /^[a-z][a-z0-9-]{1,23}$/
 
 /** kyora-vmd's and the platform's rule for image names */
+const SYSTEMS = { linux: "Linux", macos: "macOS", windows: "Windows" } as const
+
+// the system of kyora's own images, by name; null for any other, which only the server knows
+const imageSystem = (image: string): keyof typeof SYSTEMS | null =>
+  /^macos-\d+(?:-desktop)?$/.test(image) ? "macos" : /^windows-(?:ci|desktop)$/.test(image) ? "windows" : image === "desktop" ? "linux" : null
+
 const IMAGE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 /** seconds a create may wait in line for room: --wait, 0 for --no-wait, else the default */
@@ -671,6 +688,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
       const name = positionals.length ? validName(positionals[0]!) : undefined
       const wait = waitSeconds(values)
       const made = await spec()
+      if (made.os === "windows" && made.stealth && values.open) made.image ??= WINDOWS_DESKTOP
       if (name !== undefined) made.name = name
       return create(api, made, wait, asJson, Boolean(values.open))
     }
@@ -766,16 +784,17 @@ export async function vmsMain(argv: string[]): Promise<number> {
     }
     case "share": {
       const [target, stream, extra] = positionals
+      for (const [name, value] of Object.entries(values)) if (typeof value === "string" && !value.trim()) usage(`--${name} needs a value`)
       if (values.control) {
-        if (!target || positionals.length !== 2 || stream !== "screen" || Object.keys(values).some((name) => name !== "control" && name !== "json")) usage("usage: kyora vms share <sandbox> screen --control [--json]")
+        if (!target || positionals.length !== 2 || stream !== "screen" || Object.keys(values).some((name) => name !== "control" && name !== "json" && name !== "ttl")) usage("usage: kyora vms share <sandbox> screen --control [--ttl 2h] [--json]")
+        const ttl = values.ttl ? parseSeconds(values.ttl, "--ttl") : undefined
+        if (ttl !== undefined && ttl > 86400) usage("share --ttl is at most 24h")
         const id = await resolveTarget(api, target)
-        const link = await api.openDesktop(id, undefined, { share: true })
-        if (!link.loginUrl?.startsWith(`${link.url}/_kyora/login#`)) throw new Error("the sandbox did not return a desktop sign-in link")
-        if (asJson) printJson({ url: link.loginUrl, control: true, sandboxId: id })
-        else {
-          note(`Anyone with this link can take full control within 60 s. End all desktop sessions with kyora vms desktop ${id} --stop`)
-          console.log(link.loginUrl)
-        }
+        const link = await controlLink(api, id, ttl)
+        if (!link.id) note(`Durable control links aren't enabled for this account, so this link must be opened within 60 s${ttl === undefined ? "" : " and --ttl did not apply"}. Anyone who opens it in time gets full control. End all desktop sessions with kyora vms desktop ${id} --stop`)
+        else if (!asJson) note(`Anyone with this link has full control until ${link.expiresAt}. End it with kyora vms share ${id} --revoke ${link.id}`)
+        if (asJson) printJson({ url: link.url, control: true, sandboxId: id, ...(link.id ? { id: link.id, expiresAt: link.expiresAt } : {}) })
+        else console.log(link.url)
         return 0
       }
       if (!target || extra || (values.list && values.revoke) || ((values.list || values.revoke) && (stream || values.ttl))) usage("usage: kyora vms share <sandbox> screen|tty:<session> [--ttl 2h], or --list, or --revoke <id>")
@@ -811,10 +830,11 @@ export async function vmsMain(argv: string[]): Promise<number> {
       if (values.list) {
         const listed = await api.listShares(id)
         if (asJson) printJson(listed)
-        else for (const share of listed.shares) console.log(`${share.id}  ${share.stream === "tty" ? `tty:${share.session}` : share.display ? `screen:${share.display.socket}` : "screen"}${share.quality === "low" ? " (low)" : ""}${share.mode === "broadcast" ? " (broadcast)" : ""}${share.keys === "full" ? " (keys full)" : ""}${share.recording ? ` (recording ${share.recording.state}: ${share.recording.bucket}/${share.recording.path})` : ""}  ${share.expiresAt}`)
+        else for (const share of listed.shares) console.log(`${share.id}  ${share.control ? "control" : share.stream === "tty" ? `tty:${share.session}` : share.display ? `screen:${share.display.socket}` : "screen"}${share.quality === "low" ? " (low)" : ""}${share.mode === "broadcast" ? " (broadcast)" : ""}${share.keys === "full" ? " (keys full)" : ""}${share.recording ? ` (recording ${share.recording.state}: ${share.recording.bucket}/${share.recording.path})` : ""}  ${share.expiresAt}`)
       } else if (values.revoke) {
         await api.revokeShare(id, values.revoke)
         if (asJson) printJson({ revoked: values.revoke })
+        else note(`ended ${values.revoke}`)
       } else {
         // a recording is a broadcast's: --record alone asks for one
         const mode = values.mode === "broadcast" || values.mode === "vnc" ? values.mode : record ? "broadcast" : undefined

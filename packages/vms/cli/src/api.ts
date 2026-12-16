@@ -26,6 +26,8 @@ export interface Share {
   url?: string
   wsUrl?: string
   stream: "screen" | "tty"
+  /** a link to the desktop with full control; every other share is view only */
+  control?: boolean
   session: string | null
   /** a screen share's display: null for kyora's own desktop */
   display?: ShareDisplay | null
@@ -175,6 +177,7 @@ export interface CreateSpec {
    */
   os?: "linux" | "macos" | "windows"
   arch?: "arm64"
+  stealth?: boolean
   labels?: Record<string, string>
   /** a desktop image's screen size; its default is 1280x800 */
   display?: { width: number; height: number }
@@ -232,7 +235,12 @@ export interface Snapshot {
 export interface Exposure { label: string; port: number; private: boolean; trusted?: boolean; url: string; sandboxId?: string; running?: boolean }
 
 // a sandbox's desktop link: url behind kyora's login, loginUrl signs this browser in within 60 s
-export interface DesktopLink { url: string; loginUrl?: string; expiresAt?: string | null }
+export interface DesktopLink {
+  url: string
+  loginUrl?: string
+  expiresAt?: string | null
+  share?: { id: string; url: string; control: true; expiresAt: string }
+}
 
 export interface ListOptions { labels?: Record<string, string>; signal?: AbortSignal }
 
@@ -241,7 +249,7 @@ export interface CreateOptions {
   wait?: number
   /**
    * ms past `wait` the client keeps polling before it gives up on a line that never answers and
-   * takes the create out of it (the server ends the wait at `wait` itself; default 60 s)
+   * takes the create out of it (default 60 s, 300 s for Windows desktop)
    */
   graceMs?: number
   /** aborting it while the create waits in line takes it out (a sandbox it was just given goes too) */
@@ -599,7 +607,13 @@ const SHARED_CODE_HINTS: Record<string, string> = {
   snapshot_not_ready: "the snapshot is still being taken; `kyora vms snapshot show <snap>` shows when it is ready",
 }
 
-const TIMEOUTS = { short: 30_000, create: 120_000, exec: 120_000, computer: 120_000 }
+export const WINDOWS_DESKTOP = "windows-desktop"
+
+const TIMEOUTS = { short: 30_000, create: 120_000, desktopCreate: 300_000, exec: 120_000, computer: 120_000 }
+
+// a windows desktop restarts once while it sets up, so create and queue grace need time for two boots
+const desktopCreate = (spec: Pick<CreateSpec, "image" | "os">): boolean => spec.image === WINDOWS_DESKTOP && (spec.os === undefined || spec.os === "windows")
+const createTimeout = (spec: Pick<CreateSpec, "image" | "os">): number => desktopCreate(spec) ? TIMEOUTS.desktopCreate : TIMEOUTS.create
 
 /** a queued create's long poll: the server answers within this many seconds, sooner with news */
 const QUEUE_POLL_S = 25
@@ -985,11 +999,13 @@ export class VmsClient {
     }
     const platform = (await this.kind()) === "platform"
     if (spec.arch && !platform) throw new ApiError("create sandbox: --arch arm64 needs kyora cloud", 0, "invalid_request")
+    if (spec.stealth && !platform) throw new ApiError("create sandbox: --stealth needs kyora cloud", 0, "invalid_request")
     const wait = options.wait && options.wait > 0 && platform ? options.wait : 0
     options.signal?.throwIfAborted()
-    const response = platform ? await this.keyedCreate(wait > 0 ? { ...spec, wait } : spec, options.signal) : await this.send("create sandbox", "POST", "/v1/sandboxes", { json: spec, timeout: TIMEOUTS.create })
+    const response = platform ? await this.keyedCreate(wait > 0 ? { ...spec, wait } : spec, options.signal) : await this.send("create sandbox", "POST", "/v1/sandboxes", { json: spec, timeout: createTimeout(spec) })
     const body = (await response.json()) as unknown
-    if (response.status === 202 && isTicket(body)) return this.waitInLine(body, { wait, at: started + wait * 1000 + (options.graceMs ?? QUEUE_GRACE_MS) }, options)
+    const grace = desktopCreate(spec) ? TIMEOUTS.desktopCreate : QUEUE_GRACE_MS
+    if (response.status === 202 && isTicket(body)) return this.waitInLine(body, { wait, at: started + wait * 1000 + (options.graceMs ?? grace) }, options)
     return body as Sandbox
   }
 
@@ -1004,7 +1020,7 @@ export class VmsClient {
     const headers = { "Idempotency-Key": key, "Cloudflare-Workers-Version-Key": key }
     for (let attempt = 1; ; attempt++) {
       signal?.throwIfAborted()
-      const response = await this.send("create sandbox", "POST", "/v1/sandboxes", { json, timeout: TIMEOUTS.create, headers, accept: [500, 503] })
+      const response = await this.send("create sandbox", "POST", "/v1/sandboxes", { json, timeout: createTimeout(json), headers, accept: [500, 503] })
       if (response.ok) return response
       const error = await apiError("create sandbox", response.clone(), "platform")
       const keyed = response.headers.get("idempotency-key") === key && (error.code === "do_reset" || error.code === "internal")
@@ -1277,7 +1293,7 @@ export class VmsClient {
   }
 
   // open or create the sandbox's desktop link and start the guest viewer
-  async openDesktop(id: string, signal?: AbortSignal, options: { share?: boolean } = {}): Promise<DesktopLink> {
+  async openDesktop(id: string, signal?: AbortSignal, options: { share?: boolean; ttlSeconds?: number } = {}): Promise<DesktopLink> {
     const response = await this.send("open the sandbox's desktop", "POST", `${sandboxPath(id)}/desktop`, { json: options, timeout: TIMEOUTS.create, signal })
     return (await response.json()) as DesktopLink
   }
@@ -1453,7 +1469,7 @@ export class VmsClient {
   }
 
   async listShares(id: string): Promise<{ shares: Share[] }> {
-    return this.call("list sandbox shares", "GET", `${sandboxPath(id)}/shares`)
+    return this.call("list sandbox shares", "GET", `${sandboxPath(id)}/shares?control=1`)
   }
 
   async revokeShare(id: string, shareId: string): Promise<void> {

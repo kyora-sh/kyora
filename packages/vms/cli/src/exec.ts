@@ -154,8 +154,14 @@ export function positiveEnv(name: string, fallback: number): number {
 }
 
 /** how long after --timeout kyora waits for the command's exit before it gives up on it */
-export function timeoutGraceMs(): number {
-  return positiveEnv("KYORA_VMS_TIMEOUT_GRACE_MS", 60_000)
+export function timeoutGraceMs(fallback = 60_000): number {
+  return positiveEnv("KYORA_VMS_TIMEOUT_GRACE_MS", fallback)
+}
+
+// only override queue grace when the env var is set, so api.ts keeps its per-guest default
+export function queueGraceOverride(): { graceMs?: number } {
+  const graceMs = timeoutGraceMs(0)
+  return graceMs ? { graceMs } : {}
 }
 
 /** when kyora stops waiting for a command, whatever its stream is doing */
