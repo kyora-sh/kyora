@@ -131,6 +131,7 @@ export interface Sandbox {
   requestedRegion?: string
   /** kyora cloud: `macos` for a macOS sandbox, `windows` for a Windows one; absent: Linux */
   os?: "macos" | "windows"
+  arch?: "arm64"
   /** kyora cloud, once it ended: when, and why in the platform's words (`status` alone does not say why) */
   destroyedAt?: string
   reason?: string | null
@@ -173,6 +174,7 @@ export interface CreateSpec {
    * (exec and files under /work, network open), each for the accounts kyora enabled it for; absent: Linux
    */
   os?: "linux" | "macos" | "windows"
+  arch?: "arm64"
   labels?: Record<string, string>
   /** a desktop image's screen size; its default is 1280x800 */
   display?: { width: number; height: number }
@@ -228,6 +230,9 @@ export interface Snapshot {
 }
 
 export interface Exposure { label: string; port: number; private: boolean; trusted?: boolean; url: string; sandboxId?: string; running?: boolean }
+
+// a sandbox's desktop link: url behind kyora's login, loginUrl signs this browser in within 60 s
+export interface DesktopLink { url: string; loginUrl?: string; expiresAt?: string | null }
 
 export interface ListOptions { labels?: Record<string, string>; signal?: AbortSignal }
 
@@ -979,6 +984,7 @@ export class VmsClient {
       spec = rest
     }
     const platform = (await this.kind()) === "platform"
+    if (spec.arch && !platform) throw new ApiError("create sandbox: --arch arm64 needs kyora cloud", 0, "invalid_request")
     const wait = options.wait && options.wait > 0 && platform ? options.wait : 0
     options.signal?.throwIfAborted()
     const response = platform ? await this.keyedCreate(wait > 0 ? { ...spec, wait } : spec, options.signal) : await this.send("create sandbox", "POST", "/v1/sandboxes", { json: spec, timeout: TIMEOUTS.create })
@@ -1268,6 +1274,16 @@ export class VmsClient {
 
   async unexpose(id: string, label: string): Promise<void> {
     await this.send("unexpose port", "DELETE", `${sandboxPath(id)}/ports/${encodeURIComponent(label)}`, { timeout: TIMEOUTS.create, accept: [204] })
+  }
+
+  // open or create the sandbox's desktop link and start the guest viewer
+  async openDesktop(id: string, signal?: AbortSignal, options: { share?: boolean } = {}): Promise<DesktopLink> {
+    const response = await this.send("open the sandbox's desktop", "POST", `${sandboxPath(id)}/desktop`, { json: options, timeout: TIMEOUTS.create, signal })
+    return (await response.json()) as DesktopLink
+  }
+
+  async endDesktop(id: string): Promise<void> {
+    await this.send("end the sandbox's desktop link", "DELETE", `${sandboxPath(id)}/desktop`, { timeout: TIMEOUTS.create, accept: [204] })
   }
 
   async releaseName(label: string): Promise<void> {

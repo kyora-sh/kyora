@@ -20,7 +20,7 @@ export class Interrupt {
   private readonly listeners: [Handled, () => void][] = []
   code: number | null = null
 
-  constructor() {
+  constructor(private readonly doing = "stopping the remote command and cleaning up") {
     for (const signal of Object.keys(SIGNALS) as Handled[]) {
       const listener = () => this.fire(signal)
       process.on(signal, listener)
@@ -46,7 +46,7 @@ export class Interrupt {
       process.exit(this.code)
     }
     this.code = 128 + SIGNALS[signal]
-    note(`${signal}: stopping the remote command and cleaning up (send it again to exit now)`)
+    note(`${signal}: ${this.doing} (send it again to exit now)`)
     this.controller.abort(new Interrupted(signal))
   }
 

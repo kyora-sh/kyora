@@ -6,7 +6,7 @@ import type { VmsClient } from "./api"
 import { isFullId } from "./names"
 import { readJson, writeData } from "./runtime"
 
-export const SUBCOMMANDS = "new ls usage top attach rm run create shell share ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore"
+export const SUBCOMMANDS = "new ls usage top attach rm run create shell share desktop ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore"
 const safeName = (name: unknown): name is string => typeof name === "string" && /^[a-z0-9-]{1,32}$/.test(name)
 const safeCandidate = (name: unknown): name is string => typeof name === "string" && (safeName(name) || isFullId(name))
 const TOKEN_SCOPES = "vms:read vms:write vms:exec vms:share public-urls images storage storage:presign projects:read deploys"
@@ -14,7 +14,7 @@ const TOKEN_FLAGS = "--scope --project --label --region --max-sandboxes --max-vc
 const SNAPSHOT_SUBCOMMANDS = "create ls list show rm delete restore"
 const SNAPSHOT_FLAGS = "--full --name --ttl --no-wait --json"
 const RESTORE_FLAGS = "--no-share --size --network --allow --cpus --allocated-cpus --cpu-limit --max-memory --autoscale --memory --disk --ttl --idle --display --region --wait --no-wait --name --no-resume --json"
-const TARGETS = "attach ssh shell share ls exec push pull rm screenshot computer rename ttl resize network"
+const TARGETS = "attach ssh shell share desktop ls exec push pull rm screenshot computer rename ttl resize network"
 
 export async function completionNames(api: VmsClient, key: string): Promise<string[]> {
   const digest = createHash("sha256").update(key).digest("hex")
