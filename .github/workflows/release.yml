@@ -175,7 +175,7 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: packages/sdk/python/dist
-          attestations: ${{ needs.preflight.outputs.attestations }}
+          attestations: ${{ needs.preflight.outputs.attestations == 'true' }}
           # dist holds only the files PyPI lacked; this covers one it shows late
           skip-existing: true
       - run: bun .github/scripts/release.ts pypi-finish

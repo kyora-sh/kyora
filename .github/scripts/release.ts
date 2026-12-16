@@ -137,6 +137,8 @@ async function pack(pkg: Pkg, commit: string, policy: ReturnType<typeof releaseP
   if (manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error(`${pkg.name}: packed ${manifest.name}@${manifest.version}`)
   if (manifest.gitHead !== commit) throw new Error(`${pkg.name}: the packed package.json does not record gitHead ${commit}`)
   if (JSON.stringify(manifest).includes("workspace:")) throw new Error(`${pkg.name}: the packed package.json still has workspace: ranges`)
+  // npm lets a package's own publishConfig override the flag and the environment
+  if (policy.provenance === "false" && manifest.publishConfig?.provenance) throw new Error(`${pkg.name}: publishConfig asks for provenance, which a private repository cannot give`)
   if (policy.provenance === "true") {
     const repository = typeof manifest.repository === "string" ? manifest.repository : manifest.repository?.url
     if (!/github\.com[/:]kyora-sh\/kyora(\.git)?$/.test(repository ?? "")) throw new Error(`${pkg.name}: repository must point at github.com/kyora-sh/kyora for provenance`)
