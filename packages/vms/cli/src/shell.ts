@@ -575,8 +575,10 @@ export async function shell(api: VmsClient, id: string, options: ShellOptions): 
     io.status("shell needs a terminal: stdin and stdout aren't one (for a command, use kyora vms exec)")
     return FAILED
   }
-  // the sandbox is there and has terminals: real answers, before the terminal goes raw
-  await api.ttySessions(id)
+  await api.ttySessions(id).catch((error: unknown) => {
+    if (!options.cmd && error instanceof ApiError && error.status === 503 && error.code === "waking") return
+    throw error
+  })
   if (options.cmd) await api.ttyCreate(id, { name: options.name, cmd: options.cmd, ...(options.cwd ? { cwd: options.cwd } : {}), ...(options.env ? { env: options.env } : {}), ...serverSize(io.size()) })
   const session = new Shell(api, id, { ...options, io })
   const stops = [
@@ -601,7 +603,15 @@ export async function shell(api: VmsClient, id: string, options: ShellOptions): 
 
 /** `kyora vms shell <id> --list` */
 export async function listSessions(api: VmsClient, id: string, json: boolean): Promise<number> {
-  const sessions = await api.ttySessions(id)
+  const sessions = await api.ttySessions(id, undefined, { passive: true }).catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 409 && error.code === "hibernated") return null
+    throw error
+  })
+  if (sessions === null) {
+    if (json) printJson({ sessions, asleep: true })
+    else console.log(`${id} is asleep: its terminals are unknown until it wakes`)
+    return 0
+  }
   if (json) {
     printJson({ sessions })
     return 0

@@ -1503,8 +1503,8 @@ export class VmsClient {
   }
 
   /** the sandbox's terminal sessions; also how `shell` learns the sandbox is there, and has terminals */
-  async ttySessions(id: string, signal?: AbortSignal): Promise<TtySession[]> {
-    const response = await this.terminals(this.send(`list the terminal sessions of ${id}`, "GET", `${sandboxPath(id)}/tty/sessions`, { timeout: TIMEOUTS.short, signal }))
+  async ttySessions(id: string, signal?: AbortSignal, options: { passive?: boolean } = {}): Promise<TtySession[]> {
+    const response = await this.terminals(this.send(`list the terminal sessions of ${id}`, "GET", `${sandboxPath(id)}/tty/sessions${options.passive ? "?passive=1" : ""}`, { timeout: TIMEOUTS.short, signal }))
     return ((await response.json()) as { sessions?: TtySession[] }).sessions ?? []
   }
 
