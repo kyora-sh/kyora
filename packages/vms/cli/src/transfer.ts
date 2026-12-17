@@ -1,7 +1,8 @@
 import { posix } from "node:path"
 import { WindowsNames } from "../../shared/windows-names"
 import { ApiError, finalRefusal, type MultipartUpload, type UploadResult, type VmsClient } from "./api"
-import { STILL_RECONNECTING_MS, type ReattachPolicy } from "./exec"
+import { NetworkWait } from "./network"
+import { reattachPolicy, STILL_RECONNECTING_MS, type ReattachPolicy } from "./exec"
 import { extractTar, type ExtractResult } from "./extract"
 import { PartPool, partsInFlight, pause, sendParts, type PartProgress, type SentParts } from "./multipart"
 import { note, notePrefix } from "./output"
@@ -65,7 +66,7 @@ export interface PushResult {
  * up at once and unpacked into the sandbox side by side: one stream is bounded by one
  * connection's throughput (and one core's compression, and one unpacker), several are not.
  */
-export async function push(api: VmsClient, id: string, source: Listing | { dir: string; git: boolean }, dest: string, options: PushOptions = {}): Promise<PushResult> {
+export async function push(api: VmsClient, id: string, source: Listing | { dir: string; git: boolean }, dest: string, options: PushOptions = {}, network = new NetworkWait(api, reattachPolicy())): Promise<PushResult> {
   const files = "entries" in source ? source : await listFiles(source.dir, { git: source.git })
   const warnings: string[] = []
   // a retry packs the same files again: its warnings are the ones already seen
@@ -92,15 +93,27 @@ export async function push(api: VmsClient, id: string, source: Listing | { dir: 
     ...(parts !== undefined ? { parts } : {}),
   })
   if (platform) {
-    const { server, parts } = await pushInParts(api, id, dest, files.entries, bodies, makers, options.signal, options.partsInFlight)
+    const { server, parts } = await pushInParts(api, id, dest, files.entries, bodies, makers, network, options.signal, options.partsInFlight)
     return result(server, parts)
   }
   // a kyora-vmd: the whole tar in one PUT (one per shard). One the network or a restart of the
   // host cut off is packed and sent again: unpacking the same files over what landed is harmless.
   for (let attempt = 1; ; attempt++) {
     try {
-      if (bodies.length === 1) return result(await api.upload(id, dest, bodies[0]!.stream, bodies[0]!.contentType, options.signal))
-      return result(await pushStreams(api, id, dest, bodies, options.signal))
+      const upload = (index: number, signal?: AbortSignal) => {
+        let sent = false
+        return network.retry(async () => {
+          if (sent) {
+            await bodies[index]!.stream.cancel().catch(() => {})
+            bodies[index] = makers[index]!()
+          }
+          sent = true
+          const body = bodies[index]!
+          return api.upload(id, dest, body.stream, body.contentType, signal)
+        }, signal, { transfer: true })
+      }
+      if (bodies.length === 1) return result(await upload(0, options.signal))
+      return result(combine(await allOrNothing(bodies.map((_, index) => (shared) => upload(index, shared)), options.signal)))
     } catch (error) {
       await Promise.all(bodies.map((body) => body.stream.cancel().catch(() => {})))
       if (options.signal?.aborted || attempt >= TRANSFER_ATTEMPTS || !transient(error)) throw error
@@ -193,17 +206,6 @@ async function allOrNothing<T>(tasks: ((signal: AbortSignal) => Promise<T>)[], s
   return settled.map((outcome) => (outcome as PromiseFulfilledResult<T>).value)
 }
 
-/** a kyora-vmd with --shards: one streamed PUT per shard, side by side */
-async function pushStreams(api: VmsClient, id: string, dest: string, bodies: UploadBody[], signal?: AbortSignal): Promise<UploadResult> {
-  try {
-    return combine(await allOrNothing(bodies.map((body) => (shared) => api.upload(id, dest, body.stream, body.contentType, shared)), signal))
-  } catch (error) {
-    // nothing more will be packed for shards that never got going
-    await Promise.all(bodies.map((body) => body.stream.cancel().catch(() => {})))
-    throw error
-  }
-}
-
 /** a line per finished part on stderr (one line rewritten in a terminal), once there is more than one */
 function uploadProgress(shards: number) {
   const started = Date.now()
@@ -253,6 +255,7 @@ async function pushInParts(
   entries: PackEntry[],
   bodies: UploadBody[],
   makers: (() => UploadBody)[],
+  network: NetworkWait,
   signal?: AbortSignal,
   inFlight?: number,
 ): Promise<{ server: UploadResult; parts: number }> {
@@ -275,7 +278,7 @@ async function pushInParts(
       let phase: "start" | "parts" | "complete" = "start"
       let record: { uploadId: string; completed: boolean } | null = null
       try {
-        const upload: MultipartUpload = await api.startUpload(id, dest, body.contentType, shared)
+        const upload: MultipartUpload = await network.retry(() => api.startUpload(id, dest, body.contentType, shared), shared, { transfer: true })
         const opened = { uploadId: upload.uploadId, completed: false }
         record = opened
         open.push(opened)
@@ -284,14 +287,14 @@ async function pushInParts(
         if (fault !== null) throw new Error(fault)
         pool ??= new PartPool(inFlight ?? partsInFlight(upload.partSize))
         phase = "parts"
-        const sent = await sendParts({ put: (n, part, partSignal) => api.uploadPart(id, upload.uploadId, n, part, partSignal) }, body.stream, upload.partSize, {
+        const sent = await sendParts({ put: (n, part, partSignal) => network.retry(() => api.uploadPart(id, upload.uploadId, n, part, partSignal), partSignal, { transfer: true }) }, body.stream, upload.partSize, {
           signal: shared,
           pool,
           onPart: (part) => progress.part(index, part),
         })
         progress.sent(index, sent)
         phase = "complete"
-        const server = await api.completeUpload(id, upload.uploadId, sent.parts, shared)
+        const server = await network.retry(() => api.completeUpload(id, upload.uploadId, sent.parts, shared), shared, { transfer: true, neverSentOnly: true })
         opened.completed = true
         return { server, parts: sent.parts.length }
       } catch (error) {
@@ -386,7 +389,7 @@ async function downloadBody(api: VmsClient, response: Response, signal?: AbortSi
  * up to TRANSFER_ATTEMPTS times, or with `policy`, backing off as a reattach does until its
  * window runs out, each try cut off at the window's end.
  */
-export async function pull(api: VmsClient, id: string, path: string, to: string, signal?: AbortSignal, policy?: ReattachPolicy, checkDestination?: () => void): Promise<PullResult> {
+export async function pull(api: VmsClient, id: string, path: string, to: string, signal?: AbortSignal, policy?: ReattachPolicy, checkDestination?: () => void, network = policy && new NetworkWait(api, policy)): Promise<PullResult> {
   const started = Date.now()
   let failing: { since: number; deadline: number; delay: number; noted: number; last: unknown } | null = null
   const stillFailing = (error: unknown) => {
@@ -394,9 +397,14 @@ export async function pull(api: VmsClient, id: string, path: string, to: string,
     return error instanceof ApiError ? new ApiError(message, error.status, error.code) : new BrokenStream(message)
   }
   for (let attempt = 1; ; attempt++) {
-    const window = failing ? AbortSignal.timeout(Math.max(0, failing.deadline - Date.now())) : null
+    let window: AbortSignal | undefined
     try {
-      return { ...(await pullOnce(api, id, path, to, window ? (signal ? AbortSignal.any([signal, window]) : window) : signal, checkDestination)), durationMs: Date.now() - started }
+      const get = (last = false) => {
+        window = failing && !last ? AbortSignal.timeout(Math.max(0, failing.deadline - Date.now())) : undefined
+        return pullOnce(api, id, path, to, window && signal ? AbortSignal.any([signal, window]) : window ?? signal, checkDestination)
+      }
+      const result = network ? await network.retry(get, signal, { budget: failing, transfer: true }) : await get()
+      return { ...result, durationMs: Date.now() - started }
     } catch (error) {
       if (signal?.aborted) throw error
       if (window?.aborted) throw stillFailing(failing!.last)

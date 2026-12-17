@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
-import { ApiError, VmsClient } from "./api"
+import { ApiError, errorCode, VmsClient } from "./api"
 
 const realFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = realFetch })
@@ -16,6 +16,19 @@ function serve(answers: Array<() => Response>): { calls: Array<{ method: string;
   }) as typeof fetch
   return { calls }
 }
+
+for (const phase of ["request", "response"]) test(`an upload ${phase} reset keeps the transport error out of ApiError.code`, async () => {
+  const reset = Object.assign(new TypeError("socket closed"), { code: "ECONNRESET" })
+  serve([() => {
+    if (phase === "request") throw reset
+    return new Response(new ReadableStream({ start(controller) { controller.error(reset) } }))
+  }])
+  const error = await client().completeUpload("sb_a", "upload", []).catch((caught: unknown) => caught)
+  expect(error).toBeInstanceOf(ApiError)
+  expect((error as ApiError).code).toBeUndefined()
+  expect((error as ApiError).cause).toBe(reset)
+  expect(errorCode(error)).toBe("ECONNRESET")
+})
 
 for (const body of ["", "<html>Bad Gateway</html>"]) test(`non-JSON server errors use plain wording (${body ? "HTML" : "empty"})`, async () => {
   serve([() => new Response(body, { status: 502 })])

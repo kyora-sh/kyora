@@ -521,6 +521,30 @@ export type DevicePoll =
   | { status: "approved"; token: string; login: string; expiresAt: string | null; org?: { id: string; login: string }; actor?: string }
   | { status: "denied" | "expired"; message: string }
 
+/**
+ * the transport's code of a failed request. Deno has none: its message names the phase, and only one
+ * that failed in "Connect" is sure not to have sent the request
+ * @internal
+ */
+export function errorCode(error: unknown): string | undefined {
+  if (error instanceof ApiError) error = error.cause
+  if (!(error instanceof Error)) return undefined
+  const code = (error as NodeJS.ErrnoException).code ?? (error.cause as NodeJS.ErrnoException | undefined)?.code
+  if (typeof code === "string") return code
+  const connect = /^error sending request for url \(\S*\): client error \(Connect\): (dns error|tcp connect error: Connection refused|tcp connect error)\b/.exec(error.cause instanceof Error ? error.cause.message : error.message)?.[1]
+  if (!connect) return undefined
+  return connect === "dns error" ? "ENOTFOUND" : connect === "tcp connect error" ? "ENETUNREACH" : "ECONNREFUSED"
+}
+
+async function readReply(response: Response): Promise<unknown> {
+  try {
+    return await response.json()
+  } catch (error) {
+    if (error instanceof Error && !(error instanceof ApiError) && errorCode(error)) throw new UploadReplyError(error)
+    throw error
+  }
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -541,6 +565,14 @@ export class ApiError extends Error {
 
 /** the server said asking again won't help: no retry loop goes on after it */
 export const finalRefusal = (error: unknown): boolean => error instanceof ApiError && error.retryable === false
+
+/** @internal */
+export class UploadReplyError extends ApiError {
+  constructor(error: Error) {
+    super(error.message, 0)
+    this.cause = error
+  }
+}
 
 export class ApiResponseError extends ApiError {
   constructor(error: ApiError, readonly body: unknown) {
@@ -780,6 +812,8 @@ export type ClientConfig = Pick<Config, "url" | "key"> & Partial<Omit<Config, "u
 export class VmsClient {
   /** set by a health probe, which beats any guess */
   private detected: Kind | null = null
+  /** @internal */
+  hasAnswered = false
   /** when an exec of ours last delivered its exit, by sandbox: a 409 exec_busy right after it is that exec's slot, still being freed */
   private readonly exited = new Map<string, number>()
 
@@ -881,10 +915,13 @@ export class VmsClient {
       if (options.signal?.aborted) throw options.signal.reason ?? error
       const waited = start?.signal.aborted ? options.headersTimeout! : options.timeout
       const detail = error instanceof Error ? (error.name === "TimeoutError" || start?.signal.aborted ? `no answer after ${waited! / 1000}s` : error.message) : String(error)
-      throw new ApiError(`${action}: can't reach ${this.config.url} (${detail})`, 0)
+      const failure = new ApiError(`${action}: can't reach ${this.config.url} (${detail})`, 0)
+      failure.cause = error
+      throw failure
     } finally {
       clearTimeout(startTimer)
     }
+    this.hasAnswered = true
     if (response.status >= 300 && response.status < 400) {
       throw new ApiError(`${action}: ${this.config.url} redirected to ${response.headers.get("location") ?? "?"}; check KYORA_VMS_URL`, response.status)
     }
@@ -947,8 +984,8 @@ export class VmsClient {
     return this.send("build image", "POST", "/v1/images/build", { json: { profile, ...(node ? { node } : { all: true }) }, timeout: TIMEOUTS.short })
   }
 
-  async health(): Promise<Health> {
-    const response = await this.send("health", "GET", "/v1/health", { auth: false, timeout: TIMEOUTS.short })
+  async health(signal?: AbortSignal, { fresh }: Pick<SendOptions, "fresh"> = {}): Promise<Health> {
+    const response = await this.send("health", "GET", "/v1/health", { auth: false, timeout: TIMEOUTS.short, signal, fresh })
     const health = (await response.json()) as Health
     this.detected = health.version === PLATFORM_VERSION ? "platform" : "vmd"
     return health
@@ -1309,7 +1346,7 @@ export class VmsClient {
   /** kyora-vmd: the whole tar in one streamed PUT */
   async upload(id: string, dest: string, body: ReadableStream<Uint8Array>, contentType: string, signal?: AbortSignal): Promise<UploadResult> {
     const response = await this.send(`upload to ${id}`, "PUT", `${sandboxPath(id)}/files?dest=${encodeURIComponent(dest)}`, { body, contentType, signal, fresh: true })
-    return (await response.json()) as UploadResult
+    return (await readReply(response)) as UploadResult
   }
 
   async startUpload(id: string, dest: string, contentType: string, signal?: AbortSignal): Promise<MultipartUpload> {
@@ -1337,7 +1374,7 @@ export class VmsClient {
   /** no timeout: it returns once the machine has unpacked the whole upload into the sandbox */
   async completeUpload(id: string, uploadId: string, parts: Part[], signal?: AbortSignal): Promise<UploadResult> {
     const response = await this.send(`upload to ${id}`, "POST", `${sandboxPath(id)}/uploads/${encodeURIComponent(uploadId)}/complete`, { json: { parts }, signal })
-    return (await response.json()) as UploadResult
+    return (await readReply(response)) as UploadResult
   }
 
   /** not tied to Ctrl-C: this is the cleanup after one */
@@ -1383,7 +1420,12 @@ export class VmsClient {
    * process group. Its first line comes at once (kyora-vmd gives the guest 30 s to start the
    * command, kyora cloud the machine 60 s), so an answer that takes longer than that never comes.
    */
-  async exec(id: string, request: ExecRequest, signal?: AbortSignal): Promise<Response> {
+  async exec(id: string, request: ExecRequest, signal?: AbortSignal, startBy = Infinity): Promise<Response> {
+    const shorten = (error: ApiError) => {
+      const left = startBy - Date.now()
+      if (left <= 0) throw error
+      if (left !== Infinity) request = { ...request, timeoutSeconds: Math.ceil(left / 1000) }
+    }
     // and the time a slow link (16 KB/s) takes to send the stdin first
     const headersTimeout = TIMEOUTS.exec + Math.ceil(Buffer.byteLength(request.stdin ?? "") / 16)
     for (let attempt = 0; ; attempt++) {
@@ -1392,8 +1434,9 @@ export class VmsClient {
       } catch (error) {
         if (finalRefusal(error)) throw error
         // the machine reconnected before it got the command: it never ran, so sending it again (with its key) is safe
-        if (error instanceof ApiError && error.code === "exec_not_started" && attempt + 1 < EXEC_NOT_STARTED_TRIES && !signal?.aborted) {
+        if (error instanceof ApiError && error.status > 0 && error.code === "exec_not_started" && attempt + 1 < EXEC_NOT_STARTED_TRIES && !signal?.aborted) {
           await pause(Math.min(2_000, 250 * 2 ** attempt), signal)
+          shorten(error)
           continue
         }
         // our own last exec in the sandbox just ended: its slot may not be free yet (kyora cloud before it
@@ -1403,6 +1446,7 @@ export class VmsClient {
         const ours = since !== undefined && Date.now() - since < EXEC_BUSY_AFTER_EXIT_MS
         if (!(error instanceof ApiError) || error.status !== 409 || error.code !== "exec_busy" || !ours || signal?.aborted) throw error
         await pause(Math.min(1_000, 100 * 2 ** attempt), signal)
+        shorten(error)
       }
     }
   }

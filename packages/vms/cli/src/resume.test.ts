@@ -642,7 +642,7 @@ describe("--timeout is kyora's own deadline too", () => {
     expect(again.code).toBe(124)
     expect(again.stderr).toContain("--out /work/target/app: not fetched within 500ms of giving up on the command")
     expect(again.ms).toBeLessThan(10_000)
-    expect(again.stderr).toMatch(/kept sb_\w+ (\([\w-]+\) )?until \S+Z, or sooner after (\w+|its idle timeout) without activity: the outputs were not downloaded, `kyora vms pull [\w-]+ \/work\/target\/app`, `kyora vms rm [\w-]+` when done/)
+    expect(again.stderr).toMatch(/kept sb_\w+ (\([\w-]+\) )?until \S+Z, or sooner after (\w+|its idle timeout) without activity: the outputs were not downloaded, `kyora vms pull sb_\w+ \/work\/target\/app --to [^`]+`, `kyora vms rm [\w-]+` when done/)
     expect(server.destroyed).toHaveLength(1)
   })
 })

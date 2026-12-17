@@ -1,4 +1,5 @@
-import { ApiError, finalRefusal, endedInWords, type ExecRequest, type StreamOffsets, type VmsClient } from "./api"
+import { ApiError, finalRefusal, endedInWords, errorCode, type ExecRequest, type StreamOffsets, type VmsClient } from "./api"
+import { NetworkUnavailable, NetworkWait } from "./network"
 import { pause } from "./multipart"
 import { FAILED, note, write } from "./output"
 import { formatBytes, formatMs } from "./units"
@@ -51,6 +52,7 @@ export interface ExecOutcome {
   error: string | null
   /** kyora gave up on the command at its deadline (--timeout and the grace) */
   expired?: boolean
+  notStarted?: boolean
   /** the stream broke and was not reattached: the command may still be running */
   lost?: boolean
   /** the sandbox was looked at and is gone, in `sandboxEnded`'s words */
@@ -131,6 +133,7 @@ type Ending = { kind: "exit"; exit: ExitEvent } | { kind: "error"; message: stri
 export interface ReattachPolicy {
   /** how long a break may last before the command is given up on */
   windowMs: number
+  localWindowMs?: number
   /** the first wait; doubled after each failed try, up to maxDelayMs, each wait jittered down by up to half */
   baseDelayMs: number
   maxDelayMs: number
@@ -170,6 +173,7 @@ export function queueGraceOverride(): { graceMs?: number } {
 export interface Deadline {
   /** epoch ms */
   at: number
+  startBy?: number
   /** what passed, for the line that says so */
   why: string
 }
@@ -178,7 +182,8 @@ export interface Deadline {
 export function execDeadline(request: ExecRequest, started = Date.now()): Deadline | null {
   if (!request.timeoutSeconds) return null
   const grace = timeoutGraceMs()
-  return { at: started + request.timeoutSeconds * 1000 + grace, why: `its --timeout of ${formatMs(request.timeoutSeconds * 1000)} passed ${formatMs(grace)} ago` }
+  const startBy = started + request.timeoutSeconds * 1000
+  return { startBy, at: startBy + grace, why: `its --timeout of ${formatMs(request.timeoutSeconds * 1000)} passed ${formatMs(grace)} ago` }
 }
 
 class DeadlinePassed extends Error {
@@ -195,12 +200,14 @@ function expiry(at: number): { signal: AbortSignal; clear: () => void } {
 }
 
 /** the most KYORA_VMS_REATTACH_WINDOW_MS can ask for */
-export const MAX_REATTACH_WINDOW_MS = 30 * 60_000
+export const MAX_REATTACH_WINDOW_MS = 60 * 60_000
 
-export function reattachPolicy(): ReattachPolicy {
+export function reattachPolicy(cap = MAX_REATTACH_WINDOW_MS): ReattachPolicy & { localWindowMs: number } {
   const baseDelayMs = positiveEnv("KYORA_VMS_REATTACH_BASE_MS", 250)
+  const override = Math.min(cap, positiveEnv("KYORA_VMS_REATTACH_WINDOW_MS", 0))
   return {
-    windowMs: Math.min(MAX_REATTACH_WINDOW_MS, positiveEnv("KYORA_VMS_REATTACH_WINDOW_MS", 10 * 60_000)),
+    windowMs: override || 10 * 60_000,
+    localWindowMs: override || 35 * 60_000,
     baseDelayMs,
     maxDelayMs: Math.max(baseDelayMs, Math.min(10_000, baseDelayMs * 40)),
     idleMs: positiveEnv("KYORA_VMS_STREAM_IDLE_MS", 60_000),
@@ -214,7 +221,7 @@ export function reattachable(error: unknown): boolean {
   // fetch can fail before the API wraps it (including during a test or another transport).
   if (error instanceof TypeError) return true
   if (!(error instanceof Error)) return false
-  const code = (error as NodeJS.ErrnoException).code ?? (error.cause as NodeJS.ErrnoException | null | undefined)?.code
+  const code = errorCode(error)
   return /^(ECONN|ENET|EHOST|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|Connection|Socket)/.test(String(code ?? ""))
 }
 
@@ -581,9 +588,11 @@ export async function runExec(
   api: VmsClient,
   id: string,
   request: ExecRequest,
-  options: { json: boolean; signal?: AbortSignal; policy?: ReattachPolicy; deadline?: Deadline | null; output?: OutputSink },
+  options: { json: boolean; signal?: AbortSignal; policy?: ReattachPolicy; network?: NetworkWait; deadline?: Deadline | null; output?: OutputSink },
 ): Promise<ExecOutcome> {
   const policy = options.policy ?? reattachPolicy()
+  const network = options.network ?? new NetworkWait(api, policy)
+  const startBy = options.deadline?.startBy ?? Infinity
   const relay = new Relay(options.json, policy.idleMs, options.output)
   const ended = (outcome: ExecOutcome, unnamed = false): ExecOutcome => ({ ...outcome, error: named(relay, outcome.error, unnamed) })
   const expires = options.deadline ? expiry(options.deadline.at) : null
@@ -603,7 +612,7 @@ export async function runExec(
   const startReconnecting = () => {
     note("reconnecting…")
     const since = Date.now()
-    const state = { since, why: "", timer: setInterval(() => note(`still reconnecting to the command in ${id} (${formatMs(Date.now() - since)} so far: ${state.why})`), stillMs) }
+    const state = { since, why: "", timer: setInterval(() => !network.offline && note(`still reconnecting to the command in ${id} (${formatMs(Date.now() - since)} so far: ${state.why})`), stillMs) }
     state.timer.unref?.()
     reconnecting = state
     return state
@@ -618,8 +627,12 @@ export async function runExec(
     note("reattached")
   }
   try {
-    // its key makes a re-send safe: kyora cloud starts at most one command for it
-    const response = await api.exec(id, { ...request, resumable: true, key: request.key ?? `kyora-vms:${crypto.randomUUID()}` }, current.signal)
+    const body = { ...request, resumable: true, key: request.key ?? `kyora-vms:${crypto.randomUUID()}` }
+    const response = await network.retry(() => {
+      const remaining = startBy - Date.now()
+      if (remaining <= 0) throw new NetworkUnavailable("--timeout passed")
+      return api.exec(id, remaining === Infinity ? body : { ...body, timeoutSeconds: Math.ceil(remaining / 1000) }, current.signal, startBy)
+    }, current.signal, { until: startBy, neverSentOnly: true })
     let ending = await relay.read(response, signal)
     current.close()
     // a break and the reattaches after it, until one gets somewhere
@@ -651,24 +664,27 @@ export async function runExec(
         await pause(Math.min(episode.delay * (0.5 + Math.random() / 2), episode.deadline - Date.now()), signal ?? new AbortController().signal)
         if (Date.now() >= episode.deadline) continue
         episode.delay = Math.min(policy.maxDelayMs, episode.delay * 2)
-        const attempt = expiry(episode.deadline)
-        const next = streamSignal(signal ? AbortSignal.any([signal, attempt.signal]) : attempt.signal)
+        const next = streamSignal(signal)
         try {
-          attached = await api.attach(id, execId, relay.bytes, next.signal)
+          attached = await network.retry((last) => {
+            if (last) return api.attach(id, execId, relay.bytes, next.signal)
+            const attempt = expiry(episode!.deadline)
+            return api.attach(id, execId, relay.bytes, AbortSignal.any([next.signal, attempt.signal])).finally(attempt.clear)
+          }, next.signal, { until: options.deadline?.at, budget: episode })
           current = next
         } catch (error) {
           next.close()
           if (signal?.aborted) throw signal.reason ?? error
-          if (attempt.signal.aborted) continue
+          if (error instanceof DeadlinePassed) continue
+          if (error instanceof NetworkUnavailable) throw error
           if (!reattachable(error)) {
-            const unknown = !relay.commandConfirmed && error instanceof ApiError && error.status === 404 && error.code === "exec_not_found"
-            const why = unknown ? "Kyora can't tell whether the command ran" : "it can't be reattached"
-            return ended({ code: FAILED, exit: null, error: `lost the command's stream (${last}), and ${why}: ${message(error)}`, lost: true })
+            const forgotten = error instanceof ApiError && error.status === 404 && error.code === "exec_not_found"
+            const why = forgotten && !relay.commandConfirmed ? "Kyora can't tell whether the command ran" : "it can't be reattached"
+            const result = forgotten ? ". The command's result is unknown" : ""
+            return ended({ code: FAILED, exit: null, error: `lost the command's stream (${last}), and ${why}: ${message(error)}${result}`, lost: true })
           }
           last = message(error)
           state.why = last
-        } finally {
-          attempt.clear()
         }
       }
       ending = await relay.read(attached, signal, reattached)
@@ -682,7 +698,11 @@ export async function runExec(
       if (relay.execId) await cancelRemote(api, id, relay.execId)
       throw error
     }
-    if (expires?.signal.aborted) return ended(await giveUp(api, id, relay.execId, options.deadline!))
+    if (error instanceof NetworkUnavailable && !relay.execId) {
+      return ended({ code: Date.now() >= startBy ? TIMED_OUT : FAILED, exit: null, error: `${error.message}. The command never ran`, notStarted: true })
+    }
+    if (expires?.signal.aborted || (options.deadline && Date.now() >= options.deadline.at)) return ended(await giveUp(api, id, relay.execId, options.deadline!))
+    if (error instanceof NetworkUnavailable) return ended({ code: FAILED, exit: null, error: `${error.message}. The command's result is unknown in ${id}`, lost: true })
     throw error
   } finally {
     expires?.clear()

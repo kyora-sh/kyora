@@ -5,6 +5,7 @@ import { execDeadline, positiveEnv, queueGraceOverride, reattachPolicy, runExec,
 export { sandboxEnded }
 import { describeHistory, historyHint, installHistory, prepareHistory, withHistory, type History, type HistoryOptions } from "./history"
 import { Interrupt } from "./interrupt"
+import { NetworkUnavailable, NetworkWait } from "./network"
 import { pause } from "./multipart"
 import { failureCode, FAILED, json, note, queueNotes, regionNote, summarizeList } from "./output"
 import { listFiles } from "./pack"
@@ -35,9 +36,10 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 export const DESTROY_RETRY_MS = 2_000
 
 /** destroys `id`, asking once more after DESTROY_RETRY_MS when the first ask fails; a sandbox still left says so plainly, since it keeps running and billing */
-export async function destroyQuietly(api: VmsClient, id: string, wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))): Promise<boolean> {
+export async function destroyQuietly(api: VmsClient, id: string, wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), network?: NetworkWait, signal?: AbortSignal): Promise<boolean> {
+  const destroy = () => network ? network.retry(() => api.destroy(id), signal) : api.destroy(id)
   try {
-    await api.destroy(id)
+    await destroy()
     return true
   } catch (first) {
     if (finalRefusal(first)) {
@@ -46,7 +48,7 @@ export async function destroyQuietly(api: VmsClient, id: string, wait: (ms: numb
     }
     await wait(DESTROY_RETRY_MS)
     try {
-      await api.destroy(id)
+      await destroy()
       return true
     } catch (error) {
       note(`WARNING: sandbox ${id} is still running (destroy failed twice: ${message(first)}; then ${message(error)}). It keeps running and billing until \`kyora vms rm ${id}\` stops it`)
@@ -91,13 +93,15 @@ const MAX_IDLE_SECONDS = 28800
  */
 export function runSpec(options: Pick<RunOptions, "spec" | "outs">): CreateSpec {
   if (options.outs.length === 0 || options.spec.idleSeconds !== undefined || options.spec.ttlSeconds === 0) return options.spec
-  const idleSeconds = keepOnFailureSeconds() + Math.ceil(reattachPolicy().windowMs / 1000)
+  const idleSeconds = keepOnFailureSeconds() + Math.ceil(reattachPolicy().localWindowMs / 1000)
   return { ...options.spec, idleSeconds: Math.min(MAX_IDLE_SECONDS, Math.max(DEFAULT_IDLE_SECONDS, idleSeconds)) }
 }
 
 const lifetime = (seconds: number) => (seconds % 3600 === 0 ? `${seconds / 3600}h` : seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`)
 
 const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
+
+const pullCommand = (id: string, paths: string[], to: string) => `kyora vms pull ${id} ${paths.map(shellWord).join(" ")} --to ${shellWord(to)}`
 
 interface Unfetched {
   reason: "download_failed" | "stream_lost" | "exec_refused"
@@ -122,7 +126,7 @@ const utc = (at: string | number) => new Date(at).toISOString()
  * `signal` fired.
  */
 async function keepUnfetched(api: VmsClient, sandbox: Sandbox, why: Unfetched): Promise<boolean> {
-  const label = sandbox.name && !sandbox.name.startsWith("-") ? sandbox.name : sandbox.id
+  const label = why.paths.length === 0 && sandbox.name && !sandbox.name.startsWith("-") ? sandbox.name : sandbox.id
   const ttlSeconds = Math.ceil((Date.now() - why.since) / 1000) + keepOnFailureSeconds()
   let answered: Sandbox | null = null
   let failure: string | null = null
@@ -142,7 +146,7 @@ async function keepUnfetched(api: VmsClient, sandbox: Sandbox, why: Unfetched): 
   const floor = Math.min(had, asked)
   const expiresAt = confirmed ? utc(answered!.expiresAt!) : Number.isFinite(floor) ? utc(floor) : null
   const until = confirmed ? ` until ${expiresAt}${idle}` : `; its expiry could not be confirmed (${failure ?? "the server answered none"}${expiresAt ? `; at the earliest ${expiresAt}${idle}` : ""})`
-  const later = why.paths.length > 0 ? `kyora vms pull ${label} ${why.paths.map(shellWord).join(" ")}${why.to === process.cwd() ? "" : ` --to ${shellWord(why.to)}`}` : `kyora vms exec ${label} -- …`
+  const later = why.paths.length > 0 ? pullCommand(sandbox.id, why.paths, why.to) : `kyora vms exec ${label} -- …`
   const what = why.reason === "download_failed" ? "the outputs were not downloaded" : why.reason === "exec_refused" ? "the command was refused for now and never ran" : "lost the command's stream, and it may still be running"
   note(`kept ${sandbox.id}${sandbox.name ? ` (${sandbox.name})` : ""}${until}: ${what}, \`${later}\`, \`kyora vms rm ${label}\` when done`)
   if (why.json) await json({ type: "kept", id: sandbox.id, reason: why.reason, expiresAt, idleSeconds: idleSeconds ?? null, confirmed })
@@ -182,6 +186,8 @@ export function reportPull(result: PullResult): boolean {
  */
 export async function run(api: VmsClient, options: RunOptions): Promise<number> {
   const interrupt = new Interrupt()
+  const policy = reattachPolicy()
+  const network = new NetworkWait(api, policy)
   const timings: Record<"create" | "queued" | "upload" | "git" | "exec" | "download", number | null> = { create: null, queued: null, upload: null, git: null, exec: null, download: null }
   const upload = { bytes: 0, entries: 0 }
   let downloaded = 0
@@ -234,21 +240,25 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
         ahead = ticket.ahead
       },
     })
-    try {
-      sandbox = await create(spec)
-    } catch (error) {
-      // an account capped below the idle timeout --out asks for: the server's own, as without --out
-      if (spec === options.spec || !(error instanceof ApiError) || error.status !== 403 || error.code !== "quota_exceeded") throw error
-      spec = options.spec
-      sandbox = await create(spec)
+    const shorter = Math.max(DEFAULT_IDLE_SECONDS, keepOnFailureSeconds() + Math.ceil(policy.windowMs / 1000))
+    for (;;) {
+      try {
+        sandbox = await create(spec)
+        break
+      } catch (error) {
+        if (spec === options.spec || !(error instanceof ApiError) || error.status !== 403 || error.code !== "quota_exceeded") throw error
+        spec = spec.idleSeconds! > shorter ? { ...spec, idleSeconds: shorter } : options.spec
+      }
     }
+    const expiry = Date.parse(sandbox.expiresAt ?? "")
+    if (Number.isFinite(expiry)) network.limit = expiry
     timings.create = Date.now() - started
     if (queuedAt !== null) timings.queued = Date.now() - queuedAt
     if (!options.json) regionNote(sandbox)
     if (options.json) await json({ type: "sandbox", ...sandbox })
     interrupt.throwIfInterrupted()
 
-    const pushed = await push(api, sandbox.id, listing, WORK, { ...options.upload, signal: interrupt.signal })
+    const pushed = await push(api, sandbox.id, listing, WORK, { ...options.upload, signal: interrupt.signal }, network)
     timings.upload = pushed.durationMs
     upload.bytes = pushed.sent
     upload.entries = pushed.server.entries ?? listing.entries.length
@@ -264,13 +274,11 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
 
     started = Date.now()
     const deadline = execDeadline(options.exec, started)
-    const timeoutAt = options.exec.timeoutSeconds ? started + options.exec.timeoutSeconds * 1000 : Infinity
-    const waitsEnd = options.exec.timeoutSeconds ? timeoutAt : started + EXEC_START_BUDGET_MS
-    let request = options.exec
+    const waitsEnd = deadline?.startBy ?? started + EXEC_START_BUDGET_MS
     let outcome: ExecOutcome
     for (let attempt = 1; ; attempt++) {
       try {
-        outcome = await runExec(api, sandbox.id, request, { json: options.json, signal: interrupt.signal, deadline })
+        outcome = await runExec(api, sandbox.id, options.exec, { json: options.json, signal: interrupt.signal, deadline, policy, network })
         break
       } catch (error) {
         if (!interrupt.interrupted && refusedForNow(error)) {
@@ -278,10 +286,7 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
           if (attempt < EXEC_START_TRIES && Date.now() + wait < waitsEnd) {
             note(`${error.message}; asking again in ${formatMs(wait)} (try ${attempt + 1} of ${EXEC_START_TRIES})`)
             await pause(wait, interrupt.signal)
-            if (Date.now() < waitsEnd) {
-              if (request.timeoutSeconds) request = { ...options.exec, timeoutSeconds: Math.max(1, Math.ceil((timeoutAt - Date.now()) / 1000)) }
-              continue
-            }
+            if (Date.now() < waitsEnd) continue
           }
           refused = true
           timings.exec = Date.now() - started
@@ -289,7 +294,7 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
         }
         // the command may have started and only its answer been lost: --out still runs, and the sandbox stays
         // exec_not_started on every try proves the command never ran
-        if (interrupt.interrupted || !transient(error) || (error instanceof ApiError && error.code === "exec_not_started")) throw error
+        if (interrupt.interrupted || !transient(error) || (error instanceof ApiError && error.status > 0 && error.code === "exec_not_started")) throw error
         outcome = { code: FAILED, exit: null, error: `no answer to the command in ${sandbox.id} (${message(error)}); it may be running there`, lost: true }
         break
       }
@@ -307,7 +312,7 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
     const pulling = late ? AbortSignal.any([interrupt.signal, late]) : interrupt.signal
     // one --out that ran out of retries on the network: the rest would only wait out the same window each
     let unreachable = false
-    for (const out of options.outs) {
+    for (const out of outcome.notStarted ? [] : options.outs) {
       if (gone !== null) {
         note(`--out ${out}: not tried, ${sandbox.id} has ended`)
         if (options.json) await json({ type: "download", path: out, error: "sandbox_gone" })
@@ -321,7 +326,7 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
       }
       started = Date.now()
       try {
-        const result = await pull(api, sandbox.id, out, options.to, pulling, reattachPolicy())
+        const result = await pull(api, sandbox.id, out, options.to, pulling, policy, undefined, network)
         downloaded += result.received
         const incomplete = reportPull(result)
         if (options.json) {
@@ -343,7 +348,7 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
         if (options.json) await json({ type: "download", path: out, error: gone !== null ? "sandbox_gone" : notFound ? "not_found" : reason })
         if (code === 0) code = FAILED
         if (!notFound) unfetched.push(out)
-        if (transient(error)) unreachable = true
+        if (transient(error) || error instanceof NetworkUnavailable) unreachable = true
       } finally {
         timings.download = (timings.download ?? 0) + Date.now() - started
       }
@@ -370,18 +375,20 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
         if (options.json) await json({ type: "gone", id: sandbox.id, reason: gone })
       } else if (options.keep) {
         kept = true
-        const label = sandboxArgument(sandbox.name ?? sandbox.id)
-        note(`kept ${sandbox.id}${sandbox.name ? ` (${sandbox.name})` : ""}: \`kyora vms exec ${label} -- …\`, \`kyora vms rm ${label}\` when done`)
+        const paths = unfetched.length ? unfetched : lost ? options.outs : []
+        const label = paths.length ? sandbox.id : sandboxArgument(sandbox.name ?? sandbox.id)
+        const later = paths.length ? pullCommand(sandbox.id, paths, options.to) : `kyora vms exec ${label} -- …`
+        note(`kept ${sandbox.id}${sandbox.name ? ` (${sandbox.name})` : ""}: \`${later}\`, \`kyora vms rm ${label}\` when done`)
       } else if (!interrupt.interrupted && (unfetched.length > 0 || lost || refused)) {
         const reason = unfetched.length > 0 ? "download_failed" : lost ? "stream_lost" : "exec_refused"
         kept = await keepUnfetched(api, sandbox, { reason, paths: reason === "download_failed" ? unfetched : reason === "stream_lost" ? options.outs : [], to: options.to, since: createdBy, idleSeconds: spec.idleSeconds, json: options.json, signal: interrupt.signal })
         // Ctrl-C while the TTL was being set: the interrupt wins, as anywhere else
         if (!kept) {
           code = interrupt.code!
-          await destroyQuietly(api, sandbox.id)
+          await destroyQuietly(api, sandbox.id, undefined, network, interrupt.signal)
         }
       } else {
-        await destroyQuietly(api, sandbox.id)
+        await destroyQuietly(api, sandbox.id, undefined, network, interrupt.signal)
       }
     }
     // a Ctrl-C during any of the awaits above wins, as anywhere else

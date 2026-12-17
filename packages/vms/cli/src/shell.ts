@@ -484,7 +484,7 @@ class Shell {
 
   async run(): Promise<number> {
     const options = this.options
-    const policy = reattachPolicy()
+    const policy = reattachPolicy(30 * 60_000)
     const windowMs = options.reconnectForMs ?? policy.windowMs
     const base = options.backoffBaseMs ?? policy.baseDelayMs
     const max = options.backoffMaxMs ?? Math.max(base, policy.maxDelayMs)

@@ -96,11 +96,15 @@ function withWindowEnv<T>(value: string | undefined, body: () => T): T {
   }
 }
 
-test("the default exec and shell retry window is ten minutes, and the environment can't stretch it past thirty", () => {
+test("the default exec retry window is ten minutes, and the environment can't stretch it past sixty", () => {
   expect(withWindowEnv(undefined, () => reattachPolicy().windowMs)).toBe(600_000)
+  expect(withWindowEnv(undefined, () => reattachPolicy().localWindowMs)).toBe(2_100_000)
   expect(withWindowEnv("5000", () => reattachPolicy().windowMs)).toBe(5_000)
+  expect(withWindowEnv("5000", () => reattachPolicy().localWindowMs)).toBe(5_000)
+  expect(withWindowEnv("7200000", () => reattachPolicy().localWindowMs)).toBe(3_600_000)
   expect(withWindowEnv(String(10 * 3_600_000), () => reattachPolicy().windowMs)).toBe(MAX_REATTACH_WINDOW_MS)
-  expect(MAX_REATTACH_WINDOW_MS).toBe(1_800_000)
+  expect(MAX_REATTACH_WINDOW_MS).toBe(3_600_000)
+  expect(withWindowEnv("3600000", () => reattachPolicy(1_800_000).windowMs)).toBe(1_800_000)
 })
 
 test("every resumable exec carries a key of its own, and a reattach follows a `started` and `detached` answer", async () => {
@@ -141,7 +145,7 @@ test("an exec failure names the command and the server's reference, so a report 
   const anonymous = await runExec(failing(() => ndjson({}, { type: "stdout", data: "x" })), "sb_test", { cmd: ["true"] }, { json: false, policy, output: () => {} })
   expect(anonymous.error).toBe("the exec stream ended without an exit status (connection lost?)")
   const unreachable = await runExec(failing(() => ndjson({}, { type: "started", id: "a".repeat(32), resumable: true }, { type: "detached", reason: "rollout" })), "sb_test", { cmd: ["true"] }, { json: false, policy })
-  expect(unreachable.error).toBe(`exec ${"a".repeat(32)}: lost the command's stream (rollout), and it can't be reattached: gone`)
+  expect(unreachable.error).toBe(`exec ${"a".repeat(32)}: lost the command's stream (rollout), and it can't be reattached: gone. The command's result is unknown`)
 })
 
 const HISTORY = "r_AbCdEfGh-_123456"
