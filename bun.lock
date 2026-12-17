@@ -61,7 +61,7 @@
     },
     "packages/vms/cli": {
       "name": "kyora",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "bin": {
         "kyora-vms": "./dist/index.js",
         "kyora": "./dist/kyora.js",

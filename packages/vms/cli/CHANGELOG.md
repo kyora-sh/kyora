@@ -1,5 +1,14 @@
 # kyora
 
+## 0.6.1
+
+### Patch Changes
+
+- 370909e: `kyora vms run` and `kyora vms exec` now reconnect when the server identifies a command and detaches before confirming it started.
+- 97069a3: `kyora vms run` and `kyora vms exec` now try to reconnect if the connection breaks after the server identifies the command but before the first line arrives.
+- 54a946b: When it runs on Bun, `kyora vms run` now keeps running under `nohup` after you close the terminal.
+- 212f875: When `kyora vms run` or `kyora vms exec` runs out of time to reconnect, it reports the last known reason for the connection failure.
+
 ## 0.6.0
 
 ### Minor Changes
