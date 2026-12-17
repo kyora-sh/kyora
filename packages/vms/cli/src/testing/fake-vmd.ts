@@ -205,6 +205,7 @@ export interface FakeCommand {
   /** output as it came, both streams interleaved, each chunk with its offset in its own stream */
   chunks: { stream: "stdout" | "stderr"; offset: number; data: Uint8Array }[]
   ends: { stdout: number; stderr: number }
+  finishedAt?: number
   exit: Record<string, unknown> | null
   /** woken when output or the exit arrives */
   listeners: Set<() => void>
@@ -1043,10 +1044,17 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
       running.delete(proc.pid)
       freeSlot(sandbox)
       if (timer) clearTimeout(timer)
-      command.exit ={ type: "exit", code: proc.exitCode, signal: proc.signalCode ?? null, durationMs: Date.now() - started, timedOut }
+      command.finishedAt = Date.now()
+      command.exit = { type: "exit", code: proc.exitCode, signal: proc.signalCode ?? null, durationMs: Date.now() - started, timedOut }
       wake()
     })()
     return follow(command, { stdout: 0, stderr: 0 }, { type: "started", id: command.execId, resumable: true }, { "x-kyora-exec-id": command.execId })
+  }
+
+  function remembered(execId: string) {
+    const command = vmd.commands.get(execId)
+    if (command?.finishedAt === undefined || Date.now() - command.finishedAt < 10 * 60_000) return command
+    vmd.commands.delete(execId)
   }
 
   /** GET …/execs/:execId/stream?from=<stdout>,<stderr> */
@@ -1059,7 +1067,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     const attempt = ++attachAttempts
     const override = await vmd.options.attach?.(attempt)
     if (override) return answer(override)
-    const command = vmd.commands.get(execId)
+    const command = remembered(execId)
     if (!command || command.id !== sandbox.id) return answer(error(404, "exec_not_found", "no such exec in this sandbox"))
     const offsets = /^(\d+),(\d+)$/.exec(from)
     const stdout = Number(offsets?.[1])
@@ -1070,7 +1078,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
 
   /** POST …/execs/:execId/cancel: the explicit kill */
   function cancelCommand(sandbox: FakeSandbox, execId: string): Response {
-    const command = vmd.commands.get(execId)
+    const command = remembered(execId)
     if (!command || command.id !== sandbox.id) {
       vmd.cancels.push({ id: sandbox.id, execId, pid: null })
       return error(404, "exec_not_found", "no such exec in this sandbox")

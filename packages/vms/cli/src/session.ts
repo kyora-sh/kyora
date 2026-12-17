@@ -4,6 +4,7 @@ import type { Config } from "./config"
 import { newDesktop, showSignIn } from "./desktop"
 import { execDeadline, queueGraceOverride, reattachPolicy, runExec } from "./exec"
 import { describeHistory, historyHint, installHistory, prepareHistory, withHistory, type History, type HistoryOptions } from "./history"
+import { NetworkWait } from "./network"
 import { Interrupt } from "./interrupt"
 import { FAILED, note, printJson, queueNotes, regionNote, summarizeList } from "./output"
 import { listFiles } from "./pack"
@@ -170,6 +171,8 @@ export async function pushDir(api: VmsClient, target: string, options: PushDirOp
 export async function pullPaths(api: VmsClient, id: string, paths: string[], to: string, asJson: boolean): Promise<number> {
   const interrupt = new Interrupt()
   const results: unknown[] = []
+  const policy = reattachPolicy()
+  const network = new NetworkWait(api, policy)
   let code = 0
   let gone: string | null = null
   try {
@@ -180,7 +183,7 @@ export async function pullPaths(api: VmsClient, id: string, paths: string[], to:
         continue
       }
       try {
-        const result = await pull(api, id, path, to, interrupt.signal, reattachPolicy())
+        const result = await pull(api, id, path, to, interrupt.signal, policy, undefined, network)
         if (reportPull(result)) code = FAILED
         const ranged = result.ranged ? { ranged: true } : {}
         results.push({ path, to, entries: result.entries, bytes: result.received, written: result.written, refused: result.refused, failed: result.failed, ...ranged })

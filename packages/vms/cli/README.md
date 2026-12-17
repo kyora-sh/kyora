@@ -19,6 +19,8 @@ kyora vms run -- pwd
 
 The CLI uploads the current directory to a fresh VM. After `pwd` prints `/work`, the CLI destroys the VM.
 
+After the server has answered, `kyora vms run` waits up to 35 minutes for a local network or DNS outage to clear. If it loses the command's result, it exits 125. If the VM still exists, it keeps it and prints the `kyora vms pull` command for any requested outputs.
+
 On Node.js, closing the terminal stops `kyora vms run` and destroys the VM even with `nohup`. Use `nohup` on Bun or, on Linux with either runtime, start a detached run with `setsid -f kyora vms run --out result -- ./build.sh </dev/null >run.log 2>&1`.
 
 ## Choose the guest OS
