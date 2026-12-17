@@ -92,7 +92,7 @@ export async function list(api: VmsClient, id: string | undefined, asJson: boole
   await Promise.all(Array.from({ length: Math.min(8, sandboxes.length) }, async () => {
     while (next < sandboxes.length) {
       const i = next++
-      terminals[i] = await api.ttySessions(sandboxes[i]!.id).catch(() => null)
+      terminals[i] = await api.ttySessions(sandboxes[i]!.id, undefined, { passive: true }).catch(() => null)
     }
   }))
   for (const [i, s] of sandboxes.entries()) {

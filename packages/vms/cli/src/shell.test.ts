@@ -63,6 +63,20 @@ class FakeTerminal implements TerminalIo {
 
 const fast: Partial<ShellOptions> = { backoffBaseMs: 20, backoffMaxMs: 100, machineSilentMs: 600, pingEveryMs: 100 }
 
+const waking = { status: 503, error: "waking", message: "the sandbox is waking" }
+
+function refuseListings(vmd: FakeVmd, after = 0, refusal = { status: 409, error: "hibernated", message: "the sandbox is asleep" }) {
+  const calls: string[] = []
+  const handle = vmd.tty.handle
+  vmd.tty.handle = (request, server, sandbox, rest) => {
+    if (rest !== "/tty/sessions" || request.method !== "GET") return handle(request, server, sandbox, rest)
+    calls.push(new URL(request.url).search)
+    if (calls.length <= after) return handle(request, server, sandbox, rest)
+    return Response.json({ error: refusal.error, message: refusal.message }, { status: refusal.status })
+  }
+  return calls
+}
+
 let vmd: FakeVmd | null = null
 afterEach(async () => {
   await vmd?.stop()
@@ -82,6 +96,48 @@ for (const kind of ["vmd", "platform"] as const) {
   }
 
   describe(`kyora vms shell (${kind === "vmd" ? "kyora-vmd" : "kyora cloud"})`, () => {
+    test("attach and reconnect use plain checks and a 409 during reconnect allows another attempt", async () => {
+      const { vmd, io, run } = await setup()
+      const calls = refuseListings(vmd, 1)
+      const done = run()
+      await Promise.race([done, waitFor(() => io.output.includes("\x1b[H\x1b[2J"), 5_000, "the first attach")])
+      expect(vmd.tty.cut()).toBe(1)
+      await waitFor(() => vmd.tty.attaches.length === 2, 5_000, "the reattach")
+      io.type("~.")
+      expect(await done).toBe(0)
+      expect(calls).toEqual(["", ""])
+    })
+
+    test("a plain check that starts a cold restore lets the terminal wait for it", async () => {
+      const { vmd, io, run } = await setup()
+      const calls = refuseListings(vmd, 0, waking)
+      const done = run()
+      await Promise.race([done, waitFor(() => vmd.tty.attaches.length === 1, 5_000, "the attach")])
+      expect(vmd.tty.attaches).toHaveLength(1)
+      io.type("~.")
+      expect(await done).toBe(0)
+      expect(calls).toEqual([""])
+    })
+
+    test("a command still stops before opening a window when the sandbox is waking", async () => {
+      const { vmd, io, run } = await setup()
+      refuseListings(vmd, 0, waking)
+      await expect(run({ cmd: ["true"] })).rejects.toMatchObject({ status: 503, code: "waking" })
+      expect(vmd.tty.sessions.size).toBe(0)
+      expect(io.raw).toEqual([])
+    })
+
+    test("a first attach refused with 503 waking is retried", async () => {
+      const { vmd, io, run } = await setup()
+      vmd.tty.refuseAttach = waking
+      const done = run()
+      await waitFor(() => io.statuses.includes("reconnecting…"), 5_000, "retrying")
+      vmd.tty.refuseAttach = null
+      await waitFor(() => vmd.tty.attaches.length === 1, 5_000, "the retry")
+      io.type("~.")
+      expect(await done).toBe(0)
+    })
+
     test("named main shell prints attach and remove hints after detaching", async () => {
       const { vmd, io, run } = await setup()
       const done = run({ sandboxName: "brisk-otter" })
@@ -459,6 +515,27 @@ describe("Escapes", () => {
 })
 
 describe("kyora vms shell (the command)", () => {
+  test("ls and shell --list show unknown sleeping terminals without waking them", async () => {
+    vmd = await startFakeVmd()
+    const root = await realpath(await tempDir("shell"))
+    try {
+      const env = baseEnv(vmd.url)
+      const id = (await cli(["create"], { cwd: root, env })).stdout.trim()
+      const calls = refuseListings(vmd)
+      const list = await cli(["ls"], { cwd: root, env })
+      expect(list.code).toBe(0)
+      expect(list.stdout.trimEnd()).toMatch(/\s-$/)
+      expect(list.stdout).not.toContain("0 detached")
+      expect(await cli(["shell", id, "--list"], { cwd: root, env })).toMatchObject({ code: 0, stdout: `${id} is asleep: its terminals are unknown until it wakes\n`, stderr: "" })
+      const json = await cli(["shell", id, "--list", "--json"], { cwd: root, env })
+      expect(json.code).toBe(0)
+      expect(JSON.parse(json.stdout)).toEqual({ sessions: null, asleep: true })
+      expect(calls).toEqual(["?passive=1", "?passive=1", "?passive=1"])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("--list and --kill; the flags it takes and refuses", async () => {
     vmd = await startFakeVmd()
     const root = await realpath(await tempDir("shell"))
