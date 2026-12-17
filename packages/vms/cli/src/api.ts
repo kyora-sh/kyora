@@ -531,7 +531,7 @@ export function errorCode(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined
   const code = (error as NodeJS.ErrnoException).code ?? (error.cause as NodeJS.ErrnoException | undefined)?.code
   if (typeof code === "string") return code
-  const connect = /: client error \(Connect\): (dns error|tcp connect error: Connection refused|tcp connect error)\b/.exec(error.cause instanceof Error ? error.cause.message : error.message)?.[1]
+  const connect = /^error sending request for url \(\S*\): client error \(Connect\): (dns error|tcp connect error: Connection refused|tcp connect error)\b/.exec(error.cause instanceof Error ? error.cause.message : error.message)?.[1]
   if (!connect) return undefined
   return connect === "dns error" ? "ENOTFOUND" : connect === "tcp connect error" ? "ENETUNREACH" : "ECONNREFUSED"
 }

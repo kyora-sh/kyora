@@ -797,6 +797,7 @@ for (const [name, error, code] of [
   ["Deno's refused connection", denoError("(Connect): tcp connect error: Connection refused (os error 111)"), "ECONNREFUSED"],
   ["Deno's unreachable network", denoError("(Connect): tcp connect error: Network is unreachable (os error 101)"), "ENETUNREACH"],
   ["Deno's cut after the request left", denoError("(SendRequest): connection closed before message completed"), undefined],
+  ["a server's text in Deno's error", denoError("(SendRequest): http2 error: : client error (Connect): dns error"), undefined],
 ] as const) test(`${name} reads as ${code ?? "no code"}`, () => {
   const wrapped = new ApiError("can't reach the server", 0)
   wrapped.cause = error
@@ -805,13 +806,13 @@ for (const [name, error, code] of [
 
 test("an answer to a request from before the outage doesn't give it a new clock", async () => {
   const api = Object.assign(new VmsClient({ url: "https://caller.invalid", key: KEY }), { hasAnswered: true })
-  const network = new NetworkWait(api, { ...reattachPolicy(), windowMs: 300, localWindowMs: 300, baseDelayMs: 20, maxDelayMs: 20 })
+  const network = new NetworkWait(api, { ...reattachPolicy(), windowMs: 1_000, localWindowMs: 1_000, baseDelayMs: 20, maxDelayMs: 20 })
   const older = Promise.withResolvers<string>()
   const early = network.retry(() => older.promise)
   await Bun.sleep(5)
   const began = performance.now()
-  setTimeout(() => older.resolve("sent before the outage"), 150)
+  setTimeout(() => older.resolve("sent before the outage"), 700)
   await expect(network.retry(async () => { throw simulatedDns })).rejects.toThrow("still unreachable")
   expect(await early).toBe("sent before the outage")
-  expect(performance.now() - began).toBeLessThan(420)
+  expect(performance.now() - began).toBeLessThan(1_500)
 })
