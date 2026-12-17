@@ -3,8 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { VmsClient } from "./api"
+import { ApiError, errorCode, VmsClient } from "./api"
 import { reattachPolicy, runExec } from "./exec"
+import { NetworkWait } from "./network"
 import { push, pull } from "./transfer"
 import { run } from "./run"
 import { KEY, TOKEN, startFakePlatform, startFakeVmd, type FakeVmd } from "./testing/fake-vmd"
@@ -786,4 +787,31 @@ test("a retried download bounds its ranges by the same window", async () => {
   } })
   expect(trial.server.execs).toHaveLength(1)
   expect(bounded).toBe(true)
+})
+
+const denoError = (phase: string) => new TypeError("fetch failed", { cause: new Error(`error sending request for url (https://caller.invalid/): client error ${phase}`) })
+
+for (const [name, error, code] of [
+  ["Node's lookup", new TypeError("fetch failed", { cause: simulatedDns }), "ENOTFOUND"],
+  ["Deno's lookup", denoError("(Connect): dns error: failed to lookup address information: Name or service not known"), "ENOTFOUND"],
+  ["Deno's refused connection", denoError("(Connect): tcp connect error: Connection refused (os error 111)"), "ECONNREFUSED"],
+  ["Deno's unreachable network", denoError("(Connect): tcp connect error: Network is unreachable (os error 101)"), "ENETUNREACH"],
+  ["Deno's cut after the request left", denoError("(SendRequest): connection closed before message completed"), undefined],
+] as const) test(`${name} reads as ${code ?? "no code"}`, () => {
+  const wrapped = new ApiError("can't reach the server", 0)
+  wrapped.cause = error
+  expect([errorCode(error), errorCode(wrapped)]).toEqual([code, code])
+})
+
+test("an answer to a request from before the outage doesn't give it a new clock", async () => {
+  const api = Object.assign(new VmsClient({ url: "https://caller.invalid", key: KEY }), { hasAnswered: true })
+  const network = new NetworkWait(api, { ...reattachPolicy(), windowMs: 300, localWindowMs: 300, baseDelayMs: 20, maxDelayMs: 20 })
+  const older = Promise.withResolvers<string>()
+  const early = network.retry(() => older.promise)
+  await Bun.sleep(5)
+  const began = performance.now()
+  setTimeout(() => older.resolve("sent before the outage"), 150)
+  await expect(network.retry(async () => { throw simulatedDns })).rejects.toThrow("still unreachable")
+  expect(await early).toBe("sent before the outage")
+  expect(performance.now() - began).toBeLessThan(420)
 })

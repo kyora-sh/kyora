@@ -21,8 +21,10 @@ export class NetworkWait {
     return !!this.outage
   }
 
-  private answered() {
-    if (this.outage) note(`${this.outage.host} is reachable again`)
+  // an answer to a request sent before the outage says nothing about it
+  private answered(sent: number) {
+    if (!this.outage || sent < this.outage.since) return
+    note(`${this.outage.host} is reachable again`)
     this.outage = undefined
   }
 
@@ -52,6 +54,7 @@ export class NetworkWait {
     let delay = this.policy.baseDelayMs
     const end = Math.min(until, !separate && budget ? budget.deadline : Infinity)
     let waitingSince: number | undefined
+    let sent = 0
     for (;;) {
       try {
         if (waitingSince !== undefined && options.transfer && this.outage) {
@@ -63,12 +66,13 @@ export class NetworkWait {
           budget.deadline += now - waitingSince
           waitingSince = now
         }
+        sent = Date.now()
         const answer = await send(waitingSince !== undefined && Date.now() >= end)
-        this.answered()
+        this.answered(sent)
         return answer
       } catch (error) {
         if (error instanceof ApiError && (error.status > 0 || error instanceof UploadReplyError)) {
-          this.answered()
+          this.answered(sent)
           throw error
         }
         const code = errorCode(error) ?? ""

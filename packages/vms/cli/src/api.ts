@@ -521,12 +521,19 @@ export type DevicePoll =
   | { status: "approved"; token: string; login: string; expiresAt: string | null; org?: { id: string; login: string }; actor?: string }
   | { status: "denied" | "expired"; message: string }
 
-/** @internal */
+/**
+ * the transport's code of a failed request. Deno has none: its message names the phase, and only one
+ * that failed in "Connect" is sure not to have sent the request
+ * @internal
+ */
 export function errorCode(error: unknown): string | undefined {
   if (error instanceof ApiError) error = error.cause
   if (!(error instanceof Error)) return undefined
   const code = (error as NodeJS.ErrnoException).code ?? (error.cause as NodeJS.ErrnoException | undefined)?.code
-  return typeof code === "string" ? code : undefined
+  if (typeof code === "string") return code
+  const connect = /: client error \(Connect\): (dns error|tcp connect error: Connection refused|tcp connect error)\b/.exec(error.cause instanceof Error ? error.cause.message : error.message)?.[1]
+  if (!connect) return undefined
+  return connect === "dns error" ? "ENOTFOUND" : connect === "tcp connect error" ? "ENETUNREACH" : "ECONNREFUSED"
 }
 
 async function readReply(response: Response): Promise<unknown> {
