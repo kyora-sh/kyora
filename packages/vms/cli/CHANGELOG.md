@@ -1,5 +1,13 @@
 # kyora
 
+## 0.6.2
+
+### Patch Changes
+
+- d3c9748: `kyora vms image build` works again on the current base images. A spec with `files` failed in the builder with a mount error.
+- 76b3b41: `kyora vms ls` and `kyora vms shell <id> --list` no longer wake a sleeping VM: unknown terminals show as `-`. `kyora vms attach` waits for a VM in cold storage.
+- 2cd8ebb: `kyora vms run`, `exec`, `push` and `pull` now wait up to 35 minutes for a local network or DNS outage to clear. If `run` loses the command's result, it keeps the VM and prints how to fetch any requested outputs.
+
 ## 0.6.1
 
 ### Patch Changes
