@@ -149,9 +149,16 @@ trap undo EXIT
 undo
 rm -rf "$S" "${OUTPUT}"
 mkdir -p "$S" "$R/root" "$R/base"
-# the base is this sandbox's own image: its root file system, read-only, without the overlays and
-# mounts the sandbox runs with (a bind of / alone)
-mount --bind / "$R/root"
+# the base is this sandbox's own image, read-only, without what the sandbox wrote or mounted:
+# kyora-init keeps it at /run/kyora/image under the writable root (older inits: a bind of / alone)
+image=/
+if mountpoint -q /run/kyora/image; then
+  image=/run/kyora/image
+elif [[ $(findmnt -no FSTYPE /) == overlay ]]; then
+  echo "the base image is not mounted at /run/kyora/image, and / holds this sandbox's own writes" >&2
+  exit 1
+fi
+mount --bind "$image" "$R/root"
 mount -o remount,bind,ro "$R/root"
 base="$R/root"
 if [[ -s $B/files.list ]]; then
