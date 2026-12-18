@@ -1,6 +1,6 @@
 {
   "name": "kyora",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "type": "module",
   "description": "Run commands in disposable VMs, upload files, stream output and download artifacts",
   "keywords": [
