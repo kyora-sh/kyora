@@ -176,7 +176,10 @@ sandbox (run, create, new):
                     (limited access). Defaults to the Linux GPU desktop or, with --os windows,
                     windows-desktop (64G disk). --image desktop selects the same default.
                     Ignores KYORA_VMS_IMAGE and kyora.image.lock.
-  --display WxH     a desktop image's screen size, e.g. 1024x768 (default 1280x800, at most 2560x1440)
+  --display SIZE    a desktop image's screen size: WIDTHxHEIGHT, 720p, 1080p or 1440p (default
+                    1280x800, at most 2560x1440). On Windows, use --stealth with windows-desktop
+                    at create only (default 1920x1080). Sizes other than 720p, 1080p and 1440p
+                    may be refused there.
   --region ID       kyora cloud: run in this region and only there (eu, us, apac; default:
                     $KYORA_VMS_REGION, else your default). global, or none: a region is
                     chosen automatically, nearest first (a fallback is said on stderr)
@@ -465,7 +468,10 @@ function sandboxSpec(values: Values, { image: withImage = true }: { image?: bool
     // a name kyora.image.lock pins here boots the pinned version, never whatever is newest; the lock pins account images, which are Linux x64
     try { spec.image = guest || spec.arch || spec.stealth ? image : lockedImage(image, process.cwd(), note) } catch (error) { usage(error instanceof Error ? error.message : String(error)) }
   }
-  if (values.display !== undefined) spec.display = parseDisplay(values.display)
+  if (values.display !== undefined) {
+    spec.display = parseDisplay(values.display)
+    if (guest === "windows" && (!spec.stealth || spec.image !== WINDOWS_DESKTOP)) usage("To set a Windows display size, use --stealth --image windows-desktop.")
+  }
   // like the image: an agent's wrapper sets KYORA_VMS_REGION once, --region wins for one call
   const region = values.region ?? (process.env.KYORA_VMS_REGION?.trim() || undefined)
   if (region !== undefined) {

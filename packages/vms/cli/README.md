@@ -32,6 +32,8 @@ On enabled accounts, `kyora vms create` and `kyora vms run` take `--os macos` or
 
 `kyora vms create --stealth` requests a Linux desktop with a dedicated GPU and open networking on enabled accounts. Add `--os windows` for `windows-desktop` (64 GB disk). Add `--open` to open the desktop in your browser.
 
+Choose the Windows screen size at creation with `kyora vms create --os windows --stealth --display 1440p`. Choose `720p`, `1080p` or `1440p`. Other sizes may be refused. The default is 1920x1080.
+
 With `--stealth`, `--image desktop` selects the default GPU desktop for that OS. Other explicit image names take precedence. The CLI ignores `KYORA_VMS_IMAGE` and account image locks for stealth guests.
 
 ## Work in a named VM
