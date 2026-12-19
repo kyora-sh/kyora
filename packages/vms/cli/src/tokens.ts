@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util"
+import { ACCOUNT_IMAGE_NAME } from "../../shared/image-chunks"
 import { NETWORKS, VmsClient, type ApiTokenConstraints, type Network } from "./api"
 import { originOf, loadConfig } from "./config"
 import { readCredentials } from "./credentials"
@@ -11,7 +12,7 @@ const HELP = `usage:
   kyora vms tokens ls [--org ORG] [--json]
   kyora vms tokens revoke <id> [--org ORG] [--json]
 
-Capabilities: vms:read, vms:write, vms:exec, vms:share, public-urls, images, storage, storage:presign, projects:read, deploys
+Capabilities: vms:read, vms:write, vms:exec, vms:share, public-urls, images, images:build, storage, storage:presign, projects:read, deploys
 
 Create options:
   --scope CAPABILITY       repeat, or separate with commas
@@ -25,6 +26,8 @@ Create options:
   --network MODE          repeat, or separate with commas; allowed network modes
   --names NAME,...         allowed public URL names
   --name-prefix PREFIX     allowed public URL name prefix
+  --image NAME             repeat, or separate with commas; the only account images it uploads, builds or manages, by name or
+                           name-* prefix; a sandbox can still start from any image of the account
   --expires DURATION       30d by default, at most 90d (also accepts hours)
   --org ORG                manage tokens for this org using a personal full token
   --json                   structured output (create includes the secret once)`
@@ -46,6 +49,7 @@ export async function tokensMain(args: string[]): Promise<number> {
     network: { type: "string", multiple: true },
     names: { type: "string", multiple: true },
     "name-prefix": { type: "string" },
+    image: { type: "string", multiple: true },
     expires: { type: "string" },
     org: { type: "string" },
     json: { type: "boolean" },
@@ -86,6 +90,9 @@ export async function tokensMain(args: string[]): Promise<number> {
     }
     const modes = commaList(values.network)
     if (modes?.some((mode) => !NETWORKS.includes(mode as Network))) return usage(`--network takes ${NETWORKS.join(", ")}`)
+    const images = commaList(values.image)
+    const badImage = images?.find((image) => !ACCOUNT_IMAGE_NAME.test(image.endsWith("*") ? image.slice(0, -1) : image))
+    if (badImage !== undefined) return usage(`--image ${JSON.stringify(badImage)}: expected an image name or a name-* prefix`)
     const constraints: ApiTokenConstraints = {
       ...(values.project ? { projects: commaList(values.project) } : {}),
       ...(values.label ? { labels } : {}),
@@ -97,6 +104,7 @@ export async function tokensMain(args: string[]): Promise<number> {
       ...(modes ? { networkModes: modes as Network[] } : {}),
       ...(values.names ? { names: commaList(values.names) } : {}),
       ...(values["name-prefix"] ? { namePrefix: values["name-prefix"] } : {}),
+      ...(images ? { images } : {}),
     }
     const created = await api.createApiToken({ name: name!, scopes, constraints, expires: values.expires ?? "30d" }, values.org)
     if (values.json) printJson(created)
