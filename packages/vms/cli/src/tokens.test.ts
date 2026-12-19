@@ -28,12 +28,12 @@ afterEach(async () => { server.stop(true); await rm(root, { recursive: true, for
 const run = (args: string[]) => cli(args, { cwd: root, env: platformEnv(server.url.href) })
 
 test("tokens create sends capabilities, selector, limits and expiry, and prints the secret once", async () => {
-  const created = await run(["tokens", "create", "deploy", "--scope", "vms:write,vms:exec", "--scope", "public-urls", "--label", "team=deploy", "--label", "app=web=one", "--region", "us", "--region", "apac", "--max-sandboxes", "2", "--max-vcpus", "2", "--max-memory", "2G", "--max-ttl", "1h", "--network", "registries", "--names", "deploy-web,deploy-api", "--name-prefix", "deploy-", "--expires", "30d"])
+  const created = await run(["tokens", "create", "deploy", "--scope", "vms:write,vms:exec", "--scope", "public-urls", "--label", "team=deploy", "--label", "app=web=one", "--region", "us", "--region", "apac", "--max-sandboxes", "2", "--max-vcpus", "2", "--max-memory", "2G", "--max-ttl", "1h", "--network", "registries", "--names", "deploy-web,deploy-api", "--name-prefix", "deploy-", "--image", "web-app,ci-*", "--image", "builder", "--expires", "30d"])
   expect(created.code).toBe(0)
   expect(created.stdout.trim()).toBe("kyora_deploy_once")
   expect(calls).toEqual([{ method: "POST", path: "/v1/tokens", body: {
     name: "deploy", scopes: ["vms:write", "vms:exec", "public-urls"], expires: "30d",
-    constraints: { labels: { team: "deploy", app: "web=one" }, regions: ["us", "apac"], maxSandboxes: 2, maxVcpus: 2, maxMemoryMb: 2048, maxTtlSeconds: 3600, networkModes: ["registries"], names: ["deploy-web", "deploy-api"], namePrefix: "deploy-" },
+    constraints: { labels: { team: "deploy", app: "web=one" }, regions: ["us", "apac"], maxSandboxes: 2, maxVcpus: 2, maxMemoryMb: 2048, maxTtlSeconds: 3600, networkModes: ["registries"], names: ["deploy-web", "deploy-api"], namePrefix: "deploy-", images: ["web-app", "ci-*", "builder"] },
   } }])
 })
 
@@ -51,7 +51,7 @@ test("tokens ls and revoke support structured output and org tokens", async () =
 })
 
 test("tokens validates required scopes, label pairs and command-specific flags", async () => {
-  for (const args of [["tokens", "create", "deploy"], ["tokens", "create", "deploy", "--scope", "vms:write", "--label", "bad"], ["tokens", "ls", "--scope", "vms:read"], ["tokens", "revoke"], ["tokens", "create", "deploy", "--scope", "vms:write", "--network", "bad"]]) expect((await run(args)).code).not.toBe(0)
+  for (const args of [["tokens", "create", "deploy"], ["tokens", "create", "deploy", "--scope", "vms:write", "--label", "bad"], ["tokens", "ls", "--scope", "vms:read"], ["tokens", "revoke"], ["tokens", "create", "deploy", "--scope", "vms:write", "--network", "bad"], ["tokens", "create", "deploy", "--scope", "vms:write", "--image", "Web*"]]) expect((await run(args)).code).not.toBe(0)
   expect(calls).toEqual([])
   expect((await run(["tokens", "--help"])).stdout).toContain("--max-sandboxes")
 })

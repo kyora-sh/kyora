@@ -9,8 +9,8 @@ import { readJson, writeData } from "./runtime"
 export const SUBCOMMANDS = "new ls usage top attach rm run create shell share desktop ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore"
 const safeName = (name: unknown): name is string => typeof name === "string" && /^[a-z0-9-]{1,32}$/.test(name)
 const safeCandidate = (name: unknown): name is string => typeof name === "string" && (safeName(name) || isFullId(name))
-const TOKEN_SCOPES = "vms:read vms:write vms:exec vms:share public-urls images storage storage:presign projects:read deploys"
-const TOKEN_FLAGS = "--scope --project --label --region --max-sandboxes --max-vcpus --max-memory --max-ttl --network --names --name-prefix --expires --org --json"
+const TOKEN_SCOPES = "vms:read vms:write vms:exec vms:share public-urls images images:build storage storage:presign projects:read deploys"
+const TOKEN_FLAGS = "--scope --project --label --region --max-sandboxes --max-vcpus --max-memory --max-ttl --network --names --name-prefix --image --expires --org --json"
 const SNAPSHOT_SUBCOMMANDS = "create ls list show rm delete restore"
 const SNAPSHOT_FLAGS = "--full --name --ttl --no-wait --json"
 const RESTORE_FLAGS = "--no-share --size --network --allow --cpus --allocated-cpus --cpu-limit --max-memory --autoscale --memory --disk --ttl --idle --display --region --wait --no-wait --name --no-resume --json"
@@ -137,6 +137,7 @@ complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from completion' 
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from tokens' -a 'create ls revoke'
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l scope -r -a '${TOKEN_SCOPES}'
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l project -r
+complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l image -r
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from ${SNAPSHOT_SUBCOMMANDS}' -a '${SNAPSHOT_SUBCOMMANDS}'
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from snapshot; and not __fish_seen_subcommand_from ls list show rm delete restore' -a '(kyora vms __complete 2>/dev/null)'
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from snapshot snapshots' -l json

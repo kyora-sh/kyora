@@ -340,6 +340,7 @@ export interface ApiTokenConstraints {
   networkModes?: Network[]
   names?: string[]
   namePrefix?: string
+  images?: string[]
 }
 
 export interface ApiTokenRecord {
