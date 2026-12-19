@@ -1,5 +1,12 @@
 # kyora
 
+## 0.6.4
+
+### Patch Changes
+
+- d23beb3: The help and README describe Linux on arm64 (`kyora vms create --arch arm64`) as limited by capacity, no longer by account.
+- 1f83c56: `kyora vms create --display` also takes `720p`, `1080p` and `1440p`, and sets the screen size of a Windows desktop: `kyora vms create --os windows --stealth --display 1440p`.
+
 ## 0.6.3
 
 ### Patch Changes
