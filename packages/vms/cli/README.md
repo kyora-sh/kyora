@@ -30,6 +30,8 @@ On Node.js, closing the terminal stops `kyora vms run` and destroys the VM even 
 - macOS uses `macos-15` on arm64 with 6 vCPUs and 16 GB of memory, or 12 vCPUs and 32 GB. A full fleet refuses the create immediately.
 - Windows uses `windows-ci` or `--image windows-desktop` with 4 vCPUs and 12 or 16 GB, or 8 vCPUs and 32 GB. Use paths under `/work` and omit `--git`.
 
+`kyora vms create --arch arm64` starts a Linux desktop on Apple silicon with open networking. Capacity is limited, so a create may find no room. It is billed at the macOS rate per vCPU and GB of memory, disk included.
+
 `kyora vms create --stealth` requests a Linux desktop with a dedicated GPU and open networking. Capacity is limited. Add `--os windows` for `windows-desktop` (64 GB disk). Add `--open` to open the desktop in your browser.
 
 Choose the Windows screen size at creation with `kyora vms create --os windows --stealth --display 1440p`. Choose `720p`, `1080p` or `1440p`. Other sizes may be refused. The default is 1920x1080.

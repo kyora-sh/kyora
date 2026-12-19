@@ -161,7 +161,7 @@ sandbox (run, create, new):
                     default image); desktop for a screen to drive (computer use); one of your
                     account's images as name (its newest; the version kyora.image.lock pins, if
                     this directory has one), name@N, name@sha256:… or img_… (kyora vms image ls)
-  --arch arm64      create only, Linux on Apple silicon (limited access). Boots desktop
+  --arch arm64      create only, Linux on Apple silicon (limited capacity). Boots desktop
                     on network open. Use --open --json for desktopLink.loginUrl.
   --os linux|macos|windows  macos (create and run) boots macOS on arm64 (image macos-15)
                     on network open, 6 vCPUs/16G (or --cpus 12 --memory 32G), disk 100G;
