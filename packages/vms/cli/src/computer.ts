@@ -19,10 +19,13 @@ const ACTIONS = `screenshot | zoom x0 y0 x1 y1 | left_click|right_click|middle_c
   | left_click_drag x0 y0 x1 y1 | mouse_move x y | left_mouse_down|left_mouse_up [x y] | cursor_position
   | scroll up|down|left|right amount [x y] | type text… | key combo… | hold_key combo seconds | wait seconds | info`
 
-/** `--display 1280x800` */
+const PRESETS = new Map([["720p", "1280x720"], ["1080p", "1920x1080"], ["1440p", "2560x1440"]])
+
+/** `--display 1280x800`, or 720p, 1080p, 1440p */
 export function parseDisplay(value: string): { width: number; height: number } {
-  const match = /^(\d{3,4})x(\d{3,4})$/.exec(value.trim())
-  if (!match) return usage(`--display takes WIDTHxHEIGHT, e.g. 1280x800, not ${JSON.stringify(value)}`)
+  const size = value.trim()
+  const match = /^(\d{3,4})x(\d{3,4})$/.exec(PRESETS.get(size) ?? size)
+  if (!match) return usage(`--display takes WIDTHxHEIGHT, 720p, 1080p or 1440p, not ${JSON.stringify(value)}`)
   return { width: Number(match[1]), height: Number(match[2]) }
 }
 
