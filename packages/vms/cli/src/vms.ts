@@ -171,9 +171,9 @@ sandbox (run, create, new):
                     or --image windows-desktop) on network open, 4 vCPUs/12G (also
                     4/16G or 8/32G), disk 150G. Exec and files under /work, which
                     is D:\\work (no --git, terminal, snapshots or hibernation).
-                    Access depends on the account. A direct server boots its own image.
+                    Capacity for both is limited. A direct server boots its own image.
   --stealth         create only, a cloud desktop with a dedicated GPU and open network
-                    (limited access). Defaults to the Linux GPU desktop or, with --os windows,
+                    (limited capacity). Defaults to the Linux GPU desktop or, with --os windows,
                     windows-desktop (64G disk). --image desktop selects the same default.
                     Ignores KYORA_VMS_IMAGE and kyora.image.lock.
   --display SIZE    a desktop image's screen size: WIDTHxHEIGHT, 720p, 1080p or 1440p (default
