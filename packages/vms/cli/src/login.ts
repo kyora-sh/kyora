@@ -99,7 +99,7 @@ export async function login(api: VmsClient, config: Config, asJson: boolean, org
 
   // a login is only the last resort, so say when something else still decides
   const configured = originOf(config.url)
-  if (configured !== origin && (logins[configured] || !loginOrigins(origin).includes(configured))) {
+  if (!loginOrigins(origin).includes(configured)) {
     note(`commands go to ${config.url} (KYORA_VMS_URL from ${config.urlSource}), not here; set KYORA_VMS_URL=${api.url} to use this login`)
   } else if (config.key && config.keySource !== config.credentials) {
     note(`the key from ${config.keySource} still comes first; unset it to use this login`)

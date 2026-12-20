@@ -115,6 +115,8 @@ async function writeRaw(path: string, content: Record<string, unknown>): Promise
 export async function saveLogin(path: string, origin: string, login: StoredLogin): Promise<void> {
   const content = await readRaw(path)
   content[origin] = login
+  // one kyora cloud login: the other host's entry would shadow or go stale
+  for (const alias of loginOrigins(origin)) if (alias !== origin) delete content[alias]
   await writeRaw(path, content)
 }
 

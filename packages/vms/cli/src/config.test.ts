@@ -52,14 +52,29 @@ describe("which server and which credential", () => {
     }
   })
 
-  test("cloud logins work in either direction and an exact match wins", async () => {
+  test("a cloud login carries over between api.kyora.sh and cloud.kyora.sh, and is stored once", async () => {
     const legacy = env({ KYORA_VMS_URL: LEGACY_CLOUD_URL })
-    await login(DEFAULT_URL)
-    expect((await loadConfig(legacy, cwd)).key).toBe(STORED)
+    for (const [from, to] of [[LEGACY_CLOUD_URL, env()], [DEFAULT_URL, legacy]] as const) {
+      await rm(credentials(), { force: true })
+      await login(from)
+      expect((await loadConfig(to, cwd)).key).toBe(STORED)
+    }
     await login(LEGACY_CLOUD_URL, TOKEN)
+    expect(Object.keys(await readCredentials(credentials()))).toEqual([LEGACY_CLOUD_URL])
+    expect((await loadConfig(env(), cwd)).key).toBe(TOKEN)
     expect((await loadConfig(legacy, cwd)).key).toBe(TOKEN)
-    expect((await loadConfig(env(), cwd)).key).toBe(STORED)
     expect((await loadConfig(env({ KYORA_VMS_URL: `${DEFAULT_URL}:8443` }), cwd)).key).toBeNull()
+  })
+
+  test("an org login against the api host keeps the orgs of a cloud.kyora.sh login", async () => {
+    await saveLogin(credentials(), LEGACY_CLOUD_URL, { url: LEGACY_CLOUD_URL, token: "", login: "octo", use: "acme", orgs: { acme: { token: TOKEN, id: "org_acme", login: "acme", actor: "octo" } } })
+    const logins = await readCredentials(credentials())
+    const stored = logins[LEGACY_CLOUD_URL]!
+    await saveLogin(credentials(), DEFAULT_URL, { ...stored, url: DEFAULT_URL, use: "bravo", orgs: { ...stored.orgs, bravo: { token: STORED, id: "org_bravo", login: "bravo", actor: "octo" } } })
+    const after = await readCredentials(credentials())
+    expect(Object.keys(after)).toEqual([DEFAULT_URL])
+    expect(Object.keys(after[DEFAULT_URL]!.orgs ?? {}).sort()).toEqual(["acme", "bravo"])
+    expect((await loadConfig(env({ KYORA_VMS_URL: LEGACY_CLOUD_URL }), cwd)).key).toBe(STORED)
   })
 
   test("a kvms_ key on its own still goes where it always went", async () => {
