@@ -166,7 +166,8 @@ async def _await(awaitable: Awaitable[T]) -> T:
 
 
 class Kyora:
-    """The kyora API, blocking. `token` defaults to KYORA_TOKEN, `base_url` to https://cloud.kyora.sh;
+    """The kyora API, blocking. `token` defaults to KYORA_TOKEN.
+    `base_url` defaults to KYORA_VMS_URL, then https://api.kyora.sh.
     `region` is where creates and restores go when they name none (unset, kyora picks). Callbacks
     (on_output, on_queued, on_progress) run on the client's own thread. Close it with `close()` or `with`."""
 

@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { chmod, mkdir, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
+import { VmsClient } from "./api"
+import { LEGACY_CLOUD_URL } from "./client-config"
 import { DEFAULT_URL, loadConfig, VMD_DEFAULT_URL } from "./config"
 import { readCredentials, removeLogin, saveLogin } from "./credentials"
-import { tempDir, write } from "./testing/fixtures"
+import { cli, tempDir, write } from "./testing/fixtures"
 
 const VMD_KEY = "kvms_unit_0000000000000000000000000000000000"
 const TOKEN = "kyora_unit_1111111111111111111111111111111111"
@@ -33,7 +35,31 @@ const login = (url: string, token = STORED) => saveLogin(credentials(), new URL(
 describe("which server and which credential", () => {
   test("nothing configured is kyora cloud, not logged in", async () => {
     const config = await loadConfig(env(), cwd)
-    expect(config).toMatchObject({ url: DEFAULT_URL, urlSource: "default", key: null, keySource: null })
+    expect(config).toMatchObject({ url: "https://api.kyora.sh", urlSource: "default", key: null, keySource: null })
+  })
+
+  test("both cloud URLs are platform without a key or a health probe", async () => {
+    const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected health probe"))
+    try {
+      for (const url of [undefined, "https://cloud.kyora.sh"]) {
+        const config = await loadConfig(env({ KYORA_VMS_URL: url }), cwd)
+        expect(config.url).toBe(url ?? DEFAULT_URL)
+        expect(await new VmsClient(config).kind()).toBe("platform")
+      }
+      expect(fetcher).not.toHaveBeenCalled()
+    } finally {
+      fetcher.mockRestore()
+    }
+  })
+
+  test("cloud logins work in either direction and an exact match wins", async () => {
+    const legacy = env({ KYORA_VMS_URL: LEGACY_CLOUD_URL })
+    await login(DEFAULT_URL)
+    expect((await loadConfig(legacy, cwd)).key).toBe(STORED)
+    await login(LEGACY_CLOUD_URL, TOKEN)
+    expect((await loadConfig(legacy, cwd)).key).toBe(TOKEN)
+    expect((await loadConfig(env(), cwd)).key).toBe(STORED)
+    expect((await loadConfig(env({ KYORA_VMS_URL: `${DEFAULT_URL}:8443` }), cwd)).key).toBeNull()
   })
 
   test("a kvms_ key on its own still goes where it always went", async () => {
@@ -51,7 +77,7 @@ describe("which server and which credential", () => {
     expect(config).toMatchObject({ url: "http://127.0.0.1:7070", key: VMD_KEY, keySource: join(home, ".config/kyora-vms/env") })
   })
 
-  test("a login is used for its own origin only, when nothing else gives a key", async () => {
+  test("a cloud login is never used for an unrelated origin", async () => {
     await login(DEFAULT_URL)
     const cloud = await loadConfig(env(), cwd)
     expect(cloud).toMatchObject({ url: DEFAULT_URL, key: STORED, keySource: credentials() })
@@ -97,9 +123,19 @@ describe("credentials.json", () => {
     expect((await stat(credentials())).mode & 0o777).toBe(0o600)
     expect((await stat(join(home, ".config/kyora"))).mode & 0o777).toBe(0o700)
     const raw = JSON.parse(await Bun.file(credentials()).text())
-    expect(Object.keys(raw).sort()).toEqual(["http://127.0.0.1:8787", "https://cloud.kyora.sh", "https://other.example"])
-    expect(raw["https://cloud.kyora.sh"]).toEqual({ token: STORED, login: "octo", url: DEFAULT_URL })
-    expect(Object.keys(await readCredentials(credentials())).sort()).toEqual(["http://127.0.0.1:8787", "https://cloud.kyora.sh"])
+    expect(Object.keys(raw).sort()).toEqual(["http://127.0.0.1:8787", DEFAULT_URL, "https://other.example"])
+    expect(raw[DEFAULT_URL]).toEqual({ token: STORED, login: "octo", url: DEFAULT_URL })
+    expect(Object.keys(await readCredentials(credentials())).sort()).toEqual(["http://127.0.0.1:8787", DEFAULT_URL])
+  })
+
+  test.each([DEFAULT_URL, LEGACY_CLOUD_URL])("logout at %s removes both cloud logins and keeps other origins", async (url) => {
+    await login(DEFAULT_URL)
+    await login(LEGACY_CLOUD_URL)
+    await login("https://other.example")
+    const out = await cli(["logout", "--url", url], { cwd, env: env() })
+    expect(out.code).toBe(0)
+    expect(out.stderr).toContain("revoke it at https://cloud.kyora.sh/dashboard/vms/tokens")
+    expect(Object.keys(await readCredentials(credentials()))).toEqual(["https://other.example"])
   })
 
   test("removing the last login removes the file; removing a missing one says so", async () => {

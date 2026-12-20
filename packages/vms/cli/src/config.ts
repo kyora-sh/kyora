@@ -1,6 +1,6 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { activeLogin, credentialsPath, readCredentials } from "./credentials"
+import { activeLogin, credentialsPath, readLogin } from "./credentials"
 import { isFile, readText as readFileText } from "./runtime"
 import { DEFAULT_URL, VMD_DEFAULT_URL, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, originOf, type Config } from "./client-config"
 export { DEFAULT_URL, VMD_DEFAULT_URL, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, originOf, type Config } from "./client-config"
@@ -101,7 +101,7 @@ export async function loadConfig(env: Env = process.env, cwd = process.cwd()): P
   let chosen = key
   let org: string | null = null
   if (!chosen) {
-    const saved = (await readCredentials(credentials))[originOf(url)]
+    const saved = await readLogin(credentials, originOf(url))
     // `kyora vms org use`: the org's token when one is in use, else the personal one
     const active = saved ? activeLogin(saved) : null
     if (active) {

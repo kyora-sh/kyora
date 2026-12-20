@@ -1,7 +1,7 @@
 import { hostname } from "node:os"
 import { ApiError, VmsClient } from "./api"
 import { originOf, type Config } from "./config"
-import { readCredentials, saveLogin, type StoredLogin } from "./credentials"
+import { loginOrigin, readCredentials, readLogin, saveLogin } from "./credentials"
 import { note, printJson } from "./output"
 
 /**
@@ -11,11 +11,6 @@ import { note, printJson } from "./output"
  */
 
 const PERSONAL = new Set(["personal", "-", "me"])
-
-/** the stored login for this URL's origin, or null */
-async function storedLogin(config: Config): Promise<StoredLogin | null> {
-  return (await readCredentials(config.credentials))[originOf(config.url)] ?? null
-}
 
 /** when the key commands send doesn't come from the stored login, `org use` changes nothing they do: say so */
 function keyElsewhere(config: Config): void {
@@ -28,7 +23,7 @@ function keyElsewhere(config: Config): void {
  */
 export async function orgList(api: VmsClient, config: Config, asJson: boolean): Promise<number> {
   if ((await api.kind()) !== "platform") throw new Error(`${api.url} does not support organizations. Use kyora cloud to manage organizations`)
-  const stored = await storedLogin(config)
+  const stored = await readLogin(config.credentials, originOf(config.url))
   const fromStore = config.keySource === config.credentials
   const personal = fromStore && stored?.token && stored.token !== config.key ? new VmsClient({ ...config, key: stored.token, keySource: config.credentials }) : null
   // a personal login that expired still leaves the org in use to list
@@ -50,8 +45,9 @@ export async function orgList(api: VmsClient, config: Config, asJson: boolean): 
  * personal token (`POST /v1/orgs/:org/tokens`). `personal` goes back to the personal token.
  */
 export async function orgUse(config: Config, ref: string, asJson: boolean, now = Date.now()): Promise<number> {
-  const origin = originOf(config.url)
-  const stored = await storedLogin(config)
+  const logins = await readCredentials(config.credentials)
+  const origin = loginOrigin(logins, originOf(config.url))
+  const stored = logins[origin]
   if (PERSONAL.has(ref)) {
     if (!stored?.token) throw new Error(`there is no personal login for ${config.url} here; run kyora vms login`)
     const { use: _use, ...rest } = stored

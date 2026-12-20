@@ -1,7 +1,12 @@
 /** What a VmsClient needs to know, apart from config.ts's file and credential lookups (library.ts has no side effects). */
 
 /** kyora cloud: where a fresh install with nothing configured goes, and what `login` signs in to */
-export const DEFAULT_URL = "https://cloud.kyora.sh"
+export const DEFAULT_URL = "https://api.kyora.sh"
+export const LEGACY_CLOUD_URL = "https://cloud.kyora.sh"
+
+export const isCloudOrigin = (origin: string) => origin === DEFAULT_URL || origin === LEGACY_CLOUD_URL
+export const dashboardOrigin = (origin: string) => isCloudOrigin(origin) ? LEGACY_CLOUD_URL : origin
+
 /** where a kyora-vmd key (`kvms_…`) with no KYORA_VMS_URL has always gone */
 export const VMD_DEFAULT_URL = "https://vms.kyora.sh"
 /** personal tokens kyora cloud mints; kyora-vmd's keys start with kvms_ */

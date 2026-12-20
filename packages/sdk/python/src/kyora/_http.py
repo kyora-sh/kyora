@@ -18,7 +18,7 @@ from ._error_codes import SPEC_VERSION
 from ._errors import KyoraError, from_response, make_error
 from ._operations import OPERATIONS
 
-DEFAULT_BASE_URL = "https://cloud.kyora.sh"
+DEFAULT_BASE_URL = "https://api.kyora.sh"
 USER_AGENT = f"kyora-sdk-python (api {SPEC_VERSION})"
 
 T = TypeVar("T")

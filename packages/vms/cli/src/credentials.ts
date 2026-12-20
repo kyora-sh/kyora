@@ -1,5 +1,6 @@
 import { chmod, mkdir, open, rename, rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { DEFAULT_URL, isCloudOrigin, LEGACY_CLOUD_URL } from "./client-config"
 import { note } from "./output"
 import { isFile, readText } from "./runtime"
 
@@ -26,6 +27,20 @@ export interface StoredLogin {
 }
 
 export type Credentials = Record<string, StoredLogin>
+
+export function loginOrigins(origin: string): string[] {
+  if (!isCloudOrigin(origin)) return [origin]
+  return [origin, origin === DEFAULT_URL ? LEGACY_CLOUD_URL : DEFAULT_URL]
+}
+
+export function loginOrigin(logins: Credentials, origin: string): string {
+  return loginOrigins(origin).find(candidate => logins[candidate]) ?? origin
+}
+
+export async function readLogin(path: string, origin: string): Promise<StoredLogin | undefined> {
+  const logins = await readCredentials(path)
+  return logins[loginOrigin(logins, origin)]
+}
 
 const isOrgLogin = (value: unknown): value is StoredOrgLogin =>
   typeof value === "object" && value !== null && typeof (value as StoredOrgLogin).token === "string" && (value as StoredOrgLogin).token.length > 0 && typeof (value as StoredOrgLogin).login === "string"
@@ -106,8 +121,9 @@ export async function saveLogin(path: string, origin: string, login: StoredLogin
 /** false when there was nothing stored for that origin */
 export async function removeLogin(path: string, origin: string): Promise<boolean> {
   const content = await readRaw(path)
-  if (!(origin in content)) return false
-  delete content[origin]
+  const origins = loginOrigins(origin)
+  if (!origins.some(candidate => candidate in content)) return false
+  for (const candidate of origins) delete content[candidate]
   await writeRaw(path, content)
   return true
 }
