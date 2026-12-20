@@ -172,12 +172,13 @@ sandbox (run, create, new):
                     4/16G or 8/32G), disk 150G. Exec and files under /work, which
                     is D:\\work (no --git, terminal, snapshots or hibernation).
                     Capacity for both is limited. A direct server boots its own image.
-  --stealth         create only, a cloud desktop with a dedicated GPU and open network
-                    (limited capacity). Defaults to the Linux GPU desktop or, with --os windows,
-                    windows-desktop (64G disk). --image desktop selects the same default.
-                    Ignores KYORA_VMS_IMAGE and kyora.image.lock.
+  --stealth         create only, a Linux cloud desktop with a dedicated GPU and open network
+                    (limited capacity). Defaults to the Linux GPU desktop; --image desktop
+                    selects the same. Ignores KYORA_VMS_IMAGE and kyora.image.lock.
+                    Not needed for Windows: --os windows --image windows-desktop gets the
+                    GPU desktop (64G disk); --os windows --stealth still selects it.
   --display SIZE    a desktop image's screen size: WIDTHxHEIGHT, 720p, 1080p or 1440p (default
-                    1280x800, at most 2560x1440). On Windows, use --stealth with windows-desktop
+                    1280x800, at most 2560x1440). On Windows, use --image windows-desktop
                     at create only (default 1920x1080). Sizes other than 720p, 1080p and 1440p
                     may be refused there.
   --region ID       kyora cloud: run in this region and only there (eu, us, apac; default:
@@ -470,7 +471,7 @@ function sandboxSpec(values: Values, { image: withImage = true }: { image?: bool
   }
   if (values.display !== undefined) {
     spec.display = parseDisplay(values.display)
-    if (guest === "windows" && (!spec.stealth || spec.image !== WINDOWS_DESKTOP)) usage("To set a Windows display size, use --stealth --image windows-desktop.")
+    if (guest === "windows" && spec.image !== WINDOWS_DESKTOP) usage("To set a Windows display size, use --image windows-desktop.")
   }
   // like the image: an agent's wrapper sets KYORA_VMS_REGION once, --region wins for one call
   const region = values.region ?? (process.env.KYORA_VMS_REGION?.trim() || undefined)
