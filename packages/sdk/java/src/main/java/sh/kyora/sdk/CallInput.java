@@ -1,6 +1,5 @@
 package sh.kyora.sdk;
 
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -15,9 +14,9 @@ public final class CallInput {
     final Object body;
 
     private CallInput(Builder builder) {
-        path = Collections.unmodifiableMap(new LinkedHashMap<>(builder.path));
-        query = Collections.unmodifiableMap(new LinkedHashMap<>(builder.query));
-        headers = Map.copyOf(builder.headers);
+        path = Checks.copy(builder.path);
+        query = Checks.copy(builder.query);
+        headers = Checks.copy(builder.headers);
         contentType = builder.contentType;
         body = builder.body;
     }

@@ -30,7 +30,7 @@ public final class ListOptions extends WaitOptions {
 
         /** every pair must match */
         public Builder labels(Map<String, String> value) {
-            labels = Map.copyOf(value);
+            labels = Checks.copy(value);
             return this;
         }
 

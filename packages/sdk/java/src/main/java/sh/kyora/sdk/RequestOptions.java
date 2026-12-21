@@ -10,7 +10,7 @@ public abstract class RequestOptions extends WaitOptions {
 
     RequestOptions(Builder<?> builder) {
         super(builder);
-        headers = Map.copyOf(builder.headers);
+        headers = Checks.copy(builder.headers);
         retry = builder.retry;
     }
 
