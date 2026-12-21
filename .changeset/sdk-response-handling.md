@@ -3,7 +3,11 @@
 ---
 
 - Expose the SDK's default operation timeouts as `DEFAULT_TIMEOUTS`.
-- Propagate cancellation, timeouts and interrupted reads while reading error responses.
+- Preserve HTTP status and retry behavior on interrupted error bodies. Honor cancellation and deadlines and cap error reads at 30 seconds on otherwise unbounded streams.
+- Report interrupted download streams as typed network errors and redact tokens from redirect diagnostics.
+- Reject queue placements without a sandbox id and empty organization scopes on token calls.
+- Expose `KyoraTypeError` and `KyoraRangeError` for local argument errors.
+- Honor retry delays on queue polls and keep recovering ambiguous exec starts under the same key.
 - Reject unknown raw operation ids and empty exec keys before sending a request.
 - Ignore non-object exec frames and reject malformed cancellation responses.
 - Reject invalid object lengths and malformed upload ids or part receipts, aborting known uploads.

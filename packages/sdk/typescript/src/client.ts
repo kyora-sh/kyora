@@ -1,4 +1,4 @@
-import { finalRefusal, KyoraError } from "./errors.js"
+import { KyoraTypeError, finalRefusal, KyoraError } from "./errors.js"
 import { Exec } from "./exec.js"
 import { OPERATIONS, type OperationId, type Operations } from "./generated/operations.js"
 import type {
@@ -257,7 +257,7 @@ async function deleted(transport: Transport, operation: "deleteSandbox" | "delet
 }
 
 /** a poll that failed on the way, not with the create's outcome: nothing answered, a gateway, or a restart (do_reset) */
-const lostOnTheWay = (error: unknown) =>
+const lostOnTheWay = (error: unknown): error is KyoraError =>
   error instanceof KyoraError && !finalRefusal(error) && error.code !== "timeout" && (error.status === 0 || error.status === 502 || error.status === 504 || error.code === "do_reset" || error.code.startsWith("http_"))
 
 /** a keyed create's Idempotent-Replayed: null when kyora doesn't say */
@@ -265,6 +265,9 @@ function replayedOf(response: Response): boolean | null {
   const value = response.headers.get("idempotent-replayed")?.trim().toLowerCase()
   return value === "true" ? true : value === "false" ? false : null
 }
+
+const hasSandboxId = (body: unknown): body is Sandbox =>
+  typeof body === "object" && body !== null && "id" in body && typeof body.id === "string" && !!body.id
 
 const isTicket = (body: unknown): body is QueueTicket => typeof body === "object" && body !== null && (body as { status?: unknown }).status === "queued" && typeof (body as { ticket?: unknown }).ticket === "string"
 
@@ -292,7 +295,7 @@ export class Kyora {
 
   constructor(options: KyoraOptions = {}) {
     const fetcher = options.fetch ?? globalThis.fetch
-    if (typeof fetcher !== "function") throw new TypeError("no fetch: pass one as options.fetch")
+    if (typeof fetcher !== "function") throw new KyoraTypeError("no fetch: pass one as options.fetch")
     this.transport = new Transport(
       {
         baseUrl: (options.baseUrl ?? (environment("KYORA_VMS_URL")?.trim() || DEFAULT_BASE_URL)).replace(/\/+$/, ""),
@@ -358,7 +361,7 @@ export class Kyora {
     if (input.path) parts.path = input.path as Record<string, string | number>
     if (input.query) parts.query = input.query as RequestParts["query"]
     const headers = { ...options.headers, ...(input.headers as Record<string, string> | undefined) }
-    if (!Object.hasOwn(OPERATIONS, operation)) throw new TypeError(`${operation}: unknown operation`)
+    if (!Object.hasOwn(OPERATIONS, operation)) throw new KyoraTypeError(`${operation}: unknown operation`)
     const spec = OPERATIONS[operation]
     if (spec.method !== "HEAD" && (spec.response === "json" || spec.response === "none")) return (await this.transport.json(operation, parts, { ...options, headers })) as CallResult<O>
     return (await this.transport.send(operation, parts, { ...options, headers })) as CallResult<O>
@@ -402,7 +405,7 @@ export class Sandboxes {
     // read inside the call: a body that breaks off is asked again, under the same Idempotency-Key
     const { status, answer, replayed } = await this.transport.read("createSandbox", parts, { ...options, timeoutMs: Infinity, deadline: until }, async (response) => ({ status: response.status, answer: await readJson<unknown>("createSandbox", response), replayed: replayedOf(response) }))
     if (status === 202 && isTicket(answer)) return this.waitInLine(answer, until, options, replayed, !key || replayed === false)
-    if (!answer || typeof answer !== "object" || !("id" in answer) || typeof answer.id !== "string" || !answer.id) {
+    if (!hasSandboxId(answer)) {
       throw new KyoraError({ code: "bad_response", status, message: "createSandbox: expected a sandbox or queue ticket", operation: "createSandbox" })
     }
     try {
@@ -412,7 +415,7 @@ export class Sandboxes {
       else if (error instanceof KyoraError) error.sandboxId = answer.id
       throw error
     }
-    return answer as Sandbox
+    return answer
   }
 
   private async waitInLine(ticket: QueueTicket, until: number, options: CreateOptions, replayed: boolean | null, owned: boolean): Promise<Sandbox> {
@@ -431,12 +434,17 @@ export class Sandboxes {
           ;({ status, answer } = await this.transport.read("getQueueTicket", { path: { ticket: ticket.ticket }, query: { wait } }, { signal: options.signal, timeoutMs: (wait + 30) * 1000, deadline: until, retry: false }, async (response) => ({ status: response.status, answer: await readJson<unknown>("getQueueTicket", response) })))
         } catch (error) {
           if (options.signal?.aborted || !lostOnTheWay(error) || ++failures > QUEUE_RETRIES) throw error
-          await pause(Math.min(5_000, 250 * 2 ** failures, Math.max(0, until - Date.now())), options.signal)
+          const retry = { ...(this.transport.config.retry || DEFAULT_RETRY), ...options.retry }
+          const cap = retry.maxRetryAfterMs
+          const after = error.retryAfterMs
+          if (after !== undefined && (after > cap || Date.now() + after >= until)) throw error
+          await pause(after ?? Math.min(5_000, 250 * 2 ** failures, Math.max(0, until - Date.now())), options.signal)
           continue
         }
         failures = 0
-        if (status !== 202 || !isTicket(answer)) return answer as Sandbox
-        options.onQueued?.(answer)
+        if (status === 202 && isTicket(answer)) options.onQueued?.(answer)
+        else if (hasSandboxId(answer)) return answer
+        else throw new KyoraError({ code: "bad_response", status, message: "getQueueTicket: expected a sandbox or queue ticket", operation: "getQueueTicket" })
       }
     } catch (error) {
       // out of line, so kyora never places a sandbox nobody waits for
@@ -447,7 +455,10 @@ export class Sandboxes {
 
   /** a queued create's ticket; `wait` long-polls up to that many seconds (at most 30) */
   async ticket(ticket: string, wait?: number, options: CallOptions = {}): Promise<QueueTicket | Sandbox> {
-    return this.transport.json("getQueueTicket", { path: { ticket }, query: { wait } }, options)
+    const { status, body } = await this.transport.jsonWithStatus<unknown>("getQueueTicket", { path: { ticket }, query: { wait } }, options)
+    if (status === 202 && isTicket(body)) return body
+    if (hasSandboxId(body)) return body
+    throw new KyoraError({ code: "bad_response", status, message: "getQueueTicket: expected a sandbox or queue ticket", operation: "getQueueTicket" })
   }
 
   async cancelTicket(ticket: string, options: CallOptions = {}): Promise<void> {
@@ -639,9 +650,7 @@ export class Files {
 
   /** the tar of `paths` as it streams in */
   async downloadTar(sandbox: string, paths: readonly string[], options: CallOptions = {}): Promise<ReadableStream<Uint8Array>> {
-    const response = await this.transport.send("pullFiles", { path: { id: sandbox }, query: { path: paths } }, options)
-    if (!response.body) throw new KyoraError({ code: "bad_response", status: response.status, message: "pullFiles: the answer had no body", operation: "pullFiles" })
-    return response.body
+    return this.transport.stream("pullFiles", { path: { id: sandbox }, query: { path: paths } }, options)
   }
 
   /** the entries of `paths`, read whole into memory; for large trees, use downloadTar */
@@ -773,7 +782,7 @@ export class Buckets {
    */
   async delete(name: string, options: { force?: boolean } & CallOptions = {}): Promise<DeleteBucketResponse> {
     const { force = false, ...rest } = options
-    if (typeof force !== "boolean") throw new TypeError("deleteBucket: force must be a boolean")
+    if (typeof force !== "boolean") throw new KyoraTypeError("deleteBucket: force must be a boolean")
     const { timeoutMs: _, ...call } = { ...rest, deadline: endOf(rest, this.transport.config.timeoutMs) }
     let objectsDeleted = 0
     for (;;) {
@@ -822,9 +831,7 @@ export class Objects {
 
   /** the object as it streams in */
   async getStream(bucket: string, key: string, options: CallOptions = {}): Promise<ReadableStream<Uint8Array>> {
-    const response = await this.transport.send("getObject", { path: { name: bucket, objectKey: key } }, options)
-    if (!response.body) throw new KyoraError({ code: "bad_response", status: response.status, message: "getObject: the answer had no body", operation: "getObject" })
-    return response.body
+    return this.transport.stream("getObject", { path: { name: bucket, objectKey: key } }, options)
   }
 
   /** the object's size, etag, type and last change; a missing object is a not_found error */
@@ -935,7 +942,7 @@ export class Domains {
   async create(hostname: string, target: DomainTarget, options: DomainOptions = {}): Promise<Domain> {
     const { dcv, ...call } = options
     const { label, page } = target
-    if ((label === undefined) === (page === undefined)) throw new TypeError("createDomain: give exactly one of label and page")
+    if ((label === undefined) === (page === undefined)) throw new KyoraTypeError("createDomain: give exactly one of label and page")
     const body = { hostname, ...(label !== undefined ? { label } : {}), ...(page !== undefined ? { page } : {}), ...(dcv !== undefined ? { dcv } : {}) }
     return this.transport.json("createDomain", { body }, call)
   }
@@ -990,22 +997,30 @@ export interface TokenScope {
   org?: string
 }
 
+function organization(scope: TokenScope): string | undefined {
+  if (scope.org === "") throw new KyoraTypeError("tokens: org must not be empty")
+  return scope.org
+}
+
 export class Tokens {
   constructor(private readonly transport: Transport) {}
 
   async list(options: TokenScope & CallOptions = {}): Promise<Token[]> {
-    const answer = options.org ? await this.transport.json<TokenList>("listOrgTokens", { path: { org: options.org } }, options) : await this.transport.json<TokenList>("listTokens", {}, options)
+    const org = organization(options)
+    const answer = org ? await this.transport.json<TokenList>("listOrgTokens", { path: { org } }, options) : await this.transport.json<TokenList>("listTokens", {}, options)
     return answer.tokens
   }
 
   /** a new token; its secret is in the answer only */
   create(request: CreateTokenRequest, options: TokenScope & CallOptions = {}): Promise<CreateTokenResponse> {
-    return options.org ? this.transport.json("createOrgToken", { path: { org: options.org }, body: request }, options) : this.transport.json("createToken", { body: request }, options)
+    const org = organization(options)
+    return org ? this.transport.json("createOrgToken", { path: { org }, body: request }, options) : this.transport.json("createToken", { body: request }, options)
   }
 
   /** revokes a token */
   async delete(id: string, options: TokenScope & CallOptions = {}): Promise<void> {
-    if (options.org) await this.transport.json("deleteOrgToken", { path: { org: options.org, id } }, options)
+    const org = organization(options)
+    if (org) await this.transport.json("deleteOrgToken", { path: { org, id } }, options)
     else await this.transport.json("deleteToken", { path: { id } }, options)
   }
 }

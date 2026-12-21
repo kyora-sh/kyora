@@ -1,0 +1,121 @@
+{
+  "rules": [
+    "R33"
+  ],
+  "calls": [
+    {
+      "method": "exec.run",
+      "args": {
+        "sandbox": "sb_a",
+        "request": {
+          "cmd": [
+            "echo",
+            "hi"
+          ],
+          "key": "example"
+        }
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {
+            "cmd": [
+              "echo",
+              "hi"
+            ],
+            "key": "example",
+            "resumable": true
+          },
+          "reply": {
+            "status": 200,
+            "headers": {
+              "content-type": "application/x-ndjson"
+            },
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"example\"}\n",
+              "{\"type\":\"exit\",\"code\":null,\"signal\":9,\"durationMs\":3,\"timedOut\":false}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "exitCode": null,
+          "signal": 9,
+          "durationMs": 3,
+          "timedOut": false,
+          "execId": "0123456789abcdef0123456789abcdef",
+          "key": "example",
+          "stdout": {
+            "base64": ""
+          },
+          "stderr": {
+            "base64": ""
+          },
+          "truncated": {
+            "stdout": false,
+            "stderr": false
+          }
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {
+        "sandbox": "sb_a",
+        "request": {
+          "cmd": [
+            "echo",
+            "hi"
+          ],
+          "key": "example"
+        }
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {
+            "cmd": [
+              "echo",
+              "hi"
+            ],
+            "key": "example",
+            "resumable": true
+          },
+          "reply": {
+            "status": 200,
+            "headers": {
+              "content-type": "application/x-ndjson"
+            },
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"example\"}\n",
+              "{\"type\":\"exit\",\"code\":null,\"signal\":\"KILL\",\"durationMs\":3,\"timedOut\":false}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "exitCode": null,
+          "signal": "KILL",
+          "durationMs": 3,
+          "timedOut": false,
+          "execId": "0123456789abcdef0123456789abcdef",
+          "key": "example",
+          "stdout": {
+            "base64": ""
+          },
+          "stderr": {
+            "base64": ""
+          },
+          "truncated": {
+            "stdout": false,
+            "stderr": false
+          }
+        }
+      }
+    }
+  ]
+}

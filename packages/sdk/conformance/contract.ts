@@ -1,12 +1,20 @@
 import { Ajv } from "ajv"
 import schema from "./case.schema.json" with { type: "json" }
 
+export function* stdoutFrames(bytes: number) {
+  while (bytes > 0) {
+    const length = Math.min(32768, bytes)
+    yield "x".repeat(length)
+    bytes -= length
+  }
+}
+
 export interface Reply {
   status: number
   headers?: Record<string, string>
   json?: unknown
   base64?: string
-  chunks?: string[]
+  chunks?: (string | { stdoutBytes: number })[]
   delayMs?: number
   chunkDelayMs?: number
   break?: boolean
@@ -29,6 +37,7 @@ export interface Step {
 
 export interface Case {
   rules?: string[]
+  envToken?: string
   client?: { token?: string }
   calls: {
     method: string
@@ -36,6 +45,7 @@ export interface Case {
     options?: Record<string, unknown>
     ignoreResponseFields?: string[]
     inspect?: boolean
+    failOutput?: boolean
     requests: Step[]
     expect: { result?: unknown; error?: Record<string, unknown> | Record<string, unknown>[]; events?: unknown[] }
   }[]
@@ -68,6 +78,8 @@ export async function readCase(name: string) {
 
 export function compare(step: string, expected: unknown, got: unknown) {
   if (!Bun.deepEquals(expected, got, true)) {
-    throw new Error(`${step}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)}`)
+    const display = (value: unknown) => JSON.stringify(value, (_, field) =>
+      typeof field === "string" && field.length > 1024 ? field.slice(0, 1024) + "..." : field)
+    throw new Error(`${step}: expected ${display(expected)}, got ${display(got)}`)
   }
 }

@@ -1,3 +1,5 @@
+import { KyoraRangeError } from "./errors.js"
+
 /**
  * Just enough POSIX tar (ustar, with pax for long names) to send files into a sandbox and read
  * the archives it sends back. Pax, GNU long names and base-256 numbers are read; pax is written.
@@ -72,7 +74,7 @@ function header(name: string, typeflag: string, mode: number, size: number, mtim
 const padding = (size: number) => new Uint8Array((BLOCK - (size % BLOCK)) % BLOCK)
 
 function entryBlocks(name: string, typeflag: string, mode: number, data: Uint8Array, mtime: number): Uint8Array[] {
-  if (data.length > OCTAL_LIMIT) throw new RangeError(`${name}: too large for one archive entry`)
+  if (data.length > OCTAL_LIMIT) throw new KyoraRangeError(`${name}: too large for one archive entry`)
   const blocks: Uint8Array[] = []
   if (!fitsUstar(name)) {
     const pax = encoder.encode(paxRecord("path", name))
@@ -87,10 +89,10 @@ function relative(path: string): string {
   const parts: string[] = []
   for (const part of path.replace(/\\/g, "/").split("/")) {
     if (part === "" || part === ".") continue
-    if (part === "..") throw new RangeError(`${path}: a path may not leave the destination`)
+    if (part === "..") throw new KyoraRangeError(`${path}: a path may not leave the destination`)
     parts.push(part)
   }
-  if (parts.length === 0) throw new RangeError(`${JSON.stringify(path)} names no file`)
+  if (parts.length === 0) throw new KyoraRangeError(`${JSON.stringify(path)} names no file`)
   return parts.join("/")
 }
 

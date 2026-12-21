@@ -1,0 +1,37 @@
+{
+  "rules": ["R17"],
+  "calls": [
+    {
+      "method": "domains.delete",
+      "args": {"hostname":"web.example.org"},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/domains/web.example.org",
+          "reply": {"status":404,"json":{"error":"not_found","message":"missing"}}
+        }
+      ],
+      "expect": {"result":false}
+    },
+    {
+      "method": "pages.delete",
+      "args": {"name":"docs"},
+      "requests": [
+        {"method":"DELETE","path":"/v1/pages/docs","reply":{"status":404,"json":{"error":"not_found","message":"missing"}}}
+      ],
+      "expect": {"result":false}
+    },
+    {
+      "method": "snapshots.delete",
+      "args": {"id":"snap_a"},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/snapshots/snap_a",
+          "reply": {"status":404,"json":{"error":"not_found","message":"missing"}}
+        }
+      ],
+      "expect": {"result":false}
+    }
+  ]
+}

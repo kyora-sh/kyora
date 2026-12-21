@@ -5,16 +5,16 @@
     {
       "method": "me",
       "args": {},
-      "options": {"timeoutMs":1000},
+      "options": {"timeoutMs":2500},
       "requests": [
         {
           "method": "GET",
           "path": "/v1/me",
-          "reply": {"status":503,"json":{"error":"waking","message":"warming up"},"headers":{"retry-after":"2"}}
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"},"headers":{"retry-after":"5"}}
         }
       ],
       "expect": {
-        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":2000}
+        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":5000}
       }
     },
     {

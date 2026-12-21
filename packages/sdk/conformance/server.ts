@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { once } from "node:events"
-import { compare, type Reply, type Step } from "./contract.js"
+import { compare, stdoutFrames, type Reply, type Step } from "./contract.js"
 
 async function answer(res: ServerResponse, reply: Reply) {
   if (reply.delayMs) await Bun.sleep(reply.delayMs)
@@ -11,7 +11,9 @@ async function answer(res: ServerResponse, reply: Reply) {
   for (const [i, chunk] of chunks.entries()) {
     if (i && reply.chunkDelayMs) await Bun.sleep(reply.chunkDelayMs)
     if (res.destroyed) return
-    if (chunk.length) res.write(chunk)
+    if (typeof chunk === "object" && "stdoutBytes" in chunk) {
+      for (const data of stdoutFrames(chunk.stdoutBytes)) res.write(JSON.stringify({ type: "stdout", data }) + "\n")
+    } else if (chunk.length) res.write(chunk)
   }
   if (reply.break) {
     await Bun.sleep(30)
@@ -21,6 +23,32 @@ async function answer(res: ServerResponse, reply: Reply) {
   } else {
     res.end()
   }
+}
+
+export function checkTarHeaders(body: Buffer, files: Record<string, string>) {
+  const expected = new Map<string, string>()
+  for (const name of Object.keys(files)) {
+    const parts = name.split("/")
+    for (let i = 1; i < parts.length; i++) expected.set(parts.slice(0, i).join("/"), "5")
+    expected.set(name, "0")
+  }
+  for (let offset = 0; offset + 512 <= body.length && body[offset];) {
+    const field = (start: number, width: number) => body.toString("utf8", offset + start, offset + start + width).split("\0")[0]!
+    const octal = (start: number, width = 8) => parseInt(field(start, width), 8)
+    const type = field(156, 1) || "0"
+    const size = octal(124, 12)
+    if (!Number.isSafeInteger(size) || size < 0) throw new Error("invalid tar size")
+    if (type !== "x" && type !== "g") {
+      const name = field(0, 100).replace(/\/$/, "")
+      compare(`tar ${name} type`, expected.get(name), type)
+      compare(`tar ${name} mode`, type === "5" ? 0o755 : 0o644, octal(100))
+      compare(`tar ${name} uid`, 1000, octal(108))
+      compare(`tar ${name} gid`, 1000, octal(116))
+      expected.delete(name)
+    }
+    offset += 512 + Math.ceil(size / 512) * 512
+  }
+  compare("missing tar entries", [], [...expected.keys()])
 }
 
 async function check(req: IncomingMessage, step: Step, keys: Map<string, string>) {
@@ -71,6 +99,7 @@ async function check(req: IncomingMessage, step: Step, keys: Map<string, string>
     compare("content type", "application/json", req.headers["content-type"]?.split(";")[0])
     compare("body", step.json, JSON.parse(body.toString()))
   } else if (step.tar) {
+    checkTarHeaders(body, step.tar)
     const files = await new Bun.Archive(body).files()
     const actual: Record<string, string> = {}
     for (const [name, file] of files) actual[name] = await file.text()
@@ -78,12 +107,10 @@ async function check(req: IncomingMessage, step: Step, keys: Map<string, string>
   } else compare("body (base64)", step.base64 ?? "", body.toString("base64"))
 }
 
-export async function fakeServer() {
-  let steps: Step[] = []
+export async function fakeServer(steps: Step[], keys: Map<string, string>) {
   let index = 0
-  let last = 0
+  let last = performance.now()
   let failure: Error | undefined
-  const keys = new Map<string, string>()
   const server = createServer(async (req, res) => {
     const number = ++index
     const step = steps[number - 1]
@@ -108,11 +135,6 @@ export async function fakeServer() {
   if (!address || typeof address === "string") throw new Error("expected TCP server")
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
-    script(requests: Step[]) {
-      steps = requests
-      index = 0
-      last = performance.now()
-    },
     verify() {
       if (failure) throw failure
       const next = steps[index]

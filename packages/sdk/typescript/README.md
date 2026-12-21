@@ -79,7 +79,7 @@ Every failure is a `KyoraError`:
 
 A call that fails with a retryable error is repeated, up to 4 tries, after the `Retry-After` kyora sends (or a backoff from 250 ms). Only requests that are safe to repeat are: reads, `PUT`, `PATCH` and `DELETE`, and creates, which carry an `Idempotency-Key` (a fresh one per call unless you pass `idempotencyKey`) so a repeat never creates twice. Other writes are repeated only after a 429.
 
-Every call takes `{ signal, timeoutMs, deadline }`. The bound covers the whole call, waits and retries included. A `Retry-After` that would end past it is not slept: the call throws that error at once, with its `retryAfterMs`, so a caller with a few seconds to spare can decide for itself. Calls that don't stream default to 30 s (`timeoutMs` on the client changes it), creates to 2 min, and the helpers that wait for a state (a snapshot ready, a restore running) to an hour. `retry: false` makes one try; `retry: { maxAttempts, baseDelayMs, maxDelayMs, maxRetryAfterMs }` tunes it. A create cut short by its deadline or an abort may still have made its sandbox: pass your own `idempotencyKey`, and the same create with the same key answers that sandbox instead of making another.
+Every call takes `{ signal, timeoutMs, deadline }`. The bound covers the whole call, waits and retries included. For iterators, `timeoutMs` applies per page and `deadline` covers the iteration. Otherwise unbounded streams allow 30 seconds to read an HTTP error body. A `Retry-After` that would end past it is not slept: the call throws that error at once, with its `retryAfterMs`, so a caller with a few seconds to spare can decide for itself. Calls that don't stream default to 30 s (`timeoutMs` on the client changes it), creates to 2 min, and the helpers that wait for a state (a snapshot ready, a restore running) to an hour. `retry: false` makes one try; `retry: { maxAttempts, baseDelayMs, maxDelayMs, maxRetryAfterMs }` tunes it. A create cut short by its deadline or an abort may still have made its sandbox: pass your own `idempotencyKey`, and the same create with the same key answers that sandbox instead of making another.
 
 ## Sandboxes
 
@@ -126,6 +126,8 @@ const bytes = await kyora.files.read(sandbox.id, "/work/out/report.json")
 const entries = await kyora.files.download(sandbox.id, ["/work/out"]) // [{ name, type, mode, data, ... }]
 const stream = await kyora.files.downloadTar(sandbox.id, ["/work/out"]) // the raw tar
 ```
+
+If a download stream breaks, reading it raises a `KyoraError` with code `network_error`. Cancellation and timeouts keep their usual behavior.
 
 ## Snapshots, ports and tokens
 

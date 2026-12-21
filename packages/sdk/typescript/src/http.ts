@@ -1,4 +1,4 @@
-import { errorFromResponse, KyoraError } from "./errors.js"
+import { KyoraTypeError, errorFromResponse, KyoraError } from "./errors.js"
 import { OPERATIONS, type OperationId } from "./generated/operations.js"
 import { SPEC_VERSION } from "./generated/errors.js"
 
@@ -86,6 +86,8 @@ export function endOf(options: WaitOptions, fallbackMs?: number): number {
   return Math.min(byTimeout, byDeadline)
 }
 
+export class ErrorBodyTimeout extends KyoraError {}
+
 export function timeoutError(operation: string, cause?: unknown): KyoraError {
   return new KyoraError({ code: "timeout", status: 0, message: `${operation}: the deadline passed`, operation, cause })
 }
@@ -121,7 +123,7 @@ export function randomKey(prefix: string): string {
 export function callerKey(operation: string, idempotencyKey: string | undefined, headers: Record<string, string> | undefined): string | undefined {
   const keys = new Set(Object.entries(headers ?? {}).filter(([name, value]) => name.toLowerCase() === "idempotency-key" && value).map(([, value]) => value))
   if (idempotencyKey) keys.add(idempotencyKey)
-  if (keys.size > 1) throw new TypeError(`${operation}: two different idempotency keys, ${[...keys].map((key) => JSON.stringify(key)).join(" and ")}`)
+  if (keys.size > 1) throw new KyoraTypeError(`${operation}: two different idempotency keys, ${[...keys].map((key) => JSON.stringify(key)).join(" and ")}`)
   return keys.values().next().value
 }
 
@@ -130,6 +132,13 @@ const TOKEN = /^[\x21-\x7e]+$/
 
 /** what a response is read into, inside the call: a body that breaks off mid-way is retried like no answer */
 export type Reader<T> = (response: Response, attempt: number) => Promise<T>
+
+interface Answer {
+  response: Response
+  signal: AbortSignal | null | undefined
+  failure: (error: unknown) => unknown
+  settle: () => void
+}
 
 const INSPECT = Symbol.for("nodejs.util.inspect.custom")
 
@@ -140,7 +149,7 @@ export class Transport {
     readonly config: TransportConfig,
     token: string | undefined,
   ) {
-    if (token !== undefined && !TOKEN.test(token)) throw new TypeError("the kyora token has characters an HTTP header can't carry (spaces, line breaks or non-ASCII)")
+    if (token !== undefined && !TOKEN.test(token)) throw new KyoraTypeError("the kyora token has characters an HTTP header can't carry (spaces, line breaks or non-ASCII)")
     this.#token = token
   }
 
@@ -180,8 +189,34 @@ export class Transport {
   }
 
   /** a call whose response the caller reads itself (a stream); the call's deadline keeps bounding the body */
-  send(operation: OperationId, parts: RequestParts = {}, options: CallOptions = {}): Promise<Response> {
-    return this.request(operation, parts, options, null)
+  async send(operation: OperationId, parts: RequestParts = {}, options: CallOptions = {}): Promise<Response> {
+    return (await this.request<Answer>(operation, parts, options, null)).response
+  }
+
+  async stream(operation: OperationId, parts: RequestParts, options: CallOptions): Promise<ReadableStream<Uint8Array>> {
+    const answer = await this.request<Answer>(operation, parts, options, null)
+    const reader = answer.response.body?.getReader()
+    if (!reader) {
+      answer.settle()
+      throw new KyoraError({ code: "bad_response", status: answer.response.status, message: `${operation}: the answer had no body`, operation })
+    }
+    return new ReadableStream({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read()
+          if (!done) return controller.enqueue(value)
+          answer.settle()
+          controller.close()
+        } catch (error) {
+          answer.settle()
+          controller.error(answer.failure(error))
+        }
+      },
+      cancel(reason) {
+        answer.settle()
+        return reader.cancel(reason)
+      },
+    })
   }
 
   /** a call whose answer is JSON (or nothing, on a 204) */
@@ -226,13 +261,15 @@ export class Transport {
       let error: KyoraError
       try {
         const answer = await this.once(operation, parts, headers, until, options.signal)
+        const accepted = answer.response.ok || parts.accept?.includes(answer.response.status)
+        if (accepted && !read) return answer as T
         try {
-          if (answer.response.ok || parts.accept?.includes(answer.response.status)) return read ? await read(answer.response, attempt) : (answer.response as T)
-          error = await errorFromResponse(operation, answer.response)
+          if (accepted && read) return await read(answer.response, attempt)
+          error = await errorFromResponse(operation, answer.response, answer.signal)
         } catch (caught) {
           throw answer.failure(caught)
         } finally {
-          if (read) answer.settle()
+          answer.settle()
         }
       } catch (caught) {
         if (options.signal?.aborted) throw options.signal.reason ?? caught
@@ -266,7 +303,7 @@ export class Transport {
   }
 
   /** one request and its answer's headers; never retried */
-  private async once(operation: OperationId, parts: RequestParts, extra: Record<string, string>, until: number, signal?: AbortSignal): Promise<{ response: Response; failure: (error: unknown) => unknown; settle: () => void }> {
+  private async once(operation: OperationId, parts: RequestParts, extra: Record<string, string>, until: number, signal?: AbortSignal): Promise<Answer> {
     const spec = OPERATIONS[operation]
     const headers: Record<string, string> = { "user-agent": this.config.userAgent, ...extra }
     if (this.#token) headers.authorization = `Bearer ${this.#token}`
@@ -281,13 +318,13 @@ export class Transport {
     const url = this.url(operation, parts)
     const remaining = until - Date.now()
     if (remaining <= 0) throw timeoutError(operation)
-    const deadline = Number.isFinite(remaining) ? new AbortController() : null
-    const deadlineTimer = deadline ? setTimeout(() => deadline.abort(timeoutError(operation)), remaining) : undefined
+    const deadline = new AbortController()
+    let deadlineTimer = Number.isFinite(remaining) ? setTimeout(() => deadline.abort(timeoutError(operation)), remaining) : undefined
     // the deadline keeps bounding a body the caller reads later; it holds no process open
     unref(deadlineTimer)
-    const start = parts.headersTimeoutMs ? new AbortController() : null
+    const start = Number.isFinite(parts.headersTimeoutMs) ? new AbortController() : null
     const startTimer = start ? setTimeout(() => start.abort(timeoutError(operation)), parts.headersTimeoutMs) : undefined
-    const signals = [signal, deadline?.signal, start?.signal].filter((item): item is AbortSignal => item !== undefined)
+    const signals = [signal, deadline.signal, start?.signal].filter((item): item is AbortSignal => item !== undefined)
     const init: RequestInit & { duplex?: "half" } = {
       method: spec.method,
       headers,
@@ -297,26 +334,34 @@ export class Transport {
       signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
     }
     if (isStream(body)) init.duplex = "half"
+    let response: Response | undefined
     const failure = (error: unknown, what: string) => {
       if (signal?.aborted) return signal.reason ?? error
-      if (deadline?.signal.aborted || start?.signal.aborted) return timeoutError(operation, this.sanitize(error))
+      if (deadline.signal.aborted || start?.signal.aborted) {
+        const cause = this.sanitize(error)
+        if (response && !response.ok) return new ErrorBodyTimeout({ code: "timeout", status: 0, message: `${operation}: error body timed out`, operation, cause })
+        return timeoutError(operation, cause)
+      }
       if (error instanceof KyoraError) return error
       return this.wrap(operation, what, error)
     }
-    let response: Response
+    const settle = () => {
+      clearTimeout(startTimer)
+      clearTimeout(deadlineTimer)
+    }
     try {
       response = await this.config.fetch(url, init)
     } catch (error) {
-      clearTimeout(deadlineTimer)
+      settle()
       throw failure(error, `can't reach ${this.config.baseUrl}`)
-    } finally {
-      clearTimeout(startTimer)
     }
     if ((response.status >= 300 && response.status < 400) || response.type === "opaqueredirect") {
-      clearTimeout(deadlineTimer)
-      throw new KyoraError({ code: "bad_response", status: response.status, message: `${operation}: ${this.config.baseUrl} redirected to ${response.headers.get("location") ?? "?"}; check baseUrl`, operation })
+      settle()
+      throw new KyoraError({ code: "bad_response", status: response.status, message: this.redact(`${operation}: ${this.config.baseUrl} redirected to ${response.headers.get("location") ?? "?"}; check baseUrl`), operation })
     }
-    return { response, failure: (error) => failure(error, "the answer broke off"), settle: () => clearTimeout(deadlineTimer) }
+    if (response.ok || parts.accept?.includes(response.status)) clearTimeout(startTimer)
+    else if (!Number.isFinite(until)) deadlineTimer = setTimeout(() => deadline.abort(timeoutError(operation)), 30_000)
+    return { response, signal: init.signal, failure: (error) => failure(error, "the answer broke off"), settle }
   }
 }
 
