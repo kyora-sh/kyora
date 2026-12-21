@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import io
 import tarfile
@@ -8,7 +9,17 @@ import httpx
 import pytest
 from fakes import BASE, ID, Fake, Lines, error, json, ndjson, sandbox
 
-from kyora import DEFAULT_TIMEOUTS, AsyncKyora, ByteOffsets, ExecDetachedError, Kyora, KyoraError, Retry
+from kyora import (
+    DEFAULT_TIMEOUTS,
+    AsyncKyora,
+    ByteOffsets,
+    ExecDetachedError,
+    Kyora,
+    KyoraError,
+    NotFoundError,
+    Retry,
+    UnavailableError,
+)
 from kyora._http import Transport
 
 pytestmark = pytest.mark.anyio
@@ -113,6 +124,17 @@ async def test_empty_retry_inherits_attempt_limit(sdk):
     with pytest.raises(KyoraError):
         await result(client.me(retry=Retry()))
     assert len(requests) == 1
+
+
+async def test_redirect_closes_unread_body_and_omits_location(sdk):
+    client, answers, requests = sdk
+    body = Lines([], hang=True, broken=False)
+    answers.append(httpx.Response(307, headers={"location": "/private?token=sample%2Btoken"}, stream=body))
+    with pytest.raises(UnavailableError) as caught:
+        await result(client.me())
+    assert (caught.value.code, caught.value.status) == ("bad_response", 307)
+    assert "/private" not in str(caught.value)
+    assert body.closed and len(requests) == 1
 
 
 async def test_url_with_an_empty_path_keeps_the_slash(sdk):
@@ -292,6 +314,67 @@ async def test_download_decoding_failure_is_a_network_error(sdk):
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize("pause", ["before", "between", "disconnect", "slow clock"])
+async def test_paused_download_keeps_first_failure(sdk, pause, monkeypatch):
+    client, answers, requests = sdk
+    body = Lines(["a"] if pause == "disconnect" else ["a", "b"], hang=False, broken=pause == "disconnect")
+    answers.append(httpx.Response(200, stream=body))
+    if pause == "slow clock":
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now)
+    if pause in ("before", "slow clock"):
+        stream = await result(client.storage.objects.get_stream("b", "k", timeout=0.1))
+    else:
+        stream = await result(client.files.download_tar("sb_a", ["a"], deadline=time.time() + 0.1))
+        assert (next(stream) if isinstance(client, Kyora) else await anext(stream)) == b"a"
+    await asyncio.sleep(0.2)
+    assert body.closed
+    with pytest.raises(KyoraError) as caught:
+        if isinstance(client, Kyora):
+            next(stream)
+        else:
+            await anext(stream)
+    assert caught.value.code == ("network_error" if pause == "disconnect" else "timeout")
+    assert caught.value.operation == ("getObject" if pause in ("before", "slow clock") else "pullFiles")
+    assert len(requests) == 1
+
+
+async def test_cancelling_a_paused_reader_closes_the_download(client):
+    body = Lines(["a"], hang=True, broken=False)
+    kyora, _ = client(lambda r, i: httpx.Response(200, stream=body))
+    paused = asyncio.Event()
+
+    async def consume():
+        async with await kyora.storage.objects.get_stream("b", "k", timeout=1) as stream:
+            assert await anext(stream) == b"a"
+            paused.set()
+            await asyncio.Event().wait()
+
+    reader = asyncio.create_task(consume())
+    await asyncio.wait_for(paused.wait(), 1)
+    reader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+    assert body.closed
+
+
+async def test_slow_close_does_not_replace_an_earlier_disconnect(sdk):
+    class SlowClose(Lines):
+        async def aclose(self):
+            await asyncio.sleep(0.2)
+            await super().aclose()
+
+    client, answers, _ = sdk
+    answers.append(httpx.Response(200, stream=SlowClose([], hang=False, broken=True)))
+    stream = await result(client.storage.objects.get_stream("b", "k", timeout=0.1))
+    with pytest.raises(KyoraError) as caught:
+        if isinstance(client, Kyora):
+            next(stream)
+        else:
+            await anext(stream)
+    assert caught.value.code == "network_error"
+
+
 async def test_non_boolean_force_is_a_caller_error(sdk):
     client, _, requests = sdk
     with pytest.raises(TypeError, match="force must be a boolean"):
@@ -308,6 +391,33 @@ def interrupted_exec():
         ],
         broken=True,
     )
+
+
+async def test_stalled_rejoin_reuses_generated_key(sdk, monkeypatch):
+    from kyora import _exec, _http
+
+    client, answers, requests = sdk
+    monkeypatch.setattr(_exec, "BASE_DELAY", 0.001)
+    monkeypatch.setattr(_http, "ERROR_BODY_TIMEOUT", 0.03)
+    body = Lines(["{"], hang=True, broken=False)
+    answers.extend([ndjson([]), httpx.Response(503, stream=body), ndjson([{"type": "exit", "code": 0}])])
+    run = await result(client.exec.run("sb_a", {"cmd": ["true"]}, reattach_window=1))
+    assert run.exit_code == 0 and run.key.startswith("sdk-")
+    assert [r.json["key"] for r in requests] == [run.key] * 3
+    assert body.closed
+
+
+async def test_stalled_rejoin_window_expiry_keeps_generated_key(sdk, monkeypatch):
+    from kyora import _exec
+
+    client, answers, requests = sdk
+    monkeypatch.setattr(_exec, "BASE_DELAY", 0.001)
+    answers.extend([ndjson([]), httpx.Response(503, stream=Lines(["{"], hang=True, broken=False))])
+    with pytest.raises(ExecDetachedError) as caught:
+        await result(client.exec.run("sb_a", {"cmd": ["true"]}, reattach_window=0.1))
+    failure = caught.value
+    assert (failure.code, failure.exec_id, failure.offsets) == ("stream_lost", None, ByteOffsets())
+    assert failure.key == requests[0].json["key"] == requests[1].json["key"]
 
 
 @pytest.mark.parametrize("stalled", [True, False], ids=["stalled", "cut"])
@@ -364,8 +474,19 @@ async def test_terminal_exec_error_keeps_position(sdk, monkeypatch, code):
     failure = caught.value
     assert (failure.code, failure.exec_id, failure.key) == (code, ID, requests[0].json["key"])
     assert failure.status == (404 if code == "exec_not_found" else 0)
+    assert isinstance(failure, NotFoundError if code == "exec_not_found" else UnavailableError)
     assert failure.offsets == ByteOffsets(2, 1)
     assert len(requests) == 2
+
+
+async def test_attach_not_found_is_catchable_with_position(sdk):
+    client, answers, _ = sdk
+    answers.append(error(404, "exec_not_found"))
+    with pytest.raises(NotFoundError) as caught:
+        await result(client.exec.attach("sb_a", ID, from_=ByteOffsets(2, 1)))
+    failure = caught.value
+    assert isinstance(failure, ExecDetachedError)
+    assert (failure.exec_id, failure.key, failure.offsets) == (ID, None, ByteOffsets(2, 1))
 
 
 async def test_exec_error_after_output_keeps_offsets_without_id(sdk):

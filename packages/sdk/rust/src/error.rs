@@ -41,20 +41,16 @@ fn classify(code: &str, status: u16) -> (Class, bool) {
             },
         );
     }
-    match code {
-        "timeout" | "network_error" | "stream_lost" => (Transient, true),
-        "bad_response" | "exec_error" => (Unavailable, false),
-        "caller_error" | "cancelled" => (Invalid, false),
-        "sandbox_ended" => (Conflict, false),
-        _ => match status {
-            401 | 403 => (Auth, false),
-            402 | 413 => (Limit, false),
-            404 | 410 => (NotFound, false),
-            409 => (Conflict, false),
-            0 | 429 | 502..=504 => (Transient, true),
-            500.. => (Unavailable, false),
-            _ => (Invalid, false),
-        },
+    match status {
+        0 if code == "exec_error" => (Unavailable, false),
+        0 if code == "caller_error" => (Invalid, false),
+        401 | 403 => (Auth, false),
+        402 | 413 => (Limit, false),
+        404 | 410 => (NotFound, false),
+        409 => (Conflict, false),
+        0 | 429 | 502..=504 => (Transient, true),
+        500..=599 => (Unavailable, false),
+        _ => (Invalid, false),
     }
 }
 
@@ -129,7 +125,11 @@ impl Error {
         }
     }
     pub(crate) fn bad(op: &'static str, status: u16) -> Self {
-        Self::new(op, "bad_response", status, "invalid response")
+        Self {
+            class: Class::Unavailable,
+            retryable: false,
+            ..Self::new(op, "bad_response", status, "invalid response")
+        }
     }
     pub(crate) fn timeout(op: &'static str) -> Self {
         Self::new(op, "timeout", 0, "the deadline passed")

@@ -65,6 +65,7 @@ public final class Exec {
         return transport.json(Operation.CANCEL_EXEC, Transport.Parts.path("id", sandbox).and("execId", execId), Transport.Call.of(options), fields -> {
             ExecCancelResponse answer = ExecCancelResponse.fromMap(fields);
             answer.cancelled();
+            if (answer.has("running") && answer.running().isEmpty()) throw new KyoraException("bad_response", 0, "running must be a boolean");
             return answer;
         });
     }

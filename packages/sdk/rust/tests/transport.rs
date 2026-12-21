@@ -192,6 +192,31 @@ async fn dropped_multipart_aborts_started_uploads() {
 }
 
 #[tokio::test]
+async fn exhausted_part_limit_aborts_before_another_put() {
+    let server = Server::new().await;
+    let objects = server.client.storage().objects();
+    let data = vec![0u8; 64 * 1024 * 1024 + 1];
+    let (result, _) = tokio::join!(objects.put("b", "k", data, Default::default()), async {
+        server
+            .reply(
+                201,
+                json!({"uploadId":"u","maxPartBytes":65536,"maxParts":1}),
+            )
+            .await;
+        let part = server
+            .reply(200, json!({"partNumber":1,"etag":"first"}))
+            .await;
+        assert!(part.starts_with("PUT ") && part.contains("partNumber=1"));
+        assert_eq!(
+            server.reply(200, json!({})).await,
+            "DELETE /v1/storage/buckets/b/o/k?uploadId=u"
+        );
+    });
+    let err = result.unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("invalid_request", 0));
+}
+
+#[tokio::test]
 async fn failed_restore_retries_and_reports_orphans() {
     for status in [200, 403] {
         let server = Server::new().await;
@@ -238,6 +263,20 @@ async fn blank_ticket_fails_before_progress() {
     assert_eq!((err.code.as_str(), err.status), ("bad_response", 202));
     assert_eq!(err.operation, Some("createSandbox"));
     assert!(!reported);
+}
+
+#[tokio::test]
+async fn queued_sandbox_cannot_replace_a_missing_ticket() {
+    let server = Server::new().await;
+    let sandboxes = server.client.sandboxes();
+    let mut body = json!(sandbox("queued"));
+    body["ticket"] = json!(" ");
+    let (result, _) = tokio::join!(
+        sandboxes.ticket("t", Default::default()),
+        server.reply(202, body)
+    );
+    let err = result.unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("bad_response", 202));
 }
 
 #[tokio::test]
@@ -329,6 +368,151 @@ async fn non_json_redaction_precedes_truncation() {
         err.message,
         format!("getMe: {}[redacted]zzzzz", "a".repeat(185))
     );
+}
+
+#[tokio::test]
+async fn server_codes_follow_http_status_even_for_sdk_names() {
+    let server = Server::new().await;
+    for code in [
+        "timeout",
+        "network_error",
+        "stream_lost",
+        "bad_response",
+        "exec_error",
+        "caller_error",
+    ] {
+        let (result, _) = tokio::join!(
+            server.client.me(Default::default()),
+            server.reply(401, json!({"error":code}))
+        );
+        let err = result.unwrap_err();
+        assert_eq!(err.code, code);
+        assert_eq!(
+            (err.class, err.status, err.retryable),
+            (Class::Auth, 401, false)
+        );
+    }
+    let (result, _) = tokio::join!(server.client.health(Default::default()), async {
+        server
+            .reply(503, json!({"error":"timeout","retryAfterMs":0}))
+            .await;
+        server.reply(200, json!(Health::default())).await;
+    });
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_exec_cancellation_rejects_null_running() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let (result, _) = tokio::join!(
+        exec.cancel("s", "e", Default::default()),
+        server.reply(200, json!({"cancelled":true, "running":null}))
+    );
+    let err = result.unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("bad_response", 200));
+}
+
+async fn expect_closed(socket: &mut TcpStream) {
+    let mut buf = [0];
+    let read = timeout(Duration::from_secs(2), socket.read(&mut buf))
+        .await
+        .expect("client kept the response open");
+    assert!(matches!(read, Ok(0) | Err(_)));
+}
+
+#[tokio::test]
+async fn redirect_discards_open_body_and_location() {
+    let server = Server::new().await;
+    let (result, mut socket) = tokio::join!(
+        timeout(Duration::from_secs(2), server.client.me(Default::default())),
+        async {
+            let mut socket = server.request().await.stream;
+            socket.write_all(b"HTTP/1.1 307 Test\r\nLocation: /private-target\r\nContent-Length: 100\r\n\r\nx").await.unwrap();
+            socket
+        }
+    );
+    let err = result.unwrap().unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("bad_response", 307));
+    assert!(!format!("{err:?}").contains("private-target"));
+    expect_closed(&mut socket).await;
+}
+
+#[tokio::test]
+async fn paused_download_keeps_first_failure() {
+    for files in [true, false] {
+        for expected in ["network_error", "cancelled", "timeout"] {
+            let server = Server::new().await;
+            let cancel = CancellationToken::new();
+            let call = CallOptions {
+                cancel: cancel.clone(),
+                deadline: Some(Instant::now() + Duration::from_secs(30)),
+                ..Default::default()
+            };
+            let (mut stream, mut socket) = tokio::join!(
+                async {
+                    if files {
+                        server.client.files().download_tar("s", &[], call).await
+                    } else {
+                        server
+                            .client
+                            .storage()
+                            .objects()
+                            .get_stream("b", "k", call)
+                            .await
+                    }
+                    .unwrap()
+                },
+                async { server.request().await.send(200, "x", 100).await }
+            );
+            assert_eq!(stream.try_next().await.unwrap().unwrap(), "x");
+            match expected {
+                "network_error" => socket.shutdown().await.unwrap(),
+                "cancelled" => cancel.cancel(),
+                _ => {
+                    time::pause();
+                    time::advance(Duration::from_secs(31)).await;
+                    time::resume();
+                }
+            }
+            expect_closed(&mut socket).await;
+            time::pause();
+            time::advance(Duration::from_secs(31)).await;
+            cancel.cancel();
+            let err = stream.try_next().await.unwrap_err();
+            assert_eq!(err.code, expected);
+            assert_eq!(err.status, 0);
+            assert!(stream.next().await.is_none());
+            time::resume();
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelled_or_expired_download_drops_buffered_bytes() {
+    for expected in ["cancelled", "timeout"] {
+        let server = Server::new().await;
+        let cancel = CancellationToken::new();
+        let call = CallOptions {
+            cancel: cancel.clone(),
+            deadline: Some(Instant::now() + Duration::from_secs(30)),
+            ..Default::default()
+        };
+        let (stream, _socket) = tokio::join!(
+            async { server.client.files().download_tar("s", &[], call).await },
+            async { server.request().await.send(200, "x", 1).await }
+        );
+        let mut stream = stream.unwrap();
+        time::sleep(Duration::from_millis(100)).await;
+        if expected == "cancelled" {
+            cancel.cancel();
+        } else {
+            time::pause();
+            time::advance(Duration::from_secs(31)).await;
+        }
+        assert_eq!(stream.try_next().await.unwrap_err().code, expected);
+        assert!(stream.next().await.is_none());
+    }
 }
 
 #[tokio::test]
@@ -771,6 +955,39 @@ async fn recover_damaged_reattach(status: u16) {
 }
 
 #[tokio::test]
+async fn rejoin_by_key_recovers_stalled_error() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let mut run = std::pin::pin!(exec.run("s", Default::default(), Default::default()));
+    let (body, _socket) = tokio::select! {
+        result = &mut run => panic!("unexpected early result {result:?}"),
+        pair = async {
+            let first = server.request().await;
+            let body = first.body.clone();
+            first.send(200, "", 0).await;
+            let second = server.request().await;
+            assert_eq!(second.body, body);
+            (body, second.send(401, "{", 100).await)
+        } => pair,
+    };
+    poll_response(&mut run).await;
+    time::advance(Duration::from_secs(31)).await;
+    time::resume();
+    let (result, _) = tokio::join!(run, async {
+        let third = server.request().await;
+        assert_eq!(third.body, body);
+        let exit = "{\"type\":\"exit\",\"code\":0,\"durationMs\":1}\n";
+        third.send(200, exit, exit.len()).await;
+    });
+    let result = result.unwrap();
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(
+        json!(result.key),
+        serde_json::from_slice::<Value>(&body).unwrap()["key"]
+    );
+}
+
+#[tokio::test]
 async fn reattach_recovers_cut_500() {
     recover_damaged_reattach(500).await;
 }
@@ -785,6 +1002,43 @@ fn assert_resume_info(err: Error, code: &str) {
     let detached = err.detached.unwrap();
     assert_eq!(detached.exec_id.as_deref(), Some("e"));
     assert_eq!(detached.key.as_deref(), Some("k"));
+    assert_eq!((detached.offsets.stdout, detached.offsets.stderr), (2, 1));
+}
+
+#[tokio::test]
+async fn exec_not_found_keeps_class_and_resume_info() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let (result, _) = tokio::join!(
+        exec.run("s", Default::default(), Default::default()),
+        async {
+            let body = r#"{"error":"exec_not_found"}"#;
+            first_reattach(&server)
+                .await
+                .send(404, body, body.len())
+                .await;
+        }
+    );
+    let err = result.unwrap_err();
+    assert_eq!((err.class, err.status), (Class::NotFound, 404));
+    assert_resume_info(err, "exec_not_found");
+
+    let options = ExecOptions {
+        from: Some(Offsets {
+            stdout: 2,
+            stderr: 1,
+        }),
+        ..Default::default()
+    };
+    let (result, _) = tokio::join!(
+        exec.attach("s", "e", options),
+        server.reply(404, json!({"error":"exec_not_found"}))
+    );
+    let err = result.unwrap_err();
+    assert_eq!((err.class, err.status), (Class::NotFound, 404));
+    let detached = err.detached.unwrap();
+    assert_eq!(detached.exec_id.as_deref(), Some("e"));
+    assert!(detached.key.is_none());
     assert_eq!((detached.offsets.stdout, detached.offsets.stderr), (2, 1));
 }
 

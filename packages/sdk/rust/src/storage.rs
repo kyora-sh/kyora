@@ -108,8 +108,10 @@ impl Buckets<'_> {
             let invalid = || Error::bad("deleteBucket", status);
             let mut answer: DeleteBucketResponse =
                 serde_json::from_value(body).map_err(|_| invalid())?;
-            if answer.deleted != answer.done
-                || !(0..=9_007_199_254_740_991).contains(&answer.objects_deleted)
+            if !matches!(
+                (status, answer.done, answer.deleted),
+                (200, true, true) | (202, false, false)
+            ) || !(0..=9_007_199_254_740_991).contains(&answer.objects_deleted)
                 || (!force && !answer.done)
             {
                 return Err(invalid());

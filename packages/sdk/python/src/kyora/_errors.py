@@ -60,6 +60,10 @@ class KyoraError(Exception):
         self._body_interrupted = False
         self.sandbox_id: str | None = None
 
+    @property
+    def _is_timeout(self) -> bool:
+        return self.status == 0 and self.code == "timeout"
+
     def __repr__(self) -> str:
         return f"{type(self).__name__}(code={self.code!r}, status={self.status}, message={self.message!r})"
 
@@ -119,9 +123,9 @@ def status_class(status: int) -> ErrorClass:
     return "invalid"
 
 
-def classify(code: str, status: int) -> tuple[ErrorClass, bool]:
+def classify(code: str, status: int, *, server: bool = False) -> tuple[ErrorClass, bool]:
     """A code's class and retryability at a status; a code newer than this SDK goes by its status."""
-    if code in CLIENT_CODES:
+    if not server and code in CLIENT_CODES:
         return CLIENT_CODES[code]
     entry = ERROR_CODES.get(code)
     if entry is None:
@@ -181,13 +185,14 @@ def from_response(operation: str, status: int, text: str, retry_after_header: st
         after = retry_after_seconds(retry_after_header, now)
     retryable = fields.get("retryable") if isinstance(fields.get("retryable"), bool) else None
     # a transient code the answer itself says waiting won't fix (a lifetime no machine allows) is a limit
-    final = retryable is False and classify(code, status)[0] == "transient"
+    cls, default_retryable = classify(code, status, server=True)
+    final = retryable is False and cls == "transient"
     return make_error(
         f"{operation}: {message}",
         code=code,
         status=status,
-        class_="limit" if final else None,
-        retryable=retryable,
+        class_="limit" if final else cls,
+        retryable=default_retryable if retryable is None else retryable,
         retry_after=after,
         operation=operation,
         body=body,

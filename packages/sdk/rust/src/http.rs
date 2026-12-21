@@ -4,7 +4,7 @@ use base64::{
     engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
 };
 use bytes::Bytes;
-use futures::{Stream, StreamExt, TryStreamExt};
+use futures::{Stream, TryStreamExt};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use reqwest::{
     Response, Url,
@@ -408,6 +408,41 @@ pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> 
     response.bytes().await.map_err(|_| Error::network(op))
 }
 
+// observe failures during a reader pause while keeping read-ahead bounded
+fn response_stream(id: &'static str, mut response: Response, call: CallOptions) -> ByteStream {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let consumer = call.clone();
+    let reader = tokio::spawn(async move {
+        let pump = async {
+            while let Some(chunk) = response.chunk().await.map_err(|_| Error::network(id))? {
+                if tx.send(chunk).await.is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        };
+        tokio::select! {
+            _ = tx.closed() => Ok(()),
+            result = call.guard(id, pump) => result,
+        }
+    });
+    Box::pin(async_stream::try_stream! {
+        let mut reader = Some(reader);
+        loop {
+            if let Some(ended) = reader.take_if(|r| r.is_finished()) {
+                ended.await.map_err(|_| Error::network(id))??;
+            }
+            let Some(chunk) = consumer.guard(id, async { Ok(rx.recv().await) }).await? else {
+                break;
+            };
+            yield chunk;
+        }
+        if let Some(reader) = reader {
+            reader.await.map_err(|_| Error::network(id))??;
+        }
+    })
+}
+
 fn contains_encoded_token(value: &str, token: &str) -> bool {
     if value.len() < token.len() {
         return false;
@@ -636,7 +671,7 @@ impl Client {
                 .unwrap_or(delay);
             if attempt >= policy.max_attempts
                 || !err.retryable
-                || err.code == "timeout"
+                || (err.status == 0 && err.code == "timeout")
                 || (!keyed && op.method == "POST" && err.status != 429)
                 || err
                     .retry_after_ms
@@ -680,7 +715,7 @@ impl Client {
         input: Input,
         options: CallOptions,
     ) -> Result<(u16, Value)> {
-        let call = options.bounded(Some(self.config.timeout));
+        let call = options.bounded(None);
         self.request(
             id,
             input,
@@ -737,15 +772,7 @@ impl Client {
             .await?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
-        let mut data = response.bytes_stream();
-        let body = async_stream::try_stream! {
-            while let Some(chunk) = call.guard(id, async {
-                data.next().await.transpose().map_err(|_| Error::network(id))
-            }).await? {
-                yield chunk;
-            }
-        };
-        Ok((status, headers, Box::pin(body)))
+        Ok((status, headers, response_stream(id, response, call)))
     }
 
     pub async fn call(&self, id: &str, input: Input, options: CallOptions) -> Result<Answer> {

@@ -176,15 +176,9 @@ public final class Kyora {
         Transport.Parts parts = Transport.Parts.none().with(input.body).contentType(input.contentType);
         parts.path.putAll(input.path);
         parts.query.putAll(input.query);
-        if (operation.takesIdempotencyKey()) {
-            // before the merge below, which would drop one of two keys
-            parts.idempotencyKey = Transport.callerKey(operation, Transport.callerKey(operation, null, input.headers), options.headers);
-        }
         Map<String, String> headers = new LinkedHashMap<>(options.headers);
-        input.headers.forEach((name, value) -> {
-            headers.keySet().removeIf(name::equalsIgnoreCase);
-            headers.put(name, value);
-        });
+        for (String name : input.headers.keySet()) headers.keySet().removeIf(name::equalsIgnoreCase);
+        headers.putAll(input.headers);
         Transport.Call call = Transport.Call.of(options);
         call = new Transport.Call(call.timeout(), call.deadline(), headers, call.retry());
         boolean decoded = !operation.method().equals("HEAD") && (operation.response() == Operation.Response.JSON || operation.response() == Operation.Response.NONE);

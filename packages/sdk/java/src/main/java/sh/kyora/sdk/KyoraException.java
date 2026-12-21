@@ -96,9 +96,9 @@ public class KyoraException extends RuntimeException {
     enum RetryCode {
         TIMEOUT, INVALID_REQUEST, RESET, UNKNOWN_KEY, HTTP, OTHER;
 
-        static RetryCode of(String code) {
+        static RetryCode of(String code, int status) {
             return switch (code) {
-                case "timeout" -> TIMEOUT;
+                case "timeout" -> status == 0 ? TIMEOUT : OTHER;
                 case "invalid_request" -> INVALID_REQUEST;
                 case ErrorCodes.DO_RESET -> RESET;
                 case ErrorCodes.EXEC_KEY_UNKNOWN -> UNKNOWN_KEY;
@@ -157,7 +157,7 @@ public class KyoraException extends RuntimeException {
 
         Details(String code, int status, String message) {
             this.code = code;
-            retryCode = RetryCode.of(code);
+            retryCode = RetryCode.of(code, status);
             this.status = status;
             this.message = message;
         }

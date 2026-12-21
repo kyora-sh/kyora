@@ -109,7 +109,7 @@ export function generate(source: string) {
           if (id !== key) attrs.push(`rename = ${quote(key)}`)
           if (!schema.required?.includes(key)) {
             attrs.push('skip_serializing_if = "Option::is_none"')
-            if (ty.startsWith("Option<")) attrs.push("default", 'deserialize_with = "present"')
+            if (ty.startsWith("Option<") || name === "ExecCancelResponse") attrs.push("default", 'deserialize_with = "present"')
             ty = `Option<${ty}>`
           }
           if (attrs.length) fields.push(`    #[serde(${attrs.join(", ")})]`)
