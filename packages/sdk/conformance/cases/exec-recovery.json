@@ -1,0 +1,152 @@
+{
+  "rules": ["R14","R24","R25"],
+  "client": {"retry":false},
+  "calls": [
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"example"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
+          "reply": {"status":500,"json":{"error":"internal","message":"unknown"}}
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
+          "reply": {"status":404,"json":{"error":"exec_key_unknown","message":"pending","retryAfterMs":25}}
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"example\"}\n",
+              "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "exitCode": 0,
+          "signal": null,
+          "durationMs": 3,
+          "timedOut": false,
+          "execId": "ex_a",
+          "key": "example",
+          "stdout": {"base64":""},
+          "stderr": {"base64":""},
+          "truncated": {"stdout":false,"stderr":false}
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"example"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
+          "reply": {"status":500,"json":{"error":"internal","message":"unknown","retryable":false}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "internal",
+          "operation": "execCommand",
+          "class": "unavailable",
+          "status": 500,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"example"}},
+      "options": {"idleMs":250},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"example\"}\n"],
+            "stall": true
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/execs/ex_a/stream",
+          "query": {"from":"0,0"},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"attached\",\"id\":\"ex_a\",\"running\":true}\n",
+              "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "exitCode": 0,
+          "signal": null,
+          "durationMs": 3,
+          "timedOut": false,
+          "execId": "ex_a",
+          "key": "example",
+          "stdout": {"base64":""},
+          "stderr": {"base64":""},
+          "truncated": {"stdout":false,"stderr":false}
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"example"}},
+      "options": {"reattachWindowMs":5000},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"example\"}\n"]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/execs/ex_a/stream",
+          "query": {"from":"0,0"},
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up","retryAfterMs":30000}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "waking",
+          "operation": "attachExec",
+          "class": "transient",
+          "status": 503,
+          "retryable": true,
+          "retryAfterMs": 30000,
+          "execId": "ex_a",
+          "key": "example",
+          "offsets": {"stdout":0,"stderr":0}
+        }
+      }
+    }
+  ]
+}

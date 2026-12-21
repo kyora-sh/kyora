@@ -72,7 +72,16 @@ function verify(call: Case["calls"][number], reply: Record<string, unknown>, tok
       throw new Error(`expected typed error, got ${JSON.stringify(error)}`)
     }
     for (const [key, value] of Object.entries(call.expect.error)) compare(`error.${key}`, value, error[key])
-  } else compare("outcome", { result: call.expect.result }, outcome)
+  } else {
+    for (const path of call.ignoreResponseFields ?? []) {
+      const keys = path.split(".")
+      const field = keys.pop()!
+      let parent = outcome.result
+      for (const key of keys) parent = (parent as Record<string, unknown>)[key]
+      delete (parent as Record<string, unknown>)[field]
+    }
+    compare("outcome", { result: call.expect.result }, outcome)
+  }
 }
 
 export async function run(command: string, glob = "*") {

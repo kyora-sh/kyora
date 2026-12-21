@@ -1,0 +1,146 @@
+{
+  "calls": [
+    {
+      "method": "pages.publish",
+      "args": {"request":{"name":"docs","bucket":"demo","prefix":"www/"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/pages",
+          "json": {"name":"docs","bucket":"demo","prefix":"www/"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "name": "docs",
+              "bucket": "demo",
+              "prefix": "www/",
+              "url": "https://docs.example.org",
+              "private": true,
+              "region": "west",
+              "spa": false,
+              "notFound": "404.html",
+              "createdAt": "2026-01-01T00:00:00Z",
+              "updatedAt": "2026-01-01T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "name": "docs",
+          "bucket": "demo",
+          "prefix": "www/",
+          "url": "https://docs.example.org",
+          "private": true,
+          "region": "west",
+          "spa": false,
+          "notFound": "404.html",
+          "createdAt": "2026-01-01T00:00:00Z",
+          "updatedAt": "2026-01-01T00:00:00Z"
+        }
+      }
+    },
+    {
+      "method": "pages.list",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/pages",
+          "reply": {
+            "status": 200,
+            "json": {
+              "pages": [
+                {
+                  "name": "docs",
+                  "bucket": "demo",
+                  "prefix": "www/",
+                  "url": "https://docs.example.org",
+                  "private": true,
+                  "region": "west",
+                  "spa": false,
+                  "notFound": "404.html",
+                  "createdAt": "2026-01-01T00:00:00Z",
+                  "updatedAt": "2026-01-01T00:00:00Z"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": [
+          {
+            "name": "docs",
+            "bucket": "demo",
+            "prefix": "www/",
+            "url": "https://docs.example.org",
+            "private": true,
+            "region": "west",
+            "spa": false,
+            "notFound": "404.html",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "method": "pages.get",
+      "args": {"name":"docs"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/pages/docs",
+          "reply": {
+            "status": 200,
+            "json": {
+              "name": "docs",
+              "bucket": "demo",
+              "prefix": "www/",
+              "url": "https://docs.example.org",
+              "private": true,
+              "region": "west",
+              "spa": false,
+              "notFound": "404.html",
+              "createdAt": "2026-01-01T00:00:00Z",
+              "updatedAt": "2026-01-01T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "name": "docs",
+          "bucket": "demo",
+          "prefix": "www/",
+          "url": "https://docs.example.org",
+          "private": true,
+          "region": "west",
+          "spa": false,
+          "notFound": "404.html",
+          "createdAt": "2026-01-01T00:00:00Z",
+          "updatedAt": "2026-01-01T00:00:00Z"
+        }
+      }
+    },
+    {
+      "method": "pages.login",
+      "args": {"name":"docs"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/pages/docs/login",
+          "reply": {"status":200,"json":{"loginUrl":"https://example.org/login"}}
+        }
+      ],
+      "expect": {"result":{"loginUrl":"https://example.org/login"}}
+    },
+    {
+      "method": "pages.delete",
+      "args": {"name":"docs"},
+      "requests": [{"method":"DELETE","path":"/v1/pages/docs","reply":{"status":204}}],
+      "expect": {"result":true}
+    }
+  ]
+}

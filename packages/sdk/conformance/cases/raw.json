@@ -1,0 +1,63 @@
+{
+  "rules": ["R32","R09"],
+  "calls": [
+    {
+      "method": "call",
+      "args": {"operation":"getImage","input":{"path":{"id":"img/1"},"headers":{"x-example":"raw"}}},
+      "options": {"headers":{"x-example":"option"}},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/images/img%2F1",
+          "headers": {"x-example":"raw"},
+          "reply": {
+            "status": 200,
+            "json": {
+              "id": "img/1",
+              "name": "base",
+              "version": 1,
+              "ref": "base:1",
+              "status": "ready",
+              "region": "west",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "bytes": 128,
+              "createdAt": "2026-01-01T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "id": "img/1",
+          "name": "base",
+          "version": 1,
+          "ref": "base:1",
+          "status": "ready",
+          "region": "west",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bytes": 128,
+          "createdAt": "2026-01-01T00:00:00Z"
+        }
+      }
+    },
+    {
+      "method": "call",
+      "args": {"operation":"pullFiles","input":{"path":{"id":"sb_a"},"query":{"path":["a","b"]}}},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/files",
+          "query": {"path":["a","b"]},
+          "reply": {"status":200,"base64":"AP8="}
+        }
+      ],
+      "expect": {"result":{"status":200,"body":{"base64":"AP8="}}}
+    },
+    {
+      "method": "call",
+      "args": {"operation":"deleteSandbox","input":{"path":{"id":"sb_a"}}},
+      "requests": [{"method":"DELETE","path":"/v1/sandboxes/sb_a","reply":{"status":204}}],
+      "expect": {"result":null}
+    }
+  ]
+}

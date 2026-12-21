@@ -44,6 +44,7 @@
         "method": {"type": "string", "minLength": 1},
         "args": {"type": "object"},
         "options": {"type": "object"},
+        "ignoreResponseFields": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "inspect": {"type": "boolean"},
         "requests": {"type": "array", "items": {"$ref": "#/definitions/step"}},
         "expect": {
@@ -79,6 +80,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["method", "path", "reply"],
+      "dependencies": {"size": ["sha256"], "sha256": ["size"]},
       "properties": {
         "method": {"enum": ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]},
         "path": {"type": "string", "pattern": "^/[^?#]*$"},
@@ -86,6 +88,8 @@
         "headers": {"$ref": "#/definitions/headers"},
         "json": {},
         "base64": {"type": "string"},
+        "size": {"type": "integer", "minimum": 0},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "tar": {"type": "object", "additionalProperties": {"type": "string"}},
         "minDelayMs": {"$ref": "#/definitions/ms"},
         "reply": {

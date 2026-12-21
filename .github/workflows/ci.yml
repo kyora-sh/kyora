@@ -124,6 +124,24 @@ jobs:
       - run: uv run scripts/generate.py --check
       - run: uv run pytest
 
+  conformance:
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [typescript]
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bun test
+        working-directory: packages/sdk/conformance
+      - run: bun run conformance --adapter "bun ../${{ matrix.sdk }}/conformance/adapter.ts"
+        working-directory: packages/sdk/conformance
+
   lint:
     uses: ./.github/workflows/ts-lint.yml
     with:
@@ -132,10 +150,10 @@ jobs:
 
   ci-ok:
     if: ${{ always() }}
-    needs: [fmt, clippy, test, ts, cli-runtimes, lint, python]
+    needs: [fmt, clippy, test, ts, cli-runtimes, lint, python, conformance]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          CHECKS_PASSED: ${{ needs.fmt.result == 'success' && needs.clippy.result == 'success' && needs.test.result == 'success' && needs.ts.result == 'success' && needs['cli-runtimes'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' }}
+          CHECKS_PASSED: ${{ needs.fmt.result == 'success' && needs.clippy.result == 'success' && needs.test.result == 'success' && needs.ts.result == 'success' && needs['cli-runtimes'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' }}
         run: test "$CHECKS_PASSED" = true

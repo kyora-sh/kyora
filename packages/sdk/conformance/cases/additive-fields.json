@@ -1,0 +1,75 @@
+{
+  "rules": ["R10"],
+  "calls": [
+    {
+      "method": "secrets.get",
+      "args": {"id":"sec_a"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/secrets/sec_a",
+          "reply": {
+            "status": 200,
+            "json": {
+              "id": "sec_a",
+              "name": "Example",
+              "description": "",
+              "hosts": ["example.org"],
+              "sandbox": false,
+              "version": 1,
+              "createdAt": 1,
+              "updatedAt": 2,
+              "bindings": [
+                {
+                  "id": "b",
+                  "secretId": "sec_a",
+                  "host": "example.org",
+                  "pathPrefix": "/",
+                  "methods": ["GET"],
+                  "scope": {"sandboxes":["sb_a"],"extra":true},
+                  "injection": {"type":"query","name":"q","extra":true},
+                  "enabled": true,
+                  "expiresAt": null,
+                  "createdAt": 1,
+                  "updatedAt": 2,
+                  "lastUsedAt": null
+                }
+              ],
+              "deliveries": []
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "id": "sec_a",
+          "name": "Example",
+          "description": "",
+          "hosts": ["example.org"],
+          "sandbox": false,
+          "version": 1,
+          "createdAt": 1,
+          "updatedAt": 2,
+          "bindings": [
+            {
+              "id": "b",
+              "secretId": "sec_a",
+              "host": "example.org",
+              "pathPrefix": "/",
+              "methods": ["GET"],
+              "scope": {"sandboxes":["sb_a"]},
+              "injection": {"type":"query","name":"q"},
+              "enabled": true,
+              "expiresAt": null,
+              "createdAt": 1,
+              "updatedAt": 2,
+              "lastUsedAt": null
+            }
+          ],
+          "deliveries": []
+        }
+      },
+      "ignoreResponseFields": ["bindings.0.scope.extra","bindings.0.injection.extra"]
+    }
+  ]
+}

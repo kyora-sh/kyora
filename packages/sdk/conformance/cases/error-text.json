@@ -1,0 +1,49 @@
+{
+  "rules": ["R21"],
+  "client": {"retry":false},
+  "calls": [
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":502,"chunks":["<html>bad gateway</html>"]}}],
+      "expect": {
+        "error": {
+          "code": "http_502",
+          "operation": "getMe",
+          "class": "transient",
+          "status": 502,
+          "retryable": true,
+          "retryAfterMs": null,
+          "message": "getMe: HTTP 502"
+        }
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {
+            "status": 502,
+            "chunks": [
+              "  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx  "
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "http_502",
+          "operation": "getMe",
+          "class": "transient",
+          "status": 502,
+          "retryable": true,
+          "retryAfterMs": null,
+          "message": "getMe: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      }
+    }
+  ]
+}
