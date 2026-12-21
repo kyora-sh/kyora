@@ -38,6 +38,8 @@ export const COVERAGE: Record<OperationId, Coverage> = {
 
   createSandbox: { method: "sandboxes.create" },
   listSandboxes: { method: "sandboxes.list" },
+  getDesktopQuality: { method: "sandboxes.desktopQuality" },
+  setDesktopQuality: { method: "sandboxes.setDesktopQuality" },
   getSandbox: { method: "sandboxes.get" },
   updateSandbox: { method: "sandboxes.update" },
   deleteSandbox: { method: "sandboxes.delete" },

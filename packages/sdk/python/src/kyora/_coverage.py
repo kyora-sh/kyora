@@ -40,6 +40,8 @@ COVERAGE: dict[str, Coverage] = {
     "deleteSecretDelivery": {"method": "secrets.delete_delivery"},
     "createSandbox": {"method": "sandboxes.create"},
     "listSandboxes": {"method": "sandboxes.list"},
+    "getDesktopQuality": {"method": "sandboxes.desktop_quality"},
+    "setDesktopQuality": {"method": "sandboxes.set_desktop_quality"},
     "getSandbox": {"method": "sandboxes.get"},
     "updateSandbox": {"method": "sandboxes.update"},
     "deleteSandbox": {"method": "sandboxes.delete"},

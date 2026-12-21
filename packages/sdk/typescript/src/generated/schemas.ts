@@ -152,6 +152,25 @@ export interface SandboxStats {
   [key: string]: unknown
 }
 
+export type DesktopQuality = {
+  preset: "low" | "mid" | "high"
+} | {
+  preset: "custom"
+  maxFps: number
+  maxMbps: number
+}
+
+export interface SetDesktopQualityRequest {
+  requested: DesktopQuality
+  revision: string
+}
+
+export interface DesktopQualityState {
+  requested: DesktopQuality
+  applied: DesktopQuality | null
+  revision: string
+}
+
 export interface CreateSandboxRequest {
   name?: string
   shareable?: boolean
@@ -176,6 +195,7 @@ export interface CreateSandboxRequest {
   /** A lowercase image name, an account image id (img_...), or a pinned version (name@N, name@sha256:...). */
   image?: string
   labels?: Labels
+  desktopQuality?: DesktopQuality
   display?: {
     width: number
     height: number

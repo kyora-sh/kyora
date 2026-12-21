@@ -1,3 +1,4 @@
+import { isQuality, type DesktopQuality } from "../../shared/desktop-quality"
 import { userEgressAllow } from "@kyora-sh/hostnames"
 import { resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -76,6 +77,7 @@ more commands (every sandbox argument accepts a name, id or unique id prefix):
   kyora vms desktop <x> [--no-open]         open a desktop sandbox's screen in your browser, full control, behind
                                             your kyora login; prints its URL (run it again to sign in again);
                                             --no-open and --json print the 60 s sign-in link instead of opening it
+  kyora vms desktop quality <x> [--set low|mid|high|custom:FPS:MBPS] [--json]
   kyora vms desktop <x> --stop              end the desktop link and close its viewers
   kyora vms expose <id> <port> [--name label] [--public] [--trusted]   print a private URL through kyora cloud
   kyora vms expose [<id>] --list            list exposed ports, or all held names
@@ -177,6 +179,7 @@ sandbox (run, create, new):
                     selects the same. Ignores KYORA_VMS_IMAGE and kyora.image.lock.
                     Not needed for Windows: --os windows --image windows-desktop gets the
                     GPU desktop (64G disk); --os windows --stealth still selects it.
+  --desktop-quality low|mid|high|custom:FPS:MBPS   initial stream limits on supported Linux desktops
   --display SIZE    a desktop image's screen size: WIDTHxHEIGHT, 720p, 1080p or 1440p (default
                     1280x800, at most 2560x1440). On Windows, use --image windows-desktop
                     at create only (default 1920x1080). Sizes other than 720p, 1080p and 1440p
@@ -312,6 +315,8 @@ const OPTIONS = {
   yes: { type: "boolean" },
   url: { type: "string" },
   org: { type: "string" },
+  "desktop-quality": { type: "string" },
+  set: { type: "string" },
   display: { type: "string" },
   region: { type: "string" },
   scale: { type: "string" },
@@ -354,7 +359,7 @@ const COMMAND: Option[] = ["timeout", "env", "cwd", "stdin"]
 const VERBS: Record<string, Option[]> = {
   usage: [],
   run: ["name", ...SANDBOX, "os", "private-network", ...COMMAND, "dir", "no-git", "git", "git-depth", "git-base", "shards", "out", "to", "keep"],
-  create: [...SANDBOX, "os", "arch", "stealth", "private-network", "name", "open"],
+  create: [...SANDBOX, "desktop-quality", "os", "arch", "stealth", "private-network", "name", "open"],
   new: [...SANDBOX, "private-network", "name", "env", "cwd", "clipboard"],
   attach: ["view", "clipboard"],
   rename: [],
@@ -384,7 +389,7 @@ const VERBS: Record<string, Option[]> = {
   networks: ["cidr"],
   shell: ["name", "view", "list", "kill", "env", "cwd", "clipboard"],
   share: ["control", "ttl", "list", "revoke", "socket", "xauthority", "quality", "mode", "keys", "record", "segment-seconds"],
-  desktop: ["no-open", "stop"],
+  desktop: ["set", "no-open", "stop"],
   login: ["url", "org"],
   org: [],
   logout: ["url"],
@@ -415,6 +420,13 @@ function parseEnv(pairs: string[] = []): Record<string, string> | undefined {
     } else env[name] = pair.slice(eq + 1)
   }
   return env
+}
+
+function desktopQuality(arg: string): DesktopQuality {
+  const match = /^custom:(\d+):(\d+)$/.exec(arg)
+  const value = match ? { preset: "custom", maxFps: Number(match[1]), maxMbps: Number(match[2]) } : { preset: arg }
+  if (!isQuality(value)) usage("Use low, mid, high or custom:FPS:MBPS (10-30 FPS, 1-30 Mbps).")
+  return value
 }
 
 function sandboxSpec(values: Values, { image: withImage = true }: { image?: boolean } = {}): CreateSpec {
@@ -469,6 +481,7 @@ function sandboxSpec(values: Values, { image: withImage = true }: { image?: bool
     // a name kyora.image.lock pins here boots the pinned version, never whatever is newest; the lock pins account images, which are Linux x64
     try { spec.image = guest || spec.arch || spec.stealth ? image : lockedImage(image, process.cwd(), note) } catch (error) { usage(error instanceof Error ? error.message : String(error)) }
   }
+  if (values["desktop-quality"] !== undefined) spec.desktopQuality = desktopQuality(values["desktop-quality"])
   if (values.display !== undefined) {
     spec.display = parseDisplay(values.display)
     if (guest === "windows" && spec.image !== WINDOWS_DESKTOP) usage("To set a Windows display size, use --image windows-desktop.")
@@ -855,6 +868,20 @@ export async function vmsMain(argv: string[]): Promise<number> {
       return 0
     }
     case "desktop": {
+      if (positionals[0] === "quality" && positionals.length === 2) {
+        if (values.stop || values["no-open"]) usage("desktop quality cannot open or stop the desktop")
+        const requested = values.set === undefined ? undefined : desktopQuality(values.set)
+        const id = await resolveTarget(api, positionals[1]!)
+        const current = await api.desktopQuality(id)
+        const state = requested ? await api.desktopQuality(id, { requested, revision: current.revision }) : current
+        if (asJson) printJson(state)
+        else {
+          const value = state.requested
+          console.log((value.preset === "custom" ? `custom ${value.maxFps} FPS, ${value.maxMbps} Mbps` : value.preset) + (state.applied ? "" : " (pending)"))
+        }
+        return 0
+      }
+      if (values.set !== undefined) usage("usage: kyora vms desktop quality <sandbox> --set low|mid|high|custom:FPS:MBPS")
       const [target] = positionals
       if (positionals.length !== 1 || !target || (values.stop && values["no-open"])) usage("usage: kyora vms desktop <sandbox> [--no-open], or desktop <sandbox> --stop")
       if (values.stop) {

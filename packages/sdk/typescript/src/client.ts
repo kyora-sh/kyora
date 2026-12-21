@@ -47,6 +47,8 @@ import type {
   RegionList,
   ResolveResponse,
   RotateSecretRequest,
+  DesktopQualityState,
+  SetDesktopQualityRequest,
   Sandbox,
   SandboxList,
   SandboxStats,
@@ -456,6 +458,14 @@ export class Sandboxes {
   /** a sandbox by its id, its name, or a unique prefix of its id */
   get(id: string, options: CallOptions = {}): Promise<Sandbox> {
     return this.transport.json("getSandbox", { path: { id } }, options)
+  }
+
+  desktopQuality(id: string, options: CallOptions = {}): Promise<DesktopQualityState> {
+    return this.transport.json("getDesktopQuality", { path: { id } }, options)
+  }
+
+  setDesktopQuality(id: string, change: SetDesktopQualityRequest, options: CallOptions = {}): Promise<DesktopQualityState> {
+    return this.transport.json("setDesktopQuality", { path: { id }, body: change }, options)
   }
 
   /** one page, newest first */

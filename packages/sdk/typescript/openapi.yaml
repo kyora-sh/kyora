@@ -2770,6 +2770,49 @@ paths:
           "$ref": "#/components/responses/Error"
         "5XX":
           "$ref": "#/components/responses/Error"
+  "/v1/sandboxes/{id}/desktop/quality":
+    get:
+      operationId: getDesktopQuality
+      tags:
+        - computer
+      summary: Get the shared desktop stream quality without opening a desktop
+      parameters:
+        - "$ref": "#/components/parameters/SandboxId"
+      responses:
+        "200":
+          description: The requested policy and the limits installed on the viewer, if running.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DesktopQualityState"
+        "4XX":
+          "$ref": "#/components/responses/Error"
+        "5XX":
+          "$ref": "#/components/responses/Error"
+    put:
+      operationId: setDesktopQuality
+      tags:
+        - computer
+      summary: Set the shared desktop stream quality without opening a desktop
+      parameters:
+        - "$ref": "#/components/parameters/SandboxId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SetDesktopQualityRequest"
+      responses:
+        "200":
+          description: The requested policy and the limits installed on the viewer, if running.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DesktopQualityState"
+        "4XX":
+          "$ref": "#/components/responses/Error"
+        "5XX":
+          "$ref": "#/components/responses/Error"
   "/v1/sandboxes/{id}/computer":
     post:
       operationId: computerAction
@@ -4545,6 +4588,52 @@ components:
                   - string
                   - "null"
       additionalProperties: true
+    DesktopQuality:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [preset]
+          properties:
+            preset:
+              type: string
+              enum: [low, mid, high]
+        - type: object
+          additionalProperties: false
+          required: [preset, maxFps, maxMbps]
+          properties:
+            preset:
+              type: string
+              enum: [custom]
+            maxFps:
+              type: integer
+              minimum: 10
+              maximum: 30
+            maxMbps:
+              type: integer
+              minimum: 1
+              maximum: 30
+    SetDesktopQualityRequest:
+      type: object
+      additionalProperties: false
+      required: [requested, revision]
+      properties:
+        requested:
+          "$ref": "#/components/schemas/DesktopQuality"
+        revision:
+          type: string
+          pattern: "^[a-f0-9]{32}$"
+    DesktopQualityState:
+      type: object
+      required: [requested, applied, revision]
+      properties:
+        requested:
+          "$ref": "#/components/schemas/DesktopQuality"
+        applied:
+          anyOf:
+            - "$ref": "#/components/schemas/DesktopQuality"
+            - type: "null"
+        revision:
+          type: string
     CreateSandboxRequest:
       type: object
       properties:
@@ -4631,6 +4720,8 @@ components:
           description: "A lowercase image name, an account image id (img_...), or a pinned version (name@N, name@sha256:...)."
         labels:
           "$ref": "#/components/schemas/Labels"
+        desktopQuality:
+          "$ref": "#/components/schemas/DesktopQuality"
         display:
           type: object
           required:

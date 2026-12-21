@@ -339,6 +339,42 @@ class SandboxStats(BaseModel):
     sandboxes: list[Sandbox1]
 
 
+class DesktopQuality1(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    preset: Literal['low', 'mid', 'high'] | str
+
+
+class DesktopQuality2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    preset: Literal['custom'] | str
+    max_fps: Annotated[int, Field(alias='maxFps', ge=10, le=30)]
+    max_mbps: Annotated[int, Field(alias='maxMbps', ge=1, le=30)]
+
+
+class SetDesktopQualityRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    requested: DesktopQuality1 | DesktopQuality2
+    revision: Annotated[str, Field(pattern='^[a-f0-9]{32}$')]
+
+
+class DesktopQualityState(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    requested: DesktopQuality1 | DesktopQuality2
+    applied: DesktopQuality1 | DesktopQuality2 | None
+    revision: str
+
+
 class Display1(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -2046,6 +2082,9 @@ class CreateSandboxRequest(BaseModel):
         ),
     ] = 'default'
     labels: Labels | None = None
+    desktop_quality: Annotated[
+        DesktopQuality1 | DesktopQuality2 | None, Field(alias='desktopQuality')
+    ] = None
     display: Display1 | None = None
     hibernate: Hibernate | None = None
     download_cache: Annotated[
