@@ -416,7 +416,8 @@ export class Exec {
         if (error instanceof KyoraError && !collector.execId && error.status !== 0) throw error
         throw detached("timeout", "the deadline passed", error)
       }
-      if ((collector.execId || !collector.untouched) && error instanceof KyoraError && !(error instanceof ExecDetachedError)) throw withRecovery(error)
+      const local = error instanceof KyoraError && error.status === 0 && error.code === "invalid_request"
+      if ((collector.execId || !collector.untouched) && error instanceof KyoraError && !local && !(error instanceof ExecDetachedError)) throw withRecovery(error)
       throw error
     } finally {
       clearTimeout(timer)

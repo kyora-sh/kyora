@@ -12,6 +12,9 @@ describe("exec stream", () => {
     await expect(kyora.exec.run("", { cmd: ["echo"] }, { reattachWindowMs: 0 })).rejects.toMatchObject({
       code: "invalid_request", operation: "execCommand", status: 0,
     })
+    const attached = await kyora.exec.attach("", "0123456789abcdef0123456789abcdef").catch((error: unknown) => error)
+    expect(attached).toMatchObject({ code: "invalid_request", status: 0 })
+    expect(attached).not.toBeInstanceOf(ExecDetachedError)
     expect(requests).toHaveLength(0)
   })
 
