@@ -23,6 +23,9 @@ func (q request) methods(ctx context.Context, c *k.Client, emit func(object)) ma
 		MaxOutputBytes: o.MaxOutputBytes, CancelOnAbort: o.CancelOnAbort,
 		OnOutput: func(stream string, b []byte) error {
 			emit(object{"type": stream, "data": binary(b)})
+			if q.FailOutput {
+				return errOutput
+			}
 			return nil
 		},
 	}
@@ -35,7 +38,7 @@ func (q request) methods(ctx context.Context, c *k.Client, emit func(object)) ma
 		"setDefaultRegion": func() (any, error) { return c.SetDefaultRegion(ctx, a.Region, call) },
 		"call": func() (any, error) {
 			in := a.Input
-			if k.IsBinaryRequest(a.Operation) {
+			if binaryRequest[a.Operation] {
 				in.Body = input(in.Body)
 			}
 			return c.Call(ctx, a.Operation, in, call)
@@ -56,13 +59,11 @@ func (q request) methods(ctx context.Context, c *k.Client, emit func(object)) ma
 		},
 		"sandboxes.delete": func() (any, error) { return c.Sandboxes.Delete(ctx, a.ID, call) },
 		"sandboxes.waitUntilRunning": func() (any, error) {
-			var ref any
+			opts := k.PollOptions{Timeout: call.Timeout, Interval: ms(o.IntervalMs), OnProgress: progress}
 			if len(a.Sandbox) > 0 && a.Sandbox[0] == '{' {
-				ref = parse[k.Sandbox](a.Sandbox)
-			} else {
-				ref = sandbox()
+				return c.Sandboxes.WaitFrom(ctx, parse[k.Sandbox](a.Sandbox), opts)
 			}
-			return c.Sandboxes.WaitUntilRunning(ctx, ref, k.PollOptions{Timeout: call.Timeout, Interval: ms(o.IntervalMs), OnProgress: progress})
+			return c.Sandboxes.WaitUntilRunning(ctx, sandbox(), opts)
 		},
 		"snapshots.create": func() (any, error) {
 			return c.Snapshots.Create(ctx, sandbox(), parse[k.CreateSnapshotRequest](a.Request), k.SnapshotOptions{CallOptions: call, Interval: ms(o.IntervalMs), Wait: o.Wait, OnProgress: func(v k.Snapshot) { event("progress", v) }})
@@ -97,7 +98,7 @@ func (q request) methods(ctx context.Context, c *k.Client, emit func(object)) ma
 			}
 			return c.Files.Upload(ctx, sandbox(), list, upload)
 		},
-		"files.uploadTar":   func() (any, error) { return c.Files.UploadTar(ctx, sandbox(), input(parse[any](a.Archive)), upload) },
+		"files.uploadTar":   func() (any, error) { return c.Files.UploadTar(ctx, sandbox(), source(parse[any](a.Archive)), upload) },
 		"files.downloadTar": func() (any, error) { return c.Files.DownloadTar(ctx, sandbox(), a.Paths, call) },
 		"files.download":    func() (any, error) { return c.Files.Download(ctx, sandbox(), a.Paths, call) },
 		"files.read":        func() (any, error) { return c.Files.Read(ctx, sandbox(), a.Path, call) },
@@ -127,7 +128,7 @@ func (q request) methods(ctx context.Context, c *k.Client, emit func(object)) ma
 		"storage.objects.getStream": func() (any, error) { return c.Storage.Objects.GetStream(ctx, a.Bucket, a.Key, call) },
 		"storage.objects.head":      func() (any, error) { return c.Storage.Objects.Head(ctx, a.Bucket, a.Key, call) },
 		"storage.objects.put": func() (any, error) {
-			return c.Storage.Objects.Put(ctx, a.Bucket, a.Key, input(parse[any](a.Data)), k.PutOptions{CallOptions: call, ContentType: o.ContentType})
+			return c.Storage.Objects.Put(ctx, a.Bucket, a.Key, source(parse[any](a.Data)), k.PutOptions{CallOptions: call, ContentType: o.ContentType})
 		},
 		"storage.objects.delete": func() (any, error) { return nil, c.Storage.Objects.Delete(ctx, a.Bucket, a.Key, call) },
 		"storage.objects.presign": func() (any, error) {

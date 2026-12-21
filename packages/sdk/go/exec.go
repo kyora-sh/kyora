@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"iter"
 	"net/http"
 	"time"
@@ -14,8 +15,8 @@ import (
 type Exec struct{ t *transport }
 
 type Offsets struct {
-	Stdout int `json:"stdout"`
-	Stderr int `json:"stderr"`
+	Stdout int64 `json:"stdout"`
+	Stderr int64 `json:"stderr"`
 }
 
 type Truncated struct {
@@ -38,6 +39,7 @@ type ExecOptions struct {
 	MaxOutputBytes                *int
 	CancelOnAbort                 *bool
 	OnOutput                      func(stream string, data []byte) error
+	emit                          func(ExecEvent) bool
 }
 
 type AttachOptions struct {
@@ -46,9 +48,11 @@ type AttachOptions struct {
 }
 
 type ExecEvent struct {
-	Stream string
-	Data   []byte
-	Result *ExecResult
+	Stream      string
+	Data        []byte
+	ExecID, Key string
+	Offsets     Offsets
+	Result      *ExecResult
 }
 
 func (x Exec) Run(ctx context.Context, sandbox string, request ExecRequest, o ExecOptions) (ExecResult, error) {
@@ -79,17 +83,9 @@ func events(options ExecOptions, run func(ExecOptions) (ExecResult, error)) iter
 	return func(yield func(ExecEvent, error) bool) {
 		o := options
 		stopped := false
-		o.OnOutput = func(stream string, b []byte) error {
-			if options.OnOutput != nil {
-				if err := options.OnOutput(stream, b); err != nil {
-					return err
-				}
-			}
-			if !yield(ExecEvent{Stream: stream, Data: b}, nil) {
-				stopped = true
-				return context.Canceled
-			}
-			return nil
+		o.emit = func(event ExecEvent) bool {
+			stopped = !yield(event, nil)
+			return !stopped
 		}
 		result, err := run(o)
 		if stopped {
@@ -127,7 +123,7 @@ type collector struct {
 	options ExecOptions
 }
 
-func (c *collector) channels(stream string) (*int, *[]byte, *bool) {
+func (c *collector) channels(stream string) (*int64, *[]byte, *bool) {
 	if stream == "stdout" {
 		return &c.offsets.Stdout, &c.Stdout, &c.Truncated.Stdout
 	}
@@ -136,20 +132,31 @@ func (c *collector) channels(stream string) (*int, *[]byte, *bool) {
 
 func (c *collector) output(stream string, data []byte) error {
 	offset, out, truncated := c.channels(stream)
-	*offset += len(data)
+	*offset += int64(len(data))
 	room := max(0, value(c.options.MaxOutputBytes, 16<<20)-len(*out))
 	*out = append(*out, data[:min(room, len(data))]...)
 	if room < len(data) {
 		*truncated = true
 	}
 	if c.options.OnOutput != nil {
-		return c.options.OnOutput(stream, data)
+		if err := c.options.OnOutput(stream, data); err != nil {
+			e := caller("output callback failed")
+			e.Code = "callback_error"
+			e.cause = &callerCause{err}
+			return e
+		}
+	}
+	if c.options.emit != nil {
+		event := ExecEvent{Stream: stream, Data: data, ExecID: value(c.ExecID, ""), Key: value(c.Key, ""), Offsets: c.offsets}
+		if !c.options.emit(event) {
+			return context.Canceled
+		}
 	}
 	return nil
 }
 
 func (c *collector) exit(f ExecFrame) {
-	c.ExitCode = f.Code.Value
+	c.ExitCode, _ = f.Code.Get()
 	c.Signal = f.Signal
 	c.DurationMs = value(f.DurationMs, 0)
 	c.TimedOut = value(f.TimedOut, false)
@@ -159,36 +166,51 @@ func (c *collector) exit(f ExecFrame) {
 	}
 }
 
+type idleReader struct {
+	io.ReadCloser
+	armed, cloud bool
+	idle         time.Duration
+	machine      time.Time
+}
+
+func (r *idleReader) Read(b []byte) (int, error) {
+	if !r.armed {
+		return r.ReadCloser.Read(b)
+	}
+	wait := r.idle
+	if r.cloud {
+		wait -= time.Since(r.machine)
+	}
+	if wait <= 0 {
+		return 0, io.ErrNoProgress
+	}
+	timer := time.AfterFunc(wait, func() { r.Close() })
+	defer timer.Stop()
+	return r.ReadCloser.Read(b)
+}
+
 func (c *collector) read(t *transport, r *http.Response) (done, progress bool, err error) {
 	defer r.Body.Close()
-	reader := bufio.NewReader(r.Body)
-	idle := value(c.options.Idle, ExecIdleTimeout)
-	armed := r.Header.Get("X-Kyora-Keepalive-Ms") != "" || c.ExecID != nil
-	machine := time.Now()
-	cloud := false
-	for {
-		var timer *time.Timer
-		if armed {
-			wait := idle
-			if cloud {
-				wait -= time.Since(machine)
-			}
-			timer = time.AfterFunc(wait, func() { r.Body.Close() })
-		}
-		line, readErr := reader.ReadBytes('\n')
-		if timer != nil {
-			timer.Stop()
-		}
+	reader := &idleReader{
+		ReadCloser: r.Body,
+		idle:       value(c.options.Idle, ExecIdleTimeout),
+		armed:      r.Header.Get("X-Kyora-Keepalive-Ms") != "" || c.ExecID != nil,
+		machine:    time.Now(),
+	}
+	lines := bufio.NewScanner(reader)
+	lines.Buffer(nil, 64<<20)
+	for lines.Scan() {
+		line := lines.Bytes()
 		var f ExecFrame
 		if json.Unmarshal(line, &f) == nil && f.Type != "" {
 			if f.Type == "ping" && f.From == "cloud" {
-				cloud = true
+				reader.cloud = true
 			} else {
-				machine = time.Now()
+				reader.machine = time.Now()
 			}
 			switch f.Type {
 			case "started", "attached":
-				armed = true
+				reader.armed = true
 				c.started = true
 				if f.ID != nil && (f.Type == "attached" || value(f.Resumable, false)) {
 					c.ExecID = f.ID
@@ -197,7 +219,7 @@ func (c *collector) read(t *transport, r *http.Response) (done, progress bool, e
 					c.Key = f.Key
 				}
 			case "ping":
-				armed = true
+				reader.armed = true
 				if f.From != "cloud" && c.ExecID != nil {
 					progress = true
 				}
@@ -215,7 +237,7 @@ func (c *collector) read(t *transport, r *http.Response) (done, progress bool, e
 					return false, progress, err
 				}
 			case "gap":
-				stream := value(f.Stream, "")
+				stream := string(value(f.Stream, ""))
 				if stream == "stdout" || stream == "stderr" {
 					offset, _, truncated := c.channels(stream)
 					if f.To != nil && *f.To > *offset {
@@ -233,10 +255,8 @@ func (c *collector) read(t *transport, r *http.Response) (done, progress bool, e
 				return false, progress, nil
 			}
 		}
-		if readErr != nil {
-			return false, progress, nil
-		}
 	}
+	return false, progress, nil
 }
 
 func (c *collector) detached(t *transport, e *Error) *Error {
@@ -259,11 +279,16 @@ func (c *collector) input(sandbox string, request *ExecRequest) (string, Input) 
 	return "execCommand", Input{Path: Params{"id": sandbox}, Body: *request, keyed: true, headerTimeout: ExecStartTimeout + time.Duration((stdin+15)/16)*time.Millisecond}
 }
 
-func (x Exec) drive(ctx context.Context, sandbox string, request *ExecRequest, id *string, from Offsets, o ExecOptions) (ExecResult, error) {
+func (x Exec) drive(ctx context.Context, sandbox string, request *ExecRequest, id *string, from Offsets, o ExecOptions) (result ExecResult, err error) {
 	ctx, cancel := bounded(ctx, o.Timeout)
 	defer cancel()
 	c := collector{options: o, offsets: from}
 	c.ExecID = id
+	defer func() {
+		if e, ok := err.(*Error); ok && (c.started || c.ExecID != nil) && e.Offsets == nil {
+			c.detached(x.t, e)
+		}
+	}()
 	if request != nil {
 		c.Key = request.Key
 	}
@@ -299,8 +324,15 @@ func (x Exec) drive(ctx context.Context, sandbox string, request *ExecRequest, i
 			if ctx.Err() != nil {
 				break
 			}
-			ambiguous := e.Code == "network_error" || e.Code == "timeout" || e.Status == 500 || e.Status == 502 || e.Status == 504 || e.Code == "do_reset"
-			retry := recovery && (e.Retryable || e.Code == "exec_key_unknown") || !recovery && request != nil && ambiguous
+			damaged := recovery && op == "attachExec" && e.damagedBody
+			if e.Code == "timeout" && !damaged && !(e.startExpired && op == "execCommand") {
+				if recovery && !time.Now().Before(until) {
+					return ExecResult{}, lost()
+				}
+				return ExecResult{}, c.detached(x.t, e)
+			}
+			ambiguous := e.startExpired || e.Code == "network_error" || e.Status == 500 || e.Status == 502 || e.Status == 504 || e.Code == "do_reset"
+			retry := damaged || recovery && (e.Retryable || e.Code == "exec_key_unknown") || op == "execCommand" && ambiguous
 			if !retry || e.refused {
 				return ExecResult{}, e
 			}

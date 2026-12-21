@@ -21,42 +21,46 @@ import (
 type object = map[string]any
 type raw = json.RawMessage
 
+var errOutput = errors.New("output callback failed")
+
 type request struct {
-	Op, Method string
-	Inspect    bool
-	Client     struct {
+	Op, Method          string
+	Inspect, FailOutput bool
+	Client              struct {
 		BaseURL, Region, UserAgent string
 		Token                      *string
 		TimeoutMs                  *int64
 		Retry                      raw
 	}
 	Args struct {
-		ID, Ticket, Snapshot, ExecID string
-Operation, Month, Label, Name string
-Key, Bucket, Hostname, Path string
-Binding, Delivery string
-		Region                                                                                                      *string
-		Spec                                                                                                        k.CreateSandboxRequest
-		Request, Change, Files, Data, Archive, Sandbox                                                              raw
-		Input                                                                                                       k.Input
-		Paths, Origins                                                                                              []string
-		Target                                                                                                      k.DomainTarget
-		Port                                                                                                        int
-		Wait                                                                                                        *int
+		ID, Ticket, Snapshot, ExecID                   string
+		Operation, Month, Label, Name                  string
+		Key, Bucket, Hostname, Path                    string
+		Binding, Delivery                              string
+		Region                                         *string
+		Spec                                           k.CreateSandboxRequest
+		Request, Change, Files, Data, Archive, Sandbox raw
+		Input                                          k.Input
+		Paths, Origins                                 []string
+		Target                                         k.DomainTarget
+		Port                                           int
+		Wait                                           *int
 	}
 	Options struct {
 		TimeoutMs, DeadlineMs, CancelAfterMs *int64
-IntervalMs, ReattachWindowMs, IdleMs *int64
-		Retry                                                                      raw
-		Headers, Labels                                                            map[string]string
-		Cursor, Prefix, Dest string
-ContentType, IdempotencyKey, Org                     string
-		Name, Region, DCV                                                          *string
-		Wait, CancelOnAbort, Public, Trusted                                       *bool
-		Force                                                                      bool
-		Limit                                                                      int
-		MaxOutputBytes                                                             *int
-		From                                                                       k.Offsets
+		IntervalMs, ReattachWindowMs, IdleMs *int64
+		Retry                                raw
+		Headers, Labels                      map[string]string
+		Cursor, Prefix, Dest                 string
+		ContentType, IdempotencyKey          string
+		Org                                  *string
+		Name, Region                         *string
+		DCV                                  *k.DCVMethod
+		Wait, CancelOnAbort, Public, Trusted *bool
+		Force                                bool
+		Limit                                int
+		MaxOutputBytes                       *int
+		From                                 k.Offsets
 	}
 }
 
@@ -116,6 +120,19 @@ func input(v any) any {
 		return io.MultiReader(readers...)
 	}
 	return m
+}
+
+func source(v any) io.Reader {
+	switch data := input(v).(type) {
+	case string:
+		return bytes.NewReader([]byte(data))
+	case []byte:
+		return bytes.NewReader(data)
+	case io.Reader:
+		return data
+	default:
+		panic("invalid upload input")
+	}
 }
 
 func fileBytes(v any) []byte {

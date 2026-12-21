@@ -57,26 +57,23 @@ func poll[T any](ctx context.Context, op string, current T, interval *time.Durat
 	}
 }
 
-func (s Sandboxes) WaitUntilRunning(ctx context.Context, sandbox any, o PollOptions) (Sandbox, error) {
+func (s Sandboxes) WaitUntilRunning(ctx context.Context, id string, o PollOptions) (Sandbox, error) {
 	ctx, cancel := context.WithTimeout(ctx, value(o.Timeout, PollTimeout))
 	defer cancel()
-	var sb Sandbox
-	switch v := sandbox.(type) {
-	case string:
-		var err error
-		sb, err = s.Get(ctx, v, CallOptions{})
-		if err != nil {
-			return Sandbox{}, err
-		}
-	case Sandbox:
-		sb = v
-	default:
-		return Sandbox{}, caller("expected a sandbox or its ID")
+	sb, err := s.Get(ctx, id, CallOptions{})
+	if err != nil {
+		return Sandbox{}, err
 	}
+	return s.WaitFrom(ctx, sb, o)
+}
+
+func (s Sandboxes) WaitFrom(ctx context.Context, sb Sandbox, o PollOptions) (Sandbox, error) {
+	ctx, cancel := context.WithTimeout(ctx, value(o.Timeout, PollTimeout))
+	defer cancel()
 	return poll(ctx, "getSandbox", sb, o.Interval, o.OnProgress, func(current Sandbox) (bool, error) {
 		switch current.Status {
 		case "failed", "lost", "destroyed":
-			return false, failure("getSandbox", "sandbox_ended", 0, "sandbox ended")
+			return false, failure("getSandbox", "sandbox_ended", 0, s.t.redact("sandbox "+current.ID+" is "+string(current.Status)))
 		}
 		return current.Status == "running", nil
 	}, func() (Sandbox, error) {
@@ -98,7 +95,7 @@ func (s Snapshots) List(ctx context.Context, o ListOptions) (ListPage[Snapshot],
 }
 
 func (s Snapshots) Iterate(ctx context.Context, o ListOptions) iter.Seq2[Snapshot, error] {
-	return follow(ctx, "listSnapshots", o.Cursor, o.Timeout, func(ctx context.Context, cursor string) (ListPage[Snapshot], error) {
+	return follow(ctx, "listSnapshots", o.Cursor, func(ctx context.Context, cursor string) (ListPage[Snapshot], error) {
 		opts := o
 		opts.Cursor = cursor
 		return s.List(ctx, opts)
@@ -116,7 +113,7 @@ func (s Snapshots) Create(ctx context.Context, sandbox string, request CreateSna
 	return poll(ctx, "getSnapshot", snap, o.Interval, o.OnProgress, func(current Snapshot) (bool, error) {
 		switch current.Status {
 		case "failed":
-			return false, failure("getSnapshot", "snapshot_failed", 0, "snapshot failed")
+			return false, failure("getSnapshot", "snapshot_failed", 0, s.t.redact("snapshot "+current.ID+" failed: "+value(current.Error, "no reason given")))
 		case "deleted":
 			return false, failure("getSnapshot", "not_found", 404, "snapshot deleted")
 		}
@@ -138,7 +135,7 @@ func (s Snapshots) Restore(ctx context.Context, snapshot string, spec CreateSand
 	if err != nil || !value(o.Wait, true) {
 		return sb, err
 	}
-	result, err := boxes.WaitUntilRunning(ctx, sb, PollOptions{Interval: o.Interval, Timeout: o.Timeout, OnProgress: o.OnProgress})
+	result, err := boxes.WaitFrom(ctx, sb, PollOptions{Interval: o.Interval, Timeout: o.Timeout, OnProgress: o.OnProgress})
 	if err != nil {
 		var e *Error
 		if owned {

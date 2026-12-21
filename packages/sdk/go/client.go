@@ -29,9 +29,9 @@ type RetryOptions struct {
 
 func DefaultRetry() RetryOptions {
 	return RetryOptions{
-		MaxAttempts: 4,
-		BaseDelay: Ptr(250 * time.Millisecond),
-		MaxDelay: Ptr(5 * time.Second),
+		MaxAttempts:   4,
+		BaseDelay:     Ptr(250 * time.Millisecond),
+		MaxDelay:      Ptr(5 * time.Second),
 		MaxRetryAfter: Ptr(30 * time.Second),
 	}
 }
@@ -113,30 +113,30 @@ func New(o Options) (*Client, error) {
 		o.UserAgent = "kyora-sdk-go (api " + SpecVersion + ")"
 	}
 	t := &transport{
-		baseURL: strings.TrimRight(o.BaseURL, "/"),
-		token: token,
-		region: o.Region,
+		baseURL:   strings.TrimRight(o.BaseURL, "/"),
+		token:     token,
+		region:    o.Region,
 		userAgent: o.UserAgent,
-		timeout: value(o.Timeout, DefaultTimeout),
-		retry: DefaultRetry().with(o.Retry),
+		timeout:   value(o.Timeout, DefaultTimeout),
+		retry:     DefaultRetry().with(o.Retry),
 		http: http.Client{
-			Transport: o.Transport,
+			Transport:     o.Transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 	return &Client{
-		t: t,
+		t:         t,
 		Sandboxes: Sandboxes{t},
 		Snapshots: Snapshots{t},
-		Exec: Exec{t},
-		Files: Files{t},
-		Ports: Ports{t},
-		Storage: Storage{t, Buckets{t}, Objects{t}, StorageKeys{t}},
-		Domains: Domains{t},
-		Pages: Pages{t},
-		Networks: Networks{t},
-		Secrets: Secrets{t},
-		Tokens: Tokens{t},
+		Exec:      Exec{t},
+		Files:     Files{t},
+		Ports:     Ports{t},
+		Storage:   Storage{t, Buckets{t}, Objects{t}, StorageKeys{t}},
+		Domains:   Domains{t},
+		Pages:     Pages{t},
+		Networks:  Networks{t},
+		Secrets:   Secrets{t},
+		Tokens:    Tokens{t},
 	}, nil
 }
 
@@ -179,6 +179,9 @@ func (c *Client) Call(ctx context.Context, op string, in Input, o CallOptions) (
 	}
 	if spec.method == "HEAD" || spec.response != "json" && spec.response != "none" {
 		return c.t.stream(ctx, op, in, o)
+	}
+	if spec.response == "none" {
+		return nil, c.t.void(ctx, op, in, o)
 	}
 	return send[any](ctx, c.t, op, in, o)
 }

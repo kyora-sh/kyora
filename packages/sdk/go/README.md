@@ -59,9 +59,11 @@ func run() error {
 
 ## Errors and deadlines
 
-Use `var apiErr *kyora.Error` and `errors.As(err, &apiErr)` to read `Code`, `Class`, `Status`, `Operation`, `Retryable` and `RetryAfterMs`. Safe requests get up to four attempts. Use `RetryOptions{Disabled: true}` for a single attempt. A context deadline bounds reads, retries and waits.
+Use `var apiErr *kyora.Error` and `errors.As(err, &apiErr)` to read `Code`, `Class`, `Status`, `Operation`, `Retryable` and `RetryAfterMs`. Safe requests get up to four attempts. Use `RetryOptions{Disabled: true}` for a single SDK attempt. The Go HTTP transport may transparently replay a read on a stale connection. A context deadline bounds reads, retries and waits.
 
 An exec deadline detaches from the command. If the error carries `ExecID` and `Offsets`, resume with `Exec.Attach` and `AttachOptions{From: *apiErr.Offsets}`. Cancelling the context asks kyora to stop a known command unless `CancelOnAbort` is set to `kyora.Ptr(false)`.
+
+For nullable request fields, use `kyora.Some(value)` to set a value or `kyora.Null[int64]()` to clear an expiry. The zero value omits the field.
 
 ## Streaming
 
@@ -77,6 +79,6 @@ for event, err := range client.Exec.Events(ctx, box.ID, cmd, kyora.ExecOptions{}
 }
 ```
 
-`Exec.Events` and `Exec.AttachEvents` yield each output chunk and a final collected result. The default capture limit is 16 MiB per stream. Use `Sandboxes.Iterate`, `Snapshots.Iterate` and `Storage.Objects.Iterate` to follow cursors. For uploads from a stream, pass an `io.ReadCloser` whose `Close` interrupts a blocked read so cancellation can stop it. Close the readers from `Files.DownloadTar` and `Storage.Objects.GetStream` after use.
+`Exec.Events` and `Exec.AttachEvents` yield each output chunk and a final collected result. The default capture limit is 16 MiB per stream. Breaking out of the loop closes the stream and leaves the command running. Each output event carries the known `ExecID`, `Key` and `Offsets` after the chunk. Pass `event.ExecID` and `kyora.AttachOptions{From: event.Offsets}` to `Exec.Attach` to resume. Use `Sandboxes.Iterate`, `Snapshots.Iterate` and `Storage.Objects.Iterate` to follow cursors. For `Files.UploadTar` and `Storage.Objects.Put`, use `bytes.NewReader`, `strings.NewReader` or another `io.Reader`. Cancellation returns promptly. A blocked source read can outlive the call unless closing the source interrupts it. Close the readers from `Files.DownloadTar` and `Storage.Objects.GetStream` after use.
 
 `Client.Call` takes an OpenAPI operation ID and `kyora.Input`. For HEAD, binary and NDJSON responses it returns an `*http.Response` whose body the caller closes.

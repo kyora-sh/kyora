@@ -23,7 +23,7 @@ type upload struct {
 	contentType, dest string
 }
 
-func (f Files) UploadTar(ctx context.Context, sandbox string, archive any, o UploadOptions) (PushFilesResponse, error) {
+func (f Files) UploadTar(ctx context.Context, sandbox string, archive io.Reader, o UploadOptions) (PushFilesResponse, error) {
 	if o.ContentType == "" {
 		o.ContentType = "application/x-tar"
 	}
@@ -31,24 +31,50 @@ func (f Files) UploadTar(ctx context.Context, sandbox string, archive any, o Upl
 	return transfer[PushFilesResponse](ctx, u, archive, true)
 }
 
-func (s Objects) Put(ctx context.Context, bucket, key string, data any, o PutOptions) (PutObjectResponse, error) {
+func (s Objects) Put(ctx context.Context, bucket, key string, data io.Reader, o PutOptions) (PutObjectResponse, error) {
 	u := upload{s.t, object(bucket, key).Path, o.CallOptions, o.ContentType, ""}
 	return transfer[PutObjectResponse](ctx, u, data, false)
 }
 
 type uploadReader struct {
-	ctx context.Context
+	ctx    context.Context
 	source io.Reader
 }
 
-func (r uploadReader) Read(b []byte) (int,error) {
+func (r uploadReader) Read(b []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
-		return 0,err
+		return 0, err
 	}
 	return r.source.Read(b)
 }
 
-func transfer[T any](ctx context.Context, u upload, data any, archive bool) (T, error) {
+func (u upload) read(ctx context.Context, op string, source io.Reader, size int) ([]byte, error) {
+	type chunk struct {
+		data []byte
+		err  error
+	}
+	done := make(chan chunk, 1)
+	go func() {
+		data, err := io.ReadAll(io.LimitReader(uploadReader{ctx, source}, int64(size)))
+		done <- chunk{data, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, interrupted(ctx, op)
+	case part := <-done:
+		if ctx.Err() != nil {
+			return nil, interrupted(ctx, op)
+		}
+		if part.err != nil {
+			e := caller(u.t.redact("upload source: " + part.err.Error()))
+			e.cause = &callerCause{part.err}
+			return nil, e
+		}
+		return part.data, nil
+	}
+}
+
+func transfer[T any](ctx context.Context, u upload, data io.Reader, archive bool) (T, error) {
 	var zero T
 	ctx, cancel := bounded(ctx, u.call.Timeout)
 	defer cancel()
@@ -64,36 +90,22 @@ func transfer[T any](ctx context.Context, u upload, data any, archive bool) (T, 
 	if _, e := in.url(op); e != nil {
 		return zero, e
 	}
-	var source io.Reader
-	var first []byte
-	switch v := data.(type) {
-	case string:
-		first = []byte(v)
-	case []byte:
-		first = v
-	case io.Reader:
-		if closer, ok := v.(io.ReadCloser); ok {
-			stop := context.AfterFunc(ctx, func() { closer.Close() })
-			defer stop()
-		}
-		var err error
-		source = uploadReader{ctx, v}
-		first, err = io.ReadAll(io.LimitReader(source, singleUpload+1))
-		if err != nil || ctx.Err() != nil {
-			return zero, interrupted(ctx, op)
-		}
-	default:
-		return zero, caller("expected bytes, a string or an io.Reader")
+	if data == nil {
+		return zero, caller("missing upload source")
+	}
+	if closer, ok := data.(io.ReadCloser); ok {
+		stop := context.AfterFunc(ctx, func() { closer.Close() })
+		defer stop()
+	}
+	first, err := u.read(ctx, op, data, singleUpload+1)
+	if err != nil {
+		return zero, err
 	}
 	if len(first) <= singleUpload {
 		in.Body = first
 		return send[T](ctx, u.t, op, in, u.call)
 	}
-	if source == nil {
-		source = bytes.NewReader(first)
-	} else {
-		source = io.MultiReader(bytes.NewReader(first), source)
-	}
+	source := io.MultiReader(bytes.NewReader(first), data)
 	session, err := u.start(ctx, archive)
 	if session.id != "" {
 		defer func() {
@@ -105,19 +117,18 @@ func transfer[T any](ctx context.Context, u upload, data any, archive bool) (T, 
 	if err != nil {
 		return zero, err
 	}
-	buf := make([]byte, session.size)
 	for n := 1; ; n++ {
-		count, readErr := io.ReadFull(source, buf)
-		if ctx.Err() != nil || readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-			return zero, interrupted(ctx, op)
+		part, readErr := u.read(ctx, op, source, session.size)
+		if readErr != nil {
+			return zero, readErr
 		}
-		if count == 0 {
+		if len(part) == 0 {
 			break
 		}
-		if err := session.part(ctx, n, buf[:count]); err != nil {
+		if err := session.part(ctx, n, part); err != nil {
 			return zero, err
 		}
-		if readErr != nil {
+		if len(part) < session.size {
 			break
 		}
 	}
@@ -160,7 +171,9 @@ func (u upload) start(ctx context.Context, archive bool) (*multipart, error) {
 			return bad(op, r.StatusCode, "missing upload ID")
 		}
 		m.id = a.UploadID
-		if decodeErr != nil {return decodeErr}
+		if decodeErr != nil {
+			return decodeErr
+		}
 		m.size = min(singleUpload, a.MaxPartBytes)
 		m.maxParts = a.MaxParts
 		if archive {
@@ -187,17 +200,20 @@ func (m *multipart) part(ctx context.Context, n int, data []byte) error {
 		return failure(op, "invalid_request", 0, "too many upload parts")
 	}
 	_, e := m.t.request(ctx, op, in, m.call, func(r *http.Response, b []byte, _ int) *Error {
-		var receipt PutPartResponse
+		var receipt struct {
+			N, PartNumber int
+			ETag          string
+		}
 		if e := decode(op, r.StatusCode, b, &receipt); e != nil {
 			return e
 		}
-		if strings.TrimSpace(receipt.ETag) == "" || !m.archive && receipt.PartNumber != n {
+		if strings.TrimSpace(receipt.ETag) == "" || m.archive && receipt.N != n || !m.archive && receipt.PartNumber != n {
 			return bad(op, r.StatusCode, "invalid part receipt")
 		}
 		if m.archive {
-			m.files.Parts = append(m.files.Parts, CompleteUploadRequestPartsItem{N: n, ETag: receipt.ETag})
+			m.files.Parts = append(m.files.Parts, UploadPart{N: n, ETag: receipt.ETag})
 		} else {
-			m.objects.Parts = append(m.objects.Parts, CompleteMultipartObjectRequestPartsItem{PartNumber: n, ETag: receipt.ETag})
+			m.objects.Parts = append(m.objects.Parts, ObjectPart{PartNumber: n, ETag: receipt.ETag})
 		}
 		return nil
 	})

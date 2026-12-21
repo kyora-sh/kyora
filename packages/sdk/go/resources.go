@@ -25,45 +25,54 @@ func (s Ports) Expose(ctx context.Context, sandbox string, port int, o ExposeOpt
 type DomainTarget struct{ Label, Page *string }
 type DomainOptions struct {
 	CallOptions
-	DCV *string
+	DCV *DCVMethod
 }
 
 func (s Domains) Create(ctx context.Context, hostname string, target DomainTarget, o DomainOptions) (Domain, error) {
 	if (target.Label == nil) == (target.Page == nil) {
 		return Domain{}, caller("expected exactly one domain target")
 	}
-	body := CreateDomainRequest{Hostname: hostname, Label: target.Label, Page: target.Page, Dcv: o.DCV}
+	body := CreateDomainRequest{Hostname: hostname, Label: target.Label, Page: target.Page, DCV: o.DCV}
 	return send[Domain](ctx, s.t, "createDomain", Input{Body: body}, o.CallOptions)
 }
 
 type ScopeOptions struct {
 	CallOptions
-	Org string
+	Org *string
 }
 
 func (s Tokens) List(ctx context.Context, o ScopeOptions) ([]Token, error) {
 	op := "listTokens"
-	if o.Org != "" {
+	if o.Org != nil {
+		if *o.Org == "" {
+			return nil, caller("empty organization")
+		}
 		op = "listOrgTokens"
 	}
-	a, err := send[TokenList](ctx, s.t, op, Input{Path: Params{"org": o.Org}}, o.CallOptions)
+	a, err := send[TokenList](ctx, s.t, op, Input{Path: Params{"org": value(o.Org, "")}}, o.CallOptions)
 	return a.Tokens, err
 }
 
 func (s Tokens) Create(ctx context.Context, request CreateTokenRequest, o ScopeOptions) (CreateTokenResponse, error) {
 	op := "createToken"
-	if o.Org != "" {
+	if o.Org != nil {
+		if *o.Org == "" {
+			return CreateTokenResponse{}, caller("empty organization")
+		}
 		op = "createOrgToken"
 	}
-	return send[CreateTokenResponse](ctx, s.t, op, Input{Path: Params{"org": o.Org}, Body: request}, o.CallOptions)
+	return send[CreateTokenResponse](ctx, s.t, op, Input{Path: Params{"org": value(o.Org, "")}, Body: request}, o.CallOptions)
 }
 
 func (s Tokens) Delete(ctx context.Context, id string, o ScopeOptions) error {
 	op := "deleteToken"
-	if o.Org != "" {
+	if o.Org != nil {
+		if *o.Org == "" {
+			return caller("empty organization")
+		}
 		op = "deleteOrgToken"
 	}
-	return s.t.void(ctx, op, Input{Path: Params{"org": o.Org, "id": id}}, o.CallOptions)
+	return s.t.void(ctx, op, Input{Path: Params{"org": value(o.Org, ""), "id": id}}, o.CallOptions)
 }
 
 func (s Domains) List(ctx context.Context, o CallOptions) ([]Domain, error) {
@@ -178,12 +187,12 @@ func (s StorageKeys) Revoke(ctx context.Context, id string, o CallOptions) (Revo
 	return send[RevokeStorageKeyResponse](ctx, s.t, "deleteStorageKey", Input{Path: Params{"id": id}}, o)
 }
 
-func (s Buckets) CORS(ctx context.Context, name string, o CallOptions) (BucketCors, error) {
-	return send[BucketCors](ctx, s.t, "getBucketCors", Input{Path: Params{"name": name}}, o)
+func (s Buckets) CORS(ctx context.Context, name string, o CallOptions) (BucketCORS, error) {
+	return send[BucketCORS](ctx, s.t, "getBucketCors", Input{Path: Params{"name": name}}, o)
 }
 
-func (s Buckets) ClearCORS(ctx context.Context, name string, o CallOptions) (BucketCors, error) {
-	return send[BucketCors](ctx, s.t, "deleteBucketCors", Input{Path: Params{"name": name}}, o)
+func (s Buckets) ClearCORS(ctx context.Context, name string, o CallOptions) (BucketCORS, error) {
+	return send[BucketCORS](ctx, s.t, "deleteBucketCors", Input{Path: Params{"name": name}}, o)
 }
 
 func (s Secrets) Rotate(ctx context.Context, id string, request RotateSecretRequest, o CallOptions) (Secret, error) {

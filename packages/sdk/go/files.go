@@ -131,7 +131,7 @@ func (f Files) Upload(ctx context.Context, sandbox string, files []File, o Uploa
 		return PushFilesResponse{}, err
 	}
 	o.ContentType = "application/x-tar"
-	return f.UploadTar(ctx, sandbox, data, o)
+	return f.UploadTar(ctx, sandbox, bytes.NewReader(data), o)
 }
 
 func (f Files) UploadMap(ctx context.Context, sandbox string, files map[string][]byte, o UploadOptions) (PushFilesResponse, error) {

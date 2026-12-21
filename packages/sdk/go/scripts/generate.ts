@@ -18,10 +18,21 @@ type Schema = {
 function exported(key: string) {
   return key.split("_").map(p => p[0]!.toUpperCase() + p.slice(1)).join("")
     .replace(/Id(s?)$/g, "ID$1").replace(/Url$/, "URL").replace(/^Ip$/, "IP")
+    .replace(/Dcv$/, "DCV").replace(/Cpu/, "CPU").replace(/^Asn$/, "ASN")
     .replace(/^Cidr$/, "CIDR").replace(/Ttl/, "TTL").replace(/^Os$/, "OS").replace(/Etag$/, "ETag")
 }
 
-const model = (name: string) => name === "Error" ? "ErrorBody" : name
+const names: Record<string, string> = {
+  Error: "ErrorBody", DnsRecord: "DNSRecord", BucketCors: "BucketCORS", SetBucketCorsRequest: "SetBucketCORSRequest",
+  ObjectListObjectsItem: "StoredObject", StorageAuditEventsItem: "StorageEvent",
+  CompleteUploadRequestPartsItem: "UploadPart", CompleteMultipartObjectRequestPartsItem: "ObjectPart",
+  CreateDomainRequestDCV: "DCVMethod", CreateSandboxRequestNetwork: "NetworkMode",
+  ExecFrameStream: "OutputStream", SecretBindingMethodsItem: "HTTPMethod", PresignRequestMethod: "PresignMethod",
+  CreateSandboxRequestSecretsItem: "SandboxSecret", SandboxStatsSandboxesItem: "SandboxSample",
+  MeMembershipsItem: "Membership", FleetImageRegionsItem: "FleetImageRegion", DomainMissingItem: "MissingRecord",
+}
+const model = (name: string) => names[name] ?? name
+const symbol = (s: string) => exported(s.replace(/[^a-zA-Z0-9]+/g, "_")).replace(/Http$/, "HTTP").replace(/Api$/, "API").replace(/Cors$/, "CORS")
 const quote = (s: string) => JSON.stringify(s)
 const numbers = (ns: number[]) => "[]int{" + ns.join(", ") + "}"
 
@@ -34,6 +45,12 @@ export function generate(source: string) {
   const spec = Bun.YAML.parse(source) as any
   const schemas: Record<string, Schema> = spec.components.schemas
   const models = new Map<string, string>()
+  const enums = new Map<string, string>()
+  const constants: string[] = []
+  function addConstants(prefix: string, values: string[], typed = true) {
+    const rows = values.map(v => [prefix + symbol(v), (typed ? prefix + " " : "") + "= " + quote(v)])
+    constants.push("const (\n" + aligned(rows) + "\n)")
+  }
 
   function resolve(s: Schema): Schema {
     if (!s.$ref) return s
@@ -56,7 +73,7 @@ export function generate(source: string) {
       for (const variant of variants) {
         for (const [key, field] of Object.entries(variant.properties ?? {})) {
           const prev = properties[key]
-          properties[key] = prev && prev.type !== field.type ? { anyOf: [prev, field] } : field
+          properties[key] = prev && JSON.stringify(prev.type) !== JSON.stringify(field.type) ? { anyOf: [prev, field] } : field
         }
       }
       s = {
@@ -73,15 +90,26 @@ export function generate(source: string) {
     const actual = kinds.filter(t => t !== "null")
     if (actual.length > 1) return "any"
     const kind = actual[0] ?? (s.properties ? "object" : typeof (s.const ?? s.enum?.[0]))
+    if (kind === "string" && s.enum?.length) {
+      const signature = JSON.stringify(s.enum)
+      let type = enums.get(signature)
+      if (!type) {
+        type = model(name)
+        enums.set(signature, type)
+        models.set(type, "string")
+        addConstants(type, s.enum as string[])
+      }
+      return (optional ? "*" : "") + type
+    }
     let type: string
     switch (kind) {
-      case "integer": type = "int"; break
+      case "integer": type = /(At|Bytes|Size|Length|Stdout|Stderr|Seq|From|To|Ms|ObjectsDeleted|ASN)$/.test(name) ? "int64" : "int"; break
       case "number": type = "float64"; break
       case "string": type = "string"; break
       case "boolean": type = "bool"; break
       case "array":
         if (s.prefixItems) return "[" + s.prefixItems.length + "]any"
-        return "[]" + goType(s.items ?? {}, name + "Item")
+        return "[]" + goType(s.items ?? {}, model(name + "Item"))
       case "object": {
         if (!s.properties) {
           const extra = s.additionalProperties
@@ -93,7 +121,11 @@ export function generate(source: string) {
           const opt = !s.required?.includes(key)
           const field = exported(key)
           const tag = '`json:"' + key + (opt ? ",omitzero" : "") + '"`'
-          return [field, goType(child, name + field, opt), tag]
+          let fieldType = goType(child, model(name + field), opt)
+          if (!opt && fieldType.startsWith("[]") && name.endsWith("Request")) {
+            fieldType = "Array[" + fieldType.slice(2) + "]"
+          }
+          return [field, fieldType, tag]
         })
         if (models.has(name)) throw Error("duplicate model " + name)
         models.set(name, "struct {\n" + aligned(rows) + "\n}")
@@ -113,6 +145,7 @@ export function generate(source: string) {
     if (!models.has(name)) models.set(name, type)
   }
   const ops: string[][] = []
+  const binary: string[][] = []
   for (const [path, methods] of Object.entries<any>(spec.paths)) {
     for (const [verb, op] of Object.entries<any>(methods)) {
       if (!op.operationId) continue
@@ -128,6 +161,7 @@ export function generate(source: string) {
         else if (value.content && response === "none") response = value.content["application/json"] ? "json" : "binary"
       }
       const fields = [verb.toUpperCase(), path, types.includes("application/json") ? "application/json" : types[0] ?? "", response]
+      if (fields[2] && fields[2] !== "application/json") binary.push([quote(op.operationId) + ":", "true,"])
       ops.push([quote(op.operationId) + ":", "{" + fields.map(quote).join(", ") + ", " + keyed + "},"])
     }
   }
@@ -135,24 +169,32 @@ export function generate(source: string) {
     const retry = Array.isArray(entry.retryable) ? "false, " + numbers(entry.retryable) : entry.retryable + ", nil"
     return [quote(code) + ":", "{" + quote(entry.class) + ", " + numbers(entry.status) + ", " + retry + "},"]
   })
-  return [
-    "// Code generated by scripts/generate.ts from openapi.yaml. DO NOT EDIT.\n\npackage kyora",
+  addConstants("Code", Object.keys(spec["x-kyora-error-codes"]), false)
+  addConstants("Class", [...new Set<string>(Object.values<any>(spec["x-kyora-error-codes"]).map(v => v.class))], false)
+  const header = "// Code generated by scripts/generate.ts from openapi.yaml. DO NOT EDIT.\n\npackage "
+  const sdk = [
+    header + "kyora",
     "const DefaultBaseURL = " + quote(spec.servers[0].url),
     "const SpecVersion = " + quote(spec.info.version),
     ...Array.from(models, ([name, type]) => "type " + name + " " + type),
+    ...constants,
     "var operations = map[string]operation{\n" + aligned(ops) + "\n}",
     "var catalog = map[string]classification{\n" + aligned(codes) + "\n}",
   ].join("\n\n") + "\n"
+  const adapter = header + "main\n\nvar binaryRequest = map[string]bool{\n" + aligned(binary) + "\n}\n"
+  return { "generated.go": sdk, "conformance/generated.go": adapter }
 }
 
 if (import.meta.main) {
   const root = join(import.meta.dir, "..")
-  const output = join(root, "generated.go")
-  const code = generate(await Bun.file(join(root, "../typescript/openapi.yaml")).text())
-  if (process.argv.includes("--check")) {
-    if (!await Bun.file(output).exists() || await Bun.file(output).text() !== code) {
-      console.error("generated.go is stale. Run bun scripts/generate.ts")
-      process.exit(1)
-    }
-  } else await Bun.write(output, code)
+  const files = generate(await Bun.file(join(root, "../typescript/openapi.yaml")).text())
+  for (const [file, code] of Object.entries(files)) {
+    const output = join(root, file)
+    if (process.argv.includes("--check")) {
+      if (!await Bun.file(output).exists() || await Bun.file(output).text() !== code) {
+        console.error(file + " is stale. Run bun scripts/generate.ts")
+        process.exit(1)
+      }
+    } else await Bun.write(output, code)
+  }
 }

@@ -10,7 +10,7 @@ type ErrorBody struct {
 	Error        string  `json:"error"`
 	Message      *string `json:"message,omitzero"`
 	Retryable    *bool   `json:"retryable,omitzero"`
-	RetryAfterMs *int    `json:"retryAfterMs,omitzero"`
+	RetryAfterMs *int64  `json:"retryAfterMs,omitzero"`
 }
 
 type HealthCapacity struct {
@@ -30,21 +30,27 @@ type NetworkMode string
 
 type SandboxStatus string
 
+type SandboxOS string
+
 type SandboxDisplay struct {
 	Width  int `json:"width"`
 	Height int `json:"height"`
 }
 
+type SandboxHibernateCold string
+
 type SandboxHibernate struct {
-	Cold string `json:"cold"`
+	Cold SandboxHibernateCold `json:"cold"`
 }
 
+type SandboxHibernatedCause string
+
 type SandboxHibernated struct {
-	Since         Nullable[string] `json:"since,omitzero"`
-	Cold          *bool            `json:"cold,omitzero"`
-	Reason        *string          `json:"reason,omitzero"`
-	Cause         *string          `json:"cause,omitzero"`
-	LastWakeError *string          `json:"lastWakeError,omitzero"`
+	Since         Nullable[string]        `json:"since,omitzero"`
+	Cold          *bool                   `json:"cold,omitzero"`
+	Reason        *string                 `json:"reason,omitzero"`
+	Cause         *SandboxHibernatedCause `json:"cause,omitzero"`
+	LastWakeError *string                 `json:"lastWakeError,omitzero"`
 }
 
 type SandboxMemory struct {
@@ -55,24 +61,30 @@ type SandboxMemory struct {
 	ReclaimedMb float64 `json:"reclaimedMb"`
 }
 
+type SandboxRestoredFromKind string
+
 type SandboxRestoredFrom struct {
-	Snapshot string `json:"snapshot"`
-	Kind     string `json:"kind"`
-	Resume   bool   `json:"resume"`
+	Snapshot string                  `json:"snapshot"`
+	Kind     SandboxRestoredFromKind `json:"kind"`
+	Resume   bool                    `json:"resume"`
 }
 
+type SandboxHealthClockSource string
+
+type SandboxHealthClockApplied string
+
 type SandboxHealthClock struct {
-	SyncedAt         *string           `json:"syncedAt,omitzero"`
-	Source           *string           `json:"source,omitzero"`
-	OffsetMs         Nullable[float64] `json:"offsetMs,omitzero"`
-	UncertaintyMs    Nullable[float64] `json:"uncertaintyMs,omitzero"`
-	RttMs            Nullable[float64] `json:"rttMs,omitzero"`
-	Applied          *string           `json:"applied,omitzero"`
-	AppliedMs        *float64          `json:"appliedMs,omitzero"`
-	Reason           *string           `json:"reason,omitzero"`
-	Error            *string           `json:"error,omitzero"`
-	ErrorAt          *string           `json:"errorAt,omitzero"`
-	LargeCorrections int               `json:"largeCorrections"`
+	SyncedAt         *string                    `json:"syncedAt,omitzero"`
+	Source           *SandboxHealthClockSource  `json:"source,omitzero"`
+	OffsetMs         Nullable[float64]          `json:"offsetMs,omitzero"`
+	UncertaintyMs    Nullable[float64]          `json:"uncertaintyMs,omitzero"`
+	RttMs            Nullable[float64]          `json:"rttMs,omitzero"`
+	Applied          *SandboxHealthClockApplied `json:"applied,omitzero"`
+	AppliedMs        *float64                   `json:"appliedMs,omitzero"`
+	Reason           *string                    `json:"reason,omitzero"`
+	Error            *string                    `json:"error,omitzero"`
+	ErrorAt          *string                    `json:"errorAt,omitzero"`
+	LargeCorrections int                        `json:"largeCorrections"`
 }
 
 type SandboxHealth struct {
@@ -105,7 +117,7 @@ type Sandbox struct {
 	MemoryMb        int                          `json:"memoryMb"`
 	DiskGb          *int                         `json:"diskGb"`
 	Image           string                       `json:"image"`
-	OS              *string                      `json:"os,omitzero"`
+	OS              *SandboxOS                   `json:"os,omitzero"`
 	Labels          Labels                       `json:"labels"`
 	TTLSeconds      int                          `json:"ttlSeconds"`
 	IdleSeconds     int                          `json:"idleSeconds"`
@@ -120,7 +132,7 @@ type Sandbox struct {
 	Display         *SandboxDisplay              `json:"display,omitzero"`
 	Hibernate       *SandboxHibernate            `json:"hibernate,omitzero"`
 	Hibernated      *SandboxHibernated           `json:"hibernated,omitzero"`
-	CpuLimit        *float64                     `json:"cpuLimit,omitzero"`
+	CPULimit        *float64                     `json:"cpuLimit,omitzero"`
 	Memory          *SandboxMemory               `json:"memory,omitzero"`
 	Desktop         *bool                        `json:"desktop,omitzero"`
 	RestoredFrom    *SandboxRestoredFrom         `json:"restoredFrom,omitzero"`
@@ -138,7 +150,7 @@ type SandboxList struct {
 	NextCursor *string   `json:"next_cursor,omitzero"`
 }
 
-type SandboxStatsSandboxesItem struct {
+type SandboxSample struct {
 	ID       *string                  `json:"id,omitzero"`
 	Name     Nullable[string]         `json:"name,omitzero"`
 	Vcpus    *float64                 `json:"vcpus,omitzero"`
@@ -149,10 +161,12 @@ type SandboxStatsSandboxesItem struct {
 }
 
 type SandboxStats struct {
-	Account   string                      `json:"account"`
-	At        int                         `json:"at"`
-	Sandboxes []SandboxStatsSandboxesItem `json:"sandboxes"`
+	Account   string          `json:"account"`
+	At        int64           `json:"at"`
+	Sandboxes []SandboxSample `json:"sandboxes"`
 }
+
+type CreateSandboxRequestOS string
 
 type CreateSandboxRequestDisplay struct {
 	Width  int `json:"width"`
@@ -160,44 +174,44 @@ type CreateSandboxRequestDisplay struct {
 }
 
 type CreateSandboxRequestHibernate struct {
-	Cold string `json:"cold"`
+	Cold SandboxHibernateCold `json:"cold"`
 }
 
-type CreateSandboxRequestSecretsItem struct {
+type SandboxSecret struct {
 	Secret string  `json:"secret"`
 	Env    *string `json:"env,omitzero"`
 	File   *string `json:"file,omitzero"`
 }
 
 type CreateSandboxRequest struct {
-	Name            *string                           `json:"name,omitzero"`
-	Shareable       *bool                             `json:"shareable,omitzero"`
-	Vcpus           *int                              `json:"vcpus,omitzero"`
-	AllocatedVcpus  *float64                          `json:"allocatedVcpus,omitzero"`
-	CpuLimit        *float64                          `json:"cpuLimit,omitzero"`
-	MemoryMb        *int                              `json:"memoryMb,omitzero"`
-	MaxMemoryMb     *int                              `json:"maxMemoryMb,omitzero"`
-	Autoscale       *bool                             `json:"autoscale,omitzero"`
-	DiskGb          *int                              `json:"diskGb,omitzero"`
-	Network         *string                           `json:"network,omitzero"`
-	PrivateNetwork  *PrivateNetworkRequest            `json:"privateNetwork,omitzero"`
-	PrivateNetworks []PrivateNetworkRequest           `json:"privateNetworks,omitzero"`
-	EgressAllow     []string                          `json:"egressAllow,omitzero"`
-	TTLSeconds      *int                              `json:"ttlSeconds,omitzero"`
-	IdleSeconds     *int                              `json:"idleSeconds,omitzero"`
-	OS              *string                           `json:"os,omitzero"`
-	Image           *string                           `json:"image,omitzero"`
-	Labels          Labels                            `json:"labels,omitzero"`
-	Display         *CreateSandboxRequestDisplay      `json:"display,omitzero"`
-	Hibernate       *CreateSandboxRequestHibernate    `json:"hibernate,omitzero"`
-	DownloadCache   *bool                             `json:"downloadCache,omitzero"`
-	ProxySecrets    *bool                             `json:"proxySecrets,omitzero"`
-	Secrets         []CreateSandboxRequestSecretsItem `json:"secrets,omitzero"`
-	Region          *string                           `json:"region,omitzero"`
-	Wait            *int                              `json:"wait,omitzero"`
-	Session         *string                           `json:"session,omitzero"`
-	FromSnapshot    *string                           `json:"fromSnapshot,omitzero"`
-	Resume          *bool                             `json:"resume,omitzero"`
+	Name            *string                        `json:"name,omitzero"`
+	Shareable       *bool                          `json:"shareable,omitzero"`
+	Vcpus           *int                           `json:"vcpus,omitzero"`
+	AllocatedVcpus  *float64                       `json:"allocatedVcpus,omitzero"`
+	CPULimit        *float64                       `json:"cpuLimit,omitzero"`
+	MemoryMb        *int                           `json:"memoryMb,omitzero"`
+	MaxMemoryMb     *int                           `json:"maxMemoryMb,omitzero"`
+	Autoscale       *bool                          `json:"autoscale,omitzero"`
+	DiskGb          *int                           `json:"diskGb,omitzero"`
+	Network         *NetworkMode                   `json:"network,omitzero"`
+	PrivateNetwork  *PrivateNetworkRequest         `json:"privateNetwork,omitzero"`
+	PrivateNetworks []PrivateNetworkRequest        `json:"privateNetworks,omitzero"`
+	EgressAllow     []string                       `json:"egressAllow,omitzero"`
+	TTLSeconds      *int                           `json:"ttlSeconds,omitzero"`
+	IdleSeconds     *int                           `json:"idleSeconds,omitzero"`
+	OS              *CreateSandboxRequestOS        `json:"os,omitzero"`
+	Image           *string                        `json:"image,omitzero"`
+	Labels          Labels                         `json:"labels,omitzero"`
+	Display         *CreateSandboxRequestDisplay   `json:"display,omitzero"`
+	Hibernate       *CreateSandboxRequestHibernate `json:"hibernate,omitzero"`
+	DownloadCache   *bool                          `json:"downloadCache,omitzero"`
+	ProxySecrets    *bool                          `json:"proxySecrets,omitzero"`
+	Secrets         []SandboxSecret                `json:"secrets,omitzero"`
+	Region          *string                        `json:"region,omitzero"`
+	Wait            *int                           `json:"wait,omitzero"`
+	Session         *string                        `json:"session,omitzero"`
+	FromSnapshot    *string                        `json:"fromSnapshot,omitzero"`
+	Resume          *bool                          `json:"resume,omitzero"`
 }
 
 type UpdateSandboxRequest struct {
@@ -208,16 +222,18 @@ type UpdateSandboxRequest struct {
 	MemoryMb   *int    `json:"memoryMb,omitzero"`
 }
 
+type QueueTicketStatus string
+
 type QueueTicket struct {
-	Ticket     string  `json:"ticket"`
-	Status     string  `json:"status"`
-	Position   int     `json:"position"`
-	Ahead      int     `json:"ahead"`
-	Depth      int     `json:"depth"`
-	EnqueuedAt string  `json:"enqueuedAt"`
-	WaitUntil  string  `json:"waitUntil"`
-	Poll       string  `json:"poll"`
-	Region     *string `json:"region,omitzero"`
+	Ticket     string            `json:"ticket"`
+	Status     QueueTicketStatus `json:"status"`
+	Position   int               `json:"position"`
+	Ahead      int               `json:"ahead"`
+	Depth      int               `json:"depth"`
+	EnqueuedAt string            `json:"enqueuedAt"`
+	WaitUntil  string            `json:"waitUntil"`
+	Poll       string            `json:"poll"`
+	Region     *string           `json:"region,omitzero"`
 }
 
 type RegionFree struct {
@@ -240,7 +256,7 @@ type RegionListYouLocation struct {
 	Country        *string `json:"country,omitzero"`
 	RegionCode     *string `json:"regionCode,omitzero"`
 	Colo           *string `json:"colo,omitzero"`
-	Asn            *int    `json:"asn,omitzero"`
+	ASN            *int64  `json:"asn,omitzero"`
 	AsOrganization *string `json:"asOrganization,omitzero"`
 	City           *string `json:"city,omitzero"`
 }
@@ -283,6 +299,8 @@ type TokenConstraints struct {
 	Images        []string      `json:"images,omitzero"`
 }
 
+type TokenSource string
+
 type Token struct {
 	ID          string            `json:"id"`
 	UserID      string            `json:"userId"`
@@ -291,7 +309,7 @@ type Token struct {
 	Hint        string            `json:"hint"`
 	Scopes      []string          `json:"scopes"`
 	Constraints *TokenConstraints `json:"constraints"`
-	Source      string            `json:"source"`
+	Source      TokenSource       `json:"source"`
 	CreatedAt   string            `json:"createdAt"`
 	LastUsedAt  *string           `json:"lastUsedAt"`
 	ExpiresAt   *string           `json:"expiresAt"`
@@ -305,13 +323,13 @@ type TokenList struct {
 }
 
 type CreateTokenRequest struct {
-	Name         string            `json:"name"`
-	Scopes       []TokenCapability `json:"scopes"`
-	Capabilities []TokenCapability `json:"capabilities,omitzero"`
-	Constraints  *TokenConstraints `json:"constraints,omitzero"`
-	ExpiresAt    *string           `json:"expiresAt,omitzero"`
-	Expires      *string           `json:"expires,omitzero"`
-	Days         *float64          `json:"days,omitzero"`
+	Name         string                 `json:"name"`
+	Scopes       Array[TokenCapability] `json:"scopes"`
+	Capabilities []TokenCapability      `json:"capabilities,omitzero"`
+	Constraints  *TokenConstraints      `json:"constraints,omitzero"`
+	ExpiresAt    *string                `json:"expiresAt,omitzero"`
+	Expires      *string                `json:"expires,omitzero"`
+	Days         *float64               `json:"days,omitzero"`
 }
 
 type CreateTokenResponse struct {
@@ -320,11 +338,11 @@ type CreateTokenResponse struct {
 }
 
 type AccountLimitsSnapshots struct {
-	MaxCount    int  `json:"maxCount"`
-	MaxBytes    int  `json:"maxBytes"`
-	TTLDays     *int `json:"ttlDays"`
-	FullTTLDays *int `json:"fullTtlDays"`
-	Full        bool `json:"full"`
+	MaxCount    int   `json:"maxCount"`
+	MaxBytes    int64 `json:"maxBytes"`
+	TTLDays     *int  `json:"ttlDays"`
+	FullTTLDays *int  `json:"fullTtlDays"`
+	Full        bool  `json:"full"`
 }
 
 type AccountLimits struct {
@@ -339,10 +357,12 @@ type AccountLimits struct {
 	StorageMaxGb          *float64               `json:"storageMaxGb,omitzero"`
 	ImageMaxCount         *int                   `json:"imageMaxCount,omitzero"`
 	ImageMaxGb            *float64               `json:"imageMaxGb,omitzero"`
-	ImageMaxRootBytes     *int                   `json:"imageMaxRootBytes,omitzero"`
+	ImageMaxRootBytes     *int64                 `json:"imageMaxRootBytes,omitzero"`
 	DeployRuntimeNoExpiry Nullable[int]          `json:"deployRuntimeNoExpiry,omitzero"`
 	Snapshots             AccountLimitsSnapshots `json:"snapshots"`
 }
+
+type MeKind string
 
 type MeActor struct {
 	ID    *string          `json:"id,omitzero"`
@@ -350,7 +370,7 @@ type MeActor struct {
 	Role  Nullable[string] `json:"role,omitzero"`
 }
 
-type MeMembershipsItem struct {
+type Membership struct {
 	ID    *string          `json:"id,omitzero"`
 	Login *string          `json:"login,omitzero"`
 	Name  Nullable[string] `json:"name,omitzero"`
@@ -371,19 +391,19 @@ type MeHold struct {
 }
 
 type Me struct {
-	ID          string              `json:"id"`
-	Kind        string              `json:"kind"`
-	Login       string              `json:"login"`
-	Name        *string             `json:"name"`
-	AvatarURL   *string             `json:"avatarUrl"`
-	Role        string              `json:"role"`
-	Actor       *MeActor            `json:"actor,omitzero"`
-	Memberships []MeMembershipsItem `json:"memberships"`
-	VmsAccess   bool                `json:"vmsAccess"`
-	Limits      AccountLimits       `json:"limits"`
-	Token       MeToken             `json:"token"`
-	Region      Nullable[string]    `json:"region,omitzero"`
-	Hold        *MeHold             `json:"hold,omitzero"`
+	ID          string           `json:"id"`
+	Kind        MeKind           `json:"kind"`
+	Login       string           `json:"login"`
+	Name        *string          `json:"name"`
+	AvatarURL   *string          `json:"avatarUrl"`
+	Role        string           `json:"role"`
+	Actor       *MeActor         `json:"actor,omitzero"`
+	Memberships []Membership     `json:"memberships"`
+	VmsAccess   bool             `json:"vmsAccess"`
+	Limits      AccountLimits    `json:"limits"`
+	Token       MeToken          `json:"token"`
+	Region      Nullable[string] `json:"region,omitzero"`
+	Hold        *MeHold          `json:"hold,omitzero"`
 }
 
 type Usage struct {
@@ -402,7 +422,7 @@ type Usage struct {
 }
 
 type ExecRequest struct {
-	Cmd            []string          `json:"cmd"`
+	Cmd            Array[string]     `json:"cmd"`
 	Cwd            *string           `json:"cwd,omitzero"`
 	Env            map[string]string `json:"env,omitzero"`
 	Stdin          *string           `json:"stdin,omitzero"`
@@ -411,34 +431,38 @@ type ExecRequest struct {
 	Key            *string           `json:"key,omitzero"`
 }
 
+type OutputStream string
+
+type ExecFrameSource string
+
 type ExecFrameBytes struct {
-	Stdout int `json:"stdout"`
-	Stderr int `json:"stderr"`
+	Stdout int64 `json:"stdout"`
+	Stderr int64 `json:"stderr"`
 }
 
 type ExecFrame struct {
-	Type       string          `json:"type"`
-	ID         *string         `json:"id,omitzero"`
-	Resumable  *bool           `json:"resumable,omitzero"`
-	From       any             `json:"from,omitzero"`
-	Key        *string         `json:"key,omitzero"`
-	Existing   *bool           `json:"existing,omitzero"`
-	Running    *bool           `json:"running,omitzero"`
-	Data       *string         `json:"data,omitzero"`
-	B64        *string         `json:"b64,omitzero"`
-	Stream     *string         `json:"stream,omitzero"`
-	To         *int            `json:"to,omitzero"`
-	Seq        *int            `json:"seq,omitzero"`
-	Stdout     *int            `json:"stdout,omitzero"`
-	Stderr     *int            `json:"stderr,omitzero"`
-	Source     *string         `json:"source,omitzero"`
-	Code       Nullable[int]   `json:"code,omitzero"`
-	Signal     any             `json:"signal,omitzero"`
-	DurationMs *float64        `json:"durationMs,omitzero"`
-	TimedOut   *bool           `json:"timedOut,omitzero"`
-	Bytes      *ExecFrameBytes `json:"bytes,omitzero"`
-	Message    *string         `json:"message,omitzero"`
-	Reason     *string         `json:"reason,omitzero"`
+	Type       string           `json:"type"`
+	ID         *string          `json:"id,omitzero"`
+	Resumable  *bool            `json:"resumable,omitzero"`
+	From       any              `json:"from,omitzero"`
+	Key        *string          `json:"key,omitzero"`
+	Existing   *bool            `json:"existing,omitzero"`
+	Running    *bool            `json:"running,omitzero"`
+	Data       *string          `json:"data,omitzero"`
+	B64        *string          `json:"b64,omitzero"`
+	Stream     *OutputStream    `json:"stream,omitzero"`
+	To         *int64           `json:"to,omitzero"`
+	Seq        *int64           `json:"seq,omitzero"`
+	Stdout     *int64           `json:"stdout,omitzero"`
+	Stderr     *int64           `json:"stderr,omitzero"`
+	Source     *ExecFrameSource `json:"source,omitzero"`
+	Code       Nullable[int]    `json:"code,omitzero"`
+	Signal     any              `json:"signal,omitzero"`
+	DurationMs *float64         `json:"durationMs,omitzero"`
+	TimedOut   *bool            `json:"timedOut,omitzero"`
+	Bytes      *ExecFrameBytes  `json:"bytes,omitzero"`
+	Message    *string          `json:"message,omitzero"`
+	Reason     *string          `json:"reason,omitzero"`
 }
 
 type ExecStartedFrame struct {
@@ -458,30 +482,32 @@ type ExecAttachedFrame struct {
 }
 
 type ExecOutputFrame struct {
-	Type string  `json:"type"`
-	Data *string `json:"data,omitzero"`
-	B64  *string `json:"b64,omitzero"`
+	Type OutputStream `json:"type"`
+	Data *string      `json:"data,omitzero"`
+	B64  *string      `json:"b64,omitzero"`
 }
 
 type ExecGapFrame struct {
-	Type   string `json:"type"`
-	Stream string `json:"stream"`
-	From   int    `json:"from"`
-	To     int    `json:"to"`
+	Type   string       `json:"type"`
+	Stream OutputStream `json:"stream"`
+	From   int64        `json:"from"`
+	To     int64        `json:"to"`
 }
 
+type ExecPingFrameFrom string
+
 type ExecPingFrame struct {
-	Type   string  `json:"type"`
-	From   *string `json:"from,omitzero"`
-	Seq    *int    `json:"seq,omitzero"`
-	Stdout *int    `json:"stdout,omitzero"`
-	Stderr *int    `json:"stderr,omitzero"`
-	Source *string `json:"source,omitzero"`
+	Type   string             `json:"type"`
+	From   *ExecPingFrameFrom `json:"from,omitzero"`
+	Seq    *int64             `json:"seq,omitzero"`
+	Stdout *int64             `json:"stdout,omitzero"`
+	Stderr *int64             `json:"stderr,omitzero"`
+	Source *ExecFrameSource   `json:"source,omitzero"`
 }
 
 type ExecExitFrameBytes struct {
-	Stdout int `json:"stdout"`
-	Stderr int `json:"stderr"`
+	Stdout int64 `json:"stdout"`
+	Stderr int64 `json:"stderr"`
 }
 
 type ExecExitFrame struct {
@@ -510,13 +536,13 @@ type ExecCancelResponse struct {
 
 type Snapshot struct {
 	ID           string                   `json:"id"`
-	Kind         string                   `json:"kind"`
+	Kind         SandboxRestoredFromKind  `json:"kind"`
 	Status       string                   `json:"status"`
 	Name         *string                  `json:"name"`
 	Sandbox      string                   `json:"sandbox"`
-	Bytes        *int                     `json:"bytes"`
-	LogicalBytes *int                     `json:"logicalBytes"`
-	DataBytes    *int                     `json:"dataBytes"`
+	Bytes        *int64                   `json:"bytes"`
+	LogicalBytes *int64                   `json:"logicalBytes"`
+	DataBytes    *int64                   `json:"dataBytes"`
 	Image        *string                  `json:"image"`
 	Spec         map[string]any           `json:"spec,omitzero"`
 	Compat       Nullable[map[string]any] `json:"compat,omitzero"`
@@ -533,10 +559,10 @@ type SnapshotList struct {
 }
 
 type CreateSnapshotRequest struct {
-	Kind    *string `json:"kind,omitzero"`
-	Name    *string `json:"name,omitzero"`
-	Stop    *bool   `json:"stop,omitzero"`
-	TTLDays *int    `json:"ttlDays,omitzero"`
+	Kind    *SandboxRestoredFromKind `json:"kind,omitzero"`
+	Name    *string                  `json:"name,omitzero"`
+	Stop    *bool                    `json:"stop,omitzero"`
+	TTLDays *int                     `json:"ttlDays,omitzero"`
 }
 
 type Port struct {
@@ -576,9 +602,11 @@ type LoginResponse struct {
 	LoginURL string `json:"loginUrl"`
 }
 
+type NetworkUpdateRequestNetwork string
+
 type NetworkUpdateRequest struct {
-	Network     *string  `json:"network,omitzero"`
-	EgressAllow []string `json:"egressAllow,omitzero"`
+	Network     *NetworkUpdateRequestNetwork `json:"network,omitzero"`
+	EgressAllow []string                     `json:"egressAllow,omitzero"`
 }
 
 type NetworkUpdateResponse struct {
@@ -586,48 +614,54 @@ type NetworkUpdateResponse struct {
 	EgressAllow []string    `json:"egressAllow"`
 }
 
-type DnsRecord struct {
-	Type     string  `json:"type"`
-	Name     string  `json:"name"`
-	Value    string  `json:"value"`
-	Purpose  string  `json:"purpose"`
-	Required bool    `json:"required"`
-	Note     *string `json:"note,omitzero"`
+type DNSRecordType string
+
+type DNSRecordPurpose string
+
+type DNSRecord struct {
+	Type     DNSRecordType    `json:"type"`
+	Name     string           `json:"name"`
+	Value    string           `json:"value"`
+	Purpose  DNSRecordPurpose `json:"purpose"`
+	Required bool             `json:"required"`
+	Note     *string          `json:"note,omitzero"`
 }
 
-type DomainMissingItem struct {
-	Type  string `json:"type"`
-	Name  string `json:"name"`
-	Value string `json:"value"`
+type MissingRecord struct {
+	Type  DNSRecordType `json:"type"`
+	Name  string        `json:"name"`
+	Value string        `json:"value"`
 }
 
 type Domain struct {
-	Hostname   string              `json:"hostname"`
-	Label      string              `json:"label"`
-	Page       *string             `json:"page,omitzero"`
-	Status     string              `json:"status"`
-	Reason     Nullable[string]    `json:"reason,omitzero"`
-	Attached   bool                `json:"attached"`
-	Dcv        Nullable[string]    `json:"dcv,omitzero"`
-	URL        string              `json:"url"`
-	Records    []DnsRecord         `json:"records"`
-	Missing    []DomainMissingItem `json:"missing,omitzero"`
-	CreatedAt  string              `json:"createdAt"`
-	CheckedAt  *string             `json:"checkedAt"`
-	DetachedAt *string             `json:"detachedAt,omitzero"`
-	Blocked    *bool               `json:"blocked,omitzero"`
-	Disabled   *bool               `json:"disabled,omitzero"`
+	Hostname   string           `json:"hostname"`
+	Label      string           `json:"label"`
+	Page       *string          `json:"page,omitzero"`
+	Status     string           `json:"status"`
+	Reason     Nullable[string] `json:"reason,omitzero"`
+	Attached   bool             `json:"attached"`
+	DCV        Nullable[string] `json:"dcv,omitzero"`
+	URL        string           `json:"url"`
+	Records    []DNSRecord      `json:"records"`
+	Missing    []MissingRecord  `json:"missing,omitzero"`
+	CreatedAt  string           `json:"createdAt"`
+	CheckedAt  *string          `json:"checkedAt"`
+	DetachedAt *string          `json:"detachedAt,omitzero"`
+	Blocked    *bool            `json:"blocked,omitzero"`
+	Disabled   *bool            `json:"disabled,omitzero"`
 }
 
 type DomainList struct {
 	Domains []Domain `json:"domains"`
 }
 
+type DCVMethod string
+
 type CreateDomainRequest struct {
-	Hostname string  `json:"hostname"`
-	Label    *string `json:"label,omitzero"`
-	Page     *string `json:"page,omitzero"`
-	Dcv      *string `json:"dcv,omitzero"`
+	Hostname string     `json:"hostname"`
+	Label    *string    `json:"label,omitzero"`
+	Page     *string    `json:"page,omitzero"`
+	DCV      *DCVMethod `json:"dcv,omitzero"`
 }
 
 type Page struct {
@@ -668,10 +702,10 @@ type Image struct {
 	Status      string           `json:"status"`
 	Region      string           `json:"region"`
 	Sha256      string           `json:"sha256"`
-	Bytes       int              `json:"bytes"`
+	Bytes       int64            `json:"bytes"`
 	Chunks      *int             `json:"chunks,omitzero"`
-	DataBytes   Nullable[int]    `json:"dataBytes,omitzero"`
-	StoredBytes Nullable[int]    `json:"storedBytes,omitzero"`
+	DataBytes   Nullable[int64]  `json:"dataBytes,omitzero"`
+	StoredBytes Nullable[int64]  `json:"storedBytes,omitzero"`
 	Digest      Nullable[string] `json:"digest,omitzero"`
 	CreatedAt   string           `json:"createdAt"`
 	ReadyAt     Nullable[string] `json:"readyAt,omitzero"`
@@ -679,7 +713,7 @@ type Image struct {
 	Error       Nullable[string] `json:"error,omitzero"`
 }
 
-type FleetImageRegionsItem struct {
+type FleetImageRegion struct {
 	Region    *string  `json:"region,omitzero"`
 	Available *bool    `json:"available,omitzero"`
 	Building  *bool    `json:"building,omitzero"`
@@ -688,8 +722,8 @@ type FleetImageRegionsItem struct {
 }
 
 type FleetImage struct {
-	Name    string                  `json:"name"`
-	Regions []FleetImageRegionsItem `json:"regions"`
+	Name    string             `json:"name"`
+	Regions []FleetImageRegion `json:"regions"`
 }
 
 type ImageList struct {
@@ -698,14 +732,14 @@ type ImageList struct {
 }
 
 type CreateImageRequest struct {
-	Name      string       `json:"name"`
-	SpecKey   *string      `json:"specKey,omitzero"`
-	Base      *string      `json:"base,omitzero"`
-	Sha256    string       `json:"sha256"`
-	Bytes     int          `json:"bytes"`
-	ChunkSize int          `json:"chunkSize"`
-	Chunks    []ImageChunk `json:"chunks"`
-	Region    *string      `json:"region,omitzero"`
+	Name      string            `json:"name"`
+	SpecKey   *string           `json:"specKey,omitzero"`
+	Base      *string           `json:"base,omitzero"`
+	Sha256    string            `json:"sha256"`
+	Bytes     int64             `json:"bytes"`
+	ChunkSize int64             `json:"chunkSize"`
+	Chunks    Array[ImageChunk] `json:"chunks"`
+	Region    *string           `json:"region,omitzero"`
 }
 
 type ImageChunk [4]any
@@ -717,13 +751,13 @@ type CreateImageResponse struct {
 }
 
 type ImageUsageCaps struct {
-	Images      int `json:"images"`
-	StoredBytes int `json:"storedBytes"`
+	Images      int   `json:"images"`
+	StoredBytes int64 `json:"storedBytes"`
 }
 
 type ImageUsage struct {
 	Month       string         `json:"month"`
-	StoredBytes int            `json:"storedBytes"`
+	StoredBytes int64          `json:"storedBytes"`
 	GbMonths    float64        `json:"gbMonths"`
 	Usd         float64        `json:"usd"`
 	Rate        float64        `json:"rate"`
@@ -746,14 +780,14 @@ type BucketList struct {
 type DeleteBucketResponse struct {
 	Name           string `json:"name"`
 	Deleted        bool   `json:"deleted"`
-	ObjectsDeleted int    `json:"objectsDeleted"`
+	ObjectsDeleted int64  `json:"objectsDeleted"`
 	Done           bool   `json:"done"`
 }
 
 type DeleteBucketProgress struct {
 	Name           string `json:"name"`
 	Deleted        bool   `json:"deleted"`
-	ObjectsDeleted int    `json:"objectsDeleted"`
+	ObjectsDeleted int64  `json:"objectsDeleted"`
 	Done           bool   `json:"done"`
 	Message        string `json:"message"`
 }
@@ -763,7 +797,7 @@ type CreateBucketRequest struct {
 	Region *string `json:"region,omitzero"`
 }
 
-type BucketCors struct {
+type BucketCORS struct {
 	Bucket         string   `json:"bucket"`
 	Origins        []string `json:"origins"`
 	Methods        []string `json:"methods"`
@@ -772,44 +806,46 @@ type BucketCors struct {
 	MaxAgeSeconds  int      `json:"maxAgeSeconds"`
 }
 
-type SetBucketCorsRequest struct {
-	Origins []string `json:"origins"`
+type SetBucketCORSRequest struct {
+	Origins Array[string] `json:"origins"`
 }
 
+type PresignMethod string
+
 type PresignRequest struct {
-	Method        *string `json:"method,omitzero"`
-	Key           string  `json:"key"`
-	TTLSeconds    *int    `json:"ttlSeconds,omitzero"`
-	ContentLength *int    `json:"contentLength,omitzero"`
-	Inline        *bool   `json:"inline,omitzero"`
+	Method        *PresignMethod `json:"method,omitzero"`
+	Key           string         `json:"key"`
+	TTLSeconds    *int           `json:"ttlSeconds,omitzero"`
+	ContentLength *int64         `json:"contentLength,omitzero"`
+	Inline        *bool          `json:"inline,omitzero"`
 }
 
 type PresignResponse struct {
 	URL         string            `json:"url"`
-	Method      string            `json:"method"`
+	Method      PresignMethod     `json:"method"`
 	Key         string            `json:"key"`
 	ExpiresAt   string            `json:"expiresAt"`
 	Headers     map[string]string `json:"headers"`
 	Disposition *string           `json:"disposition,omitzero"`
 }
 
-type ObjectListObjectsItem struct {
+type StoredObject struct {
 	Key          string `json:"key"`
-	Size         int    `json:"size"`
+	Size         int64  `json:"size"`
 	ETag         string `json:"etag"`
 	LastModified string `json:"lastModified"`
 }
 
 type ObjectList struct {
-	Objects  []ObjectListObjectsItem `json:"objects"`
-	Prefixes []string                `json:"prefixes"`
-	Cursor   *string                 `json:"cursor"`
+	Objects  []StoredObject `json:"objects"`
+	Prefixes []string       `json:"prefixes"`
+	Cursor   *string        `json:"cursor"`
 }
 
 type MultipartStartResponse struct {
 	Key          string `json:"key"`
 	UploadID     string `json:"uploadId"`
-	MaxPartBytes int    `json:"maxPartBytes"`
+	MaxPartBytes int64  `json:"maxPartBytes"`
 	MaxParts     int    `json:"maxParts"`
 }
 
@@ -837,10 +873,12 @@ type PrivateNetworkRequest struct {
 	IP *string `json:"ip,omitzero"`
 }
 
+type NetworkMemberState string
+
 type NetworkMember struct {
-	SandboxID string `json:"sandboxId"`
-	IP        string `json:"ip"`
-	State     string `json:"state"`
+	SandboxID string             `json:"sandboxId"`
+	IP        string             `json:"ip"`
+	State     NetworkMemberState `json:"state"`
 }
 
 type SecretScope struct {
@@ -876,33 +914,37 @@ type SecretInjectionRequest struct {
 	Username *string `json:"username,omitzero"`
 }
 
+type HTTPMethod string
+
 type SecretBinding struct {
 	ID         string          `json:"id"`
 	SecretID   string          `json:"secretId"`
 	Host       string          `json:"host"`
 	PathPrefix string          `json:"pathPrefix"`
-	Methods    []string        `json:"methods"`
+	Methods    []HTTPMethod    `json:"methods"`
 	Injection  SecretInjection `json:"injection"`
 	Scope      SecretScope     `json:"scope"`
 	Enabled    bool            `json:"enabled"`
-	ExpiresAt  *int            `json:"expiresAt"`
-	CreatedAt  int             `json:"createdAt"`
-	UpdatedAt  int             `json:"updatedAt"`
-	LastUsedAt *int            `json:"lastUsedAt"`
+	ExpiresAt  *int64          `json:"expiresAt"`
+	CreatedAt  int64           `json:"createdAt"`
+	UpdatedAt  int64           `json:"updatedAt"`
+	LastUsedAt *int64          `json:"lastUsedAt"`
 }
+
+type SecretDeliveryKind string
 
 type SecretDelivery struct {
 	ID              string              `json:"id"`
 	SecretID        string              `json:"secretId"`
-	Kind            string              `json:"kind"`
+	Kind            SecretDeliveryKind  `json:"kind"`
 	Target          string              `json:"target"`
 	Mode            *int                `json:"mode"`
 	Scope           SecretDeliveryScope `json:"scope"`
 	Enabled         bool                `json:"enabled"`
-	ExpiresAt       *int                `json:"expiresAt"`
-	CreatedAt       int                 `json:"createdAt"`
-	UpdatedAt       int                 `json:"updatedAt"`
-	LastDeliveredAt *int                `json:"lastDeliveredAt"`
+	ExpiresAt       *int64              `json:"expiresAt"`
+	CreatedAt       int64               `json:"createdAt"`
+	UpdatedAt       int64               `json:"updatedAt"`
+	LastDeliveredAt *int64              `json:"lastDeliveredAt"`
 	VisibleToCode   bool                `json:"visibleToCode"`
 }
 
@@ -913,8 +955,8 @@ type Secret struct {
 	Hosts       []string         `json:"hosts"`
 	Sandbox     bool             `json:"sandbox"`
 	Version     int              `json:"version"`
-	CreatedAt   int              `json:"createdAt"`
-	UpdatedAt   int              `json:"updatedAt"`
+	CreatedAt   int64            `json:"createdAt"`
+	UpdatedAt   int64            `json:"updatedAt"`
 	Bindings    []SecretBinding  `json:"bindings"`
 	Deliveries  []SecretDelivery `json:"deliveries"`
 }
@@ -928,11 +970,11 @@ type SecretDeleted struct {
 }
 
 type CreateSecretRequest struct {
-	Name        string   `json:"name"`
-	Value       string   `json:"value"`
-	Hosts       []string `json:"hosts"`
-	Description *string  `json:"description,omitzero"`
-	Sandbox     *bool    `json:"sandbox,omitzero"`
+	Name        string        `json:"name"`
+	Value       string        `json:"value"`
+	Hosts       Array[string] `json:"hosts"`
+	Description *string       `json:"description,omitzero"`
+	Sandbox     *bool         `json:"sandbox,omitzero"`
 }
 
 type RotateSecretRequest struct {
@@ -945,25 +987,25 @@ type RotateSecretRequest struct {
 type CreateSecretBindingRequest struct {
 	Host       string                 `json:"host"`
 	PathPrefix *string                `json:"pathPrefix,omitzero"`
-	Methods    []string               `json:"methods,omitzero"`
+	Methods    []HTTPMethod           `json:"methods,omitzero"`
 	Injection  SecretInjectionRequest `json:"injection"`
 	Scope      SecretScope            `json:"scope"`
-	ExpiresAt  Nullable[int]          `json:"expiresAt,omitzero"`
+	ExpiresAt  Nullable[int64]        `json:"expiresAt,omitzero"`
 	Enabled    *bool                  `json:"enabled,omitzero"`
 }
 
 type CreateSecretDeliveryRequest struct {
 	Env       *string             `json:"env,omitzero"`
 	Scope     SecretDeliveryScope `json:"scope"`
-	ExpiresAt any                 `json:"expiresAt,omitzero"`
+	ExpiresAt Nullable[int64]     `json:"expiresAt,omitzero"`
 	Enabled   *bool               `json:"enabled,omitzero"`
 	File      *string             `json:"file,omitzero"`
 	Mode      *int                `json:"mode,omitzero"`
 }
 
 type UpdateSecretGrantRequest struct {
-	Enabled   *bool         `json:"enabled,omitzero"`
-	ExpiresAt Nullable[int] `json:"expiresAt,omitzero"`
+	Enabled   *bool           `json:"enabled,omitzero"`
+	ExpiresAt Nullable[int64] `json:"expiresAt,omitzero"`
 }
 
 type StorageKey struct {
@@ -1007,7 +1049,9 @@ type RevokeStorageKeyResponse struct {
 	Revoked bool   `json:"revoked"`
 }
 
-type StorageAuditEventsItemDetail struct {
+type StorageEventAction string
+
+type StorageEventDetail struct {
 	Region        *string  `json:"region,omitzero"`
 	Origins       []string `json:"origins,omitzero"`
 	Removed       []string `json:"removed,omitzero"`
@@ -1016,32 +1060,38 @@ type StorageAuditEventsItemDetail struct {
 	Access        *string  `json:"access,omitzero"`
 	TTLSeconds    *int     `json:"ttlSeconds,omitzero"`
 	Method        *string  `json:"method,omitzero"`
-	ContentLength *int     `json:"contentLength,omitzero"`
+	ContentLength *int64   `json:"contentLength,omitzero"`
 	Inline        *bool    `json:"inline,omitzero"`
 }
 
-type StorageAuditEventsItem struct {
-	ID      string                       `json:"id"`
-	UserID  string                       `json:"userId"`
-	ActorID string                       `json:"actorId"`
-	Actor   string                       `json:"actor"`
-	Action  string                       `json:"action"`
-	Bucket  *string                      `json:"bucket"`
-	Detail  StorageAuditEventsItemDetail `json:"detail"`
-	At      string                       `json:"at"`
+type StorageEvent struct {
+	ID      string             `json:"id"`
+	UserID  string             `json:"userId"`
+	ActorID string             `json:"actorId"`
+	Actor   string             `json:"actor"`
+	Action  StorageEventAction `json:"action"`
+	Bucket  *string            `json:"bucket"`
+	Detail  StorageEventDetail `json:"detail"`
+	At      string             `json:"at"`
 }
 
 type StorageAudit struct {
-	Events []StorageAuditEventsItem `json:"events"`
+	Events []StorageEvent `json:"events"`
 }
+
+type ShareStream string
+
+type ShareQuality string
+
+type ShareMode string
 
 type Share struct {
 	ID        string                   `json:"id"`
-	Stream    string                   `json:"stream"`
+	Stream    ShareStream              `json:"stream"`
 	Session   *string                  `json:"session"`
 	Display   Nullable[map[string]any] `json:"display,omitzero"`
-	Quality   *string                  `json:"quality,omitzero"`
-	Mode      *string                  `json:"mode,omitzero"`
+	Quality   *ShareQuality            `json:"quality,omitzero"`
+	Mode      *ShareMode               `json:"mode,omitzero"`
 	Keys      *string                  `json:"keys,omitzero"`
 	Recording Nullable[map[string]any] `json:"recording,omitzero"`
 	ExpiresAt string                   `json:"expiresAt"`
@@ -1066,29 +1116,31 @@ type CreateShareRequestRecord struct {
 }
 
 type CreateShareRequest struct {
-	Stream     string                    `json:"stream"`
+	Stream     ShareStream               `json:"stream"`
 	Session    *string                   `json:"session,omitzero"`
 	TTLSeconds *int                      `json:"ttlSeconds,omitzero"`
 	Display    map[string]any            `json:"display,omitzero"`
-	Quality    *string                   `json:"quality,omitzero"`
-	Mode       *string                   `json:"mode,omitzero"`
+	Quality    *ShareQuality             `json:"quality,omitzero"`
+	Mode       *ShareMode                `json:"mode,omitzero"`
 	Keys       *string                   `json:"keys,omitzero"`
 	Record     *CreateShareRequestRecord `json:"record,omitzero"`
 }
 
+type ComputerRequestAction string
+
 type ComputerRequest struct {
-	Action            string   `json:"action"`
-	Coordinate        []int    `json:"coordinate,omitzero"`
-	StartCoordinate   []int    `json:"start_coordinate,omitzero"`
-	Region            []int    `json:"region,omitzero"`
-	Text              *string  `json:"text,omitzero"`
-	ScrollDirection   *string  `json:"scroll_direction,omitzero"`
-	ScrollAmount      *float64 `json:"scroll_amount,omitzero"`
-	Repeat            *int     `json:"repeat,omitzero"`
-	Duration          *float64 `json:"duration,omitzero"`
-	Screenshot        *bool    `json:"screenshot,omitzero"`
-	ScreenshotDelayMs *int     `json:"screenshotDelayMs,omitzero"`
-	Scale             *float64 `json:"scale,omitzero"`
+	Action            ComputerRequestAction `json:"action"`
+	Coordinate        []int                 `json:"coordinate,omitzero"`
+	StartCoordinate   []int                 `json:"start_coordinate,omitzero"`
+	Region            []int                 `json:"region,omitzero"`
+	Text              *string               `json:"text,omitzero"`
+	ScrollDirection   *string               `json:"scroll_direction,omitzero"`
+	ScrollAmount      *float64              `json:"scroll_amount,omitzero"`
+	Repeat            *int                  `json:"repeat,omitzero"`
+	Duration          *float64              `json:"duration,omitzero"`
+	Screenshot        *bool                 `json:"screenshot,omitzero"`
+	ScreenshotDelayMs *int64                `json:"screenshotDelayMs,omitzero"`
+	Scale             *float64              `json:"scale,omitzero"`
 }
 
 type ComputerResponse map[string]any
@@ -1120,7 +1172,7 @@ type CreateTerminalSessionResponse struct {
 }
 
 type PushFilesResponse struct {
-	Bytes      int     `json:"bytes"`
+	Bytes      int64   `json:"bytes"`
 	Entries    int     `json:"entries"`
 	DurationMs float64 `json:"durationMs"`
 }
@@ -1131,11 +1183,11 @@ type CreateUploadRequest struct {
 }
 
 type CreateUploadResponse struct {
-	UploadID     string  `json:"uploadId"`
-	PartSize     int     `json:"partSize"`
-	MaxPartBytes int     `json:"maxPartBytes"`
-	ExpiresAt    string  `json:"expiresAt"`
-	OS           *string `json:"os,omitzero"`
+	UploadID     string     `json:"uploadId"`
+	PartSize     int64      `json:"partSize"`
+	MaxPartBytes int64      `json:"maxPartBytes"`
+	ExpiresAt    string     `json:"expiresAt"`
+	OS           *SandboxOS `json:"os,omitzero"`
 }
 
 type UploadPartResponse struct {
@@ -1143,22 +1195,22 @@ type UploadPartResponse struct {
 	ETag string `json:"etag"`
 }
 
-type CompleteUploadRequestPartsItem struct {
+type UploadPart struct {
 	N    int    `json:"n"`
 	ETag string `json:"etag"`
 }
 
 type CompleteUploadRequest struct {
-	Parts []CompleteUploadRequestPartsItem `json:"parts"`
+	Parts Array[UploadPart] `json:"parts"`
 }
 
-type CompleteMultipartObjectRequestPartsItem struct {
+type ObjectPart struct {
 	PartNumber int    `json:"partNumber"`
 	ETag       string `json:"etag"`
 }
 
 type CompleteMultipartObjectRequest struct {
-	Parts []CompleteMultipartObjectRequestPartsItem `json:"parts"`
+	Parts Array[ObjectPart] `json:"parts"`
 }
 
 type ResolveResponse struct {
@@ -1173,13 +1225,13 @@ type DeleteSandboxPending struct {
 
 type UploadChunkResponse struct {
 	Key    string `json:"key"`
-	Bytes  int    `json:"bytes"`
+	Bytes  int64  `json:"bytes"`
 	Stored bool   `json:"stored"`
 }
 
 type PutObjectResponse struct {
 	Key  string `json:"key"`
-	Size int    `json:"size"`
+	Size int64  `json:"size"`
 	ETag string `json:"etag"`
 }
 
@@ -1187,6 +1239,510 @@ type PutPartResponse struct {
 	PartNumber int    `json:"partNumber"`
 	ETag       string `json:"etag"`
 }
+
+const (
+	NetworkModeNone       NetworkMode = "none"
+	NetworkModeRegistries NetworkMode = "registries"
+	NetworkModeOpen       NetworkMode = "open"
+	NetworkModeCi         NetworkMode = "ci"
+	NetworkModeCiStrict   NetworkMode = "ci-strict"
+)
+
+const (
+	SandboxStatusStarting  SandboxStatus = "starting"
+	SandboxStatusRunning   SandboxStatus = "running"
+	SandboxStatusMoving    SandboxStatus = "moving"
+	SandboxStatusMoved     SandboxStatus = "moved"
+	SandboxStatusIncoming  SandboxStatus = "incoming"
+	SandboxStatusDestroyed SandboxStatus = "destroyed"
+	SandboxStatusLost      SandboxStatus = "lost"
+	SandboxStatusFailed    SandboxStatus = "failed"
+)
+
+const (
+	SandboxOSMacos   SandboxOS = "macos"
+	SandboxOSWindows SandboxOS = "windows"
+)
+
+const (
+	SandboxHibernateColdR2    SandboxHibernateCold = "r2"
+	SandboxHibernateColdNever SandboxHibernateCold = "never"
+)
+
+const (
+	SandboxHibernatedCausePressure SandboxHibernatedCause = "pressure"
+	SandboxHibernatedCauseIdle     SandboxHibernatedCause = "idle"
+	SandboxHibernatedCauseAPI      SandboxHibernatedCause = "api"
+)
+
+const (
+	SandboxRestoredFromKindFs   SandboxRestoredFromKind = "fs"
+	SandboxRestoredFromKindFull SandboxRestoredFromKind = "full"
+)
+
+const (
+	SandboxHealthClockSourceVsock SandboxHealthClockSource = "vsock"
+	SandboxHealthClockSourcePhc   SandboxHealthClockSource = "phc"
+)
+
+const (
+	SandboxHealthClockAppliedSlew SandboxHealthClockApplied = "slew"
+	SandboxHealthClockAppliedStep SandboxHealthClockApplied = "step"
+	SandboxHealthClockAppliedNone SandboxHealthClockApplied = "none"
+)
+
+const (
+	CreateSandboxRequestOSLinux   CreateSandboxRequestOS = "linux"
+	CreateSandboxRequestOSMacos   CreateSandboxRequestOS = "macos"
+	CreateSandboxRequestOSWindows CreateSandboxRequestOS = "windows"
+)
+
+const (
+	QueueTicketStatusQueued QueueTicketStatus = "queued"
+)
+
+const (
+	TokenCapabilityVmsRead        TokenCapability = "vms:read"
+	TokenCapabilityVmsWrite       TokenCapability = "vms:write"
+	TokenCapabilityVmsExec        TokenCapability = "vms:exec"
+	TokenCapabilityVmsShare       TokenCapability = "vms:share"
+	TokenCapabilityPublicUrls     TokenCapability = "public-urls"
+	TokenCapabilityImages         TokenCapability = "images"
+	TokenCapabilityImagesBuild    TokenCapability = "images:build"
+	TokenCapabilityStorage        TokenCapability = "storage"
+	TokenCapabilityStoragePresign TokenCapability = "storage:presign"
+	TokenCapabilityProjectsRead   TokenCapability = "projects:read"
+	TokenCapabilityDeploys        TokenCapability = "deploys"
+	TokenCapabilityRelay          TokenCapability = "relay"
+	TokenCapabilityPages          TokenCapability = "pages"
+	TokenCapabilityInference      TokenCapability = "inference"
+)
+
+const (
+	TokenSourceDashboard TokenSource = "dashboard"
+	TokenSourceDevice    TokenSource = "device"
+)
+
+const (
+	MeKindUser MeKind = "user"
+	MeKindOrg  MeKind = "org"
+)
+
+const (
+	OutputStreamStdout OutputStream = "stdout"
+	OutputStreamStderr OutputStream = "stderr"
+)
+
+const (
+	ExecFrameSourceNode ExecFrameSource = "node"
+	ExecFrameSourceVmd  ExecFrameSource = "vmd"
+)
+
+const (
+	ExecPingFrameFromMachine ExecPingFrameFrom = "machine"
+	ExecPingFrameFromCloud   ExecPingFrameFrom = "cloud"
+)
+
+const (
+	NetworkUpdateRequestNetworkNone       NetworkUpdateRequestNetwork = "none"
+	NetworkUpdateRequestNetworkRegistries NetworkUpdateRequestNetwork = "registries"
+)
+
+const (
+	DNSRecordTypeCNAME DNSRecordType = "CNAME"
+	DNSRecordTypeTXT   DNSRecordType = "TXT"
+)
+
+const (
+	DNSRecordPurposeOwnership     DNSRecordPurpose = "ownership"
+	DNSRecordPurposeRouting       DNSRecordPurpose = "routing"
+	DNSRecordPurposePrevalidation DNSRecordPurpose = "prevalidation"
+	DNSRecordPurposeCertificate   DNSRecordPurpose = "certificate"
+)
+
+const (
+	DCVMethodHTTP DCVMethod = "http"
+	DCVMethodTxt  DCVMethod = "txt"
+)
+
+const (
+	PresignMethodGET PresignMethod = "GET"
+	PresignMethodPUT PresignMethod = "PUT"
+)
+
+const (
+	NetworkMemberStatePending NetworkMemberState = "pending"
+	NetworkMemberStateActive  NetworkMemberState = "active"
+)
+
+const (
+	HTTPMethodGET     HTTPMethod = "GET"
+	HTTPMethodHEAD    HTTPMethod = "HEAD"
+	HTTPMethodPOST    HTTPMethod = "POST"
+	HTTPMethodPUT     HTTPMethod = "PUT"
+	HTTPMethodPATCH   HTTPMethod = "PATCH"
+	HTTPMethodDELETE  HTTPMethod = "DELETE"
+	HTTPMethodOPTIONS HTTPMethod = "OPTIONS"
+)
+
+const (
+	SecretDeliveryKindEnv  SecretDeliveryKind = "env"
+	SecretDeliveryKindFile SecretDeliveryKind = "file"
+)
+
+const (
+	StorageEventActionBucketCreate StorageEventAction = "bucket.create"
+	StorageEventActionBucketDelete StorageEventAction = "bucket.delete"
+	StorageEventActionBucketCORS   StorageEventAction = "bucket.cors"
+	StorageEventActionKeyMint      StorageEventAction = "key.mint"
+	StorageEventActionKeyRevoke    StorageEventAction = "key.revoke"
+	StorageEventActionPresign      StorageEventAction = "presign"
+)
+
+const (
+	ShareStreamScreen ShareStream = "screen"
+	ShareStreamTty    ShareStream = "tty"
+)
+
+const (
+	ShareQualityHigh ShareQuality = "high"
+	ShareQualityLow  ShareQuality = "low"
+)
+
+const (
+	ShareModeVnc       ShareMode = "vnc"
+	ShareModeBroadcast ShareMode = "broadcast"
+)
+
+const (
+	ComputerRequestActionScreenshot     ComputerRequestAction = "screenshot"
+	ComputerRequestActionZoom           ComputerRequestAction = "zoom"
+	ComputerRequestActionLeftClick      ComputerRequestAction = "left_click"
+	ComputerRequestActionRightClick     ComputerRequestAction = "right_click"
+	ComputerRequestActionMiddleClick    ComputerRequestAction = "middle_click"
+	ComputerRequestActionDoubleClick    ComputerRequestAction = "double_click"
+	ComputerRequestActionTripleClick    ComputerRequestAction = "triple_click"
+	ComputerRequestActionLeftClickDrag  ComputerRequestAction = "left_click_drag"
+	ComputerRequestActionMouseMove      ComputerRequestAction = "mouse_move"
+	ComputerRequestActionLeftMouseDown  ComputerRequestAction = "left_mouse_down"
+	ComputerRequestActionLeftMouseUp    ComputerRequestAction = "left_mouse_up"
+	ComputerRequestActionCursorPosition ComputerRequestAction = "cursor_position"
+	ComputerRequestActionScroll         ComputerRequestAction = "scroll"
+	ComputerRequestActionType           ComputerRequestAction = "type"
+	ComputerRequestActionKey            ComputerRequestAction = "key"
+	ComputerRequestActionHoldKey        ComputerRequestAction = "hold_key"
+	ComputerRequestActionWait           ComputerRequestAction = "wait"
+	ComputerRequestActionInfo           ComputerRequestAction = "info"
+)
+
+const (
+	CodeAccountImagesUnsupported   = "account_images_unsupported"
+	CodeAccountNotFound            = "account_not_found"
+	CodeAgentUnavailable           = "agent_unavailable"
+	CodeAlreadyCommitted           = "already_committed"
+	CodeAlreadyPublished           = "already_published"
+	CodeAmbiguousPrefix            = "ambiguous_prefix"
+	CodeAutoscaleUnavailable       = "autoscale_unavailable"
+	CodeBadReply                   = "bad_reply"
+	CodeBadRequest                 = "bad_request"
+	CodeBarrierTimeout             = "barrier_timeout"
+	CodeBindingChanged             = "binding_changed"
+	CodeBindingRevoked             = "binding_revoked"
+	CodeBlobUnavailable            = "blob_unavailable"
+	CodeBootFailed                 = "boot_failed"
+	CodeBucketDeleting             = "bucket_deleting"
+	CodeBucketExists               = "bucket_exists"
+	CodeBucketNotEmpty             = "bucket_not_empty"
+	CodeBurstUnsupported           = "burst_unsupported"
+	CodeBusy                       = "busy"
+	CodeCancelled                  = "cancelled"
+	CodeCapacity                   = "capacity"
+	CodeChanged                    = "changed"
+	CodeChildLimit                 = "child_limit"
+	CodeChunkBusy                  = "chunk_busy"
+	CodeChunkMismatch              = "chunk_mismatch"
+	CodeChunkNotListed             = "chunk_not_listed"
+	CodeChunkSize                  = "chunk_size"
+	CodeChunksMissing              = "chunks_missing"
+	CodeClaimChanged               = "claim_changed"
+	CodeClaimCommitted             = "claim_committed"
+	CodeClaimExpired               = "claim_expired"
+	CodeClaimPending               = "claim_pending"
+	CodeCloudError                 = "cloud_error"
+	CodeCloudUnavailable           = "cloud_unavailable"
+	CodeCloudflareUnavailable      = "cloudflare_unavailable"
+	CodeConflict                   = "conflict"
+	CodeCorsLimit                  = "cors_limit"
+	CodeCreateKeyConflict          = "create_key_conflict"
+	CodeCreateKeySuperseded        = "create_key_superseded"
+	CodeCreateLost                 = "create_lost"
+	CodeCredentialsFailed          = "credentials_failed"
+	CodeCustomDomainsMisconfigured = "custom_domains_misconfigured"
+	CodeCustomDomainsUnavailable   = "custom_domains_unavailable"
+	CodeDeadline                   = "deadline"
+	CodeDeleted                    = "deleted"
+	CodeDeliveryExists             = "delivery_exists"
+	CodeDesktopStarting            = "desktop_starting"
+	CodeDetached                   = "detached"
+	CodeDigestMismatch             = "digest_mismatch"
+	CodeDisconnected               = "disconnected"
+	CodeDiskOnly                   = "disk_only"
+	CodeDiskResizePending          = "disk_resize_pending"
+	CodeDiskShrinkUnsupported      = "disk_shrink_unsupported"
+	CodeDisplayError               = "display_error"
+	CodeDisplayNotFound            = "display_not_found"
+	CodeDnsUnavailable             = "dns_unavailable"
+	CodeDoReset                    = "do_reset"
+	CodeDomainBlocked              = "domain_blocked"
+	CodeDomainBusy                 = "domain_busy"
+	CodeDomainLimit                = "domain_limit"
+	CodeDomainPending              = "domain_pending"
+	CodeDomainTaken                = "domain_taken"
+	CodeDownloadFailed             = "download_failed"
+	CodeDraining                   = "draining"
+	CodeEgressNotAllowed           = "egress_not_allowed"
+	CodeEgressUnavailable          = "egress_unavailable"
+	CodeEgressUnsupported          = "egress_unsupported"
+	CodeEternalSession             = "eternal_session"
+	CodeExecBusy                   = "exec_busy"
+	CodeExecKeyConflict            = "exec_key_conflict"
+	CodeExecKeyUnknown             = "exec_key_unknown"
+	CodeExecKeyUsed                = "exec_key_used"
+	CodeExecLimit                  = "exec_limit"
+	CodeExecNotFound               = "exec_not_found"
+	CodeExecNotStarted             = "exec_not_started"
+	CodeExists                     = "exists"
+	CodeExpired                    = "expired"
+	CodeFleetConfig                = "fleet_config"
+	CodeForbidden                  = "forbidden"
+	CodeFsGrowPending              = "fs_grow_pending"
+	CodeFullSnapshotsNotAllowed    = "full_snapshots_not_allowed"
+	CodeGithubUnavailable          = "github_unavailable"
+	CodeGrantInvalid               = "grant_invalid"
+	CodeGuestError                 = "guest_error"
+	CodeGuestPortUnavailable       = "guest_port_unavailable"
+	CodeGuestTimeout               = "guest_timeout"
+	CodeGuestUnavailable           = "guest_unavailable"
+	CodeHaTier                     = "ha_tier"
+	CodeHeadersTooLarge            = "headers_too_large"
+	CodeHibernateFailed            = "hibernate_failed"
+	CodeHibernated                 = "hibernated"
+	CodeHibernating                = "hibernating"
+	CodeHistoryPending             = "history_pending"
+	CodeImageBuildGrant            = "image_build_grant"
+	CodeImageCacheFull             = "image_cache_full"
+	CodeImageClosed                = "image_closed"
+	CodeImageInUse                 = "image_in_use"
+	CodeImageMissing               = "image_missing"
+	CodeImageNotFound              = "image_not_found"
+	CodeImageRegion                = "image_region"
+	CodeImageRequired              = "image_required"
+	CodeImageUnavailable           = "image_unavailable"
+	CodeInsufficientScope          = "insufficient_scope"
+	CodeInsufficientStorage        = "insufficient_storage"
+	CodeInternal                   = "internal"
+	CodeInvalidChunks              = "invalid_chunks"
+	CodeInvalidConfiguration       = "invalid_configuration"
+	CodeInvalidCursor              = "invalid_cursor"
+	CodeInvalidGrant               = "invalid_grant"
+	CodeInvalidHost                = "invalid_host"
+	CodeInvalidHostname            = "invalid_hostname"
+	CodeInvalidJson                = "invalid_json"
+	CodeInvalidLabel               = "invalid_label"
+	CodeInvalidLimit               = "invalid_limit"
+	CodeInvalidManifest            = "invalid_manifest"
+	CodeInvalidPath                = "invalid_path"
+	CodeInvalidRequest             = "invalid_request"
+	CodeInvalidSeal                = "invalid_seal"
+	CodeInvalidShareStream         = "invalid_share_stream"
+	CodeInvalidSnapshot            = "invalid_snapshot"
+	CodeInvalidStatus              = "invalid_status"
+	CodeLabelNotFound              = "label_not_found"
+	CodeLabelNotPublic             = "label_not_public"
+	CodeLabelPrivate               = "label_private"
+	CodeLabelTaken                 = "label_taken"
+	CodeLabelUnavailable           = "label_unavailable"
+	CodeLengthRequired             = "length_required"
+	CodeLifetimeUnsupported        = "lifetime_unsupported"
+	CodeLimitReached               = "limit_reached"
+	CodeMacosNotEnabled            = "macos_not_enabled"
+	CodeMacosUnsupported           = "macos_unsupported"
+	CodeMachineHealth              = "machine_health"
+	CodeMachinePlacementForbidden  = "machine_placement_forbidden"
+	CodeMaintenanceInProgress      = "maintenance_in_progress"
+	CodeManagedSandbox             = "managed_sandbox"
+	CodeManifestInvalid            = "manifest_invalid"
+	CodeManifestMismatch           = "manifest_mismatch"
+	CodeManifestMissing            = "manifest_missing"
+	CodeMetadataBusy               = "metadata_busy"
+	CodeMethodNotAllowed           = "method_not_allowed"
+	CodeMigrating                  = "migrating"
+	CodeMigrationError             = "migration_error"
+	CodeMoveBusy                   = "move_busy"
+	CodeMoveDisabled               = "move_disabled"
+	CodeMoveLimit                  = "move_limit"
+	CodeNameBinding                = "name_binding"
+	CodeNameBusy                   = "name_busy"
+	CodeNameLimit                  = "name_limit"
+	CodeNameReserved               = "name_reserved"
+	CodeNameTaken                  = "name_taken"
+	CodeNetworkCidrOverlap         = "network_cidr_overlap"
+	CodeNetworkFull                = "network_full"
+	CodeNetworkHasMembers          = "network_has_members"
+	CodeNetworkIpTaken             = "network_ip_taken"
+	CodeNetworkLimit               = "network_limit"
+	CodeNetworkNotAllowed          = "network_not_allowed"
+	CodeNetworkNotFound            = "network_not_found"
+	CodeNetworkRecreate            = "network_recreate"
+	CodeNetworkRegionMismatch      = "network_region_mismatch"
+	CodeNetworkUnavailable         = "network_unavailable"
+	CodeNoAccess                   = "no_access"
+	CodeNoCapacity                 = "no_capacity"
+	CodeNoFrame                    = "no_frame"
+	CodeNoRoomOnMachine            = "no_room_on_machine"
+	CodeNodeDisconnected           = "node_disconnected"
+	CodeNodeError                  = "node_error"
+	CodeNodeOffline                = "node_offline"
+	CodeNodeTimeout                = "node_timeout"
+	CodeNodeUpdateRequired         = "node_update_required"
+	CodeNotActive                  = "not_active"
+	CodeNotBroadcast               = "not_broadcast"
+	CodeNotDeliverable             = "not_deliverable"
+	CodeNotFound                   = "not_found"
+	CodeNotHibernated              = "not_hibernated"
+	CodeNotReady                   = "not_ready"
+	CodeNotRunning                 = "not_running"
+	CodeOffline                    = "offline"
+	CodeOrgLimit                   = "org_limit"
+	CodeOutOfRange                 = "out_of_range"
+	CodeOverCeiling                = "over_ceiling"
+	CodePageChanged                = "page_changed"
+	CodePageNotFound               = "page_not_found"
+	CodePagesDisabled              = "pages_disabled"
+	CodeParentEnding               = "parent_ending"
+	CodeParentGone                 = "parent_gone"
+	CodeParkedChanged              = "parked_changed"
+	CodePaymentRequired            = "payment_required"
+	CodePortLimit                  = "port_limit"
+	CodePreconditionFailed         = "precondition_failed"
+	CodePresignPutUnavailable      = "presign_put_unavailable"
+	CodePrivnetCidrConflict        = "privnet_cidr_conflict"
+	CodePrivnetDeferred            = "privnet_deferred"
+	CodePrivnetNotEnabled          = "privnet_not_enabled"
+	CodePrivnetNotSynced           = "privnet_not_synced"
+	CodePrivnetPortsExhausted      = "privnet_ports_exhausted"
+	CodePrivnetUnsupported         = "privnet_unsupported"
+	CodePublicUrlAccessRequired    = "public_url_access_required"
+	CodePublicUrlDisabled          = "public_url_disabled"
+	CodePublicUrlExposeFailed      = "public_url_expose_failed"
+	CodePublicUrlUnavailable       = "public_url_unavailable"
+	CodePublicUrls                 = "public_urls"
+	CodePublicUrlsDisabled         = "public_urls_disabled"
+	CodePublicUrlsUnconfigured     = "public_urls_unconfigured"
+	CodePublicationClosed          = "publication_closed"
+	CodeQueueFull                  = "queue_full"
+	CodeQueueLimit                 = "queue_limit"
+	CodeQuotaExceeded              = "quota_exceeded"
+	CodeRangeNotSatisfiable        = "range_not_satisfiable"
+	CodeRateLimited                = "rate_limited"
+	CodeRegionConflict             = "region_conflict"
+	CodeRegionStorage              = "region_storage"
+	CodeRegionUnavailable          = "region_unavailable"
+	CodeReservedLabel              = "reserved_label"
+	CodeResizeFailed               = "resize_failed"
+	CodeResizePending              = "resize_pending"
+	CodeRespecFailed               = "respec_failed"
+	CodeRestoring                  = "restoring"
+	CodeSandboxBusy                = "sandbox_busy"
+	CodeSandboxEnded               = "sandbox_ended"
+	CodeSandboxGone                = "sandbox_gone"
+	CodeSandboxLimit               = "sandbox_limit"
+	CodeSandboxUnavailable         = "sandbox_unavailable"
+	CodeScpFailed                  = "scp_failed"
+	CodeScpUnavailable             = "scp_unavailable"
+	CodeSecretChanged              = "secret_changed"
+	CodeSecretExists               = "secret_exists"
+	CodeSecretNotDelivered         = "secret_not_delivered"
+	CodeSessionBusy                = "session_busy"
+	CodeSessionEnded               = "session_ended"
+	CodeSessionLimit               = "session_limit"
+	CodeSessionNotFound            = "session_not_found"
+	CodeSessionStarting            = "session_starting"
+	CodeShareDisabled              = "share_disabled"
+	CodeShareEnded                 = "share_ended"
+	CodeShareExpired               = "share_expired"
+	CodeShareLimit                 = "share_limit"
+	CodeShareNotFound              = "share_not_found"
+	CodeShareRevoked               = "share_revoked"
+	CodeShareUnsupported           = "share_unsupported"
+	CodeShortBody                  = "short_body"
+	CodeShuttingDown               = "shutting_down"
+	CodeSnapshotBusy               = "snapshot_busy"
+	CodeSnapshotFailed             = "snapshot_failed"
+	CodeSnapshotIncompatible       = "snapshot_incompatible"
+	CodeSnapshotNotAllowed         = "snapshot_not_allowed"
+	CodeSnapshotNotReady           = "snapshot_not_ready"
+	CodeSnapshotQuota              = "snapshot_quota"
+	CodeSnapshotRegion             = "snapshot_region"
+	CodeSnapshotTimeout            = "snapshot_timeout"
+	CodeSnapshotUnsupported        = "snapshot_unsupported"
+	CodeSnapshotting               = "snapshotting"
+	CodeStaleMetadata              = "stale_metadata"
+	CodeStandbyBusy                = "standby_busy"
+	CodeStarting                   = "starting"
+	CodeStateUnavailable           = "state_unavailable"
+	CodeStatusUnavailable          = "status_unavailable"
+	CodeStorageBusy                = "storage_busy"
+	CodeStorageCapacity            = "storage_capacity"
+	CodeStorageError               = "storage_error"
+	CodeStorageMisconfigured       = "storage_misconfigured"
+	CodeStorageRejected            = "storage_rejected"
+	CodeStorageUnavailable         = "storage_unavailable"
+	CodeStorageUnconfigured        = "storage_unconfigured"
+	CodeStreamUnavailable          = "stream_unavailable"
+	CodeTokenConstraint            = "token_constraint"
+	CodeTooLarge                   = "too_large"
+	CodeTooLate                    = "too_late"
+	CodeTooManyReservations        = "too_many_reservations"
+	CodeTooManySpares              = "too_many_spares"
+	CodeTooSlow                    = "too_slow"
+	CodeTrustRequired              = "trust_required"
+	CodeTtyError                   = "tty_error"
+	CodeUnauthorized               = "unauthorized"
+	CodeUnavailable                = "unavailable"
+	CodeUnknownMethod              = "unknown_method"
+	CodeUnknownRegion              = "unknown_region"
+	CodeUnschedulable              = "unschedulable"
+	CodeUnsupported                = "unsupported"
+	CodeUnsupportedMediaType       = "unsupported_media_type"
+	CodeUpgradeRequired            = "upgrade_required"
+	CodeUploadAborted              = "upload_aborted"
+	CodeUploadClosed               = "upload_closed"
+	CodeUploadRejected             = "upload_rejected"
+	CodeUploadsInFlight            = "uploads_in_flight"
+	CodeViewerExpired              = "viewer_expired"
+	CodeViewerLimit                = "viewer_limit"
+	CodeVmKept                     = "vm_kept"
+	CodeVmdBadReply                = "vmd_bad_reply"
+	CodeVmdUnauthorized            = "vmd_unauthorized"
+	CodeVmdUnavailable             = "vmd_unavailable"
+	CodeVmdUpdateRequired          = "vmd_update_required"
+	CodeWakeDeclined               = "wake_declined"
+	CodeWakeFailed                 = "wake_failed"
+	CodeWaking                     = "waking"
+	CodeWindowsNotEnabled          = "windows_not_enabled"
+	CodeWindowsUnsupported         = "windows_unsupported"
+)
+
+const (
+	ClassUnavailable = "unavailable"
+	ClassNotFound    = "not_found"
+	ClassTransient   = "transient"
+	ClassConflict    = "conflict"
+	ClassInvalid     = "invalid"
+	ClassLimit       = "limit"
+	ClassAuth        = "auth"
+)
 
 var operations = map[string]operation{
 	"getHealth":             {"GET", "/v1/health", "", "json", false},

@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,11 +29,6 @@ type Input struct {
 	headerTimeout        time.Duration
 }
 
-func IsBinaryRequest(op string) bool {
-	media := operations[op].contentType
-	return media != "" && media != "application/json"
-}
-
 func byID(id string) Input { return Input{Path: Params{"id": id}} }
 
 func randomKey() string {
@@ -43,16 +41,50 @@ func randomKey() string {
 
 var placeholder = regexp.MustCompile(`\{([A-Za-z0-9_]+)\}`)
 
+func param(v reflect.Value) reflect.Value {
+	for depth := 0; v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface; depth++ {
+		if v.IsNil() || depth == 16 {
+			return reflect.Value{}
+		}
+		v = v.Elem()
+	}
+	return v
+}
+
+func scalar(v reflect.Value) (string, bool) {
+	switch v.Kind() {
+	case reflect.String:
+		return v.String(), true
+	case reflect.Bool:
+		return strconv.FormatBool(v.Bool()), true
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return strconv.FormatInt(v.Int(), 10), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return strconv.FormatUint(v.Uint(), 10), true
+	case reflect.Float32, reflect.Float64:
+		n := v.Float()
+		if !math.IsNaN(n) && !math.IsInf(n, 0) {
+			return strconv.FormatFloat(n, 'f', -1, v.Type().Bits()), true
+		}
+	}
+	return "", false
+}
+
 func (in Input) url(op string) (string, *Error) {
 	var invalid *Error
 	path := placeholder.ReplaceAllStringFunc(operations[op].path, func(text string) string {
 		name := text[1 : len(text)-1]
-		v := in.Path[name]
-		if v == nil || fmt.Sprint(v) == "" {
+		raw := param(reflect.ValueOf(in.Path[name]))
+		v, ok := scalar(raw)
+		if raw.IsValid() && (!ok || raw.Kind() == reflect.Bool || (raw.Kind() == reflect.Float32 || raw.Kind() == reflect.Float64) && math.Trunc(raw.Float()) != raw.Float()) {
+			invalid = caller("expected a string or integer path parameter")
+			return ""
+		}
+		if v == "" {
 			invalid = failure(op, "invalid_request", 0, name+" is required")
 			return ""
 		}
-		segments := []string{fmt.Sprint(v)}
+		segments := []string{v}
 		if name == "objectKey" {
 			segments = strings.Split(segments[0], "/")
 		}
@@ -67,18 +99,24 @@ func (in Input) url(op string) (string, *Error) {
 	})
 	q := url.Values{}
 	for name, v := range in.Query {
-		switch x := v.(type) {
-		case []string:
-			for _, s := range x {
-				q.Add(name, s)
+		if v == nil {
+			continue
+		}
+		x := param(reflect.ValueOf(v))
+		if x.Kind() == reflect.Slice || x.Kind() == reflect.Array {
+			for i := 0; i < x.Len(); i++ {
+				text, ok := scalar(param(x.Index(i)))
+				if !ok {
+					return "", caller("invalid query parameter")
+				}
+				q.Add(name, text)
 			}
-		case []any:
-			for _, s := range x {
-				q.Add(name, fmt.Sprint(s))
+		} else {
+			text, ok := scalar(x)
+			if !ok {
+				return "", caller("invalid query parameter")
 			}
-		case nil:
-		default:
-			q.Set(name, fmt.Sprint(v))
+			q.Set(name, text)
 		}
 	}
 	if len(q) > 0 {
@@ -152,7 +190,8 @@ type readResponse func(*http.Response, []byte, int) *Error
 
 func (t *transport) request(ctx context.Context, op string, in Input, o CallOptions, read readResponse) (*http.Response, *Error) {
 	spec := operations[op]
-	if o.Timeout != nil || spec.response != "binary" && spec.response != "ndjson" {
+	streamed := spec.response == "binary" || spec.response == "ndjson"
+	if o.Timeout != nil || !streamed {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, value(o.Timeout, t.timeout))
 		if read != nil {
@@ -244,8 +283,12 @@ func (t *transport) attempts(ctx context.Context, op string, in Input, o CallOpt
 			return nil, caller("invalid request")
 		}
 		req.Header = h.Clone()
-		if body.stream != nil || spec.method == "POST" && !spec.keyed && !in.keyed {
+		if body.stream != nil || spec.method == "POST" {
 			req.GetBody = nil
+		}
+		if spec.method == "POST" && (req.Body == nil || req.Body == http.NoBody) && (h.Get("Idempotency-Key") != "" || h.Get("X-Idempotency-Key") != "") {
+			// an empty one-shot body prevents net/http replaying a keyed post on a stale connection.
+			req.Body = io.NopCloser(strings.NewReader(""))
 		}
 		r, e := t.once(op, req, in, read, attempt)
 		if e == nil {
@@ -281,21 +324,32 @@ func (t *transport) once(op string, req *http.Request, in Input, read readRespon
 	var timer *time.Timer
 	if in.headerTimeout > 0 {
 		timer = time.AfterFunc(in.headerTimeout, cancel)
+		defer timer.Stop()
 	}
 	r, err := t.http.Do(req.WithContext(ctx))
-	if timer != nil && !timer.Stop() {
-		cancel()
-		if r != nil {
-			r.Body.Close()
-		}
-		return nil, timeout(op)
-	}
 	if err != nil {
 		cancel()
-		return nil, interrupted(req.Context(), op)
+		if timer != nil && !timer.Stop() {
+			e := timeout(op)
+			e.startExpired = true
+			return nil, e
+		}
+		e := interrupted(req.Context(), op)
+		if e.Code == "network_error" {
+			if failure, ok := err.(*url.Error); ok {
+				err = failure.Err
+			}
+			e.Message += " (" + t.redact(err.Error()) + ")"
+		}
+		return nil, e
 	}
 	status := r.StatusCode
 	ok := status >= 200 && status < 300 || in.acceptMissing && status == 404
+	if ok && timer != nil && !timer.Stop() {
+		cancel()
+		r.Body.Close()
+		return nil, timeout(op)
+	}
 	if read == nil && ok {
 		r.Request = nil
 		r.Body = &streamBody{ReadCloser: r.Body, ctx: ctx, cancel: cancel, op: op}
@@ -309,12 +363,33 @@ func (t *transport) once(op string, req *http.Request, in Input, read readRespon
 	if in.acceptMissing && ok {
 		return r, read(r, nil, attempt)
 	}
-	data, err := io.ReadAll(r.Body)
-	if err != nil || ctx.Err() != nil {
-		return nil, interrupted(ctx, op)
+	var body io.Reader = r.Body
+	if !ok {
+		if _, bounded := req.Context().Deadline(); !bounded {
+			limit := time.AfterFunc(DefaultTimeout, cancel)
+			defer limit.Stop()
+		}
+		body = io.LimitReader(r.Body, 1<<20)
+	}
+	data, err := io.ReadAll(body)
+	if req.Context().Err() != nil {
+		return nil, interrupted(req.Context(), op)
 	}
 	if !ok {
-		return nil, t.responseError(op, r, data)
+		if ctx.Err() != nil || timer != nil && !timer.Stop() {
+			e := timeout(op)
+			e.damagedBody = true
+			return nil, e
+		}
+		if err != nil {
+			data = nil
+		}
+		e := t.responseError(op, r, data)
+		e.damagedBody = err != nil
+		return nil, e
+	}
+	if err != nil {
+		return nil, interrupted(ctx, op)
 	}
 	return r, read(r, data, attempt)
 }
@@ -350,8 +425,11 @@ func send[T any](ctx context.Context, t *transport, op string, in Input, o CallO
 }
 
 func (t *transport) void(ctx context.Context, op string, in Input, o CallOptions) error {
-	_, err := send[any](ctx, t, op, in, o)
-	return err
+	_, e := t.request(ctx, op, in, o, func(*http.Response, []byte, int) *Error { return nil })
+	if e != nil {
+		return e
+	}
+	return nil
 }
 
 func (t *transport) deleted(ctx context.Context, op string, path Params, o CallOptions) (bool, error) {

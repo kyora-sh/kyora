@@ -13,16 +13,29 @@ func value[T any](p *T, fallback T) T {
 
 // nullable distinguishes omission from an explicit JSON null.
 type Nullable[T any] struct {
-	Set   bool
-	Value *T
+	set   bool
+	value *T
 }
 
-func (n Nullable[T]) IsZero() bool                 { return !n.Set }
-func (n Nullable[T]) MarshalJSON() ([]byte, error) { return json.Marshal(n.Value) }
+func Some[T any](v T) Nullable[T]                  { return Nullable[T]{true, &v} }
+func Null[T any]() Nullable[T]                     { return Nullable[T]{set: true} }
+func (n Nullable[T]) Get() (*T, bool)              { return n.value, n.set }
+func (n Nullable[T]) IsZero() bool                 { return !n.set }
+func (n Nullable[T]) MarshalJSON() ([]byte, error) { return json.Marshal(n.value) }
 
 func (n *Nullable[T]) UnmarshalJSON(b []byte) error {
-	n.Set = true
-	return json.Unmarshal(b, &n.Value)
+	n.set = true
+	return json.Unmarshal(b, &n.value)
+}
+
+// required JSON arrays stay arrays even for a nil slice.
+type Array[T any] []T
+
+func (a Array[T]) MarshalJSON() ([]byte, error) {
+	if a == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]T(a))
 }
 
 type operation struct {

@@ -3,6 +3,7 @@ package kyora
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -20,12 +21,18 @@ type Error struct {
 	SandboxID                       string
 	ExecID, Key                     *string
 	Offsets                         *Offsets
-	refused                         bool
+	refused, startExpired           bool
+	damagedBody                     bool
 	cause                           error
 }
 
 func (e *Error) Error() string { return e.Message }
 func (e *Error) Unwrap() error { return e.cause }
+
+type callerCause struct{ cause error }
+
+func (*callerCause) Error() string          { return "caller operation failed" }
+func (c *callerCause) Is(target error) bool { return errors.Is(c.cause, target) }
 
 func failure(op, code string, status int, detail string) *Error {
 	e := &Error{Operation: op, Code: code, Status: status, Message: detail}

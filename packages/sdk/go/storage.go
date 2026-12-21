@@ -22,7 +22,7 @@ type AuditOptions struct {
 	Limit int
 }
 
-func (s Storage) Audit(ctx context.Context, o AuditOptions) ([]StorageAuditEventsItem, error) {
+func (s Storage) Audit(ctx context.Context, o AuditOptions) ([]StorageEvent, error) {
 	in := Input{}
 	if o.Limit != 0 {
 		in.Query = Params{"limit": o.Limit}
@@ -43,8 +43,8 @@ func (s Buckets) Create(ctx context.Context, name string, o BucketOptions) (Buck
 	return send[Bucket](ctx, s.t, "createBucket", Input{Body: CreateBucketRequest{Name: name, Region: o.Region}}, o.CallOptions)
 }
 
-func (s Buckets) SetCORS(ctx context.Context, name string, origins []string, o CallOptions) (BucketCors, error) {
-	return send[BucketCors](ctx, s.t, "setBucketCors", Input{Path: Params{"name": name}, Body: SetBucketCorsRequest{Origins: origins}}, o)
+func (s Buckets) SetCORS(ctx context.Context, name string, origins []string, o CallOptions) (BucketCORS, error) {
+	return send[BucketCORS](ctx, s.t, "setBucketCors", Input{Path: Params{"name": name}, Body: SetBucketCORSRequest{Origins: origins}}, o)
 }
 
 type DeleteBucketOptions struct {
@@ -59,15 +59,15 @@ func (s Buckets) Delete(ctx context.Context, name string, o DeleteBucketOptions)
 	if o.Force {
 		in.Query = Params{"force": true}
 	}
-	var total int
+	var total int64
 	for {
 		var p struct {
 			Name           string
 			Done, Deleted  *bool
-			ObjectsDeleted *int
+			ObjectsDeleted *int64
 		}
 		_, e := s.t.request(ctx, "deleteBucket", in, o.CallOptions, func(r *http.Response, b []byte, _ int) *Error {
-			if json.Unmarshal(b, &p) != nil || p.Done == nil || p.Deleted == nil || *p.Done != *p.Deleted || !o.Force && !*p.Done || p.ObjectsDeleted == nil || *p.ObjectsDeleted < 0 || *p.ObjectsDeleted > math.MaxInt-total {
+			if json.Unmarshal(b, &p) != nil || p.Done == nil || p.Deleted == nil || *p.Done != *p.Deleted || !o.Force && !*p.Done || p.ObjectsDeleted == nil || *p.ObjectsDeleted < 0 || *p.ObjectsDeleted > math.MaxInt64-total {
 				return bad("deleteBucket", r.StatusCode, "invalid deletion progress")
 			}
 			return nil
@@ -91,7 +91,7 @@ type ObjectListOptions struct {
 }
 
 type ObjectPage struct {
-	ListPage[ObjectListObjectsItem]
+	ListPage[StoredObject]
 	Prefixes []string `json:"prefixes"`
 }
 
@@ -120,8 +120,8 @@ func (s Objects) List(ctx context.Context, bucket string, o ObjectListOptions) (
 	return ObjectPage{page(a.Objects, a.Cursor), a.Prefixes}, err
 }
 
-func (s Objects) Iterate(ctx context.Context, bucket string, o ObjectListOptions) iter.Seq2[ObjectListObjectsItem, error] {
-	return follow(ctx, "listObjects", o.Cursor, o.Timeout, func(ctx context.Context, cursor string) (ListPage[ObjectListObjectsItem], error) {
+func (s Objects) Iterate(ctx context.Context, bucket string, o ObjectListOptions) iter.Seq2[StoredObject, error] {
+	return follow(ctx, "listObjects", o.Cursor, func(ctx context.Context, cursor string) (ListPage[StoredObject], error) {
 		opts := o
 		opts.Cursor = cursor
 		a, err := s.List(ctx, bucket, opts)

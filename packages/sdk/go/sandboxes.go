@@ -61,10 +61,8 @@ func (o ListOptions) query() Params {
 	return q
 }
 
-func follow[T any](ctx context.Context, op string, cursor string, limit *time.Duration, fetch func(context.Context, string) (ListPage[T], error)) iter.Seq2[T, error] {
+func follow[T any](ctx context.Context, op string, cursor string, fetch func(context.Context, string) (ListPage[T], error)) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
-		ctx, cancel := bounded(ctx, limit)
-		defer cancel()
 		seen := map[string]bool{}
 		var zero T
 		for next := cursor; ; {
@@ -112,7 +110,7 @@ func (s Sandboxes) List(ctx context.Context, o ListOptions) (ListPage[Sandbox], 
 }
 
 func (s Sandboxes) Iterate(ctx context.Context, o ListOptions) iter.Seq2[Sandbox, error] {
-	return follow(ctx, "listSandboxes", o.Cursor, o.Timeout, func(ctx context.Context, cursor string) (ListPage[Sandbox], error) {
+	return follow(ctx, "listSandboxes", o.Cursor, func(ctx context.Context, cursor string) (ListPage[Sandbox], error) {
 		opts := o
 		opts.Cursor = cursor
 		return s.List(ctx, opts)
@@ -149,7 +147,7 @@ func (s Sandboxes) CancelTicket(ctx context.Context, ticket string, o CallOption
 
 type Placement struct {
 	QueueTicket *QueueTicket
-	Sandbox *Sandbox
+	Sandbox     *Sandbox
 }
 
 func (s Sandboxes) placement(ctx context.Context, op string, in Input, o CallOptions) (Placement, *bool, *Error) {
