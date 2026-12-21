@@ -26,8 +26,8 @@
     },
     {
       "method": "exec.cancel",
-      "args": {"sandbox":"sb_a","execId":"ex_a"},
-      "requests": [{"method":"POST","path":"/v1/sandboxes/sb_a/execs/ex_a/cancel","reply":{"status":200,"json":{}}}],
+      "args": {"sandbox":"sb_a","execId":"0123456789abcdef0123456789abcdef"},
+      "requests": [{"method":"POST","path":"/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/cancel","reply":{"status":200,"json":{}}}],
       "expect": {
         "error": {
           "code": "bad_response",

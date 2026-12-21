@@ -1,0 +1,31 @@
+{
+  "rules": ["R26"],
+  "calls": [
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"run-1"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"run-1","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunkDelayMs": 10,
+            "chunks": [
+              "{\"type\":\"started\",\"id\":\"0123456789abcdef0123456789abcdef\",\"resumable\":true}\n{\"type\":\"std",
+              "out\",\"b64\":\"aGkK\"}\n{\"type\":\"stderr\",\"b64\":\"/w==\"}\n",
+              "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":8,\"timedOut\":false}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "events": [{"type":"stdout","data":{"base64":"aGkK"}}],
+        "error": {"code":"callback_error","operation":null,"status":0,"class":"invalid","retryable":false,"retryAfterMs":null}
+      },
+      "failOutput": true
+    }
+  ]
+}

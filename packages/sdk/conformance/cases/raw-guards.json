@@ -1,7 +1,15 @@
 {
-  "rules": ["R39"],
+  "rules": ["R08","R39"],
   "client": {"retry":{"baseDelayMs":1}},
   "calls": [
+    {
+      "method": "call",
+      "args": {"operation":"createSandbox","input":{"headers":{"Idempotency-Key":"a","idempotency-key":"b"},"body":{}}},
+      "requests": [],
+      "expect": {
+        "error": {"code":"caller_error","operation":null,"class":"invalid","status":0,"retryable":false,"retryAfterMs":null}
+      }
+    },
     {
       "method": "call",
       "args": {"operation":"unknownOperation","input":{}},

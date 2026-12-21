@@ -1,0 +1,19 @@
+{
+  "rules": ["R01","R02"],
+  "envToken": "env-test",
+  "calls": [
+    {
+      "method": "health",
+      "inspect": true,
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/health",
+          "headers": {"authorization":"Bearer env-test"},
+          "reply": {"status":200,"json":{"ok":true,"version":"kyora-cloud","capacity":{"vcpusFree":4,"memoryMbFree":512}}}
+        }
+      ],
+      "expect": {"result":{"ok":true,"version":"kyora-cloud","capacity":{"vcpusFree":4,"memoryMbFree":512}}}
+    }
+  ]
+}

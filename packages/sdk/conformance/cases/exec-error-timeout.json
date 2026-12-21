@@ -1,0 +1,21 @@
+{
+  "rules": ["R04"],
+  "calls": [
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"example"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
+          "reply": {"status":500,"chunks":["{"],"stall":true}
+        }
+      ],
+      "expect": {
+        "error": {"code":"timeout","operation":"execCommand","status":0,"class":"transient","retryable":true,"retryAfterMs":null}
+      },
+      "options": {"timeoutMs":2200}
+    }
+  ]
+}

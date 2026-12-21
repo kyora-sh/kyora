@@ -1,6 +1,6 @@
-import { finalRefusal, KyoraError, type KyoraErrorInit } from "./errors.js"
+import { KyoraTypeError, finalRefusal, KyoraError, type KyoraErrorInit } from "./errors.js"
 import type { ExecCancelResponse, ExecExitFrame, ExecRequest as WireExecRequest } from "./generated/schemas.js"
-import { DEFAULT_TIMEOUTS, endOf, pause, randomKey, timeoutError, unref, type CallOptions, type Transport, type WaitOptions } from "./http.js"
+import { DEFAULT_TIMEOUTS, ErrorBodyTimeout, endOf, pause, randomKey, timeoutError, unref, type CallOptions, type Transport, type WaitOptions } from "./http.js"
 
 export type Stream = "stdout" | "stderr"
 
@@ -269,13 +269,13 @@ async function readStream(response: Response, collector: Collector, idleMs: numb
 
 /** a failure that leaves open whether kyora started the command: no answer, a gateway, an internal error, a restart */
 function ambiguous(error: unknown): boolean {
-  if (!(error instanceof KyoraError) || finalRefusal(error)) return false
+  if (!(error instanceof KyoraError) || error instanceof ErrorBodyTimeout || finalRefusal(error)) return false
   return error.status === 0 || error.status === 500 || error.status === 502 || error.status === 504 || error.code === "do_reset"
 }
 
 /** worth another reattach: no answer, a retryable error, or a key whose start kyora can't tell yet */
 function reattachable(error: unknown): boolean {
-  if (!(error instanceof KyoraError) || finalRefusal(error)) return false
+  if (!(error instanceof KyoraError) || error instanceof ErrorBodyTimeout || finalRefusal(error)) return false
   return error.retryable || error.code === "exec_key_unknown"
 }
 
@@ -294,7 +294,7 @@ export class Exec {
    * is continuous. At the deadline it stops waiting (ExecDetachedError) and the command keeps running.
    */
   async run(sandbox: string, request: ExecRequest, options: ExecOptions = {}): Promise<ExecResult> {
-    if (request.key === "") throw new TypeError("execCommand: key must not be empty")
+    if (request.key === "") throw new KyoraTypeError("execCommand: key must not be empty")
     const key = request.key ?? randomKey("sdk-")
     const body: WireExecRequest = { ...request, resumable: true, key }
     const collector = new Collector(options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT, options.onOutput, key)
@@ -393,7 +393,7 @@ export class Exec {
           }
           if (failure === null) continue
           if (signal.aborted) throw signal.reason ?? failure
-          if (!reattachable(failure)) throw failure
+          if (!reattachable(failure) && !(rejoin && collector.untouched && ambiguous(failure))) throw failure
           last = describe(failure)
           const after = (failure as KyoraError).retryAfterMs
           if (after !== undefined) asked = { ms: after, error: failure as KyoraError }

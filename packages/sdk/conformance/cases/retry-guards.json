@@ -21,7 +21,7 @@
     {
       "method": "me",
       "args": {},
-      "options": {"timeoutMs":1000,"retry":{"baseDelayMs":3000}},
+      "options": {"timeoutMs":2200,"retry":{"baseDelayMs":3000}},
       "requests": [{"method":"GET","path":"/v1/me","reply":{"status":503,"json":{"error":"waking","message":"warming up"}}}],
       "expect": {
         "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":null}

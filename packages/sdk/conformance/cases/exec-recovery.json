@@ -16,6 +16,12 @@
           "method": "POST",
           "path": "/v1/sandboxes/sb_a/exec",
           "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
+          "reply": {"status":500,"json":{"error":"internal","message":"unknown"}}
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
           "reply": {"status":404,"json":{"error":"exec_key_unknown","message":"pending","retryAfterMs":25}}
         },
         {
@@ -26,7 +32,7 @@
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
             "chunks": [
-              "{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"example\"}\n",
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"example\"}\n",
               "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
             ]
           }
@@ -38,7 +44,7 @@
           "signal": null,
           "durationMs": 3,
           "timedOut": false,
-          "execId": "ex_a",
+          "execId": "0123456789abcdef0123456789abcdef",
           "key": "example",
           "stdout": {"base64":""},
           "stderr": {"base64":""},
@@ -71,7 +77,7 @@
     {
       "method": "exec.run",
       "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"example"}},
-      "options": {"idleMs":250},
+      "options": {"idleMs":2200},
       "requests": [
         {
           "method": "POST",
@@ -80,19 +86,19 @@
           "reply": {
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
-            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"example\"}\n"],
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"example\"}\n"],
             "stall": true
           }
         },
         {
           "method": "GET",
-          "path": "/v1/sandboxes/sb_a/execs/ex_a/stream",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/stream",
           "query": {"from":"0,0"},
           "reply": {
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
             "chunks": [
-              "{\"type\":\"attached\",\"id\":\"ex_a\",\"running\":true}\n",
+              "{\"type\":\"attached\",\"id\":\"0123456789abcdef0123456789abcdef\",\"running\":true}\n",
               "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
             ]
           }
@@ -104,7 +110,7 @@
           "signal": null,
           "durationMs": 3,
           "timedOut": false,
-          "execId": "ex_a",
+          "execId": "0123456789abcdef0123456789abcdef",
           "key": "example",
           "stdout": {"base64":""},
           "stderr": {"base64":""},
@@ -124,12 +130,12 @@
           "reply": {
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
-            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"example\"}\n"]
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"example\"}\n"]
           }
         },
         {
           "method": "GET",
-          "path": "/v1/sandboxes/sb_a/execs/ex_a/stream",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/stream",
           "query": {"from":"0,0"},
           "reply": {"status":503,"json":{"error":"waking","message":"warming up","retryAfterMs":30000}}
         }
@@ -142,7 +148,7 @@
           "status": 503,
           "retryable": true,
           "retryAfterMs": 30000,
-          "execId": "ex_a",
+          "execId": "0123456789abcdef0123456789abcdef",
           "key": "example",
           "offsets": {"stdout":0,"stderr":0}
         }

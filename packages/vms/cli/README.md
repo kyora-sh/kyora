@@ -34,9 +34,9 @@ On Node.js, closing the terminal stops `kyora vms run` and destroys the VM even 
 
 `kyora vms create --arch arm64` starts a Linux desktop on Apple silicon with open networking. Capacity is limited, so a create may find no room. It is billed at the macOS rate per vCPU and GB of memory, disk included.
 
-`kyora vms create --stealth` requests a Linux desktop with a dedicated GPU and open networking. Capacity is limited. Add `--os windows` for `windows-desktop` (64 GB disk). Add `--open` to open the desktop in your browser.
+`kyora vms create --stealth` requests a Linux desktop with a dedicated GPU and open networking. Capacity is limited. `kyora vms create --os windows --image windows-desktop` requests the Windows desktop, on the same GPU machines, without `--stealth` (64 GB disk); `--os windows --stealth` still selects it. Add `--open` to open the desktop in your browser.
 
-Choose the Windows screen size at creation with `kyora vms create --os windows --stealth --display 1440p`. Choose `720p`, `1080p` or `1440p`. Other sizes may be refused. The default is 1920x1080.
+Choose the Windows screen size at creation with `kyora vms create --os windows --image windows-desktop --display 1440p`. Choose `720p`, `1080p` or `1440p`. Other sizes may be refused. The default is 1920x1080.
 
 With `--stealth`, `--image desktop` selects the default GPU desktop for that OS. Other explicit image names take precedence. The CLI ignores `KYORA_VMS_IMAGE` and account image locks for stealth guests.
 
