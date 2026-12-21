@@ -179,3 +179,13 @@ describe("final round", () => {
     expect((cause.cause as Error).message).toBe("header Authorization: Bearer [token]")
   })
 })
+
+test("download streams fill BYOB views through the last partial read and EOF", async () => {
+  const { kyora } = client(() => new Response(new Uint8Array([1, 2, 3])))
+  for (const stream of [await kyora.files.downloadTar("sb_a", ["a"]), await kyora.storage.objects.getStream("b", "k")]) {
+    const reader = stream.getReader({ mode: "byob" })
+    expect(await reader.read(new Uint8Array(2))).toEqual({ value: new Uint8Array([1, 2]), done: false })
+    expect(await reader.read(new Uint8Array(2))).toEqual({ value: new Uint8Array([3]), done: false })
+    expect(await reader.read(new Uint8Array(2))).toEqual({ value: new Uint8Array(0), done: true })
+  }
+})

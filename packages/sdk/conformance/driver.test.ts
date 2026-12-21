@@ -53,3 +53,7 @@ test("only the root slash is optional in URL results", () => {
   const values = ["https://example.org/", "https://example.org/path/", "https://example.org/?q=a"]
   expect(normalizeUrls(values)).toEqual(["https://example.org", "https://example.org/path/", "https://example.org?q=a"])
 })
+
+test("an exited adapter leaves a diagnostic for every affected case", async () => {
+  await expect(run("read x; exit 1", "{health,redirect}")).rejects.toThrow(/failed health\.json:.*\nfailed redirect\.json:/)
+})

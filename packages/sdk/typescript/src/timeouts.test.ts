@@ -95,3 +95,21 @@ test("the default reattach window bounds recovery without progress", async () =>
     Date.now = now
   }
 })
+
+test("a stalled reattach error body leaves time for another attempt", async () => {
+  const schedule = globalThis.setTimeout
+  try {
+    globalThis.setTimeout = ((fn: () => void, ms: number) =>
+      schedule(fn, ms === 30_000 ? 10 : ms)) as typeof setTimeout
+    const { kyora, requests } = client(({ signal }, index) => {
+      if (index === 0) return ndjson([{ type: "started", id, resumable: true }, { type: "stdout", data: "ab" }])
+      if (index === 1) return new Response(ndjson(["{"], { signal, hang: true }).body, { status: 503 })
+      return ndjson([{ type: "attached", id, running: false }, exit])
+    })
+    const result = await kyora.exec.run("sb_a", { cmd: ["cat"], key: "recover" })
+    expect(result.exitCode).toBe(0)
+    expect(requests.slice(1).map(request => request.url.searchParams.get("from"))).toEqual(["2,0", "2,0"])
+  } finally {
+    globalThis.setTimeout = schedule
+  }
+})
