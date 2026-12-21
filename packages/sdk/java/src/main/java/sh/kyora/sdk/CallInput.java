@@ -1,5 +1,7 @@
 package sh.kyora.sdk;
 
+import java.io.InputStream;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -15,10 +17,12 @@ public final class CallInput {
 
     private CallInput(Builder builder) {
         path = Checks.copy(builder.path);
-        query = Checks.copy(builder.query);
+        Map<String, Object> values = new LinkedHashMap<>();
+        builder.query.forEach((name, value) -> values.put(name, value instanceof Iterable<?> items ? KyoraModel.encode(items) : value));
+        query = Collections.unmodifiableMap(values);
         headers = Checks.copy(builder.headers);
         contentType = builder.contentType;
-        body = builder.body;
+        body = builder.body instanceof byte[] bytes ? bytes.clone() : builder.body instanceof InputStream ? builder.body : KyoraModel.encode(builder.body);
     }
 
     public static Builder builder() {
@@ -57,7 +61,10 @@ public final class CallInput {
             return this;
         }
 
-        /** a model, map, list or plain value for a JSON operation; a byte[], String or InputStream for one that takes bytes */
+        /**
+         * a model, map, list or plain value for a JSON operation; a byte[], String or InputStream for
+         * one that takes bytes. A stream is closed at its end and when the call is cut off.
+         */
         public Builder body(Object value) {
             body = value;
             return this;

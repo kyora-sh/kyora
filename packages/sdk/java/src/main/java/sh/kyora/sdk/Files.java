@@ -129,7 +129,7 @@ public final class Files {
 
     /** One file's bytes. */
     public byte[] read(String sandbox, String path, CallOptions options) {
-        for (TarEntry entry : download(sandbox, List.of(path), options)) if (entry.type() == TarEntry.Type.FILE) return entry.data();
+        for (TarEntry entry : download(sandbox, List.of(path), options)) if (entry.type() == TarEntry.Type.FILE) return entry.bytes;
         throw KyoraException.of(Operation.PULL_FILES, "not_found", 404, path + " is not a file");
     }
 }

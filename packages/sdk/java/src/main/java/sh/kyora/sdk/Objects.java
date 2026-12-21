@@ -39,7 +39,7 @@ public final class Objects {
         Transport.Parts parts = Transport.Parts.path("name", bucket).query("prefix", options.prefix).query("cursor", cursor).query("limit", options.limit);
         return transport.json(Operation.LIST_OBJECTS, parts, Transport.Call.of(options), fields -> {
             ObjectList answer = ObjectList.fromMap(fields);
-            return new ObjectPage(answer.objects(), answer.cursor().filter(next -> !next.isEmpty()), answer.has("prefixes") ? answer.prefixes() : List.of());
+            return new ObjectPage(ListPage.of(answer.objects(), answer.cursor()), answer.has("prefixes") ? answer.prefixes() : List.of());
         });
     }
 
@@ -49,10 +49,7 @@ public final class Objects {
 
     /** Every object under the prefix, page by page, from the cursor on. */
     public Paged<ObjectList.ObjectsItem> iterate(String bucket, ObjectListOptions options) {
-        return new Paged<>(Operation.LIST_OBJECTS, options.cursor, cursor -> {
-            ObjectPage page = list(bucket, options, cursor);
-            return new ListPage<>(page.items(), page.nextCursor());
-        });
+        return new Paged<>(Operation.LIST_OBJECTS, options.cursor, cursor -> list(bucket, options, cursor).page());
     }
 
     public byte[] get(String bucket, String key) {

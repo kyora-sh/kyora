@@ -30,7 +30,7 @@ final class Tar {
                 String directory = name.substring(0, slash + 1);
                 if (directories.add(directory)) entry(out, directory, '5', 0755, new byte[0], now);
             }
-            entry(out, name, '0', file.mode(), file.data(), now);
+            entry(out, name, '0', file.mode(), file.bytes, now);
         }
         out.writeBytes(new byte[BLOCK * 2]);
         return out.toByteArray();

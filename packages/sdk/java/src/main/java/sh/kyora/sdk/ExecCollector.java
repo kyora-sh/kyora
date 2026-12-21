@@ -2,12 +2,10 @@ package sh.kyora.sdk;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Map;
-import java.util.Optional;
-import java.util.OptionalLong;
 
 /** A command's output so far, and where a reattach carries on. */
 final class ExecCollector {
-    private static final class Side {
+    static final class Side {
         final ByteArrayOutputStream kept = new ByteArrayOutputStream();
         long offset;
         boolean truncated;
@@ -29,7 +27,7 @@ final class ExecCollector {
     private final int max;
     private final Side stdout = new Side();
     private final Side stderr = new Side();
-    String execId;
+    volatile String execId;
     String key;
     /** a started or attached frame came: the command runs, whether or not kyora named it */
     boolean started;
@@ -47,7 +45,7 @@ final class ExecCollector {
     }
 
     void add(ExecOutput output) {
-        side(output.stream()).add(output.data(), max);
+        side(output.stream()).add(output.bytes, max);
     }
 
     /** output up to `to` left the sandbox's buffer before it was read */
@@ -69,16 +67,6 @@ final class ExecCollector {
             if (totals.get("stdout") instanceof Number total) stdout.skipTo(total.longValue());
             if (totals.get("stderr") instanceof Number total) stderr.skipTo(total.longValue());
         }
-        return new ExecResult(
-                exit.get("code") instanceof Number code ? OptionalLong.of(code.longValue()) : OptionalLong.empty(),
-                Optional.ofNullable(exit.get("signal")).map(String::valueOf),
-                Boolean.TRUE.equals(exit.get("timedOut")),
-                exit.get("durationMs") instanceof Number duration ? duration.doubleValue() : 0,
-                stdout.kept.toByteArray(),
-                stderr.kept.toByteArray(),
-                stdout.truncated,
-                stderr.truncated,
-                Optional.ofNullable(execId),
-                Optional.ofNullable(key));
+        return new ExecResult(exit, stdout, stderr, execId, key);
     }
 }

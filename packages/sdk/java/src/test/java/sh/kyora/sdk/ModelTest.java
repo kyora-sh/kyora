@@ -5,7 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -58,6 +60,37 @@ class ModelTest {
         Sandbox sandbox = Sandbox.fromMap(Map.of("labels", Map.of("a", "b")));
         assertThrows(UnsupportedOperationException.class, () -> sandbox.toMap().put("id", "x"));
         assertThrows(UnsupportedOperationException.class, () -> sandbox.labels().put("c", "d"));
+    }
+
+    @Test
+    void sharesNoBytesWithTheCaller() {
+        byte[] data = {1};
+        FileInput file = FileInput.of("a", data);
+        CallInput input = CallInput.builder().body(data).build();
+        data[0] = 2;
+        file.data()[0] = 3;
+        assertEquals(1, file.data()[0]);
+        assertEquals(1, ((byte[]) input.body)[0]);
+
+        ExecCollector collector = new ExecCollector(10, null, null, ByteOffsets.START);
+        ExecOutput output = new ExecOutput(ExecOutput.Stream.STDOUT, new byte[] {'a'});
+        collector.add(output);
+        output.data()[0] = 'b';
+        ExecResult result = collector.result(Map.of("code", 0L));
+        result.stdout()[0] = 'b';
+        assertEquals("a", output.text());
+        assertEquals("a", result.stdoutText());
+    }
+
+    @Test
+    void aRawCallKeepsItsOwnValues() {
+        List<String> labels = new ArrayList<>(List.of("a"));
+        Map<String, Object> body = new HashMap<>(Map.of("labels", labels));
+        CallInput input = CallInput.builder().query("label", labels).body(body).build();
+        labels.add("b");
+        body.clear();
+        assertEquals(List.of("a"), input.query.get("label"));
+        assertEquals(Map.of("labels", List.of("a")), input.body);
     }
 
     @Test

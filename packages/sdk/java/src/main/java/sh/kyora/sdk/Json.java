@@ -10,11 +10,12 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** JSON text to and from plain Java values. */
+/** JSON text to and from plain Java values, which are unmodifiable when read. */
 final class Json {
     private static final JsonFactory FACTORY = JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build())
@@ -76,12 +77,12 @@ final class Json {
                     String name = parser.currentName();
                     out.put(name, read(parser, parser.nextToken()));
                 }
-                return out;
+                return Collections.unmodifiableMap(out);
             }
             case START_ARRAY -> {
                 List<Object> out = new ArrayList<>();
                 for (JsonToken item = parser.nextToken(); item != JsonToken.END_ARRAY; item = parser.nextToken()) out.add(read(parser, item));
-                return out;
+                return Collections.unmodifiableList(out);
             }
             case VALUE_STRING -> {
                 return parser.getText();

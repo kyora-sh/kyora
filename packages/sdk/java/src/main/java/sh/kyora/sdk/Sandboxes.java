@@ -161,7 +161,7 @@ public final class Sandboxes {
         if (options.labels == null) return page;
         // a server that ignored the filter never widens a listing
         List<Sandbox> matching = page.items().stream().filter(sandbox -> sandbox.labels().entrySet().containsAll(options.labels.entrySet())).collect(Collectors.toUnmodifiableList());
-        return new ListPage<>(matching, page.nextCursor());
+        return ListPage.of(matching, page.nextCursor());
     }
 
     static Transport.Parts listing(ListOptions options, String cursor) {
