@@ -112,15 +112,17 @@ test("a login to another server keeps its org tokens as before", async () => {
   expect(await keyAt(url)).toBe("kyora_?_acme")
 })
 
-test("a logout while org use mints a token stands", async () => {
-  await seed({ [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL) })
+test.each([[true, "both hosts"], [false, "one host, by an older version"]])("a logout while org use mints a token stands (%p: %s)", async (both) => {
+  const left: Record<string, StoredLogin> = both ? {} : { [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL, { orgs: {} }) }
+  await seed({ [DEFAULT_URL]: personal("alice", DEFAULT_URL), [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL) })
   const mint = spyOn(VmsClient.prototype, "orgToken").mockImplementation(async () => {
-    await removeLogin(path(), DEFAULT_URL)
+    if (both) await removeLogin(path(), DEFAULT_URL)
+    else await seed(left)
     return { token: "kyora_late", org: { id: "acme", login: "acme" }, actor: "alice", expiresAt: null } as unknown as Awaited<ReturnType<VmsClient["orgToken"]>>
   })
   try {
     await expect(orgUse(await configFor(), "acme", true)).rejects.toThrow("changed meanwhile")
-    expect(await readCredentials(path())).toEqual({})
+    expect(await readCredentials(path())).toEqual(left)
   } finally {
     mint.mockRestore()
   }
