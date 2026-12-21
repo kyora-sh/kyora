@@ -443,6 +443,8 @@ class Shell {
       })
       ws.addEventListener("error", () => {
         if (!done && !connection.opened) closedWhy = "the terminal's connection failed"
+        // a refused upgrade is not always followed by a close (Node 22's WebSocket), so it ends here
+        if (!upgraded) settle()
       })
     })
   }

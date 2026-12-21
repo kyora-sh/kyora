@@ -443,6 +443,23 @@ for (const kind of ["vmd", "platform"] as const) {
       expect(await done).toBe(0)
     })
 
+    test("a refused upgrade that only says error (Node 22's WebSocket, no close after it) is asked about at once", async () => {
+      const { vmd, api, id, io, run } = await setup()
+      vmd.tty.refuseAttach = { status: 501, error: "unsupported", message: "this sandbox's image has no terminals (no tmux)" }
+      const socket = api.ttySocket.bind(api)
+      // the runtime's socket, with every close event withheld
+      api.ttySocket = (...args: Parameters<typeof api.ttySocket>) => {
+        const ws = socket(...args)
+        const add = ws.addEventListener.bind(ws)
+        ws.addEventListener = ((type: string, listener: EventListener) => { if (type !== "close") add(type, listener) }) as typeof ws.addEventListener
+        return ws
+      }
+      const started = Date.now()
+      expect(await run({ openMs: 20_000 })).toBe(125)
+      expect(Date.now() - started).toBeLessThan(2_000)
+      expect(io.statuses.at(-1)).toBe(`attach to ${id}: this sandbox's image has no terminals (no tmux) (501)`)
+    })
+
     test("OSC 52 from the sandbox never reaches the local terminal's clipboard, unless --clipboard", async () => {
       const { vmd, io, run } = await setup()
       for (const clipboard of [false, true]) {
