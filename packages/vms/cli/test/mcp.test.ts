@@ -66,7 +66,7 @@ describe("kyora mcp: the process", () => {
   }, 30_000)
 })
 
-const clients: ReturnType<typeof serverFor>[] = []
+const clients: { close(): Promise<Array<Frame | Frame[]>> }[] = []
 afterEach(async () => {
   for (const client of clients.splice(0)) expect(await client.close()).toEqual([])
 })
@@ -279,16 +279,19 @@ describe("kyora mcp: the tools", () => {
   })
 
   test("a VM that arrives after its create was cancelled is destroyed", async () => {
-    const slow = await startFakePlatform({ latencyMs: 300 })
+    const pending = Promise.withResolvers<null>()
+    const slow = await startFakePlatform({ intercept: (route) => route === "POST /v1/sandboxes" ? pending.promise : null })
     try {
       const server = serverFor(slow.url)
       server.send({ jsonrpc: "2.0", id: "create-1", method: "tools/call", params: { name: "vms_create", arguments: { name: "late-box" } } })
       await waitFor(() => slow.requests.includes("POST /v1/sandboxes"), 5_000, "the create")
       await server.cancel("create-1")
+      pending.resolve(null)
       const created = await waitFor(() => slow.sandboxes.size === 0 && slow.destroyed.length === 1 && slow.destroyed, 5_000, "the destroy")
       expect(created).toHaveLength(1)
       expect(await server.close()).toEqual([])
     } finally {
+      pending.resolve(null)
       await slow.stop()
     }
   })
@@ -384,20 +387,23 @@ describe("kyora mcp: the tools", () => {
   })
 
   test("a call cancelled while it looks something up changes nothing", async () => {
-    cloud.delayMs = 200
-    try {
-      for (const [name, args] of [["expose", { sandbox: "brisk-otter", port: 3000 }], ["unexpose", { sandbox: "brisk-otter", label: "x" }], ["vms_ttl", { sandbox: "brisk-otter", ttl: "1s" }]] as const) {
+    for (const [name, args] of [["expose", { sandbox: "brisk-otter", port: 3000 }], ["unexpose", { sandbox: "brisk-otter", label: "x" }], ["vms_ttl", { sandbox: "brisk-otter", ttl: "1s" }]] as const) {
+      const pending = Promise.withResolvers<null>()
+      cloud.respond = (request) => request.method === "GET" ? pending.promise : null
+      try {
         const server = serverFor(cloud.url)
         const before = cloud.requests.length
         const id = `cancel-${name}`
         server.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })
         await waitFor(() => cloud.requests.length > before, 5_000, "the lookup")
         await server.cancel(id)
+        pending.resolve(null)
         expect(await server.close()).toEqual([])
         expect(cloud.requests.slice(before).filter((line) => !line.startsWith("GET "))).toEqual([])
+      } finally {
+        pending.resolve(null)
+        delete cloud.respond
       }
-    } finally {
-      cloud.delayMs = 0
     }
   })
 
@@ -534,15 +540,19 @@ describe("kyora mcp: the protocol", () => {
     const server = serverFor(cloud.url)
     const line = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "whoami" } }
     const before = cloud.requests.length
-    cloud.delayMs = 150
+    const pending = Promise.withResolvers<null>()
+    cloud.respond = () => pending.promise
     try {
       server.send(line)
+      await waitFor(() => cloud.requests.length > before, 5_000, "the first whoami")
       server.send(line)
       expect(await server.next()).toMatchObject({ error: { code: -32600 } })
+      pending.resolve(null)
       expect(await server.next()).toMatchObject({ id: 1, result: { isError: false } })
       expect(cloud.requests.slice(before)).toEqual(["GET /v1/me"])
     } finally {
-      cloud.delayMs = 0
+      pending.resolve(null)
+      delete cloud.respond
     }
   })
 

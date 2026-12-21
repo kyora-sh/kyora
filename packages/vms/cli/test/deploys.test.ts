@@ -123,6 +123,7 @@ test("plain deployment logs select an explicit id and empty lists are clear", as
 
 function followServer(terminal: DeploymentState, delayed = false) {
   let state: DeploymentState = "building"
+  let afterPoll: (() => void) | undefined
   const output = { type: "stdout", data: "build café\n" }
   const exit = { type: "exit", code: terminal === "failed" ? 1 : terminal === "canceled" ? 130 : 0, signal: null, timedOut: false }
   routes.handler = (request, url) => {
@@ -133,12 +134,15 @@ function followServer(terminal: DeploymentState, delayed = false) {
         controller.enqueue(bytes.slice(0, split))
         controller.enqueue(bytes.slice(split))
         const finish = () => { state = terminal; controller.enqueue(new TextEncoder().encode(JSON.stringify(exit))); controller.close() }
-        if (delayed) { state = "starting"; setTimeout(finish, 1200) }
+        if (delayed) { state = "starting"; afterPoll = finish }
         else finish()
       } }), { headers: { "content-type": "application/x-ndjson" } })
     }
     if (url.pathname.endsWith("/deployments")) return Response.json(request.method === "POST" ? deployment : { deployments: [deployment] })
-    return Response.json(detail(state))
+    const response = Response.json(detail(state))
+    afterPoll?.()
+    afterPoll = undefined
+    return response
   }
   return { output, exit }
 }

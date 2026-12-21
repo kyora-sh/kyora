@@ -103,7 +103,7 @@ describe("kyora vms storage", () => {
       const result = await run("put", "assets", "big", "big")
       expect(result.code).toBe(125)
       expect(result.stderr).toContain(reason)
-      expect(calls.map((call) => call.split(" ")[0])).toEqual(methods)
+      expect(calls.map((call) => call.split(" ")[0])).toEqual([...methods])
     }
   })
 

@@ -29,13 +29,13 @@ test("a login to another server keeps its org tokens as before", async () => {
   expect((await run("org", "use", "acme")).code).toBe(0)
   expect((await Bun.file(join(home, path)).json())[cloud.url]).toMatchObject({ login: "octo", use: "acme", orgs: { acme: { token } } })
   cloud.tokens.add(token)
-  let sent: string | null = null
+  const sent: (string | null)[] = []
   cloud.options.respond = (request) => {
-    sent = request.headers.get("authorization")
+    sent.push(request.headers.get("authorization"))
     return null
   }
   expect((await run("whoami")).code).toBe(0)
-  expect(sent).toBe("Bearer " + token)
+  expect(sent).toEqual(["Bearer " + token])
 }, 15_000)
 
 test.each([true, false])("logout while org use mints a token stands, another origin still present %p", async (other) => {

@@ -87,7 +87,7 @@ test("a Windows push refuses case collisions across all shards before sending pa
     for (const shards of [1, 2]) {
       const result = await push(shards)
       expect(result.code).toBe(125)
-      expect(result.stderr).toContain("src/README.md and src/Readme.md are one name on Windows")
+      expect(result.stderr).toContain("src/Readme.md and src/README.md are one name on Windows")
     }
     expect(cloud.requests.filter((request) => request.includes("/parts/") || request.endsWith("/complete"))).toEqual([])
     delete cloud.options.uploadOs

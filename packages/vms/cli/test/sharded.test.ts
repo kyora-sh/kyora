@@ -61,17 +61,18 @@ describe("sharded pushes to kyora cloud", () => {
 
   test("a shard refused for good stops every shard: its upload and the others' are aborted, nothing runs, the sandbox goes", async () => {
     cloud.options.partSize = 256 * KiB
-    // the second upload's first part is refused; the others' parts take their time
+    const held = Promise.withResolvers<void>()
     cloud.options.part = async (n, _, uploadId) => {
-      if (n === 1 && uploadId === cloud.multipart[1]?.uploadId) {
-        await waitFor(() => cloud.multipart.length === 4, 5_000, "all shards to start")
-        return Response.json({ error: "storage_rejected", message: "R2 said no" }, { status: 400 })
+      if (n !== 1) return null
+      if (uploadId !== cloud.multipart[1]?.uploadId) {
+        await held.promise
+        return new Response(null, { status: 499 })
       }
-      await Bun.sleep(300)
-      return null
+      await waitFor(() => new Set(cloud.partPuts.map((put) => put.uploadId)).size === 4, 5_000, "a part of every shard")
+      return Response.json({ error: "storage_rejected", message: "R2 said no" }, { status: 400 })
     }
     const dir = await tree()
-    const result = await cli(["run", "--dir", dir, "--shards", "4", "--", "true"], { cwd: root, env: env() })
+    const result = await cli(["run", "--dir", dir, "--shards", "4", "--", "true"], { cwd: root, env: env() }).finally(() => held.resolve())
 
     expect(result.code).toBe(125)
     expect(result.stderr).toMatch(/upload part 1 to sb_\w+: R2 said no/)

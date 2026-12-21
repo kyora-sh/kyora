@@ -414,18 +414,24 @@ for (const kind of ["vmd", "platform"] as const) {
 
     test("~. or a signal during the initial connection leaves nothing attached", async () => {
       const { vmd, run } = await setup()
-      vmd.tty.upgradeDelayMs = 800
       for (const what of ["SIGTERM", "SIGHUP", "~."] as const) {
+        const gate = Promise.withResolvers<void>()
+        vmd.tty.beforeUpgrade = gate.promise
+        const attempts = vmd.tty.attaches.length
         const before = vmd.requests.length
         const io = run()
-        await waitFor(() => vmd.requests.slice(before).some((request) => request.endsWith("/tty")))
-        const asked = Date.now()
-        if (what === "~.") io.type(what)
-        else io.signal(what)
-        expect(await io.done).toBe(what === "~." ? 0 : SIGNAL_EXIT[what])
-        expect(Date.now() - asked).toBeLessThan(400)
-        expect(io.output).toContain("detached from main")
-        await Bun.sleep(800)
+        try {
+          await waitFor(() => vmd.requests.slice(before).some((request) => request.endsWith("/tty")))
+          const asked = Date.now()
+          if (what === "~.") io.type(what)
+          else io.signal(what)
+          expect(await io.done).toBe(what === "~." ? 0 : SIGNAL_EXIT[what])
+          expect(Date.now() - asked).toBeLessThan(400)
+          expect(io.output).toContain("detached from main")
+        } finally {
+          gate.resolve()
+        }
+        await waitFor(() => vmd.tty.attaches.length > attempts, 2000, "delayed upgrade")
         expect(vmd.tty.open).toBe(0)
       }
       expect(vmd.tty.messages.filter((message) => message.kind === 0)).toEqual([])

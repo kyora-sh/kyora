@@ -67,7 +67,7 @@ async function runWith(state: ReturnType<typeof fake>, json = false, outs = ["/w
     proxy!.cut()
     return new Response(null, { status: 500 })
   }
-  server.options.intercept = async (route, request) => {
+  const respond = async (route: string, request: Request) => {
     if (route === "POST /v1/sandboxes") {
       const body = await request.json() as Spec
       state.created.push(body)
@@ -96,7 +96,7 @@ async function runWith(state: ReturnType<typeof fake>, json = false, outs = ["/w
     if (route === `${getRoute}/files`) {
       state.downloads++
       if (options.interrupt === "download" && state.downloads === 2) return interrupt(request)
-      return options.download?.(state.downloads) ?? new Response(archive.stdout)
+      return options.download?.(state.downloads) ?? new Response(new Uint8Array(archive.stdout))
     }
     if (route === getRoute) {
       state.looks++
@@ -117,6 +117,11 @@ async function runWith(state: ReturnType<typeof fake>, json = false, outs = ["/w
       return new Response(null, { status: 204 })
     }
     return null
+  }
+  server.options.intercept = async (route, request) => {
+    const reply = await respond(route, request)
+    if (options.cut === "get") reply?.headers.set("connection", "close")
+    return reply
   }
   const args = ["run", "--dir", dir, "--no-git", "--to", to, ...outs.flatMap(path => ["--out", path])]
   if (spec.idleSeconds) args.push("--idle", String(spec.idleSeconds))
@@ -279,7 +284,9 @@ test("a look that gets no answer proves nothing: the lost stream keeps the sandb
   const { code, events } = await runWith(state, true)
   expect(code).toBe(125)
   expect(state.looks).toBe(1)
+  expect(state.updates).toHaveLength(1)
   expect(state.destroyed).toEqual([])
+  expect(events.some((event) => event.type === "gone")).toBe(false)
   expect(events.find((event) => event.type === "kept")).toMatchObject({ reason: "stream_lost" })
 })
 

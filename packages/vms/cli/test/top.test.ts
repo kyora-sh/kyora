@@ -9,7 +9,7 @@ const sample = (at: number) => ({
   gaps: { cpuUsec: 0, memMbSeconds: 0, netRxBytes: 0, netTxBytes: 0, diskUsedBytes: 0 },
   sampledAt: at, receivedAt: at, startedAt: "2026-10-13T10:00:00Z", cpuUsec: at === 3000 ? 5e6 : 1e6,
   memMbSeconds: at === 3000 ? 5120 : 1024, netRxBytes: 100, netTxBytes: 200, diskUsedBytes: 2 ** 30,
-  wallSeconds: at / 1000, memoryMb: 8192, memoryGapMs: 0, lifetime: "vm", generation: "host", sequence: null, resets: 0,
+  wallSeconds: at === 3000 ? 3 : 1, memoryMb: 8192, memoryGapMs: 0, lifetime: "vm", generation: "host", sequence: null, resets: 0,
 })
 const stats = (at: number) => Response.json({ account: "fixture", at, sandboxes: [
   { id: "sb_fixture", name: "builder", region: "eu", vcpus: 4, memoryMb: 8192, diskGb: 30, sample: sample(at) },

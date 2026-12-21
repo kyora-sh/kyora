@@ -232,13 +232,16 @@ describe("what the break leaves", () => {
     vmd.options.cutAfter = [3]
     vmd.options.keepBytes = 1_000
     vmd.options.attach = async () => {
-      await waitFor(() => [...vmd.commands.values()][0]?.exit, 15_000, "the command to finish")
+      const command = [...vmd.commands.values()][0]!
+      await write(vmd.work(command.id), "continue", "")
+      await waitFor(() => command.exit, 15_000, "the command to finish")
       return null
     }
-    const script = "echo head; sleep 0.3; i=0; while [ $i -lt 300 ]; do printf 'line %04d of the build\\n' $i; i=$((i+1)); done"
+    const lines = "i=0; while [ $i -lt 300 ]; do printf 'line %04d of the build\\n' $i; i=$((i+1)); done"
+    const script = `echo head; while [ ! -f continue ]; do sleep 0.02; done; ${lines}`
     const repo = await makeRepo(root)
     const result = await spawnRaw(["run", "--", "sh", "-c", script], env(), repo).done
-    const want = expected(script).stdout
+    const want = expected(`echo head; ${lines}`).stdout
 
     expect(result.code).toBe(0)
     const head = result.stdout.subarray(0, result.stdout.length - 1_000)

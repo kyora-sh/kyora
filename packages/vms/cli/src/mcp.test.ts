@@ -25,7 +25,7 @@ describe("kyora mcp: the protocol", () => {
     // a character cut at the start is dropped, not shown broken
     expect(utf.text()).toBe("€")
     // a token the cut would split is redacted whole first
-    const split = new Tail(20)
+    const split = new Tail(20, (text) => redact(text, [TOKEN]))
     split.push(`${"a".repeat(100)}${TOKEN}`)
     split.push("b".repeat(10))
     expect(split.text()).toBe("[redacted]bbbbbbbbbb")

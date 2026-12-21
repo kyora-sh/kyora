@@ -89,7 +89,7 @@ test("reset deadlines limit retries, leaving healthy downloads and successful st
       const attempt = times.push(Date.now())
       if (mode === "prepare") {
         await Bun.sleep(15_500)
-        return new Response(tar.stdout)
+        return new Response(new Uint8Array(tar.stdout))
       }
       if (attempt === 1) return reset(mode === "overrun" ? "3" : "0")
       if (mode === "stream") {

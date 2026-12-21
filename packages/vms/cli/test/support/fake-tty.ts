@@ -58,8 +58,7 @@ export interface FakeTty {
   refuse: boolean
   /** answer the terminal's own route with this (kyora-vmd's refusal), WebSocket or plain request */
   refuseAttach: { status: number; error: string; message: string } | null
-  /** the terminal's upgrade waits this long (the guest attaching) */
-  upgradeDelayMs: number
+  beforeUpgrade?: Promise<void>
   /** the terminal's route never answers (the network went), until `hang` is off again */
   hang: boolean
   cut(): number
@@ -102,7 +101,6 @@ export function fakeTty(options: { keepaliveMs?: number } = {}): FakeTty {
     maxOpen: 0,
     refuse: false,
     refuseAttach: null,
-    upgradeDelayMs: 0,
     hang: false,
     get open() {
       return sockets.size
@@ -155,7 +153,7 @@ export function fakeTty(options: { keepaliveMs?: number } = {}): FakeTty {
           if (server.upgrade(request, { data: { tty: tty.attaches.length - 1 } })) return null
           return Response.json({ error: "invalid_request", message: "upgrade failed" }, { status: 400 })
         }
-        return tty.upgradeDelayMs > 0 ? Bun.sleep(tty.upgradeDelayMs).then(upgrade) : upgrade()
+        return tty.beforeUpgrade ? tty.beforeUpgrade.then(upgrade) : upgrade()
       }
       if (rest === "/tty/sessions") {
         if (request.method === "GET") {
