@@ -46,8 +46,8 @@ test("the packed manifest records the commit as gitHead and keeps every other fi
 })
 
 test("the commit comes from cargo's .cargo_vcs_info.json", () => {
-  expect(vcsInfoCommit(JSON.stringify({ git: { sha1: sha }, path_in_vcs: "crates/cli" }))).toBe(sha)
-  expect(vcsInfoCommit(JSON.stringify({ path_in_vcs: "crates/cli" }))).toBeUndefined()
+  expect(vcsInfoCommit(JSON.stringify({ git: { sha1: sha }, path_in_vcs: "packages/sdk/rust" }))).toBe(sha)
+  expect(vcsInfoCommit(JSON.stringify({ path_in_vcs: "packages/sdk/rust" }))).toBeUndefined()
   expect(vcsInfoCommit("not json")).toBeUndefined()
 })
 

@@ -45,21 +45,12 @@ For the full command list, see `kyora --help`, `kyora vms --help` or the [docs](
 
 `kyora publish ./report` serves a directory as a private page. Use `--public` to make it public. `kyora mcp` exposes VM, storage and publishing tools over standard input and output. See the [CLI guide](packages/vms/cli/README.md).
 
-## Agent harness
-
-`kyora run` runs a task and `kyora tui` opens the terminal UI. Both require `kyora-harness` on your `PATH` and either Node.js 22.15 or later or Bun 1.3.14 or later. Deno lacks `process.execve`.
-
-```sh
-cargo install --locked --git https://github.com/kyora-sh/kyora kyora-cli
-```
-
 ## Repository layout
 
 - [packages/vms/cli](packages/vms/cli/README.md) contains the kyora CLI.
 - [packages/switch/cli](packages/switch/cli/README.md) switches coding agent accounts.
-- `packages/sdk/` contains the TypeScript and Python SDKs.
+- `packages/sdk/` contains the Go, Java, Python, Rust and TypeScript SDKs.
 - `packages/shared/` contains hostname and usage libraries.
-- `crates/` contains the Rust harness. See [docs/](docs/) for design notes.
 
 ## Build and test
 
@@ -72,12 +63,12 @@ bunx turbo run check-types
 bunx turbo run test
 ```
 
-Rust harness (stable Rust, Python 3 for tests)
+Rust SDK (stable Rust)
 
 ```sh
-cargo build
-cargo test
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build -p kyora --locked
+cargo test -p kyora --locked
+cargo clippy -p kyora --all-targets --locked -- -D warnings
 ```
 
 [Apache-2.0](LICENSE) · [NOTICE](packages/vms/cli/NOTICE)
