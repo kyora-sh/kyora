@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
 import type { Server } from "bun"
 import { rm } from "node:fs/promises"
-import { cli, platformEnv, tempDir } from "./testing/fixtures"
+import { cli, platformEnv, tempDir } from "./support/fixtures"
 
 setDefaultTimeout(30_000)
 

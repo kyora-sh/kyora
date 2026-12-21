@@ -7,7 +7,7 @@ import { loadConfig } from "./config"
 import { readCredentials, removeLogin, type StoredLogin } from "./credentials"
 import { login } from "./login"
 import { orgUse } from "./orgs"
-import { tempDir, write } from "./testing/fixtures"
+import { tempDir, write } from "../test/support/fixtures"
 
 let home: string
 let printed: ReturnType<typeof spyOn>[]

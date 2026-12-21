@@ -5,7 +5,7 @@ import { VmsClient } from "./api"
 import { LEGACY_CLOUD_URL } from "./client-config"
 import { DEFAULT_URL, loadConfig, VMD_DEFAULT_URL } from "./config"
 import { readCredentials, removeLogin, saveLogin } from "./credentials"
-import { cli, tempDir, write } from "./testing/fixtures"
+import { cli, tempDir, write } from "../test/support/fixtures"
 
 const VMD_KEY = "kvms_unit_0000000000000000000000000000000000"
 const TOKEN = "kyora_unit_1111111111111111111111111111111111"

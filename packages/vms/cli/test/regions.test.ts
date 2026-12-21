@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { startFakePlatform, startFakeVmd, type FakeVmd } from "./testing/fake-vmd"
-import { baseEnv, cli, platformEnv } from "./testing/fixtures"
+import { startFakePlatform, startFakeVmd, type FakeVmd } from "./support/fake-vmd"
+import { baseEnv, cli, platformEnv } from "./support/fixtures"
 
 // real processes over real HTTP
 setDefaultTimeout(30_000)

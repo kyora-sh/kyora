@@ -5,7 +5,7 @@ import { join } from "node:path"
 import type { EgressChange as SharedChange, EgressPolicy as SharedPolicy } from "@kyora-sh/hostnames"
 import { LAUNCHER } from "../scripts/launcher"
 import type { EgressChange, EgressPolicy } from "./library"
-import { tempDir } from "./testing/fixtures"
+import { tempDir } from "../test/support/fixtures"
 
 setDefaultTimeout(60_000)
 const cwd = join(import.meta.dir, "..")

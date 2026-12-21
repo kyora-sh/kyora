@@ -4,19 +4,17 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { KEY, TOKEN } from "./fake-vmd"
 
-export const ENTRY = join(import.meta.dir, "..", "index.ts")
+export const ENTRY = join(import.meta.dir, "..", "..", "src", "index.ts")
 /** the `kyora` bin; `kyora vms <args…>` is what ENTRY (`kyora-vms`) runs */
-export const KYORA_ENTRY = join(import.meta.dir, "..", "kyora.ts")
+export const KYORA_ENTRY = join(import.meta.dir, "..", "..", "src", "kyora.ts")
 
-/**
- * The command that runs `entry`: Bun on the sources, or, with KYORA_TEST_RUNTIME set to a command as a JSON
- * array (["node"], ["deno", "run", "-A"]), the built bins under that runtime, so the same tests drive Node and
- * Deno (`bun run build` first).
- */
-/** the CLI under test is the built bins under Deno */
-export const UNDER_DENO = (process.env.KYORA_TEST_RUNTIME ?? "").includes("deno")
+export const UNDER_NATIVE = Boolean(process.env.KYORA_TEST_BIN)
+export const UNDER_DENO = !UNDER_NATIVE && (process.env.KYORA_TEST_RUNTIME ?? "").includes("deno")
 
+/** run KYORA_TEST_BIN first, else the built bin under KYORA_TEST_RUNTIME (JSON argv), else Bun on source */
 export function cliCommand(entry = ENTRY, loadDotenv = false): string[] {
+  const native = process.env.KYORA_TEST_BIN
+  if (native) return entry === ENTRY ? [native, "vms"] : [native]
   const runtime = process.env.KYORA_TEST_RUNTIME
   // the runtime by its full path: some tests narrow PATH (no git) for the CLI they start
   const [bin, ...flags] = runtime ? (JSON.parse(runtime) as string[]) : []

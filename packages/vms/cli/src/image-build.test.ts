@@ -6,7 +6,7 @@ import type { AccountImage, PushOptions } from "./account-images"
 import { BuildFailure, buildImage, driverScript, renderLog, type BuildBackend, OUTPUT, REMOTE_DIR } from "./image-build"
 import { BUILDER_FILES, BUILDER_HASH } from "./image-builder-assets"
 import { contentKey, loadSpec, pnpmStep, SpecError } from "./image-spec"
-import { tempDir, write } from "./testing/fixtures"
+import { tempDir, write } from "../test/support/fixtures"
 
 /**
  * `kyora vms image build`'s orchestration (image-build.ts) against a fake kyora cloud and a fake

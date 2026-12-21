@@ -3,8 +3,8 @@ import { randomBytes } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { mkdir, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
-import { KEY, MINTED, startFakePlatform, startFakeVmd, TOKEN, type FakeVmd } from "./testing/fake-vmd"
-import { baseEnv, cli, makeRepo, platformEnv, rssOf, spawnCli, tempDir, transcripts, UNDER_DENO, waitFor, write } from "./testing/fixtures"
+import { KEY, MINTED, startFakePlatform, startFakeVmd, TOKEN, type FakeVmd } from "./support/fake-vmd"
+import { baseEnv, cli, makeRepo, platformEnv, rssOf, spawnCli, tempDir, transcripts, UNDER_DENO, waitFor, write } from "./support/fixtures"
 
 // real processes over real HTTP, and a login that polls once a second
 setDefaultTimeout(30_000)

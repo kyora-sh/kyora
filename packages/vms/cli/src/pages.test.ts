@@ -4,9 +4,9 @@ import { join } from "node:path"
 import { VmsClient } from "./api"
 import { contentType, deletePrefix, listedFile, MAX_FILES, pageFiles, pagesMain, PagesUsage, publishedPrefix, publishId, publishPage, removePage, type PagesDeps } from "./pages"
 import { StorageClient } from "./storage"
-import { startFakeCloud, type FakeCloud } from "./testing/fake-cloud"
-import { TOKEN } from "./testing/fake-vmd"
-import { tempDir, write } from "./testing/fixtures"
+import { startFakeCloud, type FakeCloud } from "../test/support/fake-cloud"
+import { TOKEN } from "../test/support/fake-vmd"
+import { tempDir, write } from "../test/support/fixtures"
 
 let cloud: FakeCloud
 let root: string

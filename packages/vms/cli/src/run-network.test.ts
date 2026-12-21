@@ -8,7 +8,7 @@ import { reattachPolicy, runExec } from "./exec"
 import { NetworkWait } from "./network"
 import { push, pull } from "./transfer"
 import { run } from "./run"
-import { KEY, TOKEN, startFakePlatform, startFakeVmd, type FakeVmd } from "./testing/fake-vmd"
+import { KEY, TOKEN, startFakePlatform, startFakeVmd, type FakeVmd } from "../test/support/fake-vmd"
 
 const refused = Object.assign(new TypeError("ECONNREFUSED: Unable to connect. Is the computer able to access the url?"), { code: "ECONNREFUSED" })
 const reset = Object.assign(new TypeError("ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"), { code: "ECONNRESET" })

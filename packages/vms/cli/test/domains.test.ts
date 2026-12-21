@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { Server } from "bun"
 import { rm } from "node:fs/promises"
-import { baseEnv, cli, tempDir } from "./testing/fixtures"
+import { baseEnv, cli, tempDir } from "./support/fixtures"
 
 let root: string
 let server: Server<unknown>

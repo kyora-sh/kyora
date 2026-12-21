@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import type { AccountImage } from "./account-images"
 import { findVersion, isPinnedRef, lockedImage, parseRef, readLock, writeLock } from "./image-refs"
-import { tempDir, write } from "./testing/fixtures"
+import { tempDir, write } from "../test/support/fixtures"
 
 /** refs (`name`, `name@N`, `name@sha256:…`, `img_…`) and kyora.image.lock (image-refs.ts) */
 

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { Server } from "bun"
 import { VmsClient } from "./api"
-import { cli, baseEnv, tempDir } from "./testing/fixtures"
+import { cli, baseEnv, tempDir } from "../test/support/fixtures"
 import { rm } from "node:fs/promises"
 
 let server: Server<undefined> | undefined

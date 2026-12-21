@@ -1,6 +1,21 @@
 import type { Server } from "bun"
-import type { Page } from "../api"
 import { TOKEN } from "./fake-vmd"
+
+interface Page {
+  name: string
+  url: string
+  private: boolean
+  bucket: string
+  /** ends with / */
+  prefix: string
+  region?: string
+  spa: boolean
+  notFound?: string | null
+  /** taken down by kyora: not served */
+  disabled?: boolean
+  createdAt: string
+  updatedAt: string
+}
 
 /**
  * kyora cloud's account routes from memory, for the pages, storage, domains, public URL, deploy and

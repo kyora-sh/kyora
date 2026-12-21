@@ -1,52 +1,16 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import type { Server } from "bun"
-import { lstat, rm } from "node:fs/promises"
+import { expect, setDefaultTimeout, test } from "bun:test"
+import { lstat } from "node:fs/promises"
 import { join } from "node:path"
 import { WindowsNames } from "../../shared/windows-names"
 import { type Sandbox, VmsClient } from "./api"
 import type { Listing } from "./pack"
-import { startFakePlatform, TOKEN } from "./testing/fake-vmd"
-import { cli, makeRepo, platformEnv, tempDir, write } from "./testing/fixtures"
+import { startFakePlatform, TOKEN } from "../test/support/fake-vmd"
+import { write } from "../test/support/fixtures"
+import { root, server, useWindows } from "../test/support/windows"
 import { push } from "./transfer"
 
 setDefaultTimeout(30_000)
-
-let root: string
-let server: Server<unknown>
-const calls: Array<{ method: string; path: string; body: unknown }> = []
-
-beforeEach(async () => {
-  root = await tempDir("windows")
-  calls.length = 0
-  server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    const path = new URL(request.url).pathname
-    const body = request.method === "POST" ? await request.json() : null
-    calls.push({ method: request.method, path, body })
-    if (path === "/v1/sandboxes" && request.method === "POST") {
-      return Response.json({ id: "sb_win", name: "win", status: "running", os: "windows", network: "open", image: "windows-ci", vcpus: 4, memoryMb: 12288, diskGb: 150, createdAt: "2026-11-28T00:00:00.000Z", expiresAt: null }, { status: 201 })
-    }
-    return Response.json({ error: "not_found", message: "no such route" }, { status: 404 })
-  } })
-})
-afterEach(async () => { server.stop(true); await rm(root, { recursive: true, force: true }) })
-const run = (args: string[], env: Record<string, string> = {}) => cli(args, { cwd: root, env: platformEnv(server.url.toString(), { HOME: root, ...env }) })
-
-test("create --os windows asks for a Windows sandbox and leaves a Linux KYORA_VMS_IMAGE out", async () => {
-  const result = await run(["create", "--os", "windows"], { KYORA_VMS_IMAGE: "desktop" })
-  expect(result.code).toBe(0)
-  expect(calls).toHaveLength(1)
-  expect(calls[0]).toMatchObject({ method: "POST", path: "/v1/sandboxes", body: { os: "windows" } })
-  expect((calls[0]!.body as Record<string, unknown>).image).toBeUndefined()
-  calls.length = 0
-  expect((await run(["create", "--os", "windows", "--cpus", "8", "--memory", "32G", "--image", "windows-ci"])).code).toBe(0)
-  expect(calls[0]!.body).toMatchObject({ os: "windows", vcpus: 8, memoryMb: 32768, image: "windows-ci" })
-})
-
-test("Windows accepts the desktop image and a 4/12G machine", async () => {
-  const result = await run(["create", "--os", "windows", "--cpus", "4", "--memory", "12G", "--image", "windows-desktop"])
-  expect(result.code).toBe(0)
-  expect(calls[0]!.body).toMatchObject({ os: "windows", vcpus: 4, memoryMb: 12288, image: "windows-desktop" })
-})
+useWindows()
 
 test("Windows rejects device names, ambiguous directories and file-directory conflicts", () => {
   for (const name of ["NUL.txt", "a/con/b", "COM1", "aux .txt", "LPT².log", "a/prn", "a/.. /b"]) {
@@ -71,46 +35,6 @@ test("the client's sandbox carries its os", async () => {
   const made: Sandbox = await new VmsClient({ url: server.url.toString(), key: "kyora_test" }).create({ os: "windows" })
   const os: "macos" | "windows" | undefined = made.os
   expect(os).toBe("windows")
-})
-
-test("--os takes linux, macos or windows", async () => {
-  const bad = await run(["create", "--os", "darwin"])
-  expect(bad.code).not.toBe(0)
-  expect(bad.stderr).toContain("--os is linux, macos or windows")
-  const linux = await run(["create", "--os", "linux"])
-  expect(linux.code).toBe(0)
-  expect((calls.at(-1)!.body as Record<string, unknown>).os).toBeUndefined()
-})
-
-test("run --os windows uploads the tree, runs the command and brings --out back, as on Linux", async () => {
-  const cloud = await startFakePlatform()
-  try {
-    const repo = await makeRepo(root)
-    const result = await cli(["run", "--os", "windows", "--out", "target/release/app.exe", "--", "sh", "-c", "mkdir -p target/release && cp src/main.rs target/release/app.exe"], { cwd: repo, env: platformEnv(cloud.url, { HOME: root, KYORA_VMS_IMAGE: "desktop" }) })
-    expect(result.code).toBe(0)
-    expect(cloud.created).toHaveLength(1)
-    expect(cloud.created[0]).toMatchObject({ os: "windows" })
-    expect(cloud.created[0]!.image).toBeUndefined()
-    expect(await Bun.file(join(repo, "target/release/app.exe")).text()).toBe('fn main() { println!("hi") }\n')
-  } finally {
-    await cloud.stop()
-  }
-})
-
-test("run --os windows refuses what a Windows guest can't take before it creates anything", async () => {
-  await write(root, "tree/ok.txt", "ok\n")
-  await write(root, "tree/logs/12:30.txt", "noon\n")
-  for (const [args, said] of [
-    [["--dir", "tree", "--no-git"], "logs/12:30.txt"],
-    [["--out", "/tmp/app.exe"], "--out /tmp/app.exe: a Windows sandbox has files under /work only"],
-    [["--out", "target\\app.exe"], "target\\app.exe: write it with /"],
-    [["--cwd", "/tmp"], "--cwd /tmp: a Windows sandbox has no /tmp"],
-    [["--git"], "--git sets up .git with sh, which a Windows sandbox doesn't have"],
-  ] as const) {
-    const refused = await run(["run", "--os", "windows", ...args, "--", "cmd", "/c", "dir"])
-    expect([args, refused.code === 0, calls]).toEqual([args, false, []])
-    expect(refused.stderr).toContain(said)
-  }
 })
 
 test("a push to a Windows sandbox refuses two names that differ only in case before it sends a part, in shards or not; a Linux one takes both and is asked nothing more", async () => {
