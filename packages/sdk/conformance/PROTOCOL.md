@@ -105,7 +105,8 @@ Always collect these events where supported by the method, in observed order.
 SDK errors carry all seven fields above. Use status 0 without HTTP status,
 operationId or null, and retryAfterMs null when absent. Preserve the SDK's
 message and unknown codes. Include sandboxId for failed restores left in place and omit it after cleanup,
-and execId, key (each nullable) and offsets on every terminal SDK error after an exec starts.
+and execId, key (each nullable) and offsets on every terminal SDK error after an exec starts,
+and on one that ends recovery while it is unclear whether the exec started.
 Normalize only an SDK argument error with no SDK code to code "caller_error",
 class "invalid", status 0, retryable false, operation and retryAfterMs null.
 A caller cancellation has the same shape with code "cancelled". Use a

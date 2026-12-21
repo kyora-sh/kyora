@@ -170,6 +170,9 @@ jobs:
         if: startsWith(matrix.sdk, 'python')
         with:
           python-version: "3.13"
+      - run: uv sync --locked
+        if: startsWith(matrix.sdk, 'python')
+        working-directory: packages/sdk/python
       - run: bun install --frozen-lockfile
       - run: bun test
         working-directory: packages/sdk/conformance

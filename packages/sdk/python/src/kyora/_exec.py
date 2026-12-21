@@ -14,8 +14,18 @@ from typing import Any, Literal
 import httpx
 from typing_extensions import Unpack
 
-from ._errors import KyoraError, final_refusal, make_error
-from ._http import CallOptions, ErrorBodyTimeout, RequestParts, Transport, WaitOptions, end_of, left, random_key
+from ._errors import CLASSES, KyoraError, final_refusal, make_error
+from ._http import (
+    DEFAULT_RETRY,
+    CallOptions,
+    ErrorBodyTimeout,
+    RequestParts,
+    Transport,
+    WaitOptions,
+    end_of,
+    left,
+    random_key,
+)
 from ._models import ExecCancelResponse, ExecRequest
 
 Stream = Literal["stdout", "stderr"]
@@ -81,6 +91,11 @@ class ExecDetachedError(KyoraError):
         self.offsets = offsets
         """bytes of each stream read so far"""
 
+
+# a terminal exec error can be caught by its usual class or by its recovery details
+_DETACHED_ERRORS: dict[str, type[ExecDetachedError]] = {
+    name: type(f"Exec{cls.__name__}", (ExecDetachedError, cls), {}) for name, cls in CLASSES.items()
+}
 
 DEFAULT_MAX_OUTPUT = 16 * 1024 * 1024
 DEFAULT_WINDOW = 120.0
@@ -289,16 +304,14 @@ def ambiguous(error: KyoraError) -> bool:
     error, a restart"""
     if isinstance(error, ErrorBodyTimeout) or final_refusal(error):
         return False
-    return error.status in (0, 500, 502, 504) or error.code == "do_reset"
+    return (error.status == 0 and error.retryable) or error.status in (500, 502, 504) or error.code == "do_reset"
 
 
-def reattachable(error: KyoraError, exec_id: str | None) -> bool:
+def reattachable(error: KyoraError) -> bool:
     """worth another reattach: no answer, a retryable error, or a key whose start kyora can't tell yet"""
     if final_refusal(error):
         return False
-    if isinstance(error, ErrorBodyTimeout):
-        return exec_id is not None
-    if exec_id and error._body_interrupted:
+    if isinstance(error, ErrorBodyTimeout) or error._body_interrupted:
         return True
     return error.retryable or error.code == "exec_key_unknown"
 
@@ -426,6 +439,12 @@ class Exec:
         answer = await self._transport.json(
             "cancelExec", RequestParts(path={"id": sandbox, "execId": exec_id}), options
         )
+        if (
+            not isinstance(answer.body, dict)
+            or not isinstance(answer.body.get("cancelled"), bool)
+            or ("running" in answer.body and not isinstance(answer.body["running"], bool))
+        ):
+            raise answer.invalid("invalid cancellation flags")
         return answer.load(ExecCancelResponse)
 
     def _attach_once(
@@ -445,9 +464,10 @@ class Exec:
         until = end_of(options)  # type: ignore[arg-type]
         idle = options.get("idle", DEFAULT_IDLE)
         window = options.get("reattach_window", DEFAULT_WINDOW)
+        max_retry_after = (self._transport.retry or DEFAULT_RETRY).max_retry_after
 
         def detached(code: str, message: str) -> ExecDetachedError:
-            return ExecDetachedError(
+            return _DETACHED_ERRORS["transient"](
                 f"exec in {sandbox}: {message}; the command may still be running",
                 code=code,
                 status=0,
@@ -458,7 +478,7 @@ class Exec:
             )
 
         def with_offsets(error: KyoraError, *, waiting: bool = False) -> ExecDetachedError:
-            return ExecDetachedError(
+            return _DETACHED_ERRORS[error.class_](
                 f"{error.message}; the command may still be running" if waiting else error.message,
                 code=error.code,
                 status=error.status,
@@ -508,7 +528,9 @@ class Exec:
                 last = ending.message
                 response: httpx.Response | None = None
                 while response is None:
-                    if asked is not None and time.time() + asked[0] >= min(episode_end, until):
+                    if asked is not None and (
+                        asked[0] > max_retry_after or time.time() + asked[0] >= min(episode_end, until)
+                    ):
                         raise with_offsets(asked[1], waiting=True)
                     if time.time() >= episode_end:
                         raise detached(
@@ -528,9 +550,7 @@ class Exec:
                             assert rejoin is not None
                             response = await rejoin(remaining)
                     except KyoraError as failure:
-                        if not reattachable(failure, collector.exec_id) and not (
-                            rejoin and collector.untouched and ambiguous(failure)
-                        ):
+                        if not reattachable(failure) and not (rejoin and collector.untouched and ambiguous(failure)):
                             raise
                         last = str(failure)
                         if failure.retry_after is not None:
@@ -558,7 +578,7 @@ class Exec:
                     raise with_offsets(error) from error
                 raise
             # a Retry-After past the deadline comes back as its own error: the command never started
-            if error.code != "timeout" and not collector.exec_id and error.status != 0:
+            if not collector.exec_id and error.status != 0:
                 raise
             raise detached("timeout", "the deadline passed") from error
 

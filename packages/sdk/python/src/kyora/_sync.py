@@ -260,7 +260,7 @@ class Kyora:
             )
             if isinstance(answer, httpx.Response):
                 try:
-                    await self.aio.transport.read_stream(operation, answer.aread())
+                    await self.aio.transport.read_stream(operation, answer, answer.aread)
                 finally:
                     await answer.aclose()
             return answer

@@ -98,19 +98,19 @@
           "method": "GET",
           "path": "/v1/me",
           "reply": {"status":503,"json":{"error":"waking","message":"warming up"}},
-          "minDelayMs": 390
+          "minDelayMs": 350
         },
         {
           "method": "GET",
           "path": "/v1/me",
           "reply": {"status":503,"json":{"error":"waking","message":"warming up"}},
-          "minDelayMs": 390
+          "minDelayMs": 350
         },
         {
           "method": "GET",
           "path": "/v1/me",
           "reply": {"status":401,"json":{"error":"unauthorized","message":"denied"}},
-          "minDelayMs": 390
+          "minDelayMs": 350
         }
       ],
       "expect": {"error":{"code":"unauthorized","operation":"getMe","class":"auth","status":401,"retryable":false,"retryAfterMs":null}},

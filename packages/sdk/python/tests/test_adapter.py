@@ -32,6 +32,16 @@ async def test_unexpected_exceptions_escape_the_adapter(adapter_call, error):
         await adapter_call(fail)
 
 
+def test_raw_input_overrides_options_without_collapsing_duplicate_keys(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "conformance"))
+    import adapter
+
+    opts = {"headers": {"IDEMPOTENCY-KEY": "default", "x-example": "kept"}}
+    headers = {"Idempotency-Key": "one", "idempotency-key": "two"}
+    params = adapter.arguments("call", {"input": {"headers": headers}}, opts, [], False)
+    assert params["headers"] == {"x-example": "kept", **headers}
+
+
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="blocking cancellation uses POSIX timers")
 async def test_immediate_cancellation_enters_the_client(adapter_call):
     called = []
