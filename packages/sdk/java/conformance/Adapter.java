@@ -35,6 +35,15 @@ public final class Adapter {
         Object run(Kyora kyora, Input in) throws IOException;
     }
 
+    /** an argument Java's types keep from ever reaching the SDK */
+    private static final class Untypable extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        Untypable(String message) {
+            super(message);
+        }
+    }
+
     private static final Map<String, Method> METHODS = new LinkedHashMap<>();
     private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task);
@@ -314,7 +323,7 @@ public final class Adapter {
 
     private static boolean flag(Object value) {
         if (value instanceof Boolean flag) return flag;
-        throw new IllegalArgumentException("not a boolean: " + value);
+        throw new Untypable("not a boolean: " + value);
     }
 
     /** bytes, a stream of chunks, or a text as it is */
@@ -413,7 +422,7 @@ public final class Adapter {
         }
         String code;
         if (error instanceof CancellationException) code = "cancelled";
-        else if (error instanceof IllegalArgumentException) code = "caller_error";
+        else if (error instanceof Untypable || (error instanceof IllegalArgumentException && error.getStackTrace()[0].getClassName().startsWith("sh.kyora.sdk."))) code = "caller_error";
         else throw error;
         return fields("code", code, "class", "invalid", "status", 0, "retryable", false, "retryAfterMs", null, "operation", null, "message", String.valueOf(error.getMessage()));
     }

@@ -286,6 +286,7 @@ final class Transport {
             for (int attempt = 1; ; attempt++) {
                 KyoraException error;
                 try {
+                    long sent = System.nanoTime();
                     Answer answer = once(operation, parts, headers, until);
                     boolean kept = false;
                     try {
@@ -296,7 +297,7 @@ final class Transport {
                             T open = (T) answer;
                             return open;
                         }
-                        error = failure(operation, answer);
+                        error = failure(operation, answer, errorBound(operation, parts, sent, until));
                     } finally {
                         if (!kept) answer.body().close();
                     }
@@ -316,6 +317,12 @@ final class Transport {
         } catch (InterruptedException interrupted) {
             throw cancelled(operation.id());
         }
+    }
+
+    /** how long an error body may take: a stream has no bound of its own, so it gets that of its headers, else the client's timeout */
+    private Bound errorBound(Operation operation, Parts parts, long sent, Bound until) {
+        if (parts.headersTimeout != null) return new Bound(sent + parts.headersTimeout.toNanos(), true).and(until);
+        return operation.streams() ? Bound.after(timeout).and(until) : until;
     }
 
     static void pause(long ms) throws InterruptedException {
@@ -395,8 +402,14 @@ final class Transport {
     }
 
     @SuppressWarnings("unchecked")
-    private KyoraException failure(Operation operation, Answer answer) throws IOException, InterruptedException, TimeoutException {
-        byte[] bytes = answer.bytes();
+    private KyoraException failure(Operation operation, Answer answer, Bound until) throws InterruptedException, TimeoutException {
+        byte[] bytes;
+        try {
+            bytes = answer.body().all(until);
+        } catch (IOException broken) {
+            // the status is known and says enough
+            bytes = new byte[0];
+        }
         Map<String, Object> body = null;
         try {
             if (redactAll(Json.parse(bytes)) instanceof Map<?, ?> map) body = (Map<String, Object>) map;

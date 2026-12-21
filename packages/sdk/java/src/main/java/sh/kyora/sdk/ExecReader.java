@@ -72,7 +72,8 @@ final class ExecReader implements AutoCloseable {
         }
     }
 
-    private long idleLeft() {
+    /** nanoseconds until the silence counts as a break */
+    long idleLeft() {
         long now = System.nanoTime();
         long left = Long.MAX_VALUE;
         if (armed) left = Math.min(left, heard + idleNanos - now);

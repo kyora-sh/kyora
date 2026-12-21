@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.InetAddress;
@@ -144,6 +145,36 @@ class ClientTest {
     void aFutureFailsWithTheCallsOwnError() {
         Throwable error = kyora.async(Kyora::me).handle((me, failure) -> failure).join();
         assertEquals("bad_request", assertInstanceOf(KyoraException.class, error).code());
+    }
+
+    @Test
+    void aStreamOrErrorBodyThatBreaksIsATypedError() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            Kyora client = client("http://127.0.0.1:" + socket.getLocalPort());
+            breakAfter(socket, "HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\nhalf");
+            try (InputStream stream = client.files().downloadTar("sb_a", List.of("/work"))) {
+                assertEquals("network_error", assertThrows(KyoraException.class, stream::readAllBytes).code());
+                assertThrows(KyoraException.class, stream::read);
+            }
+            breakAfter(socket, "HTTP/1.1 503 Busy\r\ncontent-length: 50\r\n\r\n{\"error\"");
+            KyoraException refused = assertThrows(KyoraException.class, client::me);
+            assertEquals("http_503", refused.code());
+            assertEquals("getMe: HTTP 503", refused.getMessage());
+            assertEquals(ErrorClass.TRANSIENT, refused.errorClass());
+        }
+    }
+
+    private static void breakAfter(ServerSocket server, String answer) {
+        Thread thread = new Thread(() -> {
+            try (Socket socket = server.accept()) {
+                socket.getInputStream().read(new byte[8192]);
+                socket.getOutputStream().write(answer.getBytes(StandardCharsets.US_ASCII));
+            } catch (IOException closed) {
+                // the test is over
+            }
+        });
+        thread.setDaemon(true);
+        thread.start();
     }
 
     /** the JDK resends a GET by itself when a pooled connection dies unanswered; it must not do so for a write */

@@ -25,7 +25,7 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
     private final Bound until;
     private final Duration window;
 
-    private volatile ExecReader live;
+    volatile ExecReader live;
     private volatile boolean closed;
     private boolean asked;
     private boolean done;
