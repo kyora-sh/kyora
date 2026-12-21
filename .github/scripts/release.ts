@@ -203,7 +203,7 @@ async function npmCommit(pkg: Pkg) {
 
 /** the commit cargo recorded in the published .crate */
 async function crateCommit(crate: Crate) {
-  const name = `${crate.name}@${crate.version}`
+  const name = crateTag(crate)
   const file = join(await mkdtemp(join(tmpdir(), "kyora-crate-")), `${crate.name}-${crate.version}.crate`)
   await retry(`download ${name}`, async () => {
     const response = await fetch(`https://static.crates.io/crates/${crate.name}/${crate.name}-${crate.version}.crate`, { headers: { "user-agent": USER_AGENT } })
@@ -258,6 +258,9 @@ async function npmPublish() {
 
 type Crate = { name: string; version: string; published: boolean }
 
+/** a crate's tag: the npm package kyora already tags kyora@<version> */
+export const crateTag = (crate: { name: string; version: string }) => `crates/${crate.name}@${crate.version}`
+
 const USER_AGENT = "kyora-release (github.com/kyora-sh/kyora)"
 
 /** crates.io answers 200 for a published version and 404 otherwise */
@@ -280,7 +283,7 @@ async function pendingCrates() {
   for (const crate of publishable) {
     if (crate.name === RUST_NAME) checkSdkVersion("rust", crate.version, await sdkVersion())
     const published = await crateVersionPublished(crate)
-    if (!published || !(await tagged(`${crate.name}@${crate.version}`))) pending.push({ name: crate.name, version: crate.version, published })
+    if (!published || !(await tagged(crateTag(crate)))) pending.push({ name: crate.name, version: crate.version, published })
   }
   return pending
 }
@@ -312,13 +315,13 @@ async function cratesPublish() {
     // tag whatever reached crates.io, also when cargo stopped part way
     for (const crate of pending) {
       if (!crate.published && !(await crateVersionPublished(crate))) continue
-      await tag(`${crate.name}@${crate.version}`, async () => (ours && !crate.published ? commit : crateCommit(crate)), crate.version)
+      await tag(crateTag(crate), async () => (ours && !crate.published ? commit : crateCommit(crate)), crate.version)
       await summary(`- crates: published ${crate.name}@${crate.version}`)
     }
   }
 }
 
-const RUST_NAME = "kyora-sdk"
+const RUST_NAME = "kyora"
 const GO_PATH = "packages/sdk/go"
 const GO_MODULE = `github.com/kyora-sh/kyora/${GO_PATH}`
 const PYTHON_DIR = join(root, "packages/sdk/python")

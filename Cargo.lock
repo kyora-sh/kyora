@@ -1075,6 +1075,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "kyora"
+version = "0.4.0"
+dependencies = [
+ "async-stream",
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "httpdate",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tar",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "kyora-cli"
 version = "0.0.0"
 dependencies = [
@@ -1172,25 +1191,6 @@ dependencies = [
  "tower",
  "tracing",
  "wiremock",
-]
-
-[[package]]
-name = "kyora-sdk"
-version = "0.4.0"
-dependencies = [
- "async-stream",
- "base64 0.22.1",
- "bytes",
- "futures",
- "httpdate",
- "percent-encoding",
- "reqwest",
- "serde",
- "serde_json",
- "tar",
- "tokio",
- "tokio-util",
- "uuid",
 ]
 
 [[package]]

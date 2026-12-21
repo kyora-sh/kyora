@@ -1,9 +1,9 @@
-# kyora-sdk
+# kyora
 
 An async Rust client for the kyora API. It uses Tokio and reqwest with rustls. Requires Rust 1.89 or later.
 
 ```sh
-cargo add kyora-sdk
+cargo add kyora
 cargo add tokio --features macros,rt-multi-thread
 cargo add futures
 ```
@@ -13,7 +13,7 @@ cargo add futures
 Set `KYORA_TOKEN` or supply `ClientOptions::token`. The client uses the API's default server. Set `ClientOptions::region` to choose a region for creates and restores. Build requests and options with `..Default::default()` so new optional fields can be added.
 
 ```rust,no_run
-use kyora_sdk::{Client, Result, wire::ExecRequest};
+use kyora::{Client, Result, wire::ExecRequest};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -42,7 +42,7 @@ Failed calls wait up to five seconds for best-effort cleanup of owned queue tick
 
 ```rust,no_run
 use futures::StreamExt;
-use kyora_sdk::{Client, ExecEvent, Result, wire::ExecRequest};
+use kyora::{Client, ExecEvent, Result, wire::ExecRequest};
 
 async fn stream(client: &Client, id: &str, request: ExecRequest) -> Result<()> {
     let mut events = client.exec().run_stream(id, request, Default::default());
@@ -60,4 +60,4 @@ async fn stream(client: &Client, id: &str, request: ExecRequest) -> Result<()> {
 
 Use `Upload::stream` or `Body::stream` for fallible input streams. An exec frame over 32 MiB breaks the stream and triggers the usual recovery rules. Chunks can split a UTF-8 character. The final result captures up to 16 MiB per stream by default. A deadline leaves a running command attached to its key. Use `Error::detached` for the ID, key and offsets to resume with `attach` or `attach_stream`. Dropping the stream stops the HTTP request. To cancel a known command too, signal `CallOptions::cancel` and keep polling until the stream returns the cancellation error.
 
-Use `Client::call` with an operation ID and `Input` for raw API requests. The generated models are in `kyora_sdk::wire`.
+Use `Client::call` with an operation ID and `Input` for raw API requests. The generated models are in `kyora::wire`.

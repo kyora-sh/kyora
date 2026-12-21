@@ -1,6 +1,6 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::{StreamExt, TryStreamExt, stream};
-use kyora_sdk::{
+use kyora::{
     wire::{CreateDomainRequest, ExposePortRequest},
     *,
 };

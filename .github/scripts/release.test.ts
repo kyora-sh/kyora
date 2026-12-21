@@ -5,6 +5,7 @@ import {
   cargoVersion,
   checkGoModule,
   checkSdkVersion,
+  crateTag,
   goTag,
   lockVersion,
   metadataProblems,
@@ -84,11 +85,11 @@ const root = join(import.meta.dir, "../..")
 test("the Rust SDK's version is @kyora-sh/sdk's, in Cargo.toml and Cargo.lock", async () => {
   const ts = await Bun.file(join(root, "packages/sdk/typescript/package.json")).json()
   expect(cargoVersion(await Bun.file(join(root, "packages/sdk/rust/Cargo.toml")).text())).toBe(ts.version)
-  expect(cargoLockVersion(await Bun.file(join(root, "Cargo.lock")).text(), "kyora-sdk")).toBe(ts.version)
+  expect(cargoLockVersion(await Bun.file(join(root, "Cargo.lock")).text(), "kyora")).toBe(ts.version)
 })
 
 test("the version sync rewrites only the crate's own [package] version", () => {
-  const manifest = '[package]\nname = "kyora-sdk"\nversion = "0.0.0"\n\n[dependencies.tokio]\nversion = "1"\n'
+  const manifest = '[package]\nname = "kyora"\nversion = "0.0.0"\n\n[dependencies.tokio]\nversion = "1"\n'
   const synced = withCargoVersion(manifest, "1.2.3-rc.1")
   expect(cargoVersion(synced)).toBe("1.2.3-rc.1")
   expect(synced).toBe(manifest.replace("0.0.0", "1.2.3-rc.1"))
@@ -99,7 +100,7 @@ test("the version sync requires one Cargo.lock entry without a source and preser
   const registry = `version = 4
 
 [[package]]
-name = "kyora-sdk"
+name = "kyora"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 
@@ -108,12 +109,12 @@ name = "other"
 version = "0.0.0"
 
 `
-  const member = '[[package]]\nname = "kyora-sdk"\nversion = "0.0.0"\ndependencies = [\n "other",\n]\n'
-  const synced = withCargoLockVersion(registry + member, "kyora-sdk", "1.2.3-rc.1")
-  expect(cargoLockVersion(synced, "kyora-sdk")).toBe("1.2.3-rc.1")
+  const member = '[[package]]\nname = "kyora"\nversion = "0.0.0"\ndependencies = [\n "other",\n]\n'
+  const synced = withCargoLockVersion(registry + member, "kyora", "1.2.3-rc.1")
+  expect(cargoLockVersion(synced, "kyora")).toBe("1.2.3-rc.1")
   expect(synced).toBe(registry + member.replace("0.0.0", "1.2.3-rc.1"))
-  expect(() => withCargoLockVersion(registry, "kyora-sdk", "1.2.3")).toThrow("0 workspace entries")
-  expect(() => cargoLockVersion(member + member, "kyora-sdk")).toThrow("2 workspace entries")
+  expect(() => withCargoLockVersion(registry, "kyora", "1.2.3")).toThrow("0 workspace entries")
+  expect(() => cargoLockVersion(member + member, "kyora")).toThrow("2 workspace entries")
 })
 
 test("preflight requires the exact SDK version in Rust and its PEP 440 form in Python", () => {
@@ -122,6 +123,10 @@ test("preflight requires the exact SDK version in Rust and its PEP 440 form in P
   checkSdkVersion("python", "1.2.3rc1", ts)
   expect(() => checkSdkVersion("rust", "1.2.3", ts)).toThrow("sdk-version-sync")
   expect(() => checkSdkVersion("python", ts, ts)).toThrow("sdk-version-sync")
+})
+
+test("a crate's tag is not the npm package's", () => {
+  expect(crateTag({ name: "kyora", version: "0.4.1" })).toBe("crates/kyora@0.4.1")
 })
 
 test("the Go tag names the module directory and preserves the SDK version", () => {
