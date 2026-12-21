@@ -4,18 +4,40 @@ The kyora API for Java: create sandboxes, run commands in them, move files in an
 
 ## Install
 
-Java 17 or later. The one runtime dependency is `jackson-core`, for reading and writing JSON. The SDK is not on Maven Central yet. Build it into your local repository:
+Java 17 or later. Add the kyora repository and the SDK dependency. The SDK uses `jackson-core` from Maven Central for JSON.
 
-```bash
-./mvnw install
-```
+Maven
 
 ```xml
-<dependency>
-  <groupId>sh.kyora</groupId>
-  <artifactId>kyora-sdk</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
-</dependency>
+<repositories>
+  <repository>
+    <id>kyora</id>
+    <url>https://maven.kyora.sh</url>
+  </repository>
+</repositories>
+
+<dependencies>
+  <dependency>
+    <groupId>sh.kyora</groupId>
+    <artifactId>kyora-sdk</artifactId>
+    <version>0.4.0</version>
+  </dependency>
+</dependencies>
+```
+
+Gradle (Kotlin DSL)
+
+```kotlin
+repositories {
+    mavenCentral()
+    maven("https://maven.kyora.sh") {
+        content { includeGroup("sh.kyora") }
+    }
+}
+
+dependencies {
+    implementation("sh.kyora:kyora-sdk:0.4.0")
+}
 ```
 
 ## Example
