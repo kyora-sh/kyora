@@ -102,7 +102,11 @@
         "base64": {"type": "string"},
         "size": {"type": "integer", "minimum": 0},
         "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-        "tar": {"type": "object", "additionalProperties": {"type": "string"}},
+        "tar": {"type": "object", "additionalProperties": {"oneOf": [
+          {"type": "string"},
+          {"type": "object", "required": ["text", "mode"], "additionalProperties": false,
+           "properties": {"text": {"type": "string"}, "mode": {"type": "integer", "minimum": 0, "maximum": 4095}}}
+        ]}},
         "minDelayMs": {"$ref": "#/definitions/ms"},
         "reply": {
           "type": "object",

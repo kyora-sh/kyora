@@ -8,6 +8,7 @@
 - Reject queue placements without a sandbox id and empty organization scopes on token calls.
 - Expose `KyoraTypeError` and `KyoraRangeError` for local argument errors.
 - Retry interrupted reattach error responses within the recovery window and include the command id, key and offsets on terminal SDK errors.
+- Reject empty or blank queue tickets and require a valid ticket on HTTP 202 queue polls. Stop polling on nonretryable HTTP errors without an API code, including plain-text 4xx responses.
 - Honor retry delays on queue polls and keep recovering ambiguous exec starts under the same key.
 - Reject unknown raw operation ids and empty exec keys before sending a request.
 - Ignore non-object exec frames and reject malformed cancellation responses.

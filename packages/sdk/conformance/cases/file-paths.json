@@ -4,12 +4,12 @@
   "calls": [
     {
       "method": "files.upload",
-      "args": {"sandbox":"sb_a","files":[{"path":"/./dir\\file.txt","data":{"base64":"aGkK"}}]},
+      "args": {"sandbox":"sb_a","files":[{"path":"/./dir\\file.txt","data":{"base64":"aGkK"},"mode":493}]},
       "requests": [
         {
           "method": "PUT",
           "path": "/v1/sandboxes/sb_a/files",
-          "tar": {"dir/file.txt":"hi\n"},
+          "tar": {"dir/file.txt":{"text":"hi\n","mode":493}},
           "headers": {"content-type":"application/x-tar"},
           "reply": {"status":200,"json":{"bytes":3,"entries":2,"durationMs":3}}
         }
