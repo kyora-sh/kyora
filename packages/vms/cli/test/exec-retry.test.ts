@@ -175,18 +175,23 @@ test("reattached comes while a quiet stream is still open, exactly once", async 
 test("a slow output reader does not hold reattached back", async () => {
   const data = "x".repeat(4 << 20)
   const { env, cwd } = await setup(initial, () => stream([attached, { type: "stdout", data }, exit(0)]))
-  const child = Bun.spawn([...cliCommand(), ...args], { cwd, env, stdout: "pipe", stderr: "pipe" })
+  // a reader that takes nothing for 3 s: the kernel pipe fills and the CLI's writes wait on it
+  const command = [...cliCommand(), ...args].map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ")
+  const child = Bun.spawn(["bash", "-c", `${command} | { sleep 3; wc -c; }; echo "exit $\{PIPESTATUS[0]}" >&2`], { cwd, env, stdout: "pipe", stderr: "pipe" })
   let stderr = ""
   const reading = (async () => {
     for await (const chunk of child.stderr as unknown as AsyncIterable<Uint8Array>) stderr += Buffer.from(chunk).toString()
   })()
   try {
-    await waitFor(() => stderr.includes("reattached"), 2000)
+    const started = Date.now()
+    await waitFor(() => stderr.includes("reattached"), 2500)
+    expect(Date.now() - started).toBeLessThan(2500)
+    expect(stderr).not.toContain("exit ")
     expect(notes(stderr)).toEqual(["reconnecting…", "reattached"])
-    expect(child.exitCode).toBeNull()
-    expect(await new Response(child.stdout).text()).toBe(data)
+    expect((await new Response(child.stdout).text()).trim()).toBe(String(data.length))
     await reading
     expect(await child.exited).toBe(0)
+    expect(stderr).toContain("exit 0")
   } finally {
     if (child.exitCode === null) child.kill("SIGKILL")
   }
