@@ -2,16 +2,19 @@ package sh.kyora.sdk;
 
 import java.time.Duration;
 import java.util.Iterator;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import sh.kyora.sdk.model.ExecRequest;
 
 /**
  * A running command's output, piece by piece, then its {@link #result()}. A stream that breaks is
  * reattached from the bytes already read, so the output is continuous. Closing it before the end
  * stops the command, unless cancelOnAbort is false; {@link #detach()} leaves the command running.
- * One thread reads it; any thread may close it.
+ * A command whose name kyora has not sent yet can't be stopped. One thread reads the stream; any
+ * thread may close it.
  */
 public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
     private static final long BASE_DELAY_MS = 250;
@@ -25,12 +28,15 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
     private final Bound until;
     private final Duration window;
 
+    private final Stop stop = new Stop();
+    /** closed rather than detached: the command is stopped as soon as its name is known */
+    private volatile boolean cancelling;
+    private final AtomicBoolean cancelled = new AtomicBoolean();
     volatile ExecReader live;
-    private volatile boolean closed;
+    private volatile boolean done;
     private boolean asked;
-    private boolean done;
     private ExecOutput ahead;
-    private ExecResult result;
+    private volatile ExecResult result;
 
     /** the reattach window a break opened, the next wait in it, and what the last failure said */
     private Bound episode;
@@ -80,20 +86,27 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
 
     /** stops reading and leaves the command running */
     public void detach() {
-        closed = true;
+        stop.stop();
         ExecReader reader = live;
         if (reader != null) reader.close();
     }
 
     @Override
     public void close() {
-        boolean running = result == null && !done && !closed;
+        if (!done && !stop.stopped()) cancelling = true;
         detach();
-        if (running) cancelCommand();
+        if (cancelling) cancelCommand();
     }
 
     private void cancelCommand() {
-        if (options.cancelOnAbort && collector.execId != null) Background.cleanUp(() -> Exec.cancel(transport, sandbox, collector.execId, CallOptions.DEFAULT));
+        String id = collector.execId;
+        if (options.cancelOnAbort && id != null && result == null && cancelled.compareAndSet(false, true)) Background.cleanUp(() -> Exec.cancel(transport, sandbox, id, CallOptions.DEFAULT));
+    }
+
+    /** what a read of a closed stream ends with; a close that came before the command had a name left it to be stopped here */
+    private CancellationException stopped() {
+        if (cancelling) cancelCommand();
+        return new CancellationException("exec: the stream was closed");
     }
 
     private interface Step<T> {
@@ -105,19 +118,22 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
         boolean finished = false;
         try {
             T value = step.run();
+            if (result == null && stop.stopped()) throw stopped();
             finished = true;
             return value;
         } catch (InterruptedException interrupted) {
-            CancellationException cancelled = Transport.cancelled("exec");
+            CancellationException aborted = Transport.cancelled("exec");
+            if (cancelling || !stop.stopped()) cancelCommand();
+            throw aborted;
+        } catch (CancellationException aborted) {
+            if (stop.stopped()) throw stopped();
             cancelCommand();
-            throw cancelled;
-        } catch (CancellationException cancelled) {
-            if (!closed) cancelCommand();
-            throw cancelled;
+            throw aborted;
         } catch (TimeoutException expired) {
+            if (stop.stopped()) throw stopped();
             throw detached("timeout", "the deadline passed", null);
         } catch (KyoraException error) {
-            if (closed) throw new CancellationException("exec: the stream was closed");
+            if (stop.stopped()) throw stopped();
             if (!until.expired() || error instanceof ExecDetachedException) throw error;
             // a refusal that came before the deadline stays what it is: the command never started
             if (!error.is("timeout") && collector.execId == null && error.status() != 0) throw error;
@@ -132,7 +148,7 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
 
     private ExecOutput advance() throws InterruptedException, TimeoutException {
         while (true) {
-            if (closed) throw new CancellationException("exec: the stream was closed");
+            if (stop.stopped()) throw stopped();
             if (live == null) connect();
             Object event = live.next();
             if (event instanceof ExecOutput output) return output;
@@ -147,7 +163,6 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
             if (event instanceof ExecReader.Failed failed) {
                 throw new KyoraException.Details("exec_error", 0, "exec in " + sandbox + ": " + failed.message()).operation(Operation.EXEC_COMMAND.id()).build();
             }
-            if (closed) continue;
             broken(((ExecReader.Broken) event).reason(), progressed);
         }
     }
@@ -157,7 +172,7 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
         if (!asked) {
             asked = true;
             try {
-                live = reader(collector.execId != null ? attach(null, Defaults.EXEC_ATTACH_TIMEOUT) : start(null, startTimeout()));
+                live = reader(collector.execId != null ? attach(null, Defaults.EXEC_ATTACH_TIMEOUT) : start(null, startTimeout()), Bound.NONE);
                 return;
             } catch (KyoraException error) {
                 // no answer, or one that may have come after the command started: its key finds it, if it did
@@ -185,21 +200,20 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
 
     private void reattach() throws InterruptedException, TimeoutException {
         while (true) {
-            if (closed) throw new CancellationException("exec: the stream was closed");
             if (until.expired()) throw new TimeoutException();
             if (later != null && !episode.and(until).allows(later.retryAfterMs())) throw stillRunning(later);
             if (episode.expired()) throw detached("stream_lost", "lost the stream (" + last + ") and could not reattach within " + window.toMillis() + " ms", null);
             long wait = later != null ? later.retryAfterMs() : delay;
-            Transport.pause(Math.min(wait, episode.and(until).left() / 1_000_000 + 1));
+            stop.pause(Math.min(wait, episode.and(until).left() / 1_000_000 + 1));
             later = null;
             delay = Math.min(MAX_DELAY_MS, delay * 2);
             if (episode.expired() || until.expired()) continue;
             Duration left = Duration.ofNanos(episode.left());
             try {
-                live = reader(collector.execId != null ? attach(RetryOptions.NONE, min(Defaults.EXEC_ATTACH_TIMEOUT, left)) : start(RetryOptions.NONE, min(Defaults.EXEC_START_TIMEOUT, left)));
+                live = reader(collector.execId != null ? attach(RetryOptions.NONE, min(Defaults.EXEC_ATTACH_TIMEOUT, left)) : start(RetryOptions.NONE, min(Defaults.EXEC_START_TIMEOUT, left)), episode);
                 return;
             } catch (KyoraException error) {
-                if (until.expired() || !(error.retryable() || error.is(ErrorCodes.EXEC_KEY_UNKNOWN)) || error.finalRefusal()) throw error;
+                if (until.expired() || error.finalRefusal() || !(error.retryable() || error.is(ErrorCodes.EXEC_KEY_UNKNOWN) || (collector.execId == null && ambiguous(error)))) throw error;
                 last = transport.describe(error);
                 if (error.retryAfterMs() != null) later = error;
             }
@@ -215,20 +229,24 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
         return Defaults.EXEC_START_TIMEOUT.plusMillis((stdin + 15) / 16);
     }
 
-    private ExecReader reader(Transport.Answer answer) {
-        return new ExecReader(transport, answer, collector, (options.idle != null ? options.idle : Defaults.EXEC_IDLE).toNanos());
+    private ExecReader reader(Transport.Answer answer, Bound window) {
+        return new ExecReader(transport, answer, collector, (options.idle != null ? options.idle : Defaults.EXEC_IDLE).toNanos(), window);
     }
 
     private Transport.Answer start(RetryOptions retry, Duration headersTimeout) {
         Transport.Parts parts = Transport.Parts.path("id", sandbox).with(request).headersTimeout(headersTimeout);
         parts.keyed = true;
-        return transport.send(Operation.EXEC_COMMAND, parts, Transport.Call.until(until).retry(retry));
+        return transport.send(Operation.EXEC_COMMAND, parts, call(retry));
     }
 
     private Transport.Answer attach(RetryOptions retry, Duration headersTimeout) {
         ByteOffsets from = collector.offsets();
         Transport.Parts parts = Transport.Parts.path("id", sandbox).and("execId", collector.execId).query("from", from.stdout() + "," + from.stderr()).headersTimeout(headersTimeout);
-        return transport.send(Operation.ATTACH_EXEC, parts, Transport.Call.until(until).retry(retry));
+        return transport.send(Operation.ATTACH_EXEC, parts, call(retry));
+    }
+
+    private Transport.Call call(RetryOptions retry) {
+        return new Transport.Call(null, until, Map.of(), retry, stop);
     }
 
     /** a failure that leaves open whether kyora started the command */

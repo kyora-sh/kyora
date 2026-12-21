@@ -21,6 +21,9 @@ public abstract class KyoraModel {
     protected static final Function<Object, Long> LONG = KyoraModel::integer;
 
     private final Map<String, Object> fields;
+    /** the operation this answered and its HTTP status, for what turns out to be malformed later */
+    private Operation operation;
+    private int status;
 
     protected KyoraModel(Map<String, ?> fields) {
         this.fields = object(fields);
@@ -57,7 +60,13 @@ public abstract class KyoraModel {
     }
 
     private KyoraException invalid(String field, String problem) {
-        return new KyoraException("bad_response", 0, getClass().getSimpleName() + "." + field + " " + problem);
+        String message = getClass().getSimpleName() + "." + field + " " + problem;
+        return operation == null ? new KyoraException("bad_response", 0, message) : KyoraException.of(operation, "bad_response", status, message);
+    }
+
+    final void answered(Operation operation, int status) {
+        this.operation = operation;
+        this.status = status;
     }
 
     protected static <T> Function<Object, T> enumOf(Function<String, T> constructor) {

@@ -37,11 +37,11 @@ public final class Kyora {
 
     private Kyora(Builder builder) {
         String base = builder.baseUrl;
-        if (base == null) base = environment("KYORA_VMS_URL").orElse(Defaults.BASE_URL);
+        if (base == null) base = Optional.ofNullable(builder.environment.get("KYORA_VMS_URL")).map(String::strip).filter(value -> !value.isEmpty()).orElse(Defaults.BASE_URL);
         base = base.replaceAll("/+$", "");
         URI uri = URI.create(base);
         if (uri.getHost() == null || !("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))) throw new IllegalArgumentException("baseUrl must be an http or https URL");
-        String token = builder.token != null ? builder.token : environment("KYORA_TOKEN").orElse(null);
+        String token = builder.token != null ? builder.token : Optional.ofNullable(builder.environment.get("KYORA_TOKEN")).filter(value -> !value.isEmpty()).orElse(null);
         HttpClient http = builder.httpClient != null ? builder.httpClient : HttpClient.newHttpClient();
         // a redirect would carry the token to wherever it points
         if (http.followRedirects() != HttpClient.Redirect.NEVER) throw new IllegalArgumentException("the HttpClient must not follow redirects");
@@ -59,10 +59,6 @@ public final class Kyora {
         tokens = new Tokens(transport);
         networks = new Networks(transport);
         secrets = new Secrets(transport);
-    }
-
-    private static Optional<String> environment(String name) {
-        return Optional.ofNullable(System.getenv(name)).map(String::strip).filter(value -> !value.isEmpty());
     }
 
     /** A client with the token of the KYORA_TOKEN environment variable. */
@@ -180,6 +176,10 @@ public final class Kyora {
         Transport.Parts parts = Transport.Parts.none().with(input.body).contentType(input.contentType);
         parts.path.putAll(input.path);
         parts.query.putAll(input.query);
+        if (operation.takesIdempotencyKey()) {
+            // before the merge below, which would drop one of two keys
+            parts.idempotencyKey = Transport.callerKey(operation, Transport.callerKey(operation, null, input.headers), options.headers);
+        }
         Map<String, String> headers = new LinkedHashMap<>(options.headers);
         input.headers.forEach((name, value) -> {
             headers.keySet().removeIf(name::equalsIgnoreCase);
@@ -216,6 +216,7 @@ public final class Kyora {
         private Duration timeout = Defaults.TIMEOUT;
         private RetryOptions retry = RetryOptions.DEFAULT;
         private HttpClient httpClient;
+        Map<String, String> environment = System.getenv();
 
         private Builder() {}
 

@@ -5,7 +5,8 @@ import java.time.Instant;
 
 /**
  * Bounds on how long a call may take, waits and retries included. A Retry-After that would end past
- * them is thrown as the error it came with. Interrupting the calling thread stops a call at once.
+ * them is thrown as the error it came with. Interrupting the calling thread stops a call, which first
+ * cleans up what it left half done, such as an open upload.
  */
 public abstract class WaitOptions {
     final Duration timeout;

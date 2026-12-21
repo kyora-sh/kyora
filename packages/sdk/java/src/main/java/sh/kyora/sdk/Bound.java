@@ -2,6 +2,7 @@ package sh.kyora.sdk;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.TimeoutException;
 
 /** The moment a call has to end by, on the monotonic clock. */
 record Bound(long end, boolean limited) {
@@ -45,5 +46,11 @@ record Bound(long end, boolean limited) {
 
     boolean expired() {
         return left() == 0;
+    }
+
+    /** ends a read that has more to hand out although its thread was interrupted or its time is up */
+    void check() throws InterruptedException, TimeoutException {
+        if (Thread.interrupted()) throw new InterruptedException();
+        if (expired()) throw new TimeoutException();
     }
 }

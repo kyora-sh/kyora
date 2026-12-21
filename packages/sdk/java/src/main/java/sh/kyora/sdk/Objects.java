@@ -100,7 +100,10 @@ public final class Objects {
         return put(bucket, key, text.getBytes(StandardCharsets.UTF_8), options);
     }
 
-    /** Stores a stream at the key, read part by part and left open. The options' bounds cover the whole upload. */
+    /**
+     * Stores a stream at the key, read part by part. The options' bounds cover the whole upload. The
+     * stream is left open, except that a timeout, deadline or interrupt in the middle of a read closes it.
+     */
     public PutObjectResponse put(String bucket, String key, InputStream data, PutOptions options) {
         return put(bucket, key, Upload.of("putObject", Bound.of(options, null), data), options);
     }
@@ -131,8 +134,7 @@ public final class Objects {
                 long expected = number;
                 String etag = transport.json(Operation.PUT_OBJECT, at(bucket, key).query("uploadId", opened.id()).query("partNumber", number).with(part), call, fields -> {
                     PutPartResponse answer = PutPartResponse.fromMap(fields);
-                    if (answer.partNumber() != expected) throw new KyoraException("bad_response", 0, "invalid part receipt");
-                    return Files.etag(answer.etag());
+                    return Files.receipt(expected, answer.partNumber(), answer.etag());
                 });
                 parts.add(CompleteMultipartObjectRequest.PartsItem.builder().partNumber(number).etag(etag).build());
             }
@@ -141,7 +143,7 @@ public final class Objects {
         } catch (RuntimeException | Error error) {
             if (upload[0] != null) {
                 Transport.Call cleanUp = new Transport.Call(Files.ABORT_TIMEOUT, Bound.NONE, options.headers, RetryOptions.NONE);
-                source.abort(() -> transport.json(Operation.DELETE_OBJECT, at(bucket, key).query("uploadId", upload[0]), cleanUp));
+                Background.cleanUp(() -> transport.json(Operation.DELETE_OBJECT, at(bucket, key).query("uploadId", upload[0]), cleanUp));
             }
             throw error;
         }

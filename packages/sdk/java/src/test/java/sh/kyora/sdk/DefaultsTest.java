@@ -109,9 +109,11 @@ class DefaultsTest {
 
     /** a stream has no timeout of its own, but an error answer that stalls still ends */
     @Test
-    void aStalledErrorBodyOfAStreamTimesOut() {
-        waits.answers.add(new Answer(400, Map.of(), "{", false));
-        assertEquals("timeout", assertThrows(KyoraException.class, () -> client(Duration.ofMillis(200)).storage().objects().getStream("b", "k")).code());
+    void ofErrorAnswers() {
+        assertSeconds(30, Transport.errorBound(null, System.nanoTime(), Bound.NONE).left());
+        assertSeconds(30, Transport.errorBound(Duration.ofMinutes(2), System.nanoTime(), Bound.NONE).left());
+        assertSeconds(10, Transport.errorBound(Duration.ofSeconds(10), System.nanoTime(), Bound.NONE).left());
+        assertSeconds(90, Transport.errorBound(null, System.nanoTime(), Bound.after(Duration.ofSeconds(90))).left());
     }
 
     private record Answer(int status, Map<String, List<String>> headers, String body, boolean ends) {}

@@ -66,10 +66,10 @@ final class Upload {
         try {
             return pending.get(until.left(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException expired) {
-            pending.cancel(true);
+            abandon(pending);
             throw KyoraException.timeout(operation);
         } catch (InterruptedException interrupted) {
-            pending.cancel(true);
+            abandon(pending);
             throw Transport.cancelled(operation);
         } catch (ExecutionException error) {
             if (error.getCause() instanceof IOException broken) throw new UncheckedIOException(broken);
@@ -78,21 +78,14 @@ final class Upload {
         }
     }
 
+    /** ends a read that may ignore interrupts, and keeps it from taking bytes later */
+    private void abandon(Future<?> pending) {
+        pending.cancel(true);
+        Background.close(stream);
+    }
+
     static int partSize(Operation operation, long size) {
         if (size < MIN_PART_BYTES || size > MAX_PART_BYTES) throw KyoraException.of(operation, "bad_response", 200, "kyora asked for " + size + "-byte parts");
         return (int) size;
-    }
-
-    /** aborts a failed upload, best effort: an interrupted caller hears back at once, any other by its deadline */
-    void abort(Runnable request) {
-        Future<?> pending = Background.THREADS.submit(request);
-        if (Thread.currentThread().isInterrupted()) return;
-        try {
-            pending.get(until.left(), TimeUnit.NANOSECONDS);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException ignored) {
-            // the failure that led here is the one to report
-        }
     }
 }

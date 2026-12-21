@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,13 +34,16 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 /** Sends operations: headers, retries, deadlines and errors. */
 final class Transport {
     private static final Pattern PARAMETER = Pattern.compile("\\{([A-Za-z0-9_]+)\\}");
     private static final Pattern TOKEN = Pattern.compile("[\\x21-\\x7e]+");
     private static final Set<String> REPEATABLE = Set.of("GET", "HEAD", "PUT", "DELETE", "PATCH");
+
+    /** more of an error answer than any error says */
+    private static final int MAX_ERROR_BYTES = 1024 * 1024;
+    private static final int MAX_JSON_BYTES = 64 * 1024 * 1024;
 
     final String baseUrl;
     private final String token;
@@ -76,11 +80,15 @@ final class Transport {
     private Object redactAll(Object value) {
         if (token == null) return value;
         if (value instanceof String text) return redact(text);
-        if (value instanceof List<?> items) return items.stream().map(this::redactAll).collect(Collectors.toCollection(ArrayList::new));
+        if (value instanceof List<?> items) {
+            List<Object> out = new ArrayList<>();
+            for (Object item : items) out.add(redactAll(item));
+            return Collections.unmodifiableList(out);
+        }
         if (value instanceof Map<?, ?> map) {
             Map<String, Object> out = new LinkedHashMap<>();
             map.forEach((key, item) -> out.put(redact((String) key), redactAll(item)));
-            return out;
+            return Collections.unmodifiableMap(out);
         }
         return value;
     }
@@ -137,8 +145,12 @@ final class Transport {
     /** a slice of bytes to send */
     record Slice(byte[] data, int offset, int length) {}
 
-    /** the bounds, headers and retries of one call */
-    record Call(Duration timeout, Bound deadline, Map<String, String> headers, RetryOptions retry) {
+    /** the bounds, headers and retries of one call, and what ends it from another thread */
+    record Call(Duration timeout, Bound deadline, Map<String, String> headers, RetryOptions retry, Stop stop) {
+        Call(Duration timeout, Bound deadline, Map<String, String> headers, RetryOptions retry) {
+            this(timeout, deadline, headers, retry, new Stop());
+        }
+
         static Call of(WaitOptions options) {
             RequestOptions request = options instanceof RequestOptions value ? value : null;
             return new Call(options.timeout, Bound.at(options.deadline), request == null ? Map.of() : request.headers, request == null ? null : request.retry);
@@ -149,17 +161,13 @@ final class Transport {
         }
 
         Call within(Duration timeout, Bound deadline) {
-            return new Call(timeout, deadline, headers, retry);
-        }
-
-        Call retry(RetryOptions value) {
-            return new Call(timeout, deadline, headers, value);
+            return new Call(timeout, deadline, headers, retry, stop);
         }
     }
 
     record Answer(int status, HttpHeaders headers, Chunks body, Bound until) {
         byte[] bytes() throws IOException, InterruptedException, TimeoutException {
-            return body.all(until);
+            return body.all(until, Integer.MAX_VALUE);
         }
 
         String header(String name) {
@@ -225,14 +233,20 @@ final class Transport {
 
     /** a call whose answer is one model, or what `model` takes from it */
     <T> T json(Operation operation, Parts parts, Call call, Function<Map<String, ?>, T> model) {
-        return request(operation, parts, call, (answer, attempt) -> model(operation, answer.status(), readJson(operation, answer), model));
+        return request(operation, parts, call, (answer, attempt) -> model(operation, answer, model));
+    }
+
+    static <T> T model(Operation operation, Answer answer, Function<Map<String, ?>, T> model) throws IOException, InterruptedException, TimeoutException {
+        return model(operation, answer.status(), readJson(operation, answer), model);
     }
 
     @SuppressWarnings("unchecked")
-    static <T> T model(Operation operation, int status, Object value, Function<Map<String, ?>, T> model) {
+    private static <T> T model(Operation operation, int status, Object value, Function<Map<String, ?>, T> model) {
         if (!(value instanceof Map<?, ?>)) throw KyoraException.of(operation, "bad_response", status, "the answer is not a JSON object");
         try {
-            return model.apply((Map<String, ?>) value);
+            T out = model.apply((Map<String, ?>) value);
+            if (out instanceof KyoraModel answer) answer.answered(operation, status);
+            return out;
         } catch (KyoraException malformed) {
             throw KyoraException.of(operation, "bad_response", status, malformed.getMessage());
         }
@@ -240,7 +254,8 @@ final class Transport {
 
     static Object readJson(Operation operation, Answer answer) throws IOException, InterruptedException, TimeoutException {
         if (answer.status() == 204) return null;
-        byte[] text = answer.bytes();
+        byte[] text = answer.body().all(answer.until(), MAX_JSON_BYTES);
+        if (text.length > MAX_JSON_BYTES) throw KyoraException.of(operation, "bad_response", answer.status(), "the answer is longer than " + MAX_JSON_BYTES + " bytes");
         if (text.length == 0) return null;
         try {
             return Json.parse(text);
@@ -271,7 +286,7 @@ final class Transport {
     <T> T request(Operation operation, Parts parts, Call call, Reader<T> reader) {
         Duration limit = call.timeout() != null ? call.timeout() : operation.streams() ? null : timeout;
         Bound until = Bound.after(limit).and(call.deadline());
-        RetryOptions policy = call.retry() == null ? retry : call.retry().over(retry);
+        RetryOptions policy = policy(call.retry());
         Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         headers.put("user-agent", userAgent);
         headers.putAll(call.headers());
@@ -287,7 +302,7 @@ final class Transport {
                 KyoraException error;
                 try {
                     long sent = System.nanoTime();
-                    Answer answer = once(operation, parts, headers, until);
+                    Answer answer = once(operation, parts, headers, until, call.stop());
                     boolean kept = false;
                     try {
                         if (answer.status() < 300 || (parts.acceptMissing && answer.status() == 404)) {
@@ -297,7 +312,7 @@ final class Transport {
                             T open = (T) answer;
                             return open;
                         }
-                        error = failure(operation, answer, errorBound(operation, parts, sent, until));
+                        error = failure(operation, answer, errorBound(parts.headersTimeout, sent, until));
                     } finally {
                         if (!kept) answer.body().close();
                     }
@@ -312,17 +327,22 @@ final class Transport {
                 if (parts.body instanceof InputStream || !(repeatable || error.status() == 429)) throw error;
                 long wait = error.retryAfterMs() != null ? error.retryAfterMs() : policy.backoffMs(attempt);
                 if (wait > policy.maxRetryAfter().toMillis() || !until.allows(wait)) throw error;
-                pause(wait);
+                call.stop().pause(wait);
             }
         } catch (InterruptedException interrupted) {
             throw cancelled(operation.id());
         }
     }
 
-    /** how long an error body may take: a stream has no bound of its own, so it gets that of its headers, else the client's timeout */
-    private Bound errorBound(Operation operation, Parts parts, long sent, Bound until) {
-        if (parts.headersTimeout != null) return new Bound(sent + parts.headersTimeout.toNanos(), true).and(until);
-        return operation.streams() ? Bound.after(timeout).and(until) : until;
+    /** a call's own retries over the client's */
+    RetryOptions policy(RetryOptions own) {
+        return own == null ? retry : own.over(retry);
+    }
+
+    /** until when an error body may be read: within the time of its headers, and never without a limit */
+    static Bound errorBound(Duration headersTimeout, long sent, Bound until) {
+        Bound headers = headersTimeout == null ? Bound.NONE : new Bound(sent + headersTimeout.toNanos(), true);
+        return headers.and(until.limited() ? until : Bound.after(Defaults.ERROR_BODY_TIMEOUT));
     }
 
     static void pause(long ms) throws InterruptedException {
@@ -336,7 +356,7 @@ final class Transport {
         return new CancellationException(operation + ": the call was interrupted");
     }
 
-    private Answer once(Operation operation, Parts parts, Map<String, String> headers, Bound until) throws InterruptedException, TimeoutException {
+    private Answer once(Operation operation, Parts parts, Map<String, String> headers, Bound until, Stop stop) throws InterruptedException, TimeoutException {
         HttpRequest.Builder request = HttpRequest.newBuilder(uri(operation, parts));
         // the JDK offers an h2c upgrade on plain http, which proxies and simple servers trip over
         request.version(baseUrl.startsWith("https:") ? HttpClient.Version.HTTP_2 : HttpClient.Version.HTTP_1_1);
@@ -345,17 +365,16 @@ final class Transport {
         if (token != null) all.put("authorization", "Bearer " + token);
         request.method(operation.method(), publisher(operation, parts, all));
         all.forEach(request::setHeader);
-        if (Thread.interrupted()) throw new InterruptedException();
-        if (until.expired()) throw new TimeoutException();
-        CompletableFuture<HttpResponse<Chunks>> pending = http.sendAsync(request.build(), info -> new Chunks());
+        until.check();
+        Chunks body = new Chunks();
+        CompletableFuture<HttpResponse<Chunks>> pending = stop.send(() -> http.sendAsync(request.build(), info -> body));
         HttpResponse<Chunks> response;
         try {
             response = pending.get(Bound.after(parts.headersTimeout).and(until).left(), TimeUnit.NANOSECONDS);
-        } catch (InterruptedException | TimeoutException stopped) {
-            pending.whenComplete((late, error) -> {
-                if (late != null) late.body().close();
-            });
+        } catch (InterruptedException | TimeoutException | CancellationException stopped) {
             pending.cancel(true);
+            body.close();
+            if (parts.body instanceof InputStream stream) Background.close(stream);
             throw stopped;
         } catch (ExecutionException error) {
             throw network(operation, "can't reach " + baseUrl, error.getCause());
@@ -402,34 +421,39 @@ final class Transport {
     }
 
     @SuppressWarnings("unchecked")
-    private KyoraException failure(Operation operation, Answer answer, Bound until) throws InterruptedException, TimeoutException {
+    private KyoraException failure(Operation operation, Answer answer, Bound until) throws InterruptedException {
         byte[] bytes;
         try {
-            bytes = answer.body().all(until);
+            bytes = answer.body().all(until, MAX_ERROR_BYTES);
+        } catch (TimeoutException stalled) {
+            // kyora had answered, so nothing is left to find out by asking again
+            throw new KyoraException.Details("timeout", 0, operation.id() + ": the error answer (HTTP " + answer.status() + ") did not end in time").operation(operation.id()).finalRefusal(true).build();
         } catch (IOException broken) {
             // the status is known and says enough
             bytes = new byte[0];
         }
-        Map<String, Object> body = null;
+        // read before the token is taken out, which can hit a field's name
+        Map<?, ?> said = Map.of();
         try {
-            if (redactAll(Json.parse(bytes)) instanceof Map<?, ?> map) body = (Map<String, Object>) map;
+            if (Json.parse(bytes) instanceof Map<?, ?> map) said = map;
         } catch (IOException notJson) {
             // a gateway's page: its status says what is known
         }
-        Map<String, Object> fields = body == null ? Map.of() : body;
         int status = answer.status();
-        String code = fields.get("error") instanceof String text && !text.isEmpty() ? text : "http_" + status;
+        String code = said.get("error") instanceof String text && !text.isEmpty() ? text : "http_" + status;
         String raw = redact(new String(bytes, StandardCharsets.UTF_8).strip());
         String message = "HTTP " + status;
-        if (fields.get("message") instanceof String text && !text.isEmpty()) message = text;
+        if (said.get("message") instanceof String text && !text.isEmpty()) message = redact(text);
         else if (!raw.isEmpty() && !raw.startsWith("<")) message = raw.substring(0, Math.min(200, raw.length()));
-        KyoraException.Details details = new KyoraException.Details(code, status, operation.id() + ": " + message).operation(operation.id()).body(body);
-        if (fields.get("retryAfterMs") instanceof Number after && after.doubleValue() >= 0) details.retryAfterMs(Math.round(after.doubleValue()));
+        ErrorClass family = KyoraException.classify(code, status);
+        KyoraException.Details details = new KyoraException.Details(redact(code), status, operation.id() + ": " + message)
+                .operation(operation.id()).errorClass(family).retryable(KyoraException.retryable(code, status)).body((Map<String, Object>) redactAll(said));
+        if (said.get("retryAfterMs") instanceof Number after && after.doubleValue() >= 0 && Double.isFinite(after.doubleValue())) details.retryAfterMs(Math.round(after.doubleValue()));
         else details.retryAfterMs(parseRetryAfter(answer.header("retry-after"), Instant.now()));
-        if (fields.get("retryable") instanceof Boolean retryable) {
-            details.retryable(retryable);
+        if (said.get("retryable") instanceof Boolean retryable) {
+            details.retryable(retryable).finalRefusal(!retryable);
             // a refusal the answer itself calls final is a limit, not something to wait out
-            if (!retryable && KyoraException.classify(code, status) == ErrorClass.TRANSIENT) details.errorClass(ErrorClass.LIMIT);
+            if (!retryable && family == ErrorClass.TRANSIENT) details.errorClass(ErrorClass.LIMIT);
         }
         return details.build();
     }

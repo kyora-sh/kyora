@@ -19,6 +19,8 @@ public final class Defaults {
     public static final Duration EXEC_START_TIMEOUT = Duration.ofMinutes(2);
     /** the first answer of a reattach */
     public static final Duration EXEC_ATTACH_TIMEOUT = Duration.ofSeconds(30);
+    /** reading an error answer of a call that has no timeout */
+    public static final Duration ERROR_BODY_TIMEOUT = Duration.ofSeconds(30);
     /** the silence after which a command's stream counts as broken */
     public static final Duration EXEC_IDLE = Duration.ofMinutes(1);
     /** how long a broken stream is reattached to */

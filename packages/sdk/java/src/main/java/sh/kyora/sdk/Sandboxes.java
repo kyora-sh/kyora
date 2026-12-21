@@ -4,7 +4,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 import sh.kyora.sdk.model.CreateSandboxRequest;
 import sh.kyora.sdk.model.NetworkUpdateRequest;
 import sh.kyora.sdk.model.NetworkUpdateResponse;
@@ -56,7 +55,7 @@ public final class Sandboxes {
         Transport.Parts parts = Transport.Parts.body(body);
         parts.idempotencyKey = key;
         Created created = transport.request(Operation.CREATE_SANDBOX, parts, Transport.Call.of(options).within(Bound.FOREVER, until), (answer, attempt) ->
-                new Created(Transport.model(Operation.CREATE_SANDBOX, answer.status(), Transport.readJson(Operation.CREATE_SANDBOX, answer), Placement::of), Transport.replayed(answer)));
+                new Created(Placement.read(Operation.CREATE_SANDBOX, answer), Transport.replayed(answer)));
         boolean owned = key == null || created.replayed().equals(Optional.of(false));
         if (created.placement().ticket().isPresent()) return waitInLine(created.placement().ticket().get(), until, options, created.replayed(), owned);
         Sandbox sandbox = created.placement().sandbox().orElseThrow();
@@ -75,6 +74,7 @@ public final class Sandboxes {
     private Sandbox waitInLine(QueueTicket ticket, Bound until, CreateOptions options, Optional<Boolean> replayed, boolean owned) {
         try {
             if (options.onReplayed != null) options.onReplayed.accept(replayed);
+            long longest = transport.policy(options.retry).maxRetryAfter().toMillis();
             QueueTicket current = ticket;
             int failures = 0;
             while (true) {
@@ -85,10 +85,12 @@ public final class Sandboxes {
                 try {
                     // an error the ticket answers is the create's own outcome, so the poll itself is never repeated
                     Transport.Call call = new Transport.Call(Duration.ofSeconds(wait + 30), until, Map.of(), RetryOptions.NONE);
-                    placement = transport.json(Operation.GET_QUEUE_TICKET, Transport.Parts.path("ticket", ticket.ticket()).query("wait", wait), call, Placement::of);
+                    placement = ticket(ticket.ticket(), wait, call);
                 } catch (KyoraException error) {
                     if (!lostOnTheWay(error) || ++failures > QUEUE_RETRIES) throw error;
-                    Transport.pause(Math.min(Math.min(5_000, 250L << failures), until.left() / 1_000_000));
+                    Long after = error.retryAfterMs();
+                    if (after != null && (after > longest || !until.allows(after))) throw error;
+                    Transport.pause(after != null ? after : Math.min(Math.min(5_000, 250L << failures), until.left() / 1_000_000));
                     continue;
                 }
                 failures = 0;
@@ -121,7 +123,11 @@ public final class Sandboxes {
 
     /** A queued create's ticket; with a wait, kyora answers once it moves or that many seconds passed (at most 30). */
     public Placement ticket(String ticket, Integer waitSeconds, CallOptions options) {
-        return transport.json(Operation.GET_QUEUE_TICKET, Transport.Parts.path("ticket", ticket).query("wait", waitSeconds), Transport.Call.of(options), Placement::of);
+        return ticket(ticket, waitSeconds, Transport.Call.of(options));
+    }
+
+    private Placement ticket(String ticket, Number waitSeconds, Transport.Call call) {
+        return transport.request(Operation.GET_QUEUE_TICKET, Transport.Parts.path("ticket", ticket).query("wait", waitSeconds), call, (answer, attempt) -> Placement.read(Operation.GET_QUEUE_TICKET, answer));
     }
 
     public void cancelTicket(String ticket) {
@@ -154,14 +160,12 @@ public final class Sandboxes {
     }
 
     private ListPage<Sandbox> list(ListOptions options, String cursor) {
-        ListPage<Sandbox> page = transport.json(Operation.LIST_SANDBOXES, listing(options, cursor), Transport.Call.of(options), fields -> {
+        return transport.json(Operation.LIST_SANDBOXES, listing(options, cursor), Transport.Call.of(options), fields -> {
             SandboxList answer = SandboxList.fromMap(fields);
-            return ListPage.of(answer.sandboxes(), answer.nextCursor());
+            if (options.labels == null) return ListPage.of(answer.sandboxes(), answer.nextCursor());
+            // a server that ignored the filter never widens a listing
+            return ListPage.of(answer.sandboxes().stream().filter(sandbox -> sandbox.labels().entrySet().containsAll(options.labels.entrySet())).toList(), answer.nextCursor());
         });
-        if (options.labels == null) return page;
-        // a server that ignored the filter never widens a listing
-        List<Sandbox> matching = page.items().stream().filter(sandbox -> sandbox.labels().entrySet().containsAll(options.labels.entrySet())).collect(Collectors.toUnmodifiableList());
-        return ListPage.of(matching, page.nextCursor());
     }
 
     static Transport.Parts listing(ListOptions options, String cursor) {
@@ -229,22 +233,22 @@ public final class Sandboxes {
     /** Polls until the sandbox runs, for up to an hour by default; one that failed, was lost or destroyed is an error. */
     public Sandbox waitUntilRunning(String id, PollOptions options) {
         Bound until = Bound.of(options, Defaults.POLL_TIMEOUT);
-        return waitUntilRunning(get(id, Transport.Call.until(until)), options, until);
+        return waitUntilRunning(get(id, Transport.Call.until(until)), options, Transport.Call.until(until));
     }
 
     /** The same, starting from a state you already have. */
     public Sandbox waitUntilRunning(Sandbox sandbox, PollOptions options) {
-        return waitUntilRunning(sandbox, options, Bound.of(options, Defaults.POLL_TIMEOUT));
+        return waitUntilRunning(sandbox, options, Transport.Call.until(Bound.of(options, Defaults.POLL_TIMEOUT)));
     }
 
-    Sandbox waitUntilRunning(Sandbox sandbox, PollOptions options, Bound until) {
+    Sandbox waitUntilRunning(Sandbox sandbox, PollOptions options, Transport.Call polling) {
         String id = sandbox.id();
         return Poll.until(Operation.GET_SANDBOX, sandbox, call -> get(id, call), current -> {
             SandboxStatus status = current.status();
             if (status.equals(SandboxStatus.FAILED) || status.equals(SandboxStatus.LOST) || status.equals(SandboxStatus.DESTROYED)) {
-                throw new KyoraException.Details("sandbox_ended", 0, "sandbox " + id + " is " + status).operation(Operation.GET_SANDBOX.id()).errorClass(ErrorClass.CONFLICT).retryable(false).build();
+                throw new KyoraException.Details("sandbox_ended", 0, transport.redact("sandbox " + id + " is " + status)).operation(Operation.GET_SANDBOX.id()).errorClass(ErrorClass.CONFLICT).retryable(false).build();
             }
             return status.equals(SandboxStatus.RUNNING);
-        }, options.onProgress, options.interval, until);
+        }, options.onProgress, options.interval, polling);
     }
 }

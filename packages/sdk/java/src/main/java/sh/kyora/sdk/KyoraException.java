@@ -20,6 +20,7 @@ public class KyoraException extends RuntimeException {
     private final ErrorClass errorClass;
     private final boolean retryable;
     private final Long retryAfterMs;
+    private final boolean finalRefusal;
     private final String operation;
     private final transient Map<String, Object> body;
     private String sandboxId;
@@ -35,6 +36,7 @@ public class KyoraException extends RuntimeException {
         errorClass = details.errorClass != null ? details.errorClass : classify(code, status);
         retryable = details.retryable != null ? details.retryable : retryable(code, status);
         retryAfterMs = details.retryAfterMs;
+        finalRefusal = details.finalRefusal;
         operation = details.operation;
         body = details.body;
     }
@@ -90,9 +92,9 @@ public class KyoraException extends RuntimeException {
         return this.code.equals(code);
     }
 
-    /** kyora's own word that repeating won't help, which rules out that only the answer was lost */
+    /** kyora refused, which rules out that only the answer was lost, and nothing it said invites another try */
     boolean finalRefusal() {
-        return Boolean.FALSE.equals(body().get("retryable"));
+        return finalRefusal;
     }
 
     static ErrorClass classify(String code, int status) {
@@ -107,7 +109,7 @@ public class KyoraException extends RuntimeException {
         }
     }
 
-    private static boolean retryable(String code, int status) {
+    static boolean retryable(String code, int status) {
         switch (code) {
             case "timeout", "network_error", "stream_lost":
                 return true;
@@ -126,6 +128,7 @@ public class KyoraException extends RuntimeException {
         ErrorClass errorClass;
         Boolean retryable;
         Long retryAfterMs;
+        boolean finalRefusal;
         String operation;
         Map<String, Object> body;
         Throwable cause;
@@ -153,6 +156,11 @@ public class KyoraException extends RuntimeException {
 
         Details retryAfterMs(Long value) {
             retryAfterMs = value;
+            return this;
+        }
+
+        Details finalRefusal(boolean value) {
+            finalRefusal = value;
             return this;
         }
 

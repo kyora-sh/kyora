@@ -20,9 +20,11 @@ final class BodyStream extends InputStream {
     }
 
     private boolean fill() {
-        while (chunk != null && position == chunk.length) {
+        while (chunk != null) {
             try {
-                chunk = answer.body().next(answer.until().left());
+                answer.until().check();
+                if (position < chunk.length) return true;
+                chunk = answer.body().next(answer.until());
                 position = 0;
             } catch (TimeoutException expired) {
                 close();
@@ -35,7 +37,7 @@ final class BodyStream extends InputStream {
                 throw transport.network(operation, "the answer broke off", broken);
             }
         }
-        return chunk != null;
+        return false;
     }
 
     @Override
@@ -61,6 +63,7 @@ final class BodyStream extends InputStream {
 
     @Override
     public void close() {
+        if (chunk != null) position = chunk.length;
         answer.body().close();
     }
 }

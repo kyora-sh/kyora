@@ -22,6 +22,7 @@ public final class ScopeOptions extends RequestOptions {
 
         /** an organization's tokens instead of your own */
         public Builder org(String value) {
+            if (value != null && value.isEmpty()) throw new IllegalArgumentException("org must not be empty");
             org = value;
             return this;
         }

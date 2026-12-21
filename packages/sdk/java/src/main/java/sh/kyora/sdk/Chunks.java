@@ -56,10 +56,15 @@ final class Chunks implements HttpResponse.BodySubscriber<Chunks>, AutoCloseable
         queue.add(END);
     }
 
-    /** the next bytes, or null at the end */
-    byte[] next(long nanos) throws IOException, InterruptedException, TimeoutException {
+    byte[] next(Bound until) throws IOException, InterruptedException, TimeoutException {
+        return next(until, Long.MAX_VALUE);
+    }
+
+    /** the next bytes, or null at the end; what already arrived is late once the bound has passed, but never idle */
+    byte[] next(Bound until, long idleNanos) throws IOException, InterruptedException, TimeoutException {
+        until.check();
         if (last == null) {
-            Object item = queue.poll(nanos, TimeUnit.NANOSECONDS);
+            Object item = queue.poll(Math.min(until.left(), idleNanos), TimeUnit.NANOSECONDS);
             if (item == null) throw new TimeoutException();
             if (item instanceof byte[] chunk) {
                 synchronized (this) {
@@ -73,9 +78,10 @@ final class Chunks implements HttpResponse.BodySubscriber<Chunks>, AutoCloseable
         throw last instanceof IOException error ? error : new IOException(((Throwable) last).getMessage());
     }
 
-    byte[] all(Bound until) throws IOException, InterruptedException, TimeoutException {
+    /** the whole body, or when it is longer than this its beginning, which is longer too */
+    byte[] all(Bound until, int max) throws IOException, InterruptedException, TimeoutException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        for (byte[] chunk = next(until.left()); chunk != null; chunk = next(until.left())) out.writeBytes(chunk);
+        for (byte[] chunk = next(until); chunk != null && out.size() <= max; chunk = next(until)) out.writeBytes(chunk);
         return out.toByteArray();
     }
 
@@ -84,6 +90,7 @@ final class Chunks implements HttpResponse.BodySubscriber<Chunks>, AutoCloseable
         if (closed) return;
         closed = true;
         if (subscription != null) subscription.cancel();
+        queue.clear();
         queue.add(new IOException("closed"));
     }
 }

@@ -67,6 +67,8 @@ public final class Buckets {
 
     private static DeleteBucketResponse progress(DeleteBucketResponse answer, boolean force) {
         if (answer.deleted() != answer.done() || answer.objectsDeleted() < 0 || (!force && !answer.done())) throw new KyoraException("bad_response", 0, "invalid deletion progress");
+        // the sum of all answers is rebuilt from the last one, which needs its name
+        answer.name();
         return answer;
     }
 

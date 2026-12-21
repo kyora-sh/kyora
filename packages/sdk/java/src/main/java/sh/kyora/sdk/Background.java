@@ -1,5 +1,7 @@
 package sh.kyora.sdk;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -27,6 +29,17 @@ final class Background {
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
         }
+    }
+
+    /** closes a stream some thread may still be reading, which can block as long as that read */
+    static void close(InputStream stream) {
+        THREADS.execute(() -> {
+            try {
+                stream.close();
+            } catch (IOException ignored) {
+                // the failure that led here is the one to report
+            }
+        });
     }
 
     /** a future of a blocking call; cancelling it interrupts the call */

@@ -11,20 +11,20 @@ final class Poll {
 
     private Poll() {}
 
-    static <T> T until(Operation operation, T first, Function<Transport.Call, T> next, Predicate<T> done, Consumer<T> onProgress, Duration interval, Bound until) {
+    static <T> T until(Operation operation, T first, Function<Transport.Call, T> next, Predicate<T> done, Consumer<T> onProgress, Duration interval, Transport.Call call) {
         long delay = interval != null ? interval.toMillis() : 1_000;
         T current = first;
         while (true) {
             if (onProgress != null) onProgress.accept(current);
             if (done.test(current)) return current;
-            if (!until.allows(delay)) throw KyoraException.timeout(operation.id());
+            if (!call.deadline().allows(delay)) throw KyoraException.timeout(operation.id());
             try {
                 Transport.pause(delay);
             } catch (InterruptedException interrupted) {
                 throw Transport.cancelled(operation.id());
             }
             delay = Math.min(MAX_DELAY_MS, delay * 2);
-            current = next.apply(Transport.Call.until(until));
+            current = next.apply(call);
         }
     }
 }

@@ -51,7 +51,10 @@ public final class Files {
         return uploadTar(sandbox, Upload.of("uploadTar", Bound.of(options, null), archive), options);
     }
 
-    /** The same from a stream, read part by part and left open. The options' bounds cover the whole upload. */
+    /**
+     * The same from a stream, read part by part. The options' bounds cover the whole upload. The
+     * stream is left open, except that a timeout, deadline or interrupt in the middle of a read closes it.
+     */
     public PushFilesResponse uploadTar(String sandbox, InputStream archive, UploadOptions options) {
         return uploadTar(sandbox, Upload.of("uploadTar", Bound.of(options, null), archive), options);
     }
@@ -78,7 +81,11 @@ public final class Files {
             for (int n = 1; ; n++) {
                 Transport.Slice part = source.next(opened.partSize());
                 if (part.length() == 0) break;
-                String etag = transport.json(Operation.UPLOAD_PART, Transport.Parts.path("id", sandbox).and("upload", opened.id()).and("n", n).with(part), call, fields -> etag(UploadPartResponse.fromMap(fields).etag()));
+                long expected = n;
+                String etag = transport.json(Operation.UPLOAD_PART, Transport.Parts.path("id", sandbox).and("upload", opened.id()).and("n", n).with(part), call, fields -> {
+                    UploadPartResponse answer = UploadPartResponse.fromMap(fields);
+                    return receipt(expected, answer.n(), answer.etag());
+                });
                 parts.add(CompleteUploadRequest.PartsItem.builder().n(n).etag(etag).build());
             }
             CompleteUploadRequest complete = CompleteUploadRequest.builder().parts(parts).build();
@@ -86,14 +93,15 @@ public final class Files {
         } catch (RuntimeException | Error error) {
             if (upload[0] != null) {
                 Transport.Call cleanUp = new Transport.Call(ABORT_TIMEOUT, Bound.NONE, options.headers, RetryOptions.NONE);
-                source.abort(() -> transport.json(Operation.ABORT_UPLOAD, Transport.Parts.path("id", sandbox).and("upload", upload[0]), cleanUp));
+                Background.cleanUp(() -> transport.json(Operation.ABORT_UPLOAD, Transport.Parts.path("id", sandbox).and("upload", upload[0]), cleanUp));
             }
             throw error;
         }
     }
 
-    static String etag(String etag) {
-        if (etag.isBlank()) throw new KyoraException("bad_response", 0, "invalid part receipt");
+    /** the etag of a part's receipt, which has to name the part that was sent */
+    static String receipt(long expected, long number, String etag) {
+        if (number != expected || etag.isBlank()) throw new KyoraException("bad_response", 0, "invalid part receipt");
         return etag;
     }
 

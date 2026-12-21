@@ -32,15 +32,16 @@ public final class Snapshots {
         Snapshot snapshot = transport.json(Operation.CREATE_SNAPSHOT, Transport.Parts.path("id", sandbox).with(request), Transport.Call.of(options).within(Defaults.CREATE_TIMEOUT, until), Snapshot::fromMap);
         if (!options.wait) return snapshot;
         String id = snapshot.id();
+        Transport.Call polling = Transport.Call.of(options).within(null, until);
         return Poll.until(Operation.GET_SNAPSHOT, snapshot, call -> get(id, call), current -> {
             if (current.status().equals("failed")) {
-                throw new KyoraException.Details("snapshot_failed", 0, "snapshot " + id + " failed: " + current.error().orElse("no reason given")).operation(Operation.GET_SNAPSHOT.id()).build();
+                throw new KyoraException.Details("snapshot_failed", 0, transport.redact("snapshot " + id + " failed: " + current.error().orElse("no reason given"))).operation(Operation.GET_SNAPSHOT.id()).build();
             }
             if (current.status().equals("deleted")) {
-                throw new KyoraException.Details("not_found", 404, "snapshot " + id + " was deleted").operation(Operation.GET_SNAPSHOT.id()).build();
+                throw new KyoraException.Details("not_found", 404, transport.redact("snapshot " + id + " was deleted")).operation(Operation.GET_SNAPSHOT.id()).build();
             }
             return current.status().equals("ready");
-        }, options.onProgress, options.interval, until);
+        }, options.onProgress, options.interval, polling);
     }
 
     public Snapshot get(String id) {
@@ -116,7 +117,7 @@ public final class Snapshots {
         PollOptions.Builder poll = PollOptions.builder().onProgress(options.onProgress);
         if (options.interval != null) poll.interval(options.interval);
         try {
-            return sandboxes.waitUntilRunning(sandbox, poll.build(), until);
+            return sandboxes.waitUntilRunning(sandbox, poll.build(), Transport.Call.of(options).within(null, until));
         } catch (RuntimeException | Error error) {
             if (key == null || replayed.get().equals(Optional.of(false))) Background.cleanUp(() -> sandboxes.delete(sandbox.id()));
             else if (error instanceof KyoraException failure) failure.leave(sandbox.id());
