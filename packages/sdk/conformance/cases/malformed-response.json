@@ -42,6 +42,7 @@
     {
       "method": "storage.objects.head",
       "args": {"bucket":"demo","key":"big"},
+      "options": {"retry":false},
       "requests": [
         {
           "method": "HEAD",
@@ -49,7 +50,12 @@
           "reply": {"status":200,"headers":{"content-length":"wrong"}}
         }
       ],
-      "expect": {"error":{"code":"bad_response","class":"unavailable","operation":"headObject","retryable":false}}
+      "expect": {
+        "error": [
+          {"code":"bad_response","class":"unavailable","operation":"headObject","retryable":false,"retryAfterMs":null},
+          {"code":"network_error","class":"transient","operation":"headObject","retryable":true,"retryAfterMs":null}
+        ]
+      }
     }
   ]
 }

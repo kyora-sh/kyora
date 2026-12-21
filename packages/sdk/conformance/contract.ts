@@ -37,7 +37,7 @@ export interface Case {
     ignoreResponseFields?: string[]
     inspect?: boolean
     requests: Step[]
-    expect: { result?: unknown; error?: Record<string, unknown>; events?: unknown[] }
+    expect: { result?: unknown; error?: Record<string, unknown> | Record<string, unknown>[]; events?: unknown[] }
   }[]
 }
 

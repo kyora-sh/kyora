@@ -71,7 +71,10 @@ function verify(call: Case["calls"][number], reply: Record<string, unknown>, tok
         !(error.operation === null || typeof error.operation === "string")) {
       throw new Error(`expected typed error, got ${JSON.stringify(error)}`)
     }
-    for (const [key, value] of Object.entries(call.expect.error)) compare(`error.${key}`, value, error[key])
+    const variants = [call.expect.error].flat()
+    const expected = variants.find((variant) => variant.code === error.code)
+    if (!expected) compare("error.code", variants.map((variant) => variant.code), error.code)
+    for (const [key, value] of Object.entries(expected!)) compare(`error.${key}`, value, error[key])
   } else {
     for (const path of call.ignoreResponseFields ?? []) {
       const keys = path.split(".")

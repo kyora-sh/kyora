@@ -36,6 +36,24 @@
       ]
     },
     "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+    "error": {
+      "type": "object",
+      "required": ["code"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {"type": "string"},
+        "class": {"type": "string"},
+        "status": {"type": "integer"},
+        "retryable": {"type": "boolean"},
+        "retryAfterMs": {"type": ["integer", "null"]},
+        "operation": {"type": ["string", "null"]},
+        "message": {"type": "string"},
+        "sandboxId": {"type": "string"},
+        "execId": {"type": ["string", "null"]},
+        "key": {"type": ["string", "null"]},
+        "offsets": {"type": "object"}
+      }
+    },
     "call": {
       "type": "object",
       "additionalProperties": false,
@@ -54,22 +72,10 @@
           "properties": {
             "result": {},
             "error": {
-              "type": "object",
-              "required": ["code"],
-              "additionalProperties": false,
-              "properties": {
-                "code": {"type": "string"},
-                "class": {"type": "string"},
-                "status": {"type": "integer"},
-                "retryable": {"type": "boolean"},
-                "retryAfterMs": {"type": ["integer", "null"]},
-                "operation": {"type": ["string", "null"]},
-                "message": {"type": "string"},
-                "sandboxId": {"type": "string"},
-                "execId": {"type": ["string", "null"]},
-                "key": {"type": ["string", "null"]},
-                "offsets": {"type": "object"}
-              }
+              "oneOf": [
+                {"$ref": "#/definitions/error"},
+                {"type": "array", "minItems": 2, "items": {"$ref": "#/definitions/error"}}
+              ]
             },
             "events": {"type": "array", "items": {"type": "object"}}
           }

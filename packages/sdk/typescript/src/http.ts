@@ -301,12 +301,6 @@ export class Transport {
       if (signal?.aborted) return signal.reason ?? error
       if (deadline?.signal.aborted || start?.signal.aborted) return timeoutError(operation, this.sanitize(error))
       if (error instanceof KyoraError) return error
-      if (operation === "headObject" && error instanceof Error) {
-        const code = (error as { code?: string }).code ?? (error.cause as { code?: string } | undefined)?.code
-        if (code === "InvalidContentLength" || code === "HPE_INVALID_CONTENT_LENGTH") {
-          return new KyoraError({ code: "bad_response", status: 0, message: "headObject: invalid content length", operation })
-        }
-      }
       return this.wrap(operation, what, error)
     }
     let response: Response
