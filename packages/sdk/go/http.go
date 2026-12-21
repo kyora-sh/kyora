@@ -1,0 +1,367 @@
+package kyora
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+type Params map[string]any
+
+type Input struct {
+	Path, Query          Params
+	Headers              map[string]string
+	ContentType          string
+	Body                 any
+	key                  string
+	keyed, acceptMissing bool
+	headerTimeout        time.Duration
+}
+
+func IsBinaryRequest(op string) bool {
+	media := operations[op].contentType
+	return media != "" && media != "application/json"
+}
+
+func byID(id string) Input { return Input{Path: Params{"id": id}} }
+
+func randomKey() string {
+	var b [16]byte
+	rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("sdk-%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+var placeholder = regexp.MustCompile(`\{([A-Za-z0-9_]+)\}`)
+
+func (in Input) url(op string) (string, *Error) {
+	var invalid *Error
+	path := placeholder.ReplaceAllStringFunc(operations[op].path, func(text string) string {
+		name := text[1 : len(text)-1]
+		v := in.Path[name]
+		if v == nil || fmt.Sprint(v) == "" {
+			invalid = failure(op, "invalid_request", 0, name+" is required")
+			return ""
+		}
+		segments := []string{fmt.Sprint(v)}
+		if name == "objectKey" {
+			segments = strings.Split(segments[0], "/")
+		}
+		for i, part := range segments {
+			if part == "." || part == ".." {
+				invalid = failure(op, "invalid_request", 0, "invalid path segment")
+				return ""
+			}
+			segments[i] = url.PathEscape(part)
+		}
+		return strings.Join(segments, "/")
+	})
+	q := url.Values{}
+	for name, v := range in.Query {
+		switch x := v.(type) {
+		case []string:
+			for _, s := range x {
+				q.Add(name, s)
+			}
+		case []any:
+			for _, s := range x {
+				q.Add(name, fmt.Sprint(s))
+			}
+		case nil:
+		default:
+			q.Set(name, fmt.Sprint(v))
+		}
+	}
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	return path, invalid
+}
+
+func callerKey(explicit string, headers ...map[string]string) (string, *Error) {
+	for _, h := range headers {
+		for k, v := range h {
+			if strings.EqualFold(k, "Idempotency-Key") && v != "" {
+				if explicit != "" && explicit != v {
+					return "", caller("conflicting idempotency keys")
+				}
+				explicit = v
+			}
+		}
+	}
+	return explicit, nil
+}
+
+type payload struct {
+	data   []byte
+	stream io.Reader
+}
+
+func (in Input) prepare(spec operation, h http.Header) (payload, *Error) {
+	if in.Body == nil || spec.contentType == "" {
+		return payload{}, nil
+	}
+	if spec.contentType == "application/json" {
+		h.Set("Content-Type", spec.contentType)
+		data, err := json.Marshal(in.Body)
+		if err != nil {
+			return payload{}, caller("invalid JSON body")
+		}
+		return payload{data: data}, nil
+	}
+	if in.ContentType == "" {
+		in.ContentType = spec.contentType
+	}
+	h.Set("Content-Type", in.ContentType)
+	switch v := in.Body.(type) {
+	case []byte:
+		return payload{data: v}, nil
+	case string:
+		return payload{data: []byte(v)}, nil
+	case io.Reader:
+		return payload{stream: v}, nil
+	default:
+		return payload{}, caller("expected bytes, a string or an io.Reader")
+	}
+}
+
+func pause(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+func fits(ctx context.Context, d time.Duration) bool {
+	deadline, ok := ctx.Deadline()
+	return !ok || time.Until(deadline) > d
+}
+
+type readResponse func(*http.Response, []byte, int) *Error
+
+func (t *transport) request(ctx context.Context, op string, in Input, o CallOptions, read readResponse) (*http.Response, *Error) {
+	spec := operations[op]
+	if o.Timeout != nil || spec.response != "binary" && spec.response != "ndjson" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, value(o.Timeout, t.timeout))
+		if read != nil {
+			defer cancel()
+		} else {
+			return t.open(ctx, cancel, op, in, o)
+		}
+	}
+	return t.attempts(ctx, op, in, o, read)
+}
+
+func (t *transport) open(ctx context.Context, cancel context.CancelFunc, op string, in Input, o CallOptions) (*http.Response, *Error) {
+	r, e := t.attempts(ctx, op, in, o, nil)
+	if e != nil {
+		cancel()
+		return nil, e
+	}
+	r.Body = &streamBody{ReadCloser: r.Body, ctx: ctx, cancel: cancel, op: op}
+	return r, nil
+}
+
+type streamBody struct {
+	io.ReadCloser
+	ctx    context.Context
+	cancel context.CancelFunc
+	op     string
+}
+
+func (b *streamBody) Close() error {
+	b.cancel()
+	if b.ReadCloser.Close() != nil {
+		return failure(b.op, "network_error", 0, "could not close response")
+	}
+	return nil
+}
+
+func (b *streamBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		return n, interrupted(b.ctx, b.op)
+	}
+	return n, err
+}
+
+func (t *transport) attempts(ctx context.Context, op string, in Input, o CallOptions, read readResponse) (*http.Response, *Error) {
+	spec := operations[op]
+	path, e := in.url(op)
+	if e != nil {
+		return nil, e
+	}
+	h := http.Header{}
+	h.Set("User-Agent", t.userAgent)
+	for _, headers := range []map[string]string{o.Headers, in.Headers} {
+		for k, v := range headers {
+			h.Set(k, v)
+		}
+	}
+	if t.token != "" {
+		h.Set("Authorization", "Bearer "+t.token)
+	}
+	if spec.keyed {
+		key, e := callerKey(in.key, o.Headers, in.Headers)
+		if e != nil {
+			return nil, e
+		}
+		if key == "" {
+			key = randomKey()
+		}
+		h.Set("Idempotency-Key", key)
+	}
+	body, e := in.prepare(spec, h)
+	if e != nil {
+		return nil, e
+	}
+	retry := t.retry.with(o.Retry)
+	delay := min(*retry.BaseDelay, *retry.MaxDelay)
+	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil {
+			return nil, interrupted(ctx, op)
+		}
+		var reader io.Reader
+		if body.stream != nil {
+			reader = body.stream
+		} else if body.data != nil {
+			reader = bytes.NewReader(body.data)
+		}
+		req, err := http.NewRequestWithContext(ctx, spec.method, t.baseURL+path, reader)
+		if err != nil {
+			return nil, caller("invalid request")
+		}
+		req.Header = h.Clone()
+		if body.stream != nil || spec.method == "POST" && !spec.keyed && !in.keyed {
+			req.GetBody = nil
+		}
+		r, e := t.once(op, req, in, read, attempt)
+		if e == nil {
+			return r, nil
+		}
+		if ctx.Err() != nil {
+			return nil, interrupted(ctx, op)
+		}
+		unkeyedPost := spec.method == "POST" && !spec.keyed && !in.keyed
+		if !e.Retryable || e.Code == "timeout" || retry.Disabled || attempt >= retry.MaxAttempts ||
+			body.stream != nil || unkeyedPost && e.Status != 429 {
+			return nil, e
+		}
+		wait := delay
+		if e.RetryAfterMs != nil {
+			if *e.RetryAfterMs > retry.MaxRetryAfter.Milliseconds() {
+				return nil, e
+			}
+			wait = time.Duration(*e.RetryAfterMs) * time.Millisecond
+		}
+		if !fits(ctx, wait) {
+			return nil, e
+		}
+		if !pause(ctx, wait) {
+			return nil, interrupted(ctx, op)
+		}
+		delay = min(2*delay, *retry.MaxDelay)
+	}
+}
+
+func (t *transport) once(op string, req *http.Request, in Input, read readResponse, attempt int) (*http.Response, *Error) {
+	ctx, cancel := context.WithCancel(req.Context())
+	var timer *time.Timer
+	if in.headerTimeout > 0 {
+		timer = time.AfterFunc(in.headerTimeout, cancel)
+	}
+	r, err := t.http.Do(req.WithContext(ctx))
+	if timer != nil && !timer.Stop() {
+		cancel()
+		if r != nil {
+			r.Body.Close()
+		}
+		return nil, timeout(op)
+	}
+	if err != nil {
+		cancel()
+		return nil, interrupted(req.Context(), op)
+	}
+	status := r.StatusCode
+	ok := status >= 200 && status < 300 || in.acceptMissing && status == 404
+	if read == nil && ok {
+		r.Request = nil
+		r.Body = &streamBody{ReadCloser: r.Body, ctx: ctx, cancel: cancel, op: op}
+		return r, nil
+	}
+	defer cancel()
+	defer r.Body.Close()
+	if status >= 300 && status < 400 {
+		return nil, bad(op, status, "unexpected redirect")
+	}
+	if in.acceptMissing && ok {
+		return r, read(r, nil, attempt)
+	}
+	data, err := io.ReadAll(r.Body)
+	if err != nil || ctx.Err() != nil {
+		return nil, interrupted(ctx, op)
+	}
+	if !ok {
+		return nil, t.responseError(op, r, data)
+	}
+	return r, read(r, data, attempt)
+}
+
+func (t *transport) stream(ctx context.Context, op string, in Input, o CallOptions) (*http.Response, error) {
+	r, e := t.request(ctx, op, in, o, nil)
+	if e != nil {
+		return nil, e
+	}
+	return r, nil
+}
+
+func decode(op string, status int, data []byte, out any) *Error {
+	if status == 204 {
+		return nil
+	}
+	if json.Unmarshal(data, out) != nil {
+		return bad(op, status, "invalid JSON response")
+	}
+	return nil
+}
+
+func send[T any](ctx context.Context, t *transport, op string, in Input, o CallOptions) (T, error) {
+	var result T
+	_, e := t.request(ctx, op, in, o, func(r *http.Response, data []byte, _ int) *Error {
+		return decode(op, r.StatusCode, data, &result)
+	})
+	if e != nil {
+		var zero T
+		return zero, e
+	}
+	return result, nil
+}
+
+func (t *transport) void(ctx context.Context, op string, in Input, o CallOptions) error {
+	_, err := send[any](ctx, t, op, in, o)
+	return err
+}
+
+func (t *transport) deleted(ctx context.Context, op string, path Params, o CallOptions) (bool, error) {
+	var result bool
+	_, e := t.request(ctx, op, Input{Path: path, acceptMissing: true}, o, func(r *http.Response, _ []byte, attempt int) *Error {
+		result = r.StatusCode != 404 || attempt > 1
+		return nil
+	})
+	if e != nil {
+		return false, e
+	}
+	return result, nil
+}
