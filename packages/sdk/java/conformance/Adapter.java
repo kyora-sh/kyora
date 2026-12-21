@@ -44,6 +44,15 @@ public final class Adapter {
         }
     }
 
+    /** what a callback throws when the call is to fail in it */
+    private static final class CallbackFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        CallbackFailure() {
+            super("the output callback failed");
+        }
+    }
+
     private static final Map<String, Method> METHODS = new LinkedHashMap<>();
     private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task);
@@ -166,7 +175,7 @@ public final class Adapter {
     private Adapter() {}
 
     /** the arguments and options of one call, as the SDK's own types; callbacks land in events */
-    private record Input(Map<String, Object> args, Map<String, Object> options, List<Object> events) {
+    private record Input(Map<String, Object> args, Map<String, Object> options, List<Object> events, boolean failOutput) {
         String text(String name) {
             return (String) args.get(name);
         }
@@ -298,7 +307,10 @@ public final class Adapter {
             millis("reattachWindowMs", builder::reattachWindow);
             millis("idleMs", builder::idle);
             option("cancelOnAbort", builder::cancelOnAbort);
-            return builder.onOutput(output -> events.add(fields("type", output.stream().name().toLowerCase(Locale.ROOT), "data", output.data()))).build();
+            return builder.onOutput(output -> {
+                events.add(fields("type", output.stream().name().toLowerCase(Locale.ROOT), "data", output.data()));
+                if (failOutput) throw new CallbackFailure();
+            }).build();
         }
 
         ByteOffsets from() {
@@ -396,7 +408,7 @@ public final class Adapter {
 
     private static Object result(ExecResult result) {
         return fields(
-                "exitCode", result.exitCode().isPresent() ? result.exitCode().getAsLong() : null, "signal", result.signal(), "timedOut", result.timedOut(), "durationMs", result.durationMs(),
+                "exitCode", result.exitCode().isPresent() ? result.exitCode().getAsLong() : null, "signal", result.signal().map(signal -> signal.number().isPresent() ? (Object) signal.number().getAsLong() : signal.name()), "timedOut", result.timedOut(), "durationMs", result.durationMs(),
                 "stdout", result.stdout(), "stderr", result.stderr(), "truncated", fields("stdout", result.stdoutTruncated(), "stderr", result.stderrTruncated()),
                 "execId", result.execId(), "key", result.key());
     }
@@ -422,6 +434,7 @@ public final class Adapter {
         }
         String code;
         if (error instanceof CancellationException) code = "cancelled";
+        else if (error instanceof CallbackFailure) code = "callback_error";
         else if (error instanceof Untypable || (error instanceof IllegalArgumentException && error.getStackTrace()[0].getClassName().startsWith("sh.kyora.sdk."))) code = "caller_error";
         else throw error;
         return fields("code", code, "class", "invalid", "status", 0, "retryable", false, "retryAfterMs", null, "operation", null, "message", String.valueOf(error.getMessage()));
@@ -430,7 +443,7 @@ public final class Adapter {
     @SuppressWarnings("unchecked")
     private static Object call(Map<String, Object> request) throws IOException {
         Map<String, Object> client = (Map<String, Object>) request.get("client");
-        Input in = new Input((Map<String, Object>) request.get("args"), (Map<String, Object>) request.get("options"), new ArrayList<>());
+        Input in = new Input((Map<String, Object>) request.get("args"), (Map<String, Object>) request.get("options"), new ArrayList<>(), Boolean.TRUE.equals(request.get("failOutput")));
         Map<String, Object> reply = new LinkedHashMap<>();
         Thread caller = Thread.currentThread();
         Runnable stop = () -> {};
@@ -465,7 +478,7 @@ public final class Adapter {
     private static Object describe() {
         RetryOptions retry = RetryOptions.DEFAULT;
         return fields("methods", new ArrayList<>(METHODS.keySet()), "defaults", fields(
-                "baseUrl", Kyora.create().baseUrl(),
+                "baseUrl", Kyora.builder().token("describe").build().baseUrl(),
                 "timeoutMs", Defaults.TIMEOUT.toMillis(),
                 "retry", fields("maxAttempts", retry.maxAttempts(), "baseDelayMs", retry.baseDelay().toMillis(), "maxDelayMs", retry.maxDelay().toMillis(), "maxRetryAfterMs", retry.maxRetryAfter().toMillis()),
                 "timeouts", fields(
