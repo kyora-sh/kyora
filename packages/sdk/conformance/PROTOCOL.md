@@ -14,13 +14,15 @@ First request and example reply (method list abbreviated).
 
 ```json
 {"op":"describe"}
-{"methods":["health","sandboxes.create"],"defaults":{"baseUrl":"https://example.org","timeoutMs":30000,"retry":{"maxAttempts":4,"baseDelayMs":250,"maxDelayMs":5000,"maxRetryAfterMs":30000}}}
+{"methods":["health","sandboxes.create"],"defaults":{"baseUrl":"https://example.org","timeoutMs":30000,"retry":{"maxAttempts":4,"baseDelayMs":250,"maxDelayMs":5000,"maxRetryAfterMs":30000},"timeouts":{"createMs":120000,"queueGraceMs":60000,"pollMs":3600000,"transferMs":600000,"streamMs":null,"execStartMs":120000,"execAttachMs":30000,"execIdleMs":60000,"reattachWindowMs":120000}}}
 ```
 
 Report every implemented method using the exact names in interface.yaml,
 once each in any order. Report the SDK's own defaults, in milliseconds,
 including its real base URL. The driver resolves the expected URL from the
-first OpenAPI server. Do not fetch it.
+first OpenAPI server. Do not fetch it. Report all defaults.timeouts fields
+from the SDK. Null means unbounded. See timeoutPolicy in interface.yaml for
+the methods each timeout applies to.
 
 ## Call
 
@@ -64,7 +66,10 @@ Exactly one of result and error, plus events (always an array). Preserve
 ordered callback events even on error. Use null for void, empty optional
 results and absent nullable fields. Use a single object {"base64":"AP8="}
 for bytes anywhere, standard padded base64. Input byteStream is
-{"chunks":["AA==","/w=="]} with base64 chunks. Drain binary result streams
+{"chunks":["AA==","/w=="]} with base64 chunks. Anywhere an input accepts bytes or byteStream, also
+accept {"fill":0,"size":67108865}. Supply exactly size copies of the byte
+fill (0 to 255) as bytes or a stream. No such shorthand in replies.
+Drain binary result streams
 to a single bytes object, ignoring transport chunk boundaries. For raw
 binary, HEAD or NDJSON responses return {"status":200,"body":{"base64":""}}
 with actual status and all bytes. Raw JSON and void use regular results.
