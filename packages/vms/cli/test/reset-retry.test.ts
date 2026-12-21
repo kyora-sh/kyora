@@ -91,7 +91,8 @@ test("reset deadlines limit retries, leaving healthy downloads and successful st
         await Bun.sleep(15_500)
         return new Response(new Uint8Array(tar.stdout))
       }
-      if (attempt === 1) return reset(mode === "overrun" ? "3" : "0")
+      if (attempt === 1) return reset()
+      if (mode === "overrun" && attempt === 2) return reset("3")
       if (mode === "stream") {
         return new Response(new ReadableStream({
           start(controller) {
@@ -115,8 +116,7 @@ test("reset deadlines limit retries, leaving healthy downloads and successful st
     }
     const child = download ? spawn("pull", ID, "out", "--to", "results") : spawn("ls")
     if (mode === "overrun") {
-      await waitFor(() => times.length, 2000)
-      await Bun.sleep(300)
+      await waitFor(() => times.length === 2, 2000, "the first reset retry")
       process.kill(child.proc.pid, "SIGSTOP")
       try {
         await Bun.sleep(15_100)
@@ -132,7 +132,8 @@ test("reset deadlines limit retries, leaving healthy downloads and successful st
     } else {
       expect(result.code).toBe(125)
       if (mode === "overrun") {
-        expect(times).toHaveLength(1)
+        expect(times).toHaveLength(2)
+        expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(190)
         expect(result.stderr).toContain("kyora cloud restarted while it answered")
       } else {
         await waitFor(() => cancelled, 1000, "reset deadline cancellation")

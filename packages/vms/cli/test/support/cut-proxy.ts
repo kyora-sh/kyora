@@ -2,6 +2,7 @@ import type { Socket, TCPSocketListener } from "bun"
 
 interface Side {
   peer: Socket<Side> | null
+  onClose?: () => void
   /** bytes for this socket its kernel buffer had no room for yet */
   pending: Uint8Array[]
   /** what the client sent before the upstream connection was up */
@@ -44,7 +45,7 @@ function drain(socket: Socket<Side>): void {
  * once, the way a network that goes away (or a restarting host behind a tunnel) does:
  * mid-request or mid-response, with no HTTP answer at all.
  */
-export function startCutProxy(target: string): CutProxy {
+export function startCutProxy(target: string, holdFirst?: { after: number; until: Promise<void>; onClose: () => void }): CutProxy {
   const { hostname, port } = new URL(target)
   const open = new Set<Socket<Side>>()
   let listener: TCPSocketListener<Side>
@@ -70,7 +71,9 @@ export function startCutProxy(target: string): CutProxy {
     socket: {
       open(client) {
         proxy.connections++
-        client.data = { peer: null, pending: [], early: [] }
+        const hold = proxy.connections === 1 ? holdFirst : undefined
+        let received = 0
+        client.data = { peer: null, pending: [], early: [], onClose: hold?.onClose }
         open.add(client)
         void Bun.connect<Side>({
           hostname,
@@ -85,6 +88,12 @@ export function startCutProxy(target: string): CutProxy {
             },
             data: (upstream, chunk) => {
               if (upstream.data.peer) send(upstream.data.peer, new Uint8Array(chunk))
+              if (hold && received < hold.after && (received += chunk.length) >= hold.after) {
+                upstream.pause()
+                void hold.until.then(() => {
+                  if (open.has(upstream)) upstream.resume()
+                })
+              }
             },
             drain,
             close(upstream) {
@@ -105,7 +114,10 @@ export function startCutProxy(target: string): CutProxy {
       drain,
       close(client) {
         open.delete(client)
-        client.data.peer?.end()
+        if (client.data.onClose) {
+          client.data.onClose()
+          client.data.peer?.terminate()
+        } else client.data.peer?.end()
       },
       error(client) {
         open.delete(client)

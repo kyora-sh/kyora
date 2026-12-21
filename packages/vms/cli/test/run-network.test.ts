@@ -40,7 +40,7 @@ async function network(options: Options = {}) {
   env.KYORA_VMS_REATTACH_WINDOW_MS = String(options.window ?? 3000)
   env.KYORA_VMS_TIMEOUT_GRACE_MS = "100"
   let handle: RouteHandler = (_, __, send) => send()
-  const proxy = outageProxy(server.url, (...args) => handle(...args))
+  const proxy = await outageProxy(server.url, (...args) => handle(...args))
   const cut = options.reset ? startCutProxy(proxy.url) : null
   env.KYORA_VMS_URL = cut?.url ?? proxy.url
   const script = options.script ?? "cat input > out || exit 99; printf 'first:last'; exit 17"
@@ -56,7 +56,7 @@ async function network(options: Options = {}) {
       return { server, results: [{ code: result.code, complete: artifact === input }], notes: notes(result.stderr), output: result.stdout }
     }).finally(() => {
       cut?.stop()
-      proxy.stop()
+      return proxy.stop()
     })
     return { ...child, done }
   }
@@ -207,7 +207,7 @@ for (const [phase, previous, next] of [
 test("two parallel runs lose connectivity before either exits and regain it after both exit", async () => {
   const gate = "while [ ! -f finish ]; do sleep 0.02; done"
   const { server, cwd, env, spawn } = await scenario()
-  const proxy = outageProxy(server.url, (_, __, send) => send())
+  const proxy = await outageProxy(server.url, (_, __, send) => send())
   env.KYORA_VMS_URL = proxy.url
   env.KYORA_VMS_REATTACH_WINDOW_MS = "3000"
   try {
@@ -242,18 +242,30 @@ test("two parallel runs lose connectivity before either exits and regain it afte
 
 for (const phase of ["download", "exec"] as const) {
   test(`VM expiry caps offline ${phase} retries`, async () => {
-    const { run, proxy, server } = await network({ defaultTtlSeconds: 1 })
+    const { run, env, proxy, server } = await network({ defaultTtlSeconds: 1 })
+    if (phase === "exec") env.KYORA_VMS_REATTACH_BASE_MS = "2200"
     let created = 0
+    let expires = 0
     const child = run(async (route, _, send) => {
       const reply = await send()
-      if (create.test(route)) created = Date.now()
+      if (create.test(route)) {
+        const [sandbox] = server.sandboxes.values()
+        created = Date.parse(sandbox!.createdAt)
+        expires = Date.parse(sandbox!.expiresAt!)
+      }
       if ((phase === "download" ? exec : complete).test(route)) proxy.offline()
       return reply
     })
     await waitOffline(child)
     if (phase === "exec") {
+      process.kill(child.proc.pid, "SIGSTOP")
+      try {
+        await waitFor(() => Date.now() >= expires, 1800, "VM expiry")
+        proxy.open()
+      } finally {
+        process.kill(child.proc.pid, "SIGCONT")
+      }
       await waitFor(() => child.stderr().includes("command never ran"), 1800)
-      proxy.open()
     }
     const ended = phase === "exec" ? Date.now() : undefined
     const trial = await child.done
@@ -262,6 +274,7 @@ for (const phase of ["download", "exec"] as const) {
     expect(elapsed).toBeLessThan(1800)
     if (phase === "download") kept(trial, 17)
     else {
+      expect(server.requests.filter(route => exec.test(route))).toEqual([])
       expect(server.execs).toHaveLength(0)
       expect(trial.results[0]!.code).toBe(125)
     }
@@ -555,14 +568,14 @@ test("a retried download bounds its ranges by the same window", async () => {
 for (const standalone of ["exec", "push", "pull"] as const) {
   test(`${standalone} keeps its original retries before the first answer`, async () => {
     const { vms, env, cwd, server } = await scenario()
-    const proxy = outageProxy(env.KYORA_VMS_URL!, (_, __, send) => send())
+    const proxy = await outageProxy(env.KYORA_VMS_URL!, (_, __, send) => send())
     env.KYORA_VMS_URL = proxy.url
     env.KYORA_VMS_REATTACH_WINDOW_MS = "300"
-    await proxy.stop()
+    proxy.offline()
     await write(cwd, "input", "test")
     const args = standalone === "exec" ? ["--", "true"] : standalone === "push" ? ["--no-git"] : ["out"]
     const at = Date.now()
-    const result = await vms(standalone, ID, ...args)
+    const result = await vms(standalone, ID, ...args).finally(proxy.stop)
     const elapsed = Date.now() - at
     expect(result.code).toBe(125)
     expect(server.execs).toHaveLength(0)

@@ -8,7 +8,8 @@ export const ENTRY = join(import.meta.dir, "..", "..", "src", "index.ts")
 /** the `kyora` bin; `kyora vms <args…>` is what ENTRY (`kyora-vms`) runs */
 export const KYORA_ENTRY = join(import.meta.dir, "..", "..", "src", "kyora.ts")
 
-export const UNDER_NATIVE = Boolean(process.env.KYORA_TEST_BIN)
+const native = process.env.KYORA_TEST_BIN && resolve(process.env.KYORA_TEST_BIN)
+export const UNDER_NATIVE = Boolean(native)
 export const UNDER_DENO = !UNDER_NATIVE && (process.env.KYORA_TEST_RUNTIME ?? "").includes("deno")
 
 let alias: string | undefined
@@ -16,7 +17,7 @@ let alias: string | undefined
 function nativeAlias(bin: string): string {
   if (!alias) {
     const path = join(TEST_HOME, "kyora-vms")
-    symlinkSync(Bun.which(bin) ?? resolve(bin), path)
+    symlinkSync(bin, path)
     alias = path
   }
   return alias
@@ -24,7 +25,6 @@ function nativeAlias(bin: string): string {
 
 /** run KYORA_TEST_BIN first, else the built bin under KYORA_TEST_RUNTIME (JSON argv), else Bun on source */
 export function cliCommand(entry = ENTRY, loadDotenv = false): string[] {
-  const native = process.env.KYORA_TEST_BIN
   if (native) return entry === ENTRY ? [nativeAlias(native)] : [native]
   const runtime = process.env.KYORA_TEST_RUNTIME
   // the runtime by its full path: some tests narrow PATH (no git) for the CLI they start

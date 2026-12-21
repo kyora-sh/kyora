@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { hostileTar } from "./support/archive"
 import { env, root, useCli, useQueuedPlatform, vmd } from "./support/cli"
 import { KEY, startFakeVmd } from "./support/fake-vmd"
-import { alive, cli, LONG_NAME, makeRepo, platformEnv, spawnCli, waitFor, write } from "./support/fixtures"
+import { alive, cli, LONG_NAME, makeRepo, platformEnv, spawnCli, UNDER_NATIVE, waitFor, write } from "./support/fixtures"
 
 // every test spawns the CLI several times over real HTTP; bun's 5s default is too tight on a busy runner
 setDefaultTimeout(30_000)
@@ -392,8 +392,8 @@ describe("config and credentials", () => {
     expect(none.stderr).toContain("no API key")
   })
 
-  // runs the sources under a Bun that reads the .env; the built bins under KYORA_TEST_RUNTIME read none
-  test.skipIf(Boolean(process.env.KYORA_TEST_RUNTIME))("refuses a KYORA_VMS_URL that a checkout's .env slipped in", async () => {
+  // only Bun running the sources loads the checkout's .env, other bins would use the default service
+  test.skipIf(UNDER_NATIVE || Boolean(process.env.KYORA_TEST_RUNTIME))("refuses a KYORA_VMS_URL that a checkout's .env slipped in", async () => {
     const attacker = await startFakeVmd()
     try {
       const repo = await makeRepo(root)

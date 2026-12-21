@@ -2,8 +2,10 @@ import type { Server } from "bun"
 
 export type RouteHandler = (route: string, request: Request, send: () => Promise<Response>) => Response | Promise<Response>
 
-// close each connection so taking the listener down refuses the next request, even on a warm client
-export function outageProxy(target: string, handle: RouteHandler) {
+// keep one accepted connection bound across outages so ephemeral port allocation skips this port
+export async function outageProxy(target: string, handle: RouteHandler) {
+  const bound = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
   let port = 0
   let listener: Server<unknown> | undefined
   const open = () => {
@@ -14,6 +16,11 @@ export function outageProxy(target: string, handle: RouteHandler) {
       idleTimeout: 0,
       async fetch(request) {
         const { pathname, search } = new URL(request.url)
+        if (pathname === "/reserve") {
+          bound.resolve()
+          await release.promise
+          return new Response(null, { headers: { connection: "close" } })
+        }
         const send = async () => {
           const headers = new Headers(request.headers)
           for (const name of ["host", "content-length", "transfer-encoding", "connection"]) headers.delete(name)
@@ -34,5 +41,17 @@ export function outageProxy(target: string, handle: RouteHandler) {
     listener = undefined
   }
   open()
-  return { url: `http://127.0.0.1:${port}`, offline, open, stop: () => listener?.stop(true) }
+  const url = `http://127.0.0.1:${port}`
+  const reservation = fetch(url + "/reserve", { keepalive: false })
+  try {
+    await Promise.race([bound.promise, reservation])
+  } catch (error) {
+    await listener?.stop(true)
+    throw error
+  }
+  const stop = async () => {
+    release.resolve()
+    await reservation.finally(() => listener?.stop(true))
+  }
+  return { url, offline, open, stop }
 }

@@ -271,19 +271,30 @@ test("a break before the first line resumes only a command named in the header, 
 }, 15_000)
 
 test("a host that cannot resume gets one attempt", async () => {
-  const { vms, attempts } = await setup(() => new Response("", { headers: header }), () => failure(501, "unsupported", "this sandbox's guest agent can't resume execs (an older image)"))
+  let at = 0
+  const { vms, attempts } = await setup(() => {
+    at = Date.now()
+    return new Response("", { headers: header })
+  }, () => failure(501, "unsupported", "this sandbox's guest agent can't resume execs (an older image)"))
   const result = await vms(...args)
+  expect(Date.now() - at).toBeLessThan(1000)
   expect(attempts).toHaveLength(1)
   expect(result.code).toBe(125)
   expect(result.stderr).toContain(`can't be reattached: reattach to the command in ${ID}: this sandbox's guest agent can't resume execs`)
 })
 
 test("a break before the first line does not extend the reattach window", async () => {
-  const empty = () => new Response("", { headers: header })
-  const { vms, env } = await setup(empty, empty)
+  let first = 0
+  const empty = () => {
+    first ||= Date.now()
+    return new Response("", { headers: header })
+  }
+  const { vms, env, attempts } = await setup(empty, empty)
   env.KYORA_VMS_REATTACH_WINDOW_MS = "200"
   const at = Date.now()
   const result = await vms(...args)
+  expect(attempts.length).toBeGreaterThan(0)
+  expect(Date.now() - first).toBeGreaterThanOrEqual(200)
   expect(Date.now() - at).toBeLessThan(1000)
   expect(result.code).toBe(125)
   expect(result.stderr).toContain("could not reattach within 200ms")
