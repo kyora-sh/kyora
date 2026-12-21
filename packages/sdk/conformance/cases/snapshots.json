@@ -4,7 +4,7 @@
     {
       "method": "snapshots.create",
       "args": {"sandbox":"sb_a","request":{"kind":"fs"}},
-      "options": {"intervalMs":10},
+      "options": {"intervalMs":200},
       "requests": [
         {
           "method": "POST",
@@ -29,6 +29,7 @@
           }
         },
         {
+          "minDelayMs": 180,
           "method": "GET",
           "path": "/v1/snapshots/snap_a",
           "reply": {

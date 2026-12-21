@@ -5,15 +5,15 @@
     {
       "method": "me",
       "args": {},
-      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":400,"chunks":["{"],"break":true}}],
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":401,"chunks":["{"],"break":true}}],
       "expect": {
-        "error": {"code":"network_error","operation":"getMe","class":"transient","status":0,"retryable":true,"retryAfterMs":null}
+        "error": {"code":"http_401","operation":"getMe","class":"auth","status":401,"retryable":false,"retryAfterMs":null}
       }
     },
     {
       "method": "me",
       "args": {},
-      "options": {"timeoutMs":500},
+      "options": {"timeoutMs":2200},
       "requests": [{"method":"GET","path":"/v1/me","reply":{"status":400,"chunks":["{"],"stall":true}}],
       "expect": {
         "error": {"code":"timeout","operation":"getMe","class":"transient","status":0,"retryable":true,"retryAfterMs":null}
@@ -22,7 +22,7 @@
     {
       "method": "me",
       "args": {},
-      "options": {"cancelAfterMs":500},
+      "options": {"cancelAfterMs":2200},
       "requests": [{"method":"GET","path":"/v1/me","reply":{"status":400,"chunks":["{"],"stall":true}}],
       "expect": {"error":{"code":"cancelled","operation":null,"class":"invalid","status":0,"retryable":false,"retryAfterMs":null}}
     }

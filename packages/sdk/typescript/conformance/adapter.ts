@@ -1,5 +1,5 @@
 import { inspect } from "node:util"
-import { DEFAULT_TIMEOUTS, Kyora, KyoraError, ExecDetachedError, type KyoraOptions } from "../src/index.js"
+import { DEFAULT_TIMEOUTS, Kyora, KyoraError, KyoraTypeError, KyoraRangeError, ExecDetachedError, type KyoraOptions } from "../src/index.js"
 
 const parameters: Record<string, string[]> = {
   health: [], regions: [], me: [], usage: ["month"], setDefaultRegion: ["region"], call: ["operation", "input"],
@@ -92,7 +92,7 @@ function lookup(client: Kyora, method: string) {
 }
 
 function describe() {
-  const client = new Kyora()
+  const client = new Kyora({ token: "describe" })
   const { baseUrl, timeoutMs, retry } = client.transport.config
   return { methods: Object.keys(parameters).filter((name) => lookup(client, name)), defaults: { baseUrl, timeoutMs, retry, timeouts: DEFAULT_TIMEOUTS } }
 }
@@ -148,7 +148,7 @@ function failure(error: unknown, signal: AbortSignal) {
     return { code, class: error.class, status, retryable, retryAfterMs: retryAfterMs ?? null, operation: operation ?? null, message, sandboxId, ...detached }
   }
   const cancelled = signal.aborted && error === signal.reason
-  if (!cancelled && !(error instanceof TypeError || error instanceof RangeError)) throw error
+  if (!cancelled && !(error instanceof KyoraTypeError || error instanceof KyoraRangeError)) throw error
   return {
     code: cancelled ? "cancelled" : "caller_error", class: "invalid", status: 0,
     retryable: false, retryAfterMs: null, operation: null, message: String(error),
@@ -161,6 +161,7 @@ interface Call {
   args: Record<string, unknown>
   options: { deadlineMs?: number; cancelAfterMs?: number }
   inspect?: boolean
+  failOutput?: boolean
 }
 
 async function call(input: Call) {
@@ -168,6 +169,7 @@ async function call(input: Call) {
   const { cancelAfterMs, deadlineMs, ...rest } = input.options
   const events: unknown[] = []
   const controller = new AbortController()
+  const callbackError = new Error("output callback failed")
   const options = {
     ...rest,
     signal: controller.signal,
@@ -175,7 +177,10 @@ async function call(input: Call) {
     onQueued: (value: unknown) => { events.push({ type: "queued", value }) },
     onProgress: (value: unknown) => { events.push({ type: "progress", value }) },
     onReplayed: (value: unknown) => { events.push({ type: "replayed", value }) },
-    onOutput: (type: string, data: Uint8Array) => { events.push({ type, data }) },
+    onOutput: (type: string, data: Uint8Array) => {
+      events.push({ type, data })
+      if (input.failOutput) throw callbackError
+    },
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   let inspection: string | undefined
@@ -190,6 +195,9 @@ async function call(input: Call) {
     const result = await collect(await invoke(...parameters[method].map((name) => args[name]), options))
     return { result, events, inspection }
   } catch (error) {
+    if (error === callbackError) {
+      return { error: { code: "callback_error", class: "invalid", status: 0, retryable: false, retryAfterMs: null, operation: null, message: callbackError.message }, events }
+    }
     return { error: failure(error, controller.signal), events, inspection }
   } finally {
     clearTimeout(timer)

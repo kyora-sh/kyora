@@ -1,0 +1,32 @@
+{
+  "rules": ["R31"],
+  "calls": [
+    {
+      "method": "tokens.list",
+      "args": {},
+      "requests": [],
+      "expect": {
+        "error": {"code":"caller_error","operation":null,"status":0,"class":"invalid","retryable":false,"retryAfterMs":null}
+      },
+      "options": {"org":""}
+    },
+    {
+      "method": "tokens.create",
+      "args": {"request":{"name":"reader","scopes":["vms:read"]}},
+      "requests": [],
+      "expect": {
+        "error": {"code":"caller_error","operation":null,"status":0,"class":"invalid","retryable":false,"retryAfterMs":null}
+      },
+      "options": {"org":""}
+    },
+    {
+      "method": "tokens.delete",
+      "args": {"id":"t1"},
+      "requests": [],
+      "expect": {
+        "error": {"code":"caller_error","operation":null,"status":0,"class":"invalid","retryable":false,"retryAfterMs":null}
+      },
+      "options": {"org":""}
+    }
+  ]
+}

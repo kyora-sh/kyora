@@ -1,0 +1,25 @@
+{
+  "rules": ["R05","R35"],
+  "client": {"retry":{"baseDelayMs":1}},
+  "calls": [
+    {
+      "method": "storage.buckets.create",
+      "args": {"name":"demo"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets",
+          "json": {"name":"demo"},
+          "reply": {"status":429,"chunks":["{"],"break":true}
+        },
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets",
+          "json": {"name":"demo"},
+          "reply": {"status":201,"json":{"name":"demo","createdAt":"2026-01-01T00:00:00Z","region":"west"}}
+        }
+      ],
+      "expect": {"result":{"name":"demo","createdAt":"2026-01-01T00:00:00Z","region":"west"}}
+    }
+  ]
+}

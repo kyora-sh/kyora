@@ -4,7 +4,7 @@
     {
       "method": "sandboxes.waitUntilRunning",
       "args": {"sandbox":"sb_a"},
-      "options": {"intervalMs":10},
+      "options": {"intervalMs":200},
       "requests": [
         {
           "method": "GET",
@@ -31,6 +31,7 @@
           }
         },
         {
+          "minDelayMs": 180,
           "method": "GET",
           "path": "/v1/sandboxes/sb_a",
           "reply": {

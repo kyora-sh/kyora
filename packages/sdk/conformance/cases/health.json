@@ -1,5 +1,6 @@
 {
   "rules": ["R01", "R02"],
+  "envToken": "fallback-token",
   "client": {"token": "test-token", "userAgent": "test-client"},
   "calls": [{
     "method": "health",

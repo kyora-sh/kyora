@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util"
-import { compare, files, readCase, spec, surface, type Case } from "./contract.js"
+import { compare, files, readCase, spec, stdoutFrames, surface, type Case } from "./contract.js"
 import { fakeServer } from "./server.js"
 
 async function bounded<T>(label: string, work: Promise<T>) {
@@ -15,21 +15,32 @@ async function bounded<T>(label: string, work: Promise<T>) {
 
 async function* readLines(stream: ReadableStream<Uint8Array>) {
   const decoder = new TextDecoder()
-  let buffer = ""
+  let parts: string[] = []
   for await (const chunk of stream) {
-    buffer += decoder.decode(chunk, { stream: true })
-    let end: number
-    while ((end = buffer.indexOf("\n")) !== -1) {
-      yield buffer.slice(0, end)
-      buffer = buffer.slice(end + 1)
+    const lines = decoder.decode(chunk, { stream: true }).split("\n")
+    for (const line of lines.slice(0, -1)) {
+      parts.push(line)
+      yield parts.join("")
+      parts = []
     }
+    if (lines.at(-1)) parts.push(lines.at(-1)!)
   }
-  if (buffer || decoder.decode()) throw new Error("expected newline, got EOF")
+  if (parts.length || decoder.decode()) throw new Error("expected newline, got EOF")
 }
 
-function adapter(command: string) {
+export function normalizeUrls(value: unknown): unknown {
+  if (typeof value === "string") return value.replace(/^(https?:\/\/[^/?#]+)\/(?=[?#]|$)/, "$1")
+  if (Array.isArray(value)) return value.map(normalizeUrls)
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, normalizeUrls(item)]))
+  }
+  return value
+}
+
+function adapter(command: string, envToken = "") {
   const child = Bun.spawn(["sh", "-c", command], {
-    stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, KYORA_TOKEN: "" },
+    detached: true, stdin: "pipe", stdout: "pipe", stderr: "inherit",
+    env: { ...process.env, KYORA_TOKEN: envToken, KYORA_VMS_URL: "" },
   })
   const lines = readLines(child.stdout)
   async function send(input: { op: string; [key: string]: unknown }) {
@@ -41,6 +52,12 @@ function adapter(command: string) {
   }
   return {
     send,
+    envToken,
+    async describe() {
+      const description = await send({ op: "describe" })
+      compare("describe methods", Object.keys(surface.methods).sort(), description.methods?.sort())
+      compare("describe defaults", normalizeUrls({ ...surface.defaults, baseUrl: spec.servers[0]!.url }), normalizeUrls(description.defaults))
+    },
     async shutdown() {
       compare("shutdown", { ok: true }, await send({ op: "shutdown" }))
       child.stdin.end()
@@ -48,9 +65,20 @@ function adapter(command: string) {
       compare("extra stdout", true, (await bounded("EOF", lines.next())).done)
     },
     stop() {
-      if (child.exitCode === null) child.kill()
+      try {
+        process.kill(-child.pid, "SIGKILL")
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
+      }
     },
   }
+}
+
+function expandBytes(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(expandBytes)
+  if (typeof value !== "object" || !value) return value
+  if ("fill" in value && "size" in value) return { base64: Buffer.alloc(Number(value.size), Number(value.fill)).toString("base64") }
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, expandBytes(item)]))
 }
 
 function verify(call: Case["calls"][number], reply: Record<string, unknown>, token?: string) {
@@ -58,7 +86,11 @@ function verify(call: Case["calls"][number], reply: Record<string, unknown>, tok
   if (token && JSON.stringify([reply.inspection, reply.error]).includes(JSON.stringify(token).slice(1, -1))) {
     throw new Error("expected redaction, got token in diagnostics")
   }
-  compare("events", call.expect.events ?? [], reply.events)
+  const expectedEvents = (call.expect.events ?? []).flatMap(event =>
+    event && typeof event === "object" && "stdoutBytes" in event
+      ? Array.from(stdoutFrames(Number(event.stdoutBytes)), data => ({ type: "stdout", data: { base64: Buffer.from(data).toString("base64") } }))
+      : [event])
+  compare("events", normalizeUrls(expectedEvents), normalizeUrls(reply.events))
   const { inspection, events, ...outcome } = reply
   if (call.expect.error) {
     const error = reply.error as Record<string, unknown>
@@ -83,7 +115,39 @@ function verify(call: Case["calls"][number], reply: Record<string, unknown>, tok
       for (const key of keys) parent = (parent as Record<string, unknown>)[key]
       delete (parent as Record<string, unknown>)[field]
     }
-    compare("outcome", { result: call.expect.result }, outcome)
+    compare("outcome", normalizeUrls({ result: expandBytes(call.expect.result) }), normalizeUrls(outcome))
+  }
+}
+
+async function runCase(name: string, data: Case, client: ReturnType<typeof adapter>) {
+  const keys = new Map<string, string>()
+  const servers: Awaited<ReturnType<typeof fakeServer>>[] = []
+  const label = (index: number) => `${name} call ${index + 1} (${data.calls[index]!.method})`
+  try {
+    for (const [index, call] of data.calls.entries()) {
+      const server = await fakeServer(call.requests, keys)
+      servers.push(server)
+      try {
+        const reply = await client.send({
+          op: "call", client: { ...data.client, baseUrl: server.baseUrl }, method: call.method,
+          args: call.args ?? {}, options: call.options ?? {}, inspect: call.inspect, failOutput: call.failOutput,
+        })
+        if (index === data.calls.length - 1) await Bun.sleep(80)
+        server.verify()
+        verify(call, reply, data.client?.token ?? data.envToken)
+      } catch (error) {
+        throw new Error(`${label(index)}: ${error}`)
+      }
+    }
+    for (const [index, server] of servers.entries()) {
+      try {
+        server.verify()
+      } catch (error) {
+        throw new Error(`${label(index)}: ${error}`)
+      }
+    }
+  } finally {
+    for (const server of servers) server.close()
   }
 }
 
@@ -91,41 +155,45 @@ export async function run(command: string, glob = "*") {
   const filter = new Bun.Glob(glob)
   const selected = files.filter((name) => filter.match(name) || filter.match(name.slice(0, -5)))
   if (!selected.length) throw new Error(`no cases match ${glob}`)
-  const client = adapter(command)
+  let client: ReturnType<typeof adapter> | undefined
+  const failures: string[] = []
   try {
-    const description = await client.send({ op: "describe" })
-    compare("describe methods", Object.keys(surface.methods).sort(), description.methods?.sort())
-    compare("describe defaults", { ...surface.defaults, baseUrl: spec.servers[0]!.url }, description.defaults)
     for (const name of selected) {
-      const data = await readCase(name)
-      const server = await fakeServer()
       try {
-        for (const [index, call] of data.calls.entries()) {
-          server.script(call.requests)
-          try {
-            const reply = await client.send({
-              op: "call", client: { ...data.client, baseUrl: server.baseUrl }, method: call.method,
-              args: call.args ?? {}, options: call.options ?? {}, inspect: call.inspect,
-            })
-            server.verify()
-            verify(call, reply, data.client?.token)
-          } catch (error) {
-            throw new Error(`${name} call ${index + 1} (${call.method}): ${error}`)
-          }
+        const data = await readCase(name)
+        if (!client || client.envToken !== (data.envToken ?? "")) {
+          if (client) await client.shutdown()
+          client = adapter(command, data.envToken)
+          await client.describe()
         }
-      } finally {
-        server.close()
+        await runCase(name, data, client)
+        console.log(`ok ${name}`)
+      } catch (error) {
+        failures.push(`failed ${name}: ${error}`)
+        client?.stop()
+        client = undefined
       }
-      console.log(`ok ${name}`)
     }
-    await client.shutdown()
+    if (client) {
+      try {
+        await client.shutdown()
+      } catch (error) {
+        failures.push(`shutdown: ${error}`)
+      }
+    }
   } finally {
-    client.stop()
+    client?.stop()
   }
+  if (failures.length) throw new Error(failures.join("\n"))
 }
 
 if (import.meta.main) {
   const { values } = parseArgs({ options: { adapter: { type: "string" }, case: { type: "string" } } })
   if (!values.adapter) throw new Error('usage: bun run conformance --adapter "<command>" [--case <glob>]')
-  await run(values.adapter, values.case)
+  try {
+    await run(values.adapter, values.case)
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error)
+    process.exitCode = 1
+  }
 }

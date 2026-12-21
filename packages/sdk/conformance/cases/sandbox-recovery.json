@@ -1,5 +1,5 @@
 {
-  "rules": ["R11","R12","R17","R23"],
+  "rules": ["R07","R11","R12","R17","R23"],
   "calls": [
     {
       "method": "sandboxes.create",
@@ -29,8 +29,10 @@
           "method": "GET",
           "path": "/v1/queue/t1",
           "query": {"wait":"25"},
-          "reply": {"status":502}
+          "reply": {"status":503,"json":{"error":"do_reset","message":"reset","retryAfterMs":2000}}
         },
+        {"minDelayMs":1980,"method":"GET","path":"/v1/queue/t1","query":{"wait":"25"},"reply":{"status":502}},
+        {"method":"GET","path":"/v1/queue/t1","query":{"wait":"25"},"reply":{"status":502}},
         {
           "method": "GET",
           "path": "/v1/queue/t1",
