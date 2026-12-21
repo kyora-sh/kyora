@@ -45,7 +45,8 @@ export async function orgList(api: VmsClient, config: Config, asJson: boolean): 
  * personal token (`POST /v1/orgs/:org/tokens`). `personal` goes back to the personal token.
  */
 export async function orgUse(config: Config, ref: string, asJson: boolean, now = Date.now()): Promise<number> {
-  const { origin, stored } = await readLogin(config.credentials, config.url)
+  const { origin, stored: found } = await readLogin(config.credentials, config.url)
+  let stored = found
   if (PERSONAL.has(ref)) {
     if (!stored?.token) throw new Error(`there is no personal login for ${config.url} here; run kyora vms login`)
     const { use: _use, ...rest } = stored
@@ -70,6 +71,10 @@ export async function orgUse(config: Config, ref: string, asJson: boolean, now =
       if (error instanceof ApiError && error.status === 401) throw new Error(`the personal login for ${config.url} expired; run kyora vms login, or kyora vms login --org ${handle}`)
       throw error
     }
+    // minting takes a request: a logout or another login meanwhile stands
+    const latest = await readLogin(config.credentials, config.url)
+    if (latest.origin !== origin || latest.stored?.token !== stored.token) throw new Error(`the login for ${config.url} changed meanwhile; run kyora vms org use ${handle} again`)
+    stored = latest.stored
   }
   await saveLogin(config.credentials, origin, { ...stored!, orgs: { ...stored?.orgs, [entry.login]: entry }, use: entry.login })
   if (asJson) printJson({ using: entry.login, id: entry.id, actor: entry.actor, expiresAt: entry.expiresAt ?? null })
