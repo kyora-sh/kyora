@@ -51,7 +51,7 @@ With `--stealth`, `--image desktop` selects the default GPU desktop for that OS.
 | `kyora vms attach dev` | Reconnect to the same shell. |
 | `kyora vms rm dev` | Destroy the VM. |
 
-`kyora switch` serializes changes to saved accounts across runtimes. Only Bun can take the native lock for Grok’s login file. `kyora run` and `kyora tui` require Bun 1.3.14 or later or Node.js 22.15 or later. Bun versions before 1.3.3 load a local `.env` even with `--no-env-file`.
+`kyora switch` serializes changes to saved accounts across runtimes. Only Bun can take the native lock for Grok’s login file. Bun versions before 1.3.3 load a local `.env` even with `--no-env-file`.
 
 ## Publish a page
 
