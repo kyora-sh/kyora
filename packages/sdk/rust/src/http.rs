@@ -530,17 +530,21 @@ impl Client {
                     if let ResponseMode::Exec { until, .. } = mode {
                         end = end.min(until);
                     }
-                    let bytes = tokio::time::timeout_at(end, response.bytes())
+                    let body = tokio::time::timeout_at(end, response.bytes())
                         .await
-                        .map_err(|_| Error::timeout(id))?
-                        .unwrap_or_default();
-                    Err(Error::response(
+                        .map_err(|_| Error {
+                            incomplete_body: true,
+                            ..Error::timeout(id)
+                        })?;
+                    let mut error = Error::response(
                         self,
                         id,
                         status.as_u16(),
                         after.as_deref(),
-                        &bytes,
-                    ))
+                        body.as_deref().unwrap_or_default(),
+                    );
+                    error.incomplete_body = body.is_err();
+                    Err(error)
                 })
                 .await;
             let err = match result {

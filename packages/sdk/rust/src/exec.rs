@@ -177,7 +177,7 @@ impl Exec<'_> {
                     }
                     match state.handle(frame) {
                         Err(e) if e.code == "bad_response" => break,
-                        Err(e) => Err(e)?,
+                        Err(e) => Err(state.failure(e).await)?,
                         Ok(None) => continue,
                         Ok(Some(ExecEvent::Finished(result))) => {
                             yield ExecEvent::Finished(result);
@@ -217,10 +217,14 @@ struct Command {
 
 impl Command {
     fn recoverable(&self, first: bool, e: &Error) -> bool {
-        if e.refused
-            || matches!(e.code.as_str(), "cancelled" | "stream_lost" | "timeout")
-            || e.detached.is_some()
-        {
+        if e.refused || e.detached.is_some() {
+            return false;
+        }
+        if !first && self.result.exec_id.is_some() && e.incomplete_body {
+            return !self.options.call.remaining().is_zero()
+                && !self.options.call.cancel.is_cancelled();
+        }
+        if matches!(e.code.as_str(), "cancelled" | "stream_lost" | "timeout") {
             return false;
         }
         let ambiguous = self.request.is_some()
@@ -256,7 +260,10 @@ impl Command {
         }
         match err.code.as_str() {
             "timeout" if err.status == 0 => self.detached(Error::timeout(EXEC)),
-            "stream_lost" => self.detached(err),
+            _ if err.detached.is_some() => err,
+            _ if self.started || self.result.exec_id.is_some() || err.code == "stream_lost" => {
+                self.detached(err)
+            }
             _ => err,
         }
     }

@@ -611,3 +611,159 @@ async fn queue_honors_call_retry_after_cap() {
     let err = result.unwrap_err();
     assert_eq!(err.retry_after_ms, Some(500));
 }
+
+const STARTED: &str = concat!(
+    "{\"type\":\"started\",\"resumable\":true,\"id\":\"e\",\"key\":\"k\"}\n",
+    "{\"type\":\"stdout\",\"data\":\"ab\"}\n",
+    "{\"type\":\"stderr\",\"data\":\"c\"}\n",
+);
+
+async fn first_reattach(server: &Server) -> Request {
+    server
+        .request()
+        .await
+        .send(200, STARTED, STARTED.len())
+        .await;
+    let request = server.request().await;
+    assert_eq!(
+        request.target,
+        "GET /v1/sandboxes/s/execs/e/stream?from=2%2C1"
+    );
+    request
+}
+
+async fn recover_damaged_reattach(status: u16) {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let mut run = std::pin::pin!(exec.run("s", Default::default(), Default::default()));
+    let first = tokio::select! {
+        result = &mut run => panic!("unexpected early result {result:?}"),
+        request = first_reattach(&server) => request,
+    };
+    let target = first.target.clone();
+    let socket = first.send(status, "{", 100).await;
+    if status == 503 {
+        poll_response(&mut run).await;
+        time::advance(Duration::from_secs(31)).await;
+        time::resume();
+    } else {
+        drop(socket);
+    }
+    tokio::select! {
+        result = &mut run => panic!("reattach ended the call {result:?}"),
+        next = server.request() => {
+            assert_eq!(next.target,target);
+            let exit = "{\"type\":\"stdout\",\"data\":\"d\"}\n{\"type\":\"exit\",\"durationMs\":1,\"code\":0}\n";
+            next.send(200,exit,exit.len()).await;
+        }
+    }
+    let result = run.await.unwrap();
+    assert_eq!(result.stdout, b"abd");
+    assert_eq!(result.stderr, b"c");
+    assert_eq!(result.exec_id.as_deref(), Some("e"));
+    assert_eq!(result.key.as_deref(), Some("k"));
+}
+
+#[tokio::test]
+async fn reattach_recovers_cut_500() {
+    recover_damaged_reattach(500).await;
+}
+
+#[tokio::test]
+async fn reattach_recovers_stalled_503() {
+    recover_damaged_reattach(503).await;
+}
+
+fn assert_resume_info(err: Error, code: &str) {
+    assert_eq!(err.code, code);
+    let detached = err.detached.unwrap();
+    assert_eq!(detached.exec_id.as_deref(), Some("e"));
+    assert_eq!(detached.key.as_deref(), Some("k"));
+    assert_eq!((detached.offsets.stdout, detached.offsets.stderr), (2, 1));
+}
+
+#[tokio::test]
+async fn reattach_preserves_final_refusal_and_offsets() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let (result, _) = tokio::join!(
+        exec.run("s", Default::default(), Default::default()),
+        async {
+            let body = r#"{"error":"internal","retryable":false}"#;
+            first_reattach(&server)
+                .await
+                .send(500, body, body.len())
+                .await;
+        }
+    );
+    let err = result.unwrap_err();
+    assert_eq!(err.status, 500);
+    assert!(!err.retryable);
+    assert_resume_info(err, "internal");
+}
+
+#[tokio::test]
+async fn reattach_stops_at_window_deadline_or_cancellation() {
+    for expected in ["stream_lost", "timeout", "cancelled"] {
+        let server = Server::new().await;
+        let cancel = CancellationToken::new();
+        let options = ExecOptions {
+            call: CallOptions {
+                cancel: cancel.clone(),
+                deadline: (expected == "timeout").then(|| Instant::now() + Duration::from_secs(5)),
+                ..Default::default()
+            },
+            cancel_on_abort: Some(false),
+            reattach_window: Some(Duration::from_secs(10)),
+            ..Default::default()
+        };
+        let exec = server.client.exec();
+        let mut run = std::pin::pin!(exec.run("s", Default::default(), options));
+        let _socket = tokio::select! {
+            result = &mut run => panic!("unexpected early result {result:?}"),
+            request = first_reattach(&server) => request.send(503,"{",100).await,
+        };
+        poll_response(&mut run).await;
+        if expected == "cancelled" {
+            cancel.cancel();
+        }
+        let limit = match expected {
+            "cancelled" => 1,
+            "timeout" => 6,
+            _ => 11,
+        };
+        let result = timeout(Duration::from_secs(limit), run).await.unwrap();
+        time::resume();
+        assert_resume_info(result.unwrap_err(), expected);
+    }
+}
+
+#[tokio::test]
+async fn terminal_exec_frame_preserves_offsets() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let (result, _) = tokio::join!(
+        exec.run("s", Default::default(), Default::default()),
+        async {
+            let body = format!("{STARTED}{{\"type\":\"error\",\"message\":\"failed\"}}\n");
+            server.request().await.send(200, &body, body.len()).await;
+        }
+    );
+    assert_resume_info(result.unwrap_err(), "exec_error");
+}
+
+#[tokio::test]
+async fn reattach_preserves_retry_after_on_cut_body() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let (result, _) = tokio::join!(
+        exec.run("s", Default::default(), Default::default()),
+        async {
+            let mut request = first_reattach(&server).await;
+            request.stream.write_all(b"HTTP/1.1 500 Test\r\nRetry-After: 150\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{").await.unwrap();
+        }
+    );
+    let err = result.unwrap_err();
+    assert_eq!(err.retry_after_ms, Some(150_000));
+    assert_resume_info(err, "http_500");
+}

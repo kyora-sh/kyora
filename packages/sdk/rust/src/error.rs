@@ -84,6 +84,8 @@ pub struct Error {
     pub detached: Option<Box<Detached>>,
     #[serde(skip)]
     pub(crate) refused: bool,
+    #[serde(skip)]
+    pub(crate) incomplete_body: bool,
 }
 
 impl fmt::Display for Error {
@@ -112,6 +114,7 @@ impl Error {
             detached: None,
             retry_after_ms: None,
             refused: false,
+            incomplete_body: false,
         }
     }
 
