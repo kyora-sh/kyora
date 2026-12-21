@@ -1,0 +1,142 @@
+{
+  "rules": ["R14","R25","R35"],
+  "client": {"retry":false},
+  "calls": [
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"stdout\",\"b64\":\"w6k=\"}\n",
+              "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n"
+            ]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/stream",
+          "query": {"from":"2,1"},
+          "reply": {"status":500,"chunks":["{"],"break":true}
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/stream",
+          "query": {"from":"2,1"},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"attached\",\"id\":\"0123456789abcdef0123456789abcdef\",\"running\":true}\n",
+              "{\"type\":\"stdout\",\"b64\":\"Yg==\"}\n",
+              "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "events": [
+          {"type":"stdout","data":{"base64":"w6k="}},
+          {"type":"stderr","data":{"base64":"YQ=="}},
+          {"type":"stdout","data":{"base64":"Yg=="}}
+        ],
+        "result": {
+          "exitCode": 0,
+          "signal": null,
+          "durationMs": 3,
+          "timedOut": false,
+          "execId": "0123456789abcdef0123456789abcdef",
+          "key": "rejoin",
+          "stdout": {"base64":"w6li"},
+          "stderr": {"base64":"YQ=="},
+          "truncated": {"stdout":false,"stderr":false}
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"stdout\",\"b64\":\"w6k=\"}\n",
+              "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n"
+            ]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/stream",
+          "query": {"from":"2,1"},
+          "reply": {"status":503,"chunks":["{"],"stall":true}
+        }
+      ],
+      "expect": {
+        "events": [{"type":"stdout","data":{"base64":"w6k="}},{"type":"stderr","data":{"base64":"YQ=="}}],
+        "error": {
+          "code": "stream_lost",
+          "status": 0,
+          "class": "transient",
+          "retryable": true,
+          "execId": "0123456789abcdef0123456789abcdef",
+          "key": "rejoin",
+          "offsets": {"stdout":2,"stderr":1}
+        }
+      },
+      "options": {"reattachWindowMs":3000}
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"stdout\",\"b64\":\"w6k=\"}\n",
+              "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n"
+            ]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/stream",
+          "query": {"from":"2,1"},
+          "reply": {"status":500,"json":{"error":"internal","message":"failed","retryable":false}}
+        }
+      ],
+      "expect": {
+        "events": [{"type":"stdout","data":{"base64":"w6k="}},{"type":"stderr","data":{"base64":"YQ=="}}],
+        "error": {
+          "code": "internal",
+          "status": 500,
+          "operation": "attachExec",
+          "class": "unavailable",
+          "retryable": false,
+          "execId": "0123456789abcdef0123456789abcdef",
+          "key": "rejoin",
+          "offsets": {"stdout":2,"stderr":1}
+        }
+      }
+    }
+  ]
+}

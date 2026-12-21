@@ -106,9 +106,12 @@ export function parseRetryAfter(header: string | null, now = Date.now()): number
   return Number.isNaN(date) ? undefined : Math.max(0, date - now)
 }
 
+export class InterruptedErrorBody extends KyoraError {}
+
 /** the KyoraError a non-2xx answer stands for; reads (and so consumes) its body */
 export async function errorFromResponse(operation: string, response: Response, signal?: AbortSignal | null): Promise<KyoraError> {
-  const text = await response.text().catch(() => "")
+  const content = await response.text().catch(() => undefined)
+  const text = content ?? ""
   signal?.throwIfAborted()
   let body: unknown
   try {
@@ -125,5 +128,5 @@ export async function errorFromResponse(operation: string, response: Response, s
   // a refusal of a transient code that the answer itself says waiting won't fix (a lifetime no machine allows) is a limit
   if (fields.retryable === false && classify(code, response.status).class === "transient") init.class = "limit"
   if (after !== undefined) init.retryAfterMs = after
-  return new KyoraError(init)
+  return content === undefined ? new InterruptedErrorBody(init) : new KyoraError(init)
 }

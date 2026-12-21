@@ -201,12 +201,17 @@ export class Transport {
       throw new KyoraError({ code: "bad_response", status: answer.response.status, message: `${operation}: the answer had no body`, operation })
     }
     return new ReadableStream({
+      type: "bytes",
       async pull(controller) {
         try {
-          const { done, value } = await reader.read()
-          if (!done) return controller.enqueue(value)
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (value.byteLength) return controller.enqueue(new Uint8Array(value))
+          }
           answer.settle()
           controller.close()
+          controller.byobRequest?.respond(0)
         } catch (error) {
           answer.settle()
           controller.error(answer.failure(error))
