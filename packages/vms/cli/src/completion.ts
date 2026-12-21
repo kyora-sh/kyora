@@ -36,7 +36,7 @@ export async function completionNames(api: VmsClient, key: string): Promise<stri
 }
 
 /** kyora's own commands; `kyora vms` takes SUBCOMMANDS, and `kyora-vms` is `kyora vms` */
-export const COMMANDS = "vms run tui detach back session switch top support projects link deploy deployments image images login logout whoami org help"
+export const COMMANDS = "vms detach back session switch top support projects link deploy deployments image images login logout whoami org help"
 const IMAGE = "build check lock ls versions rm push usage"
 
 /**

@@ -14,15 +14,12 @@ import { usageHint, vmsMain } from "./vms"
  * `kyora`: the sandboxes as `kyora vms …` (vms.ts), with `kyora session …`, `kyora image …` and
  * `kyora top` also at the top level, `kyora detach` and `kyora back` as the session's short pair,
  * the account commands (`kyora login` is `kyora vms login`), deploys, support, and `kyora switch …`,
- * which is kyora-switch. `kyora run …` and `kyora tui …` never get here: kyora.ts hands them to the
- * agent harness (`kyora-harness`) first. `kyora-vms …` is `kyora vms …`.
+ * which is kyora-switch. `kyora-vms …` is `kyora vms …`.
  */
 const HELP = `kyora: the kyora CLI
 
 usage:
   kyora vms …         disposable VMs: run, new, ls, shell, exec, push, pull… (kyora vms --help)
-  kyora run …         run a task with the kyora agent harness (kyora run --help)
-  kyora tui …         the harness's terminal UI (kyora tui --help)
   kyora detach        this repo's coding-agent conversation into a kyora VM; it carries on there
   kyora back          its commits and conversation back here, and the VM ends
   kyora session …     the same, with finer control (kyora session --help)
