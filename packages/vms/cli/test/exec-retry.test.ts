@@ -190,8 +190,7 @@ test("a slow output reader does not hold reattached back", async () => {
     expect(notes(stderr)).toEqual(["reconnecting…", "reattached"])
     expect((await new Response(child.stdout).text()).trim()).toBe(String(data.length))
     await reading
-    expect(await child.exited).toBe(0)
-    expect(stderr).toContain("exit 0")
+    expect([await child.exited, stderr]).toEqual([0, expect.stringContaining("exit 0")])
   } finally {
     if (child.exitCode === null) child.kill("SIGKILL")
   }
