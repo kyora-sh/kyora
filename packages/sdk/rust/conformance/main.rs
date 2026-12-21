@@ -44,21 +44,23 @@ fn field<T: DeserializeOwned + Default>(v: &Value, key: &str) -> Reply<T> {
 fn text<'a>(v: &'a Value, k: &str) -> Reply<&'a str> {
     v[k].as_str().ok_or_else(|| format!("missing {k}").into())
 }
-fn ms(v: &Value, key: &str) -> Option<Duration> {
-    v[key].as_u64().map(Duration::from_millis)
+fn ms(v: &Value, key: &str) -> Reply<Option<Duration>> {
+    Ok(field::<Option<u64>>(v, key)?.map(Duration::from_millis))
 }
 fn retry(value: &Value) -> Reply<Option<RetryOptions>> {
     if value == false {
         Ok(Some(RetryOptions::DISABLED))
     } else if value.is_null() {
         Ok(None)
-    } else {
+    } else if value.is_object() {
         Ok(Some(RetryOptions {
             max_attempts: field(value, "maxAttempts")?,
-            base_delay: ms(value, "baseDelayMs"),
-            max_delay: ms(value, "maxDelayMs"),
-            max_retry_after: ms(value, "maxRetryAfterMs"),
+            base_delay: ms(value, "baseDelayMs")?,
+            max_delay: ms(value, "maxDelayMs")?,
+            max_retry_after: ms(value, "maxRetryAfterMs")?,
         }))
+    } else {
+        Err("retry must be an object or false".into())
     }
 }
 fn client(v: &Value) -> Reply<Client> {
@@ -75,7 +77,7 @@ fn client(v: &Value) -> Reply<Client> {
             .as_str()
             .map(str::to_owned)
             .unwrap_or(defaults.user_agent),
-        timeout: ms(v, "timeoutMs").unwrap_or(defaults.timeout),
+        timeout: ms(v, "timeoutMs")?.unwrap_or(defaults.timeout),
         retry: if v["retry"] == false {
             None
         } else {
@@ -105,7 +107,7 @@ fn objects(o: &Value, call: CallOptions) -> Reply<ObjectListOptions> {
 fn wait<'a>(o: &Value, call: CallOptions, events: &'a mut Vec<Value>) -> Reply<WaitOptions<'a>> {
     Ok(WaitOptions {
         call,
-        interval: ms(o, "intervalMs"),
+        interval: ms(o, "intervalMs")?,
         idempotency_key: field(o, "idempotencyKey")?,
         wait: field(o, "wait")?,
         on_progress: Some(Box::new(move |progress| {
@@ -124,8 +126,8 @@ fn exec(o: &Value, call: CallOptions) -> Reply<ExecOptions> {
         call,
         from: field(o, "from")?,
         max_output_bytes: field(o, "maxOutputBytes")?,
-        reattach_window: ms(o, "reattachWindowMs"),
-        idle: ms(o, "idleMs"),
+        reattach_window: ms(o, "reattachWindowMs")?,
+        idle: ms(o, "idleMs")?,
         cancel_on_abort: field(o, "cancelOnAbort")?,
     })
 }
@@ -371,10 +373,13 @@ async fn invoke(input: &Value) -> Reply<Value> {
     let o = &input["options"];
     let cancel = CancellationToken::new();
     let call = CallOptions {
-        timeout: ms(o, "timeoutMs"),
-        deadline: o["deadlineMs"]
-            .as_i64()
-            .and_then(|d| now.checked_add(Duration::from_millis(d.max(0) as u64))),
+        timeout: ms(o, "timeoutMs")?,
+        deadline: field::<Option<i64>>(o, "deadlineMs")?
+            .map(|d| {
+                now.checked_add(Duration::from_millis(d.max(0) as u64))
+                    .ok_or("deadlineMs out of range")
+            })
+            .transpose()?,
         cancel: cancel.clone(),
         headers: field(o, "headers")?,
         retry: retry(&o["retry"])?,
@@ -386,7 +391,7 @@ async fn invoke(input: &Value) -> Reply<Value> {
         if input["inspect"] == true {
             reply["inspection"] = format!("{client:?}").into();
         }
-        let timer = ms(o, "cancelAfterMs").map(|duration| {
+        let timer = ms(o, "cancelAfterMs")?.map(|duration| {
             if duration.is_zero() {
                 cancel.cancel()
             }
@@ -447,6 +452,25 @@ async fn main() -> Reply<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn malformed_timing_and_retry_options_fail_adapter_parsing() {
+        for options in [
+            json!({"timeoutMs":"fast"}),
+            json!({"deadlineMs":1.5}),
+            json!({"cancelAfterMs":-1}),
+            json!({"retry":"never"}),
+            json!({"retry":true}),
+            json!({"retry":[]}),
+            json!({"retry":{"baseDelayMs":-1}}),
+        ] {
+            let request = json!({
+                "client":{"baseUrl":"https://example.org"},
+                "method":"call","args":{"operation":"unknown","input":{}},"options":options
+            });
+            assert!(invoke(&request).await.is_err(), "{options}");
+        }
+    }
 
     #[tokio::test]
     async fn malformed_arguments_are_adapter_failures() {

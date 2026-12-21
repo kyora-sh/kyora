@@ -251,11 +251,7 @@ impl<'a> Sandboxes<'a> {
         mut call: CallOptions,
         options: &mut WaitOptions<'_>,
     ) -> Result<Sandbox> {
-        let cap = call
-            .retry
-            .unwrap_or_default()
-            .apply(self.0.config.retry.unwrap_or_default())
-            .max_retry_after;
+        let cap = self.0.retry_after_cap(&call);
         call.retry = Some(RetryOptions::DISABLED);
         call.headers.clear();
         let mut failures = 0;

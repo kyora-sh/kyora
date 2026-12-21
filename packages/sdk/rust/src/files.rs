@@ -89,8 +89,15 @@ fn pack(files: Vec<File>) -> io::Result<Vec<u8>> {
 fn unpack(bytes: &[u8]) -> io::Result<Vec<Entry>> {
     let mut archive = Archive::new(bytes);
     let mut entries = Vec::new();
+    let mut end = 0;
     for item in archive.entries()? {
         let mut item = item?;
+        end = item
+            .raw_file_position()
+            .checked_add(item.size())
+            .and_then(|n| n.checked_next_multiple_of(512))
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
         let kind = match item.header().entry_type() {
             EntryType::Regular | EntryType::Continuous => "file",
             EntryType::Directory => "dir",
@@ -135,7 +142,10 @@ fn unpack(bytes: &[u8]) -> io::Result<Vec<Entry>> {
             data,
         });
     }
-    if archive.into_inner().len() == bytes.len() || bytes.len() < 512 || !bytes.ends_with(&[0; 512])
+    if !bytes
+        .get(end..)
+        .is_some_and(|tail| tail.starts_with(&[0; 512]))
+        || !bytes.ends_with(&[0; 512])
     {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
@@ -212,6 +222,25 @@ impl Files<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tar_requires_a_marker_after_the_padded_payload() -> io::Result<()> {
+        for size in [1, 512, 513] {
+            let archive = pack(vec![File {
+                path: "zero".into(),
+                data: vec![0; size],
+                ..Default::default()
+            }])?;
+            let end = 512 + size.next_multiple_of(512);
+            assert_eq!(
+                unpack(&archive[..end]).unwrap_err().kind(),
+                io::ErrorKind::UnexpectedEof
+            );
+            assert!(unpack(&archive[..end + 511]).is_err());
+            assert_eq!(unpack(&archive[..end + 512])?[0].data.len(), size);
+        }
+        Ok(())
+    }
+
     #[test]
     fn tar_roundtrip() -> io::Result<()> {
         let long = "a".repeat(140);

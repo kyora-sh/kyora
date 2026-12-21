@@ -293,8 +293,7 @@ impl Command {
             if let Some(err) = asked {
                 let ms = err.retry_after_ms.unwrap_or_default();
                 delay = Duration::from_millis(ms);
-                if delay >= left.min(call.remaining())
-                    || delay > self.client.config.retry.unwrap_or_default().max_retry_after
+                if delay >= left.min(call.remaining()) || delay > self.client.retry_after_cap(&call)
                 {
                     return Err(self.detached(err));
                 }

@@ -588,6 +588,57 @@ async fn default_idle_breaks_an_attached_stream() {
 }
 
 #[tokio::test]
+async fn raw_call_preserves_input_stream_errors() {
+    let server = Server::new().await;
+    let source = futures::stream::iter([
+        Ok(bytes::Bytes::from_static(b"prefix")),
+        Err(std::io::Error::other("private data")),
+    ]);
+    let input = Input {
+        body: Some(Body::stream(source)),
+        ..Default::default()
+    }
+    .path("id", "s");
+    let err = timeout(
+        Duration::from_secs(5),
+        server.client.call("pushFiles", input, Default::default()),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(err.code, "caller_error");
+    assert_eq!(err.class, Class::Invalid);
+    assert!(!err.retryable);
+    assert_eq!(err.operation, None);
+    assert!(!format!("{err:?}").contains("private data"));
+}
+
+#[tokio::test]
+async fn exec_recovery_honors_call_retry_after_cap() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let options = ExecOptions {
+        call: CallOptions {
+            retry: Some(RetryOptions {
+                max_retry_after: Some(Duration::from_millis(100)),
+                ..Default::default()
+            }),
+            timeout: Some(Duration::from_secs(2)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (result, _) = tokio::join!(
+        exec.run("s", Default::default(), options),
+        server.reply(503, json!({"error":"do_reset","retryAfterMs":500}))
+    );
+    let err = result.unwrap_err();
+    assert_eq!(err.code, "do_reset");
+    assert_eq!(err.retry_after_ms, Some(500));
+    assert!(err.detached.unwrap().key.is_some());
+}
+
+#[tokio::test]
 async fn queue_honors_call_retry_after_cap() {
     let server = Server::new().await;
     let options = WaitOptions {

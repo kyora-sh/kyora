@@ -1,6 +1,6 @@
 use crate::{Error, Result, wire::*};
 use bytes::Bytes;
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, TryStreamExt};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{
     Response, Url,
@@ -8,7 +8,16 @@ use reqwest::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fmt, pin::Pin, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::time::{Instant, sleep, sleep_until};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,10 +62,14 @@ pub enum Body {
     Stream(ByteStream),
 }
 
+fn input_error() -> Error {
+    Error::caller("failed to read input stream")
+}
+
 pub(crate) fn byte_stream<E>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> ByteStream {
-    Box::pin(stream.map(|item| item.map_err(|_| Error::caller("failed to read input stream"))))
+    Box::pin(stream.map_err(|_| input_error()))
 }
 
 impl Body {
@@ -426,6 +439,12 @@ impl Client {
             None => value.into(),
         }
     }
+    pub(crate) fn retry_after_cap(&self, call: &CallOptions) -> Duration {
+        call.retry
+            .unwrap_or_default()
+            .apply(self.config.retry.unwrap_or_default())
+            .max_retry_after
+    }
     pub(crate) async fn request<T, F, Fut>(
         &self,
         id: &str,
@@ -465,6 +484,7 @@ impl Client {
             .map_err(|_| Error::caller("invalid method"))?;
         let mut builder = self.http.request(method, url);
         let mut keyed = op.keyed;
+        let mut input_failed = None;
         if let Some(body) = input.body {
             let content_type = input
                 .content_type
@@ -479,7 +499,12 @@ impl Client {
                     builder.json(&value)
                 }
                 Body::Bytes(data) => builder.body(data),
-                Body::Stream(stream) => builder.body(reqwest::Body::wrap_stream(stream)),
+                Body::Stream(stream) => {
+                    let failed = Arc::new(AtomicBool::new(false));
+                    input_failed = Some(failed.clone());
+                    let stream = stream.inspect_err(move |_| failed.store(true, Ordering::Relaxed));
+                    builder.body(reqwest::Body::wrap_stream(stream))
+                }
             };
         }
         let mut request = builder
@@ -509,7 +534,16 @@ impl Client {
                         }
                         _ => send.await,
                     }
-                    .map_err(|_| Error::network(id))?;
+                    .map_err(|_| {
+                        if input_failed
+                            .as_ref()
+                            .is_some_and(|failed| failed.load(Ordering::Relaxed))
+                        {
+                            input_error()
+                        } else {
+                            Error::network(id)
+                        }
+                    })?;
                     let status = response.status();
                     if status.is_success()
                         || (matches!(mode, ResponseMode::Accept404) && status.as_u16() == 404)
