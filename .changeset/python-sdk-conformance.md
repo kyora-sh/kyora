@@ -17,6 +17,7 @@ Python SDK
 - Ignore malformed byte totals in exec exit frames.
 - Close pending async generators when the blocking client shuts down.
 - Honor Retry-After during queue recovery and ignore nonfinite delays.
+- Reject blank queue tickets before callbacks and stop polling on nonretryable errors.
 - Keep client retry settings for fields omitted by a per-call override. Passing `retry=Retry()` inherits all client settings. Set each field explicitly to restore its default.
 - Send one-shot binary bodies only once in `call()`.
 - Report unreadable object lengths as SDK errors.
