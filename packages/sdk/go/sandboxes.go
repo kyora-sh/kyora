@@ -250,7 +250,7 @@ func (s Sandboxes) queue(ctx context.Context, ticket QueueTicket, o CreateOption
 		if e != nil {
 			lost := e.Status == 0 || e.Status == 502 || e.Status == 504 || e.Code == "do_reset" || e.Retryable && strings.HasPrefix(e.Code, "http_")
 			failures++
-			if ctx.Err() != nil || e.refused || e.Code == "timeout" || !lost || failures > 8 {
+			if ctx.Err() != nil || e.refused || e.isLocal("timeout") || !lost || failures > 8 {
 				return Sandbox{}, e
 			}
 			delay := min(5*time.Second, 250*time.Millisecond<<failures)

@@ -103,11 +103,18 @@ func (x Exec) Cancel(ctx context.Context, sandbox, id string, o CallOptions) (Ex
 	var answer ExecCancelResponse
 	in := Input{Path: Params{"id": sandbox, "execId": id}}
 	_, e := x.t.request(ctx, "cancelExec", in, o, func(r *http.Response, b []byte, _ int) *Error {
-		var body struct{ Cancelled, Running *bool }
+		var body struct {
+			Cancelled *bool
+			Running   Nullable[bool]
+		}
 		if json.Unmarshal(b, &body) != nil || body.Cancelled == nil {
 			return bad("cancelExec", r.StatusCode, "missing cancellation result")
 		}
-		answer = ExecCancelResponse{Cancelled: *body.Cancelled, Running: body.Running}
+		running, present := body.Running.Get()
+		if present && running == nil {
+			return bad("cancelExec", r.StatusCode, "invalid running flag")
+		}
+		answer = ExecCancelResponse{Cancelled: *body.Cancelled, Running: running}
 		return nil
 	})
 	if e != nil {
@@ -250,7 +257,7 @@ func (c *collector) read(t *transport, r *http.Response) (done, progress bool, e
 				c.exit(f)
 				return true, progress, nil
 			case "error":
-				return false, progress, failure("execCommand", "exec_error", 0, t.redact(value(f.Message, "command failed")))
+				return false, progress, newError("execCommand", "exec_error", "unavailable", 0, t.redact(value(f.Message, "command failed")))
 			case "detached":
 				return false, progress, nil
 			}
@@ -324,15 +331,15 @@ func (x Exec) drive(ctx context.Context, sandbox string, request *ExecRequest, i
 			if ctx.Err() != nil {
 				break
 			}
-			failedAttach := recovery && op == "attachExec" && (e.startExpired || e.damagedBody)
-			if e.Code == "timeout" && !failedAttach && !(e.startExpired && op == "execCommand") {
+			failedRecovery := recovery && (e.startExpired || e.damagedBody)
+			if e.isLocal("timeout") && !failedRecovery && !(e.startExpired && op == "execCommand") {
 				if recovery && !time.Now().Before(until) {
 					return ExecResult{}, lost()
 				}
 				return ExecResult{}, c.detached(x.t, e)
 			}
-			ambiguous := e.startExpired || e.Code == "network_error" || e.Status == 500 || e.Status == 502 || e.Status == 504 || e.Code == "do_reset"
-			retry := failedAttach || recovery && (e.Retryable || e.Code == "exec_key_unknown") || op == "execCommand" && ambiguous
+			ambiguous := e.startExpired || e.isLocal("network_error") || e.Status == 500 || e.Status == 502 || e.Status == 504 || e.Code == "do_reset"
+			retry := failedRecovery || recovery && (e.Retryable || e.Code == "exec_key_unknown") || op == "execCommand" && ambiguous
 			if !retry || e.refused {
 				return ExecResult{}, e
 			}

@@ -267,3 +267,113 @@ func TestExecReattachErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestExecKeyRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var bodies []string
+		client, err := New(Options{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+			defer req.Body.Close()
+			data, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bodies = append(bodies, string(data))
+			switch len(bodies) {
+			case 1:
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			case 2:
+				return &http.Response{StatusCode: 401, Body: io.NopCloser(stalledBody{req.Context()})}, nil
+			default:
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"type":"exit","code":0}`))}, nil
+			}
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		result, err := client.Exec.Run(t.Context(), "box", ExecRequest{Cmd: []string{"echo"}}, ExecOptions{})
+		if err != nil || len(bodies) != 3 || bodies[0] != bodies[1] || bodies[1] != bodies[2] || value(result.Key, "") == "" || time.Since(start) != 30750*time.Millisecond {
+			t.Fatalf("rejoin: %v, bodies %v after %v", err, bodies, time.Since(start))
+		}
+	})
+}
+
+func TestPausedDownloads(t *testing.T) {
+	for _, op := range []string{"getObject", "pullFiles"} {
+		for _, code := range []string{"network_error", "cancelled", "timeout"} {
+			t.Run(op+"/"+code, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					reader, writer := io.Pipe()
+					defer writer.Close()
+					client, err := New(Options{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+						context.AfterFunc(req.Context(), func() { writer.CloseWithError(req.Context().Err()) })
+						return &http.Response{StatusCode: 200, Body: reader}, nil
+					})})
+					if err != nil {
+						t.Fatal(err)
+					}
+					o := CallOptions{Timeout: Ptr(time.Second)}
+					var stream io.ReadCloser
+					if op == "getObject" {
+						stream, err = client.Storage.Objects.GetStream(ctx, "bucket", "key", o)
+					} else {
+						stream, err = client.Files.DownloadTar(ctx, "box", []string{"file"}, o)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer stream.Close()
+					go func() { _, _ = writer.Write([]byte("x")) }()
+					b := make([]byte, 1)
+					if n, err := stream.Read(b); err != nil || n != 1 || b[0] != 'x' {
+						t.Fatalf("first read: %q, %v", b, err)
+					}
+					switch code {
+					case "network_error":
+						writer.CloseWithError(io.ErrUnexpectedEOF)
+					case "cancelled":
+						cancel()
+					}
+					time.Sleep(2 * time.Second)
+					_, err = stream.Read(b)
+					var e *Error
+					if !errors.As(err, &e) || e.Code != code {
+						t.Fatalf("paused read: %v", err)
+					}
+					if _, next := stream.Read(b); next != err {
+						t.Fatalf("changed error: %v then %v", err, next)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestPausedPartialRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, err := New(Options{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			data := io.MultiReader(strings.NewReader("xy"), iotest.ErrReader(io.ErrUnexpectedEOF))
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.DataErrReader(data))}, nil
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := client.Storage.Objects.GetStream(t.Context(), "bucket", "key", CallOptions{Timeout: Ptr(time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Close()
+		var first [1]byte
+		if _, err := io.ReadFull(stream, first[:]); err != nil || first[0] != 'x' {
+			t.Fatalf("first read: %q, %v", first, err)
+		}
+		time.Sleep(2 * time.Second)
+		rest, err := io.ReadAll(stream)
+		var e *Error
+		if string(rest) != "y" || !errors.As(err, &e) || e.Code != "network_error" {
+			t.Fatalf("remaining bytes: %q, error: %v", rest, err)
+		}
+	})
+}

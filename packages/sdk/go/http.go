@@ -125,15 +125,13 @@ func (in Input) url(op string) (string, *Error) {
 	return path, invalid
 }
 
-func callerKey(explicit string, headers ...map[string]string) (string, *Error) {
-	for _, h := range headers {
-		for k, v := range h {
-			if strings.EqualFold(k, "Idempotency-Key") && v != "" {
-				if explicit != "" && explicit != v {
-					return "", caller("conflicting idempotency keys")
-				}
-				explicit = v
+func callerKey(explicit string, headers map[string]string) (string, *Error) {
+	for k, v := range headers {
+		if strings.EqualFold(k, "Idempotency-Key") && v != "" {
+			if explicit != "" && explicit != v {
+				return "", caller("conflicting idempotency keys")
 			}
+			explicit = v
 		}
 	}
 	return explicit, nil
@@ -209,20 +207,28 @@ func (t *transport) open(ctx context.Context, cancel context.CancelFunc, op stri
 		cancel()
 		return nil, e
 	}
-	r.Body = &streamBody{ReadCloser: r.Body, ctx: ctx, cancel: cancel, op: op}
+	r.Body = &cancelBody{r.Body, cancel}
 	return r, nil
 }
 
-type streamBody struct {
+type cancelBody struct {
 	io.ReadCloser
-	ctx    context.Context
 	cancel context.CancelFunc
-	op     string
+}
+
+func (b *cancelBody) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
+}
+
+type streamBody struct {
+	cancelBody
+	ctx context.Context
+	op  string
 }
 
 func (b *streamBody) Close() error {
-	b.cancel()
-	if b.ReadCloser.Close() != nil {
+	if b.cancelBody.Close() != nil {
 		return failure(b.op, "network_error", 0, "could not close response")
 	}
 	return nil
@@ -230,10 +236,48 @@ func (b *streamBody) Close() error {
 
 func (b *streamBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err != nil && err != io.EOF {
+	if b.ctx.Err() != nil || err != nil && err != io.EOF {
 		return n, interrupted(b.ctx, b.op)
 	}
 	return n, err
+}
+
+type downloadBody struct {
+	*io.PipeReader
+	source io.Closer
+}
+
+func (b *downloadBody) Close() error {
+	b.PipeReader.Close()
+	return b.source.Close()
+}
+
+// read one chunk ahead so a disconnect during a pause wins over a later deadline.
+func (b *streamBody) download() io.ReadCloser {
+	reader, writer := io.Pipe()
+	stop := context.AfterFunc(b.ctx, func() {
+		writer.CloseWithError(interrupted(b.ctx, b.op))
+	})
+	go func() {
+		defer stop()
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := b.Read(buf)
+			if err != nil && err != io.EOF {
+				stop()
+			}
+			if n > 0 {
+				if _, writeErr := writer.Write(buf[:n]); writeErr != nil {
+					return
+				}
+			}
+			if err != nil {
+				writer.CloseWithError(err)
+				return
+			}
+		}
+	}()
+	return &downloadBody{reader, b}
 }
 
 func (t *transport) attempts(ctx context.Context, op string, in Input, o CallOptions, read readResponse) (*http.Response, *Error) {
@@ -244,16 +288,20 @@ func (t *transport) attempts(ctx context.Context, op string, in Input, o CallOpt
 	}
 	h := http.Header{}
 	h.Set("User-Agent", t.userAgent)
+	var keyHeaders map[string]string
 	for _, headers := range []map[string]string{o.Headers, in.Headers} {
 		for k, v := range headers {
 			h.Set(k, v)
+			if strings.EqualFold(k, "Idempotency-Key") {
+				keyHeaders = headers
+			}
 		}
 	}
 	if t.token != "" {
 		h.Set("Authorization", "Bearer "+t.token)
 	}
 	if spec.keyed {
-		key, e := callerKey(in.key, o.Headers, in.Headers)
+		key, e := callerKey(in.key, keyHeaders)
 		if e != nil {
 			return nil, e
 		}
@@ -298,7 +346,7 @@ func (t *transport) attempts(ctx context.Context, op string, in Input, o CallOpt
 			return nil, interrupted(ctx, op)
 		}
 		unkeyedPost := spec.method == "POST" && !spec.keyed && !in.keyed
-		if !e.Retryable || e.Code == "timeout" || retry.Disabled || attempt >= retry.MaxAttempts ||
+		if !e.Retryable || e.isLocal("timeout") || retry.Disabled || attempt >= retry.MaxAttempts ||
 			body.stream != nil || unkeyedPost && e.Status != 429 {
 			return nil, e
 		}
@@ -326,7 +374,16 @@ func (t *transport) once(op string, req *http.Request, in Input, read readRespon
 		timer = time.AfterFunc(in.headerTimeout, cancel)
 		defer timer.Stop()
 	}
-	r, err := t.http.Do(req.WithContext(ctx))
+	r, err := t.http.RoundTrip(req.WithContext(ctx))
+	if err != nil && r != nil && r.Body != nil {
+		r.Body.Close()
+	}
+	if err == nil && (r == nil || r.Body == nil && r.ContentLength > 0 && req.Method != http.MethodHead) {
+		err = io.ErrUnexpectedEOF
+	}
+	if err == nil && r.Body == nil {
+		r.Body = http.NoBody
+	}
 	ok := err == nil && (r.StatusCode >= 200 && r.StatusCode < 300 || in.acceptMissing && r.StatusCode == 404)
 	if (err != nil || ok) && timer != nil && !timer.Stop() {
 		cancel()
@@ -351,7 +408,11 @@ func (t *transport) once(op string, req *http.Request, in Input, read readRespon
 	status := r.StatusCode
 	if read == nil && ok {
 		r.Request = nil
-		r.Body = &streamBody{ReadCloser: r.Body, ctx: ctx, cancel: cancel, op: op}
+		body := &streamBody{cancelBody{r.Body, cancel}, ctx, op}
+		r.Body = body
+		if operations[op].response == "binary" {
+			r.Body = body.download()
+		}
 		return r, nil
 	}
 	defer cancel()

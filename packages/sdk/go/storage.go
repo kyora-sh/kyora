@@ -67,7 +67,10 @@ func (s Buckets) Delete(ctx context.Context, name string, o DeleteBucketOptions)
 			ObjectsDeleted *int64
 		}
 		_, e := s.t.request(ctx, "deleteBucket", in, o.CallOptions, func(r *http.Response, b []byte, _ int) *Error {
-			if json.Unmarshal(b, &p) != nil || p.Done == nil || p.Deleted == nil || *p.Done != *p.Deleted || !o.Force && !*p.Done || p.ObjectsDeleted == nil || *p.ObjectsDeleted < 0 || *p.ObjectsDeleted > math.MaxInt64-total {
+			complete := r.StatusCode == http.StatusOK
+			if !complete && (!o.Force || r.StatusCode != http.StatusAccepted) ||
+				json.Unmarshal(b, &p) != nil || p.Done == nil || p.Deleted == nil || *p.Done != complete || *p.Deleted != complete ||
+				p.ObjectsDeleted == nil || *p.ObjectsDeleted < 0 || *p.ObjectsDeleted > math.MaxInt64-total {
 				return bad("deleteBucket", r.StatusCode, "invalid deletion progress")
 			}
 			return nil

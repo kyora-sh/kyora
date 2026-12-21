@@ -87,7 +87,7 @@ type transport struct {
 	baseURL, token, userAgent, region string
 	timeout                           time.Duration
 	retry                             RetryOptions
-	http                              http.Client
+	http                              http.RoundTripper
 }
 
 func (Client) String() string     { return "kyora.Client{...}" }
@@ -116,6 +116,9 @@ func New(o Options) (*Client, error) {
 	if o.UserAgent == "" {
 		o.UserAgent = "kyora-sdk-go (api " + SpecVersion + ")"
 	}
+	if o.Transport == nil {
+		o.Transport = http.DefaultTransport
+	}
 	t := &transport{
 		baseURL:   strings.TrimRight(o.BaseURL, "/"),
 		token:     token,
@@ -123,10 +126,7 @@ func New(o Options) (*Client, error) {
 		userAgent: o.UserAgent,
 		timeout:   value(o.Timeout, DefaultTimeout),
 		retry:     DefaultRetry().with(o.Retry),
-		http: http.Client{
-			Transport:     o.Transport,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		http:      o.Transport,
 	}
 	return &Client{
 		t:         t,

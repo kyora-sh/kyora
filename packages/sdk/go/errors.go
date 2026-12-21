@@ -35,21 +35,24 @@ func (*callerCause) Error() string          { return "caller operation failed" }
 func (c *callerCause) Is(target error) bool { return errors.Is(c.cause, target) }
 func (c *callerCause) As(target any) bool   { return errors.As(c.cause, target) }
 
-func failure(op, code string, status int, detail string) *Error {
-	e := &Error{Operation: op, Code: code, Status: status, Message: detail}
+func (e *Error) isLocal(code string) bool { return e.Status == 0 && e.Code == code }
+
+func newError(op, code, class string, status int, detail string) *Error {
+	e := &Error{Operation: op, Code: code, Class: class, Status: status, Message: detail}
 	if op != "" {
 		e.Message = op + ": " + detail
 	}
+	return e
+}
+
+func failure(op, code string, status int, detail string) *Error {
+	e := newError(op, code, "", status, detail)
 	if entry, ok := catalog[code]; ok {
 		e.Class = entry.class
 		e.Retryable = entry.retryable || slices.Contains(entry.retryAt, status)
 		return e
 	}
 	switch {
-	case code == "bad_response" || code == "exec_error":
-		e.Class = "unavailable"
-	case code == "caller_error":
-		e.Class = "invalid"
 	case status == 401 || status == 403:
 		e.Class = "auth"
 	case status == 402 || status == 413:
@@ -69,9 +72,9 @@ func failure(op, code string, status int, detail string) *Error {
 	return e
 }
 
-func caller(detail string) *Error { return failure("", "caller_error", 0, detail) }
+func caller(detail string) *Error { return newError("", "caller_error", "invalid", 0, detail) }
 func bad(op string, status int, detail string) *Error {
-	return failure(op, "bad_response", status, detail)
+	return newError(op, "bad_response", "unavailable", status, detail)
 }
 
 func interrupted(ctx context.Context, op string) *Error {

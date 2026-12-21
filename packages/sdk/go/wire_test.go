@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -207,5 +208,103 @@ func TestEventResumePosition(t *testing.T) {
 	}
 	if calls != 1 || first.ExecID != "exec" || first.Key != "join" || first.Offsets != (Offsets{Stdout: 5}) || string(first.Data) != "hello" {
 		t.Fatalf("first event %#v, requests %d", first, calls)
+	}
+}
+
+func TestServerErrorNames(t *testing.T) {
+	for _, code := range []string{"network_error", "timeout", "exec_error", "stream_lost", "bad_response", "caller_error"} {
+		t.Run(code, func(t *testing.T) {
+			attempts := 0
+			c, err := New(Options{Retry: RetryOptions{MaxAttempts: 2, BaseDelay: Ptr(time.Duration(0))}, Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+				attempts++
+				status := 503
+				if attempts > 1 {
+					status = 401
+				}
+				body := strings.NewReader(`{"error":"` + code + `"}`)
+				return &http.Response{StatusCode: status, Body: io.NopCloser(body)}, nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Me(t.Context(), CallOptions{})
+			var e *Error
+			if !errors.As(err, &e) || e.Code != code || e.Class != "auth" || e.Status != 401 || e.Retryable || attempts != 2 {
+				t.Fatalf("attempts %d, error %#v", attempts, err)
+			}
+		})
+	}
+}
+
+func TestRawKeyOverride(t *testing.T) {
+	c, err := New(Options{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		if req.Header.Get("Idempotency-Key") != "raw" || req.Header.Get("X-Example") != "kept" {
+			t.Fatal("missing raw key or option header")
+		}
+		return &http.Response{StatusCode: 201, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := Input{Headers: map[string]string{"idempotency-key": "raw"}, Body: CreateSandboxRequest{}}
+	opts := CallOptions{Headers: map[string]string{"Idempotency-Key": "option", "X-Example": "kept"}}
+	if _, err := c.Call(t.Context(), "createSandbox", in, opts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type redirectBody struct{ closed bool }
+
+func (*redirectBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+func (b *redirectBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestRedirectBody(t *testing.T) {
+	for _, location := range []string{"/next?token=sample%2Btoken", "/bad%/next?token=sample%2Btoken"} {
+		body := &redirectBody{}
+		c, err := New(Options{Token: Ptr("sample+token"), Retry: RetryOptions{Disabled: true}, Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 307, Header: http.Header{"Location": {location}}, Body: body}, nil
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Me(t.Context(), CallOptions{})
+		var e *Error
+		if !errors.As(err, &e) || e.Code != "bad_response" || e.Status != 307 || strings.Contains(err.Error(), "next") || strings.Contains(err.Error(), "sample") || !body.closed {
+			t.Fatalf("redirect: %v, closed: %v", err, body.closed)
+		}
+	}
+}
+
+func TestCancelNullRunning(t *testing.T) {
+	c, err := New(Options{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		body := strings.NewReader(`{"cancelled":true,"running":null}`)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(body)}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Exec.Cancel(t.Context(), "box", "id", CallOptions{})
+	var e *Error
+	if !errors.As(err, &e) || e.Code != "bad_response" || e.Status != 200 {
+		t.Fatalf("null running flag: %v", err)
+	}
+}
+
+func TestExecServerNetworkError(t *testing.T) {
+	c, err := New(Options{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(`{"error":"network_error"}`))}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Exec.Run(t.Context(), "box", ExecRequest{Cmd: []string{"echo"}}, ExecOptions{ReattachWindow: Ptr(time.Duration(0))})
+	var e *Error
+	if !errors.As(err, &e) || e.Code != "network_error" || e.Class != "auth" || e.Status != 401 {
+		t.Fatalf("exec refusal: %v", err)
 	}
 }
