@@ -38,6 +38,7 @@ timeoutPolicy:
 protocol:
   envToken: "Optional case string supplied to the adapter process as KYORA_TOKEN."
   failOutput: "Optional call boolean. Record the first output event then raise a callback error."
+  tar: "Expected file contents by path, as text or {text, mode} for an explicit file mode."
   stdoutBytes: "Case shorthand for stdout frames of x bytes, split every 32768 bytes."
 
 types:
@@ -175,11 +176,11 @@ rules:
   R06: Count the initial attempt. Double the base delay up to maxDelayMs. Disabling retries at either level stops transport retries.
   R07: Prefer nonnegative retryAfterMs to Retry-After seconds or HTTP date. Wait at least that long or return the original error if over budget or cap, including queue polls.
   R08: Generate a fresh Idempotency-Key per create, stable through retries. Honor explicit keys and case-insensitive headers. Ignore empty keys and reject conflicting keys locally. Generated keys use sdk- followed by a UUID.
-  R09: Encode path segments separately, preserving object key separators. Reject empty parameters and dot segments locally. Repeat array query parameters.
+  R09: Encode path segments separately, preserving object key separators. Reject empty parameters and dot segments locally. Repeat array query parameters in input order. The order of distinct keys is immaterial.
   R10: Accept unknown response fields. Classify known errors by catalog, unknown codes by status. A boolean retryable overrides the catalog and false changes transient to limit.
   R11: Follow cursors to exhaustion. Reject repeated next cursors with bad_response regardless of status. Counting the caller's initial cursor is optional. Repeat label=k=v and match all sandbox labels locally. Empty next cursors mean the end.
-  R12: Poll queue tickets to placement. On failure cancel only owned tickets. A caller key needs a negative replay indication to prove ownership. Long-poll at most 25 seconds and retry lost polls up to eight times in a row.
-  R13: Poll for running or ready unless wait is false. Report initial and subsequent states. Double intervals from intervalMs (default 1 second) up to 5 seconds. Fail on failed, lost or destroyed sandboxes and failed or deleted snapshots. Clean up a failed restore only if owned under R12. Otherwise include sandboxId in the error.
+  R12: Poll queue tickets to placement. On failure cancel only owned tickets. A caller key needs a negative replay indication to prove ownership. Stop on nonretryable 4xx responses. Long-poll at most 25 seconds and retry lost polls up to eight times in a row.
+  R13: Poll for running or ready unless wait is false. Report initial and subsequent states. Double intervals from intervalMs (default 1 second) up to 5 seconds. Fail on failed, lost or destroyed sandboxes and failed or deleted snapshots. Clean up a failed restore only if owned under R12. Include sandboxId only when the failed restore is left in place.
   R14: Run resumably under a stable key. After a break attach by id from per-stream byte offsets. Reissue by key only before any start or output.
   R15: Deliver output in frame order even past capture limits. Mark truncation per stream for gaps, excess or missing bytes.
   R16: Exec deadline or lost stream detaches with offsets and never cancels. Caller cancellation cancels a known command unless disabled.
@@ -199,8 +200,8 @@ rules:
   R29: Send archives and objects in one PUT through 64 MiB. Above that use multipart, validate part sizes and object receipts, and abort failed uploads. Default object type is application/octet-stream.
   R30: A missing object on HEAD is not_found. Return size and nullable metadata on success. Object deletion returns void.
   R31: Require exactly one domain target locally. Select organization token routes only for an organization scope. An explicitly empty org is a caller error before any request.
-  R32: Raw call returns decoded JSON or void, and the HTTP response for HEAD, binary and NDJSON operations.
-  R33: Preserve HTTP status on bad_response for malformed server answers. Reject malformed exec cancellations and sandbox placements without a nonempty id, including queue polls. Preserve integer and string exit signals as received.
+  R32: Raw input.headers override options.headers. Raw call returns decoded JSON or void, and the HTTP response for HEAD, binary and NDJSON operations.
+  R33: Preserve HTTP status on bad_response for malformed server answers. Reject empty or blank queue tickets, malformed exec cancellations and sandbox placements without a nonempty id, including queue polls. Preserve integer and string exit signals as received.
   R34: Ignore invalid, negative or nonfinite retry delays. Merge per-call retry fields over client settings.
   R35: On an interrupted error body treat it as empty, preserving http_<status>, classification and retry policy. Caller cancellation and timeout or deadline expiry take precedence.
   R36: Ignore non-object exec lines. Undecodable base64 breaks the stream. Reject an explicit empty exec key locally.

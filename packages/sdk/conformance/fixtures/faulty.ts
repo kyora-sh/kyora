@@ -6,11 +6,12 @@ for await (const line of console) {
   if (!line) break
   const input = JSON.parse(line)
   if (input.op === "describe") {
+    if (fault === "shutdown" && "KYORA_VMS_URL" in process.env) throw new Error("unexpected KYORA_VMS_URL")
     const methods = Object.keys(surface.methods).filter((method) => fault !== "method" || method !== "me")
     const defaults = { ...surface.defaults, baseUrl: spec.servers[0]!.url }
     console.log(JSON.stringify({ methods, defaults }))
   } else if (input.op === "shutdown") {
-    console.log('{"ok":true}')
+    console.log(JSON.stringify({ ok: fault !== "shutdown" || process.env.KYORA_TOKEN !== "env-test" }))
     break
   } else if (fault === "ownership") {
     const base = input.client.baseUrl
@@ -43,7 +44,7 @@ for await (const line of console) {
     first = false
   } else {
     const url = input.client.baseUrl + (fault === "path" ? "/v1/me" : "/v1/health")
-    const headers = { authorization: `Bearer ${input.client.token}`, "user-agent": input.client.userAgent }
+    const headers = { authorization: `Bearer ${input.client.token ?? process.env.KYORA_TOKEN}`, "user-agent": input.client.userAgent }
     let result = null
     if (fault !== "missing") {
       const response = await fetch(url, { headers })

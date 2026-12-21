@@ -30,7 +30,7 @@ export interface Step {
   base64?: string
   size?: number
   sha256?: string
-  tar?: Record<string, string>
+  tar?: Record<string, string | { text: string; mode: number }>
   minDelayMs?: number
   reply: Reply
 }

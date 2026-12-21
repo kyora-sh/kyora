@@ -40,6 +40,7 @@ or an options struct. The interface defines names and types. Method options
 default to Call. An absent streams, pages, waits or idempotencyKey flag
 means false. For raw call, "*" selects args.operation by OpenAPI operationId.
 Use its parameters, request body, response, stream and header definitions.
+For raw calls, input.headers override options.headers.
 Input path maps names to strings or integers, query to strings, numbers,
 booleans or string arrays. Headers and stringMap have string values.
 fileMap maps paths to strings or bytes. Wire names refer to
@@ -57,6 +58,10 @@ a separate caller cancellation (zero means already cancelled). Use the
 SDK's signal, context, task cancellation or thread interruption. Dispose
 timers after completion. Let the SDK perform waits, retries and cleanup.
 The adapter must never implement polling or issue cleanup requests itself.
+
+A scripted tar entry expects text with mode 0644 by default. A case may
+use {"text":"echo hi","mode":493} for an explicit mode. The adapter only
+receives the input files.
 
 ## Reply
 
@@ -99,7 +104,7 @@ Always collect these events where supported by the method, in observed order.
 
 SDK errors carry all seven fields above. Use status 0 without HTTP status,
 operationId or null, and retryAfterMs null when absent. Preserve the SDK's
-message and unknown codes. Include sandboxId on failed restores when given,
+message and unknown codes. Include sandboxId for failed restores left in place and omit it after cleanup,
 and execId, key (each nullable) and offsets on detached exec errors.
 Normalize only an SDK argument error with no SDK code to code "caller_error",
 class "invalid", status 0, retryable false, operation and retryAfterMs null.
