@@ -598,7 +598,7 @@ export class Files {
   constructor(private readonly transport: Transport) {}
 
   /** writes files into the sandbox, as one archive unpacked at `dest` */
-  upload(sandbox: string, files: readonly FileInput[] | Record<string, string | Uint8Array>, options: UploadOptions = {}): Promise<PushFilesResponse> {
+  async upload(sandbox: string, files: readonly FileInput[] | Record<string, string | Uint8Array>, options: UploadOptions = {}): Promise<PushFilesResponse> {
     const list: FileInput[] = Array.isArray(files) ? [...files] : Object.entries(files).map(([path, data]) => ({ path, data }))
     return this.uploadTar(sandbox, packFiles(list), options)
   }
