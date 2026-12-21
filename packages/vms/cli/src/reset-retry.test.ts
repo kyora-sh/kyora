@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
-import { ApiError, errorCode, VmsClient } from "./api"
+import { ApiError, errorCode, UploadReplyError, VmsClient } from "./api"
+import { transient } from "./transfer"
 
 const realFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = realFetch })
@@ -28,6 +29,17 @@ for (const phase of ["request", "response"]) test(`an upload ${phase} reset keep
   expect((error as ApiError).code).toBeUndefined()
   expect((error as ApiError).cause).toBe(reset)
   expect(errorCode(error)).toBe("ECONNRESET")
+})
+
+test("a reply Node's fetch cut off with a clean close is a reset, so the upload goes up again", async () => {
+  // undici's shape: no code anywhere, the parser's complaint as the cause
+  const cut = new TypeError("terminated", { cause: Object.assign(new Error("Response does not match the HTTP/1.1 protocol (Invalid EOF state)"), { name: "HTTPParserError" }) })
+  serve([() => new Response(new ReadableStream({ start(controller) { controller.error(cut) } }))])
+  const error = await client().completeUpload("sb_a", "upload", []).catch((caught: unknown) => caught)
+  expect(error).toBeInstanceOf(UploadReplyError)
+  expect((error as ApiError).status).toBe(0)
+  expect(errorCode(error)).toBe("ECONNRESET")
+  expect(transient(error)).toBe(true)
 })
 
 for (const body of ["", "<html>Bad Gateway</html>"]) test(`non-JSON server errors use plain wording (${body ? "HTML" : "empty"})`, async () => {
