@@ -1,8 +1,9 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { randomBytes } from "node:crypto"
-import { mkdir, rm } from "node:fs/promises"
+import { mkdir, rm, truncate } from "node:fs/promises"
 import { join } from "node:path"
-import { cli, platformEnv, spawnCli, waitFor } from "./support/fixtures"
+import { startFakeVmd } from "./support/fake-vmd"
+import { baseEnv, cli, platformEnv, spawnCli, waitFor } from "./support/fixtures"
 import { cloud, describeTree, KiB, MiB, root, sha, tree, useShards } from "./support/sharded"
 
 // real processes over real HTTP
@@ -198,5 +199,32 @@ describe("downloads kyora cloud offers as byte ranges", () => {
     expect(JSON.parse(offsite.stdout).downloads[0].ranged).toBeUndefined()
     expect(sha(await Bun.file(join(root, "b", "big.bin")).arrayBuffer())).toBe(sha(await Bun.file(join(cloud.work(id), "big.bin")).arrayBuffer()))
     expect(cloud.rangeGets).toEqual([])
+  })
+})
+
+describe("a kyora-vmd", () => {
+  test("takes one streamed PUT without --shards however large the upload, and one per shard with it", async () => {
+    const dir = await tree(2, KiB)
+    const vmd = await startFakeVmd()
+    try {
+      const id = (await cli(["create"], { cwd: root, env: baseEnv(vmd.url) })).stdout.trim()
+      const result = await cli(["push", id, dir, "--shards", "3", "--json"], { cwd: root, env: baseEnv(vmd.url) })
+      expect(result.code).toBe(0)
+      expect(JSON.parse(result.stdout)).toMatchObject({ shards: 3 })
+      expect(JSON.parse(result.stdout).parts).toBeUndefined()
+      expect(vmd.uploads).toHaveLength(3)
+      expect(vmd.requests.filter((request) => request === `PUT /v1/sandboxes/${id}/files`)).toHaveLength(3)
+      expect(await describeTree(vmd.work(id))).toEqual(await describeTree(dir))
+      await truncate(join(dir, "data/blob-00.bin"), 257 * MiB)
+      const plain = await cli(["push", id, dir, "--json"], { cwd: root, env: baseEnv(vmd.url) })
+      expect(plain.code).toBe(0)
+      expect(JSON.parse(plain.stdout).parts).toBeUndefined()
+      expect(Bun.file(join(vmd.work(id), "data/blob-00.bin")).size).toBe(257 * MiB)
+      expect(vmd.requests.filter((r) => r === "PUT /v1/sandboxes/" + id + "/files")).toHaveLength(4)
+      expect(JSON.parse(plain.stdout).shards).toBeUndefined()
+      expect(vmd.uploads).toHaveLength(4)
+    } finally {
+      await vmd.stop()
+    }
   })
 })

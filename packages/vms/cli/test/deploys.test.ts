@@ -1,8 +1,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { mkdir } from "node:fs/promises"
+import { mkdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import type { DeploymentState } from "../../shared/deploys"
-import { calls, cli, deployment, detail, git, project, root, routes, useDeploys } from "./support/deploys"
+import { KYORA_ENTRY, platformEnv, tempDir } from "./support/fixtures"
+import { terminal } from "./support/terminal"
+import { calls, cli, deployment, detail, git, project, root, routes, server, useDeploys } from "./support/deploys"
 
 setDefaultTimeout(30_000)
 useDeploys()
@@ -189,4 +191,69 @@ test("follow rejects a truncated stream and preserves status API errors as NDJSO
   const missing = await cli(["deploy", "--project", project.id, "--follow", "--json"])
   expect(missing.code).toBe(FAILED)
   expect(missing.stdout.trim().split("\n").map((line) => JSON.parse(line))).toEqual([deployment, { error: "not_found", message: "no such deployment" }])
+})
+
+test("project resolution uses flag before root project.json, including from subdirectories", async () => {
+  const nested = join(root, "src", "nested")
+  await mkdir(nested, { recursive: true })
+  await mkdir(join(root, ".kyora"))
+  await Bun.write(join(root, ".kyora", "project.json"), JSON.stringify({ project: project.id, name: project.name }))
+  const outside = await tempDir("unlinked")
+  try {
+    expect((await cli(["projects", "show", "--project", "override"], outside)).code).toBe(0)
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+  }
+  expect(calls.at(-1)?.path).toBe("/v1/projects/override")
+  expect((await cli(["deployments", "ls", "--json"], nested)).code).toBe(0)
+  expect(calls.at(-1)?.path).toBe("/v1/projects/prj_test/deployments")
+  expect((await cli(["projects", "show", "ignored", "--project", "override", "--json"], nested)).code).toBe(0)
+  expect(calls.at(-1)?.path).toBe("/v1/projects/override")
+  await cli(["deploy", "--project", "override"], nested)
+  expect(calls.at(-1)?.path).toBe("/v1/projects/override/deployments")
+})
+
+test("missing and invalid project links give a clear usage error", async () => {
+  const outside = await tempDir("unlinked")
+  try {
+    const result = await cli(["deploy"], outside)
+    expect(result.code).toBe(FAILED)
+    expect(result.stderr).toContain("run kyora link")
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+  }
+  const missing = await cli(["deploy"])
+  expect(missing.code).toBe(FAILED)
+  expect(missing.stderr).toContain("run kyora link")
+  await mkdir(join(root, ".kyora"))
+  for (const text of ["bad json", "null", "{}", '{"project":"../bad"}', '{"project":4}']) {
+    await Bun.write(join(root, ".kyora", "project.json"), text)
+    const invalid = await cli(["deploy"])
+    expect(invalid.code).toBe(FAILED)
+    expect(invalid.stderr).toContain("run kyora link again")
+  }
+  expect(calls).toHaveLength(0)
+})
+
+test("project removal requires --yes off a TTY and honors TTY confirmation", async () => {
+  const deleted = { id: project.id, state: "deleting" }
+  routes.handler = () => Response.json(deleted, { status: 202 })
+  const refused = await cli(["projects", "rm", project.name])
+  expect(refused.code).toBe(FAILED)
+  expect(refused.stderr).toContain("requires --yes when stdin is not a TTY")
+  expect(calls).toHaveLength(0)
+  const answer = async (choice: string) => {
+    const term = terminal(["projects", "rm", project.name], platformEnv(server.url.origin), root, KYORA_ENTRY)
+    await term.see("VMs and snapshots")
+    term.type(choice + "\r")
+    return term.done
+  }
+  expect(await answer("n")).toBe(1)
+  expect(calls).toHaveLength(0)
+  expect(await answer("yes")).toBe(0)
+  expect(calls.at(-1)?.method).toBe("DELETE")
+  const removed = await cli(["projects", "rm", project.name, "--yes", "--json"])
+  expect(removed.code).toBe(0)
+  expect(JSON.parse(removed.stdout)).toEqual(deleted)
+  expect(calls.at(-1)?.path).toBe("/v1/projects/test-app")
 })

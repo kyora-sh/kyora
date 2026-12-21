@@ -194,7 +194,14 @@ export interface FakeOptions {
   cutDownload?: (attempt: number) => number | null
   /** kyora cloud: answers the complete of attempt `attempt` (from 1, any upload) instead of doing it; null does it */
   complete?: (attempt: number) => Response | null | Promise<Response | null>
+  /** answers any request ("METHOD /path") before auth and routing instead of the fake; null lets the fake answer */
   intercept?: (route: string, request: Request) => Response | null | Promise<Response | null>
+  /** the same for an authenticated request, after the auth check */
+  respond?: (request: Request, url: URL) => Response | null | Promise<Response | null>
+  /** the entry names of each upload once unpacked, in archive order */
+  onUnpack?: (names: string[]) => void
+  /** answers an exec instead of running it */
+  onExec?: (id: string, body: { cmd: string[]; timeoutSeconds?: number }) => Response | Promise<Response>
 }
 
 /** a command started with `resumable: true`: it outlives its stream, and its output is kept for reattaches */
@@ -722,6 +729,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     if (code !== 0) return error(400, "bad_archive", `tar failed: ${stderr.trim()}`)
     // bsdtar lists to stderr, GNU tar to stdout
     const entries = `${stdout}${stderr}`.split("\n").filter((line) => line.trim()).length
+    vmd.options.onUnpack?.((stdout || stderr).split("\n").filter(Boolean).map((line) => stdout ? line : line.replace(/^x /, "")))
     return { bytes, entries }
   }
 
@@ -855,6 +863,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     if (sandbox.busy >= 32) return error(429, "exec_limit", "this sandbox's limit of 32 execs is reached")
     if (vmd.options.exec) return vmd.options.exec()
     const body = (await request.json()) as ExecBody
+    if (vmd.options.onExec) return vmd.options.onExec(sandbox.id, body)
     const cwd = local(sandbox, body.cwd ?? "/work")
     if (!cwd) return error(400, "bad_cwd", "cwd must be under /work")
     const resumable = body.resumable === true && vmd.options.resumable !== false && !vmd.options.oldAgent
@@ -1376,6 +1385,8 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
         if (platform) return error(401, "unauthorized", "missing, invalid or expired token; run kyora vms login")
         return error(401, "unauthorized", "missing or unknown API key")
       }
+      const override = await vmd.options.respond?.(request, url)
+      if (override) return override
       if (platform && request.method === "GET" && url.pathname === "/v1/me") return me(presented)
       if (platform && request.method === "GET" && url.pathname === "/v1/images") return Response.json({ images: vmd.options.images ?? [], account: [...vmd.accountImages.values()].filter((image) => image.status !== "deleted").map(imageView) })
       if (platform && url.pathname.startsWith("/v1/images") && url.pathname !== "/v1/images/build") {

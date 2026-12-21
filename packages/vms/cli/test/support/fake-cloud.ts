@@ -43,6 +43,7 @@ export interface FakeCloud {
   /** what GET /v1/me says; a test may plant the token in it */
   me: Record<string, unknown>
   stop: () => void
+  respond?: (request: Request, url: URL) => Response | null | Promise<Response | null>
 }
 
 const error = (status: number, code: string, message: string) => Response.json({ error: code, message }, { status })
@@ -74,6 +75,8 @@ export function startFakeCloud(): FakeCloud {
       cloud.requests.push(`${method} ${path}${url.search}`)
       if (method === "GET" && cloud.delayMs) await Bun.sleep(cloud.delayMs)
       if (request.headers.get("authorization") !== `Bearer ${TOKEN}`) return error(401, "unauthorized", "no such token")
+      const override = await cloud.respond?.(request, url)
+      if (override) return override
       const body = method === "POST" || method === "PATCH" ? await request.clone().json().catch(() => null) as Record<string, unknown> | null : null
 
       if (path === "/v1/me") return Response.json(cloud.me)

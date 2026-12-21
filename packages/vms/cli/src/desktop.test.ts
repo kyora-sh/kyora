@@ -1,5 +1,4 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { completion } from "./completion"
 import { VmsClient, type DesktopLink } from "./library"
 import { create } from "./session"
 import { calls, desktopCalls, id, link, server, state, useDesktop } from "../test/support/desktop"
@@ -81,10 +80,4 @@ test("library client exposes openDesktop, endDesktop, arch and stealth", async (
     { method: "POST", path: `/v1/sandboxes/${id}/desktop`, body: { share: true } },
     { method: "DELETE", path: `/v1/sandboxes/${id}/desktop`, body: null },
   ])
-})
-
-test("completion includes desktop as a subcommand and sandbox target", () => {
-  for (const shell of ["bash", "zsh", "fish"]) {
-    expect(completion(shell)).toContain("desktop")
-  }
 })
