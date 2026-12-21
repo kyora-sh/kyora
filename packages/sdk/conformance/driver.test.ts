@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { normalizeUrls, run } from "./driver.js"
+import { normalizeUrls, run, verify } from "./driver.js"
+import { readCase } from "./contract.js"
 
 const fixture = `bun "${import.meta.dir}/fixtures/faulty.ts"`
 
@@ -56,4 +57,35 @@ test("only the root slash is optional in URL results", () => {
 
 test("an exited adapter leaves a diagnostic for every affected case", async () => {
   await expect(run("read x; exit 1", "{health,redirect}")).rejects.toThrow(/failed health\.json:.*\nfailed redirect\.json:/)
+})
+
+test("redaction covers escaped and encoded diagnostics", () => {
+  const call = { method: "me", requests: [], expect: { result: null } }
+  const reply = { result: null, events: [] }
+  const token = "bad\ntoken"
+  for (const encoded of ["bad\\ntoken", "bad\\u000atoken", "bad\\x0atoken", "bad%0Atoken", "bad%250atoken", Buffer.from(token).toString("base64")]) {
+    expect(() => verify(call, { ...reply, inspection: "client " + encoded }, token)).toThrow("expected redaction")
+    expect(() => verify(call, { error: { message: encoded } }, token)).toThrow("expected redaction")
+  }
+  expect(() => verify(call, { ...reply, inspection: "bad\\u00e9" }, "badé")).toThrow("expected redaction")
+  expect(() => verify(call, { ...reply, inspection: "bad+token" }, "bad token")).toThrow("expected redaction")
+  verify(call, { ...reply, inspection: "client [redacted]" }, token)
+})
+
+test("a cleaned-up restore cannot return a leftover sandbox id", async () => {
+  const call = (await readCase("snapshot-restore-ownership.json")).calls[1]!
+  const error = { ...call.expect.error, message: "failed" }
+  verify(call, { error, events: call.expect.events })
+  expect(() => verify(call, { error: { ...error, sandboxId: "sb_a" }, events: call.expect.events })).toThrow("unexpected sandboxId")
+})
+
+test("switching environments reports the old shutdown failure and still runs the next case", async () => {
+  const proc = Bun.spawn(["bun", import.meta.dir + "/driver.ts", "--adapter", fixture + " shutdown", "--case", "{environment-token,health}"], {
+    env: { ...process.env, KYORA_VMS_URL: "https://example.org" }, stdout: "pipe", stderr: "pipe",
+  })
+  const errors = await new Response(proc.stderr).text()
+  expect(await proc.exited).toBe(1)
+  expect(errors).toContain("shutdown after environment-token.json")
+  expect(errors).not.toContain("failed health.json")
+  expect(await new Response(proc.stdout).text()).toContain("ok health.json")
 })

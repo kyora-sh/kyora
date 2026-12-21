@@ -13,7 +13,7 @@ bun run conformance --adapter "bun ../typescript/conformance/adapter.ts" --case 
 
 Quote globs such as `'exec-*'`. Omit `--case` for all cases. Run `bun test` here to check coverage, case structure and driver failures.
 
-The suite leaves default and doubled poll intervals, the exact lost-poll limit, transport exception redaction, header limits on error reads, replay callback cleanup and iterator timeouts and deadlines to SDK tests.
+The suite leaves default and doubled poll intervals, the exact lost-poll limit, transport exception redaction, header limits on error reads and replay callback cleanup to SDK tests.
 The driver watches for late requests for 80 ms after the final reply in each case.
 
 ## Add a method

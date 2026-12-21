@@ -1,0 +1,32 @@
+{
+  "rules": ["R04","R07","R11"],
+  "calls": [
+    {
+      "method": "snapshots.iterate",
+      "options": {"timeoutMs":2100},
+      "requests": [
+        {"method":"GET","path":"/v1/snapshots","reply":{"status":200,"delayMs":1150,"json":{"snapshots":[],"next_cursor":"two"}}},
+        {"method":"GET","path":"/v1/snapshots","query":{"cursor":"two"},"reply":{"status":200,"delayMs":1150,"json":{"snapshots":[]}}}
+      ],
+      "expect": {"result":[]}
+    },
+    {
+      "method": "snapshots.iterate",
+      "options": {"timeoutMs":2100},
+      "requests": [
+        {"method":"GET","path":"/v1/snapshots","reply":{"status":200,"json":{"snapshots":[],"next_cursor":"two"}}},
+        {"method":"GET","path":"/v1/snapshots","query":{"cursor":"two"},"reply":{"status":503,"json":{"error":"waking","message":"warming up","retryAfterMs":5000}}}
+      ],
+      "expect": {"error":{"code":"waking","operation":"listSnapshots","status":503,"retryAfterMs":5000}}
+    },
+    {
+      "method": "snapshots.iterate",
+      "options": {"deadlineMs":2700},
+      "requests": [
+        {"method":"GET","path":"/v1/snapshots","reply":{"status":200,"delayMs":650,"json":{"snapshots":[],"next_cursor":"two"}}},
+        {"method":"GET","path":"/v1/snapshots","query":{"cursor":"two"},"reply":{"status":200,"delayMs":2400,"json":{"snapshots":[]}}}
+      ],
+      "expect": {"error":{"code":"timeout","operation":"listSnapshots","status":0,"class":"transient","retryable":true}}
+    }
+  ]
+}

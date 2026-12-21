@@ -258,7 +258,7 @@ async function deleted(transport: Transport, operation: "deleteSandbox" | "delet
 
 /** a poll that failed on the way, not with the create's outcome: nothing answered, a gateway, or a restart (do_reset) */
 const lostOnTheWay = (error: unknown): error is KyoraError =>
-  error instanceof KyoraError && !finalRefusal(error) && error.code !== "timeout" && (error.status === 0 || error.status === 502 || error.status === 504 || error.code === "do_reset" || error.code.startsWith("http_"))
+  error instanceof KyoraError && !finalRefusal(error) && error.code !== "timeout" && (error.status === 0 || error.status === 502 || error.status === 504 || error.code === "do_reset" || (error.retryable && error.code.startsWith("http_")))
 
 /** a keyed create's Idempotent-Replayed: null when kyora doesn't say */
 function replayedOf(response: Response): boolean | null {
@@ -269,7 +269,10 @@ function replayedOf(response: Response): boolean | null {
 const hasSandboxId = (body: unknown): body is Sandbox =>
   typeof body === "object" && body !== null && "id" in body && typeof body.id === "string" && !!body.id
 
-const isTicket = (body: unknown): body is QueueTicket => typeof body === "object" && body !== null && (body as { status?: unknown }).status === "queued" && typeof (body as { ticket?: unknown }).ticket === "string"
+function isTicket(body: unknown): body is QueueTicket {
+  return typeof body === "object" && body !== null && "status" in body && body.status === "queued" &&
+    "ticket" in body && typeof body.ticket === "string" && body.ticket.trim().length > 0
+}
 
 function environment(name: string): string | undefined {
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
@@ -443,7 +446,7 @@ export class Sandboxes {
         }
         failures = 0
         if (status === 202 && isTicket(answer)) options.onQueued?.(answer)
-        else if (hasSandboxId(answer)) return answer
+        else if (status !== 202 && hasSandboxId(answer)) return answer
         else throw new KyoraError({ code: "bad_response", status, message: "getQueueTicket: expected a sandbox or queue ticket", operation: "getQueueTicket" })
       }
     } catch (error) {
@@ -457,7 +460,7 @@ export class Sandboxes {
   async ticket(ticket: string, wait?: number, options: CallOptions = {}): Promise<QueueTicket | Sandbox> {
     const { status, body } = await this.transport.jsonWithStatus<unknown>("getQueueTicket", { path: { ticket }, query: { wait } }, options)
     if (status === 202 && isTicket(body)) return body
-    if (hasSandboxId(body)) return body
+    if (status !== 202 && hasSandboxId(body)) return body
     throw new KyoraError({ code: "bad_response", status, message: "getQueueTicket: expected a sandbox or queue ticket", operation: "getQueueTicket" })
   }
 
