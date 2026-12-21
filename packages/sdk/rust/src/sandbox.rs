@@ -1,15 +1,15 @@
 use crate::{
     CallOptions, Client, Error, Input, Result, RetryOptions,
-    http::{decode, read},
+    http::{Cleanup, ResponseMode, decode, read},
     wire::*,
 };
-use futures::Stream;
+use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, time::Duration};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Sandboxes<'a>(&'a Client);
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Snapshots<'a>(&'a Client);
 impl Client {
     pub fn sandboxes(&self) -> Sandboxes<'_> {
@@ -20,19 +20,45 @@ impl Client {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[non_exhaustive]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Placement {
     Queued(Box<QueueTicket>),
     Placed(Box<Sandbox>),
 }
 
+#[non_exhaustive]
+#[derive(Debug)]
 pub enum Progress<'a> {
     Replayed(Option<bool>),
     Queued(&'a QueueTicket),
     Sandbox(&'a Sandbox),
     Snapshot(&'a Snapshot),
 }
+
+impl Placement {
+    async fn read(op: &'static str, response: reqwest::Response) -> Result<Self> {
+        let status = response.status().as_u16();
+        let placement = decode(op, status, &read(op, response).await?)?;
+        let valid = match &placement {
+            Self::Queued(t) => status == 202 && t.status == "queued" && !t.ticket.is_empty(),
+            Self::Placed(s) => !s.id.is_empty(),
+        };
+        if !valid {
+            return Err(Error::bad(op, status));
+        }
+        Ok(placement)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct TicketOptions {
+    pub wait: Option<u64>,
+    pub call: CallOptions,
+}
+
+redacted_debug!(WaitOptions<'_>);
 
 pub type ProgressCallback<'a> = Box<dyn FnMut(Progress<'_>) + Send + 'a>;
 
@@ -61,7 +87,7 @@ impl WaitOptions<'_> {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ListOptions {
     pub call: CallOptions,
     pub labels: Labels,
@@ -83,23 +109,25 @@ impl ListOptions {
     }
 }
 
-#[derive(Serialize)]
+#[non_exhaustive]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListPage<T> {
     pub items: Vec<T>,
     pub next_cursor: Option<String>,
 }
 
-pub(crate) fn follow<T, F, Fut>(
+pub(crate) fn follow<'a, T, F, Fut>(
     op: &'static str,
     mut cursor: Option<String>,
     mut fetch: F,
-) -> impl Stream<Item = Result<T>>
+) -> BoxStream<'a, Result<T>>
 where
-    F: FnMut(Option<String>) -> Fut,
-    Fut: Future<Output = Result<ListPage<T>>>,
+    T: Send + 'a,
+    F: FnMut(Option<String>) -> Fut + Send + 'a,
+    Fut: Future<Output = Result<ListPage<T>>> + Send + 'a,
 {
-    async_stream::try_stream! {
+    Box::pin(async_stream::try_stream! {
         let mut seen = HashSet::new();
         loop {
             let page = fetch(cursor).await?;
@@ -112,10 +140,11 @@ where
             }
             cursor = Some(next);
         }
-    }
+    })
 }
 
-#[derive(Deserialize)]
+#[non_exhaustive]
+#[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum SandboxRef {
     Id(String),
@@ -138,6 +167,11 @@ impl<'a> Sandboxes<'a> {
         spec: CreateSandboxRequest,
         mut options: WaitOptions<'_>,
     ) -> Result<Sandbox> {
+        if options.wait.is_some() || options.interval.is_some() {
+            return Err(Error::caller(
+                "sandbox creation takes wait in the spec and has no poll interval",
+            ));
+        }
         self.place(spec, &mut options).await.map(|p| p.0)
     }
 
@@ -174,25 +208,14 @@ impl<'a> Sandboxes<'a> {
                 "createSandbox",
                 Input::default().json(spec)?,
                 &call,
-                false,
+                ResponseMode::Standard,
                 |r, _| async move {
                     let replayed = r
                         .headers()
                         .get("idempotent-replayed")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.trim().to_ascii_lowercase().parse().ok());
-                    let status = r.status().as_u16();
-                    let placement: Placement =
-                        decode("createSandbox", status, &read("createSandbox", r).await?)?;
-                    let valid = match &placement {
-                        Placement::Queued(t) => {
-                            status == 202 && t.status == "queued" && !t.ticket.is_empty()
-                        }
-                        Placement::Placed(s) => !s.id.is_empty(),
-                    };
-                    if !valid {
-                        return Err(Error::bad("createSandbox", status));
-                    }
+                    let placement = Placement::read("createSandbox", r).await?;
                     Ok((placement, replayed))
                 },
             )
@@ -202,10 +225,20 @@ impl<'a> Sandboxes<'a> {
         match placement {
             Placement::Placed(s) => Ok((*s, owned)),
             Placement::Queued(t) => {
+                let cleanup = owned.then(|| {
+                    let client = self.0.clone();
+                    let ticket = t.ticket.clone();
+                    Cleanup::new(async move {
+                        client
+                            .sandboxes()
+                            .cancel_ticket(&ticket, CallOptions::cleanup())
+                            .await
+                    })
+                });
                 options.report(Progress::Queued(&t));
                 let result = self.wait_in_line(&t.ticket, call, options).await;
-                if owned && result.is_err() {
-                    let _ = self.cancel_ticket(&t.ticket, CallOptions::cleanup()).await;
+                if let Some(cleanup) = cleanup {
+                    let _ = cleanup.finish(result.is_err()).await;
                 }
                 result.map(|s| (s, owned))
             }
@@ -218,6 +251,11 @@ impl<'a> Sandboxes<'a> {
         mut call: CallOptions,
         options: &mut WaitOptions<'_>,
     ) -> Result<Sandbox> {
+        let cap = call
+            .retry
+            .unwrap_or_default()
+            .apply(self.0.config.retry.unwrap_or_default())
+            .max_retry_after;
         call.retry = Some(RetryOptions::DISABLED);
         call.headers.clear();
         let mut failures = 0;
@@ -229,7 +267,16 @@ impl<'a> Sandboxes<'a> {
             let wait = left.as_secs().saturating_sub(1).clamp(1, 25);
             let mut poll = call.clone();
             poll.timeout = Some(Duration::from_secs(wait + 30));
-            match self.ticket(ticket, Some(wait), poll).await {
+            match self
+                .ticket(
+                    ticket,
+                    TicketOptions {
+                        wait: Some(wait),
+                        call: poll,
+                    },
+                )
+                .await
+            {
                 Ok(Placement::Placed(s)) => return Ok(*s),
                 Ok(Placement::Queued(t)) => {
                     options.report(Progress::Queued(&t));
@@ -246,9 +293,7 @@ impl<'a> Sandboxes<'a> {
                     let delay = Duration::from_millis(
                         e.retry_after_ms.unwrap_or((250 << failures).min(5000)),
                     );
-                    if delay >= call.remaining()
-                        || delay.as_millis() > self.0.config.retry.max_retry_after_ms.into()
-                    {
+                    if e.retry_after_ms.is_some() && (delay >= call.remaining() || delay > cap) {
                         return Err(e);
                     }
                     call.pause("getQueueTicket", delay).await?;
@@ -257,17 +302,16 @@ impl<'a> Sandboxes<'a> {
             }
         }
     }
-    pub async fn ticket(
-        &self,
-        ticket: &str,
-        wait: Option<u64>,
-        options: CallOptions,
-    ) -> Result<Placement> {
+    pub async fn ticket(&self, ticket: &str, options: TicketOptions) -> Result<Placement> {
         self.0
-            .json(
+            .request(
                 "getQueueTicket",
-                Input::default().path("ticket", ticket).query("wait", wait),
-                options,
+                Input::default()
+                    .path("ticket", ticket)
+                    .query("wait", options.wait),
+                &options.call.bounded(Some(self.0.config.timeout)),
+                ResponseMode::Standard,
+                |response, _| Placement::read("getQueueTicket", response),
             )
             .await
     }
@@ -299,8 +343,7 @@ impl<'a> Sandboxes<'a> {
             next_cursor: page.next_cursor.filter(|s| !s.is_empty()),
         })
     }
-    pub fn iterate(self, mut options: ListOptions) -> impl Stream<Item = Result<Sandbox>> + 'a {
-        options.call = options.call.bounded(Some(self.0.config.timeout));
+    pub fn iterate(self, mut options: ListOptions) -> BoxStream<'a, Result<Sandbox>> {
         follow("listSandboxes", options.cursor.take(), move |cursor| {
             let page = ListOptions {
                 cursor,
@@ -348,6 +391,11 @@ impl<'a> Sandboxes<'a> {
         mut options: WaitOptions<'_>,
     ) -> Result<Sandbox> {
         options.call = options.call.bounded(Some(crate::POLL_TIMEOUT));
+        if options.idempotency_key.is_some() || options.wait.is_some() {
+            return Err(Error::caller(
+                "wait_until_running does not take a key or wait flag",
+            ));
+        }
         let mut model = match sandbox.into() {
             SandboxRef::Id(id) => self.get(&id, options.call.clone()).await?,
             SandboxRef::Model(model) => *model,
@@ -380,6 +428,11 @@ impl<'a> Snapshots<'a> {
         mut options: WaitOptions<'_>,
     ) -> Result<Snapshot> {
         options.call = options.call.bounded(Some(crate::POLL_TIMEOUT));
+        if options.idempotency_key.is_some() {
+            return Err(Error::caller(
+                "snapshot creation does not take an idempotency key",
+            ));
+        }
         let mut create = options.call.clone();
         create.timeout = Some(crate::CREATE_TIMEOUT);
         let mut snapshot: Snapshot = self
@@ -433,8 +486,7 @@ impl<'a> Snapshots<'a> {
             next_cursor: page.next_cursor.filter(|s| !s.is_empty()),
         })
     }
-    pub fn iterate(self, mut options: ListOptions) -> impl Stream<Item = Result<Snapshot>> + 'a {
-        options.call = options.call.bounded(Some(self.0.config.timeout));
+    pub fn iterate(self, mut options: ListOptions) -> BoxStream<'a, Result<Snapshot>> {
         follow("listSnapshots", options.cursor.take(), move |cursor| {
             let page = ListOptions {
                 cursor,
@@ -461,18 +513,29 @@ impl<'a> Snapshots<'a> {
         if options.wait == Some(false) {
             return Ok(sandbox);
         }
-        let id = sandbox.id.clone();
+        let cleanup = owned.then(|| {
+            let client = self.0.clone();
+            let id = sandbox.id.clone();
+            Cleanup::new(async move {
+                client
+                    .sandboxes()
+                    .delete(&id, CallOptions::cleanup())
+                    .await
+                    .map(drop)
+            })
+        });
+        let id = self.0.redact(&sandbox.id);
         options.call.headers.clear();
-        match sandboxes.wait_until_running(sandbox, options).await {
-            Err(mut e) => {
-                if owned {
-                    let _ = sandboxes.delete(&id, CallOptions::cleanup()).await;
-                } else {
-                    e.sandbox_id = Some(self.0.redact(&id));
-                }
-                Err(e)
-            }
-            ok => ok,
+        options.idempotency_key = None;
+        options.wait = None;
+        let mut result = sandboxes.wait_until_running(sandbox, options).await;
+        let deleted = match cleanup {
+            Some(cleanup) => cleanup.finish(result.is_err()).await.is_ok(),
+            None => false,
+        };
+        if !deleted && let Err(error) = &mut result {
+            error.sandbox_id = Some(id);
         }
+        result
     }
 }

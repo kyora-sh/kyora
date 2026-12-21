@@ -2,12 +2,13 @@
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use crate::{BodyKind, Class, ErrorCode, Operation, Retryable, present};
+use crate::{Class, error::{ErrorCode, Retryable}, http::{BodyKind, Operation}, present};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.kyora.sh";
 pub const SPEC_VERSION: &str = "1.0.0-beta.1";
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ErrorBody {
     pub error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -18,7 +19,8 @@ pub struct ErrorBody {
     pub retry_after_ms: Option<i64>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct HealthCapacity {
     #[serde(rename = "vcpusFree")]
     pub vcpus_free: f64,
@@ -26,7 +28,8 @@ pub struct HealthCapacity {
     pub memory_mb_free: f64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Health {
     pub ok: bool,
     pub version: String,
@@ -39,18 +42,21 @@ pub type NetworkMode = String;
 
 pub type SandboxStatus = String;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxDisplay {
     pub width: i64,
     pub height: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxHibernate {
     pub cold: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxHibernated {
     #[serde(skip_serializing_if = "Option::is_none", default, deserialize_with = "present")]
     pub since: Option<Option<String>>,
@@ -64,7 +70,8 @@ pub struct SandboxHibernated {
     pub last_wake_error: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxMemory {
     #[serde(rename = "currentMb")]
     pub current_mb: f64,
@@ -78,14 +85,16 @@ pub struct SandboxMemory {
     pub reclaimed_mb: f64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxRestoredFrom {
     pub snapshot: String,
     pub kind: String,
     pub resume: bool,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxHealthClock {
     #[serde(rename = "syncedAt", skip_serializing_if = "Option::is_none")]
     pub synced_at: Option<String>,
@@ -111,27 +120,31 @@ pub struct SandboxHealthClock {
     pub large_corrections: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxHealth {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock: Option<SandboxHealthClock>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxPrivateNetworksItem {
     pub id: String,
     pub cidr: String,
     pub ip: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxPrivateNetwork {
     pub id: String,
     pub cidr: String,
     pub ip: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Sandbox {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,14 +219,16 @@ pub struct Sandbox {
     pub private_network: Option<SandboxPrivateNetwork>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxList {
     pub sandboxes: Vec<Sandbox>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxStatsSandboxesItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -231,20 +246,21 @@ pub struct SandboxStatsSandboxesItem {
     pub region: Option<Option<String>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SandboxStats {
     pub account: String,
     pub at: i64,
     pub sandboxes: Vec<SandboxStatsSandboxesItem>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateSandboxRequestDisplay {
     pub width: i64,
     pub height: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateSandboxRequestHibernate {
     pub cold: String,
 }
@@ -257,8 +273,9 @@ pub struct CreateSandboxRequestSecretsItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
 }
+redacted_debug!(CreateSandboxRequestSecretsItem);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateSandboxRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -318,7 +335,7 @@ pub struct CreateSandboxRequest {
     pub resume: Option<bool>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UpdateSandboxRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -332,7 +349,8 @@ pub struct UpdateSandboxRequest {
     pub memory_mb: Option<i64>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct QueueTicket {
     pub ticket: String,
     pub status: String,
@@ -348,14 +366,16 @@ pub struct QueueTicket {
     pub region: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct RegionFree {
     pub vcpus: f64,
     #[serde(rename = "memoryMb")]
     pub memory_mb: f64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Region {
     pub id: String,
     pub label: String,
@@ -367,7 +387,8 @@ pub struct Region {
     pub free: RegionFree,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct RegionListYouLocation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continent: Option<String>,
@@ -385,7 +406,8 @@ pub struct RegionListYouLocation {
     pub city: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct RegionListYou {
     pub region: String,
     pub by: String,
@@ -395,26 +417,28 @@ pub struct RegionListYou {
     pub location: Option<RegionListYouLocation>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct RegionList {
     pub regions: Vec<Region>,
     pub you: RegionListYou,
     pub default: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SetRegionRequest {
     pub region: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SetRegionResponse {
     pub region: Option<String>,
 }
 
 pub type TokenCapability = String;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct TokenConstraints {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub labels: Option<Labels>,
@@ -440,7 +464,8 @@ pub struct TokenConstraints {
     pub images: Option<Vec<String>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Token {
     pub id: String,
     #[serde(rename = "userId")]
@@ -463,13 +488,14 @@ pub struct Token {
     pub scoped: bool,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct TokenList {
     pub tokens: Vec<Token>,
     pub capabilities: Vec<TokenCapability>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateTokenRequest {
     pub name: String,
     pub scopes: Vec<TokenCapability>,
@@ -485,13 +511,16 @@ pub struct CreateTokenRequest {
     pub days: Option<f64>,
 }
 
+#[non_exhaustive]
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct CreateTokenResponse {
     pub token: String,
     pub record: Token,
 }
+redacted_debug!(CreateTokenResponse);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct AccountLimitsSnapshots {
     #[serde(rename = "maxCount")]
     pub max_count: i64,
@@ -504,7 +533,8 @@ pub struct AccountLimitsSnapshots {
     pub full: bool,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct AccountLimits {
     #[serde(rename = "maxSandboxes")]
     pub max_sandboxes: i64,
@@ -535,7 +565,8 @@ pub struct AccountLimits {
     pub snapshots: AccountLimitsSnapshots,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct MeActor {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -545,7 +576,8 @@ pub struct MeActor {
     pub role: Option<Option<String>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct MeMembershipsItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -557,7 +589,8 @@ pub struct MeMembershipsItem {
     pub role: Option<Option<String>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct MeToken {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -571,13 +604,15 @@ pub struct MeToken {
     pub expires_at: Option<Option<String>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct MeHold {
     pub category: String,
     pub since: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Me {
     pub id: String,
     pub kind: String,
@@ -599,7 +634,8 @@ pub struct Me {
     pub hold: Option<MeHold>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Usage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<BTreeMap<String, Value>>,
@@ -643,13 +679,16 @@ pub struct ExecRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
+redacted_debug!(ExecRequest);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExecFrameBytes {
     pub stdout: i64,
     pub stderr: i64,
 }
 
+#[non_exhaustive]
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct ExecFrame {
     pub r#type: String,
@@ -696,7 +735,9 @@ pub struct ExecFrame {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
+redacted_debug!(ExecFrame);
 
+#[non_exhaustive]
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct ExecStartedFrame {
     pub r#type: String,
@@ -710,8 +751,10 @@ pub struct ExecStartedFrame {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing: Option<bool>,
 }
+redacted_debug!(ExecStartedFrame);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExecAttachedFrame {
     pub r#type: String,
     pub id: String,
@@ -720,6 +763,7 @@ pub struct ExecAttachedFrame {
     pub from: Option<String>,
 }
 
+#[non_exhaustive]
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct ExecOutputFrame {
     pub r#type: String,
@@ -728,8 +772,10 @@ pub struct ExecOutputFrame {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub b64: Option<String>,
 }
+redacted_debug!(ExecOutputFrame);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExecGapFrame {
     pub r#type: String,
     pub stream: String,
@@ -737,7 +783,8 @@ pub struct ExecGapFrame {
     pub to: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExecPingFrame {
     pub r#type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -752,13 +799,15 @@ pub struct ExecPingFrame {
     pub source: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExecExitFrameBytes {
     pub stdout: i64,
     pub stderr: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExecExitFrame {
     pub r#type: String,
     pub code: Option<i64>,
@@ -771,26 +820,30 @@ pub struct ExecExitFrame {
     pub bytes: Option<ExecExitFrameBytes>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExecErrorFrame {
     pub r#type: String,
     pub message: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExecDetachedFrame {
     pub r#type: String,
     pub reason: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExecCancelResponse {
     pub cancelled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Snapshot {
     pub id: String,
     pub kind: String,
@@ -818,14 +871,15 @@ pub struct Snapshot {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SnapshotList {
     pub snapshots: Vec<Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateSnapshotRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -837,7 +891,8 @@ pub struct CreateSnapshotRequest {
     pub ttl_days: Option<i64>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Port {
     pub label: String,
     pub port: i64,
@@ -846,7 +901,8 @@ pub struct Port {
     pub url: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PortWithSandbox {
     pub label: String,
     pub port: i64,
@@ -858,17 +914,19 @@ pub struct PortWithSandbox {
     pub running: bool,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PortList {
     pub ports: Vec<Port>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct HeldPortList {
     pub ports: Vec<PortWithSandbox>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExposePortRequest {
     pub port: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -879,13 +937,15 @@ pub struct ExposePortRequest {
     pub trusted: Option<bool>,
 }
 
+#[non_exhaustive]
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct LoginResponse {
     #[serde(rename = "loginUrl")]
     pub login_url: String,
 }
+redacted_debug!(LoginResponse);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct NetworkUpdateRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
@@ -893,14 +953,16 @@ pub struct NetworkUpdateRequest {
     pub egress_allow: Option<Vec<String>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct NetworkUpdateResponse {
     pub network: NetworkMode,
     #[serde(rename = "egressAllow")]
     pub egress_allow: Vec<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct DnsRecord {
     pub r#type: String,
     pub name: String,
@@ -911,14 +973,16 @@ pub struct DnsRecord {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct DomainMissingItem {
     pub r#type: String,
     pub name: String,
     pub value: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Domain {
     pub hostname: String,
     pub label: String,
@@ -946,12 +1010,13 @@ pub struct Domain {
     pub disabled: Option<bool>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct DomainList {
     pub domains: Vec<Domain>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateDomainRequest {
     pub hostname: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -962,7 +1027,8 @@ pub struct CreateDomainRequest {
     pub dcv: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Page {
     pub name: String,
     pub url: String,
@@ -981,12 +1047,13 @@ pub struct Page {
     pub updated_at: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PageList {
     pub pages: Vec<Page>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PublishPageRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -1002,7 +1069,8 @@ pub struct PublishPageRequest {
     pub not_found: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Image {
     pub id: String,
     pub name: String,
@@ -1034,7 +1102,8 @@ pub struct Image {
     pub error: Option<Option<String>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct FleetImageRegionsItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
@@ -1048,19 +1117,21 @@ pub struct FleetImageRegionsItem {
     pub builds: Option<Vec<String>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct FleetImage {
     pub name: String,
     pub regions: Vec<FleetImageRegionsItem>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ImageList {
     pub images: Vec<FleetImage>,
     pub account: Vec<Image>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateImageRequest {
     pub name: String,
     #[serde(rename = "specKey", skip_serializing_if = "Option::is_none")]
@@ -1078,21 +1149,24 @@ pub struct CreateImageRequest {
 
 pub type ImageChunk = (i64, String, String, i64);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateImageResponse {
     pub id: String,
     pub missing: Vec<String>,
     pub image: Image,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ImageUsageCaps {
     pub images: i64,
     #[serde(rename = "storedBytes")]
     pub stored_bytes: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ImageUsage {
     pub month: String,
     #[serde(rename = "storedBytes")]
@@ -1105,7 +1179,8 @@ pub struct ImageUsage {
     pub caps: ImageUsageCaps,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Bucket {
     pub name: String,
     pub region: String,
@@ -1115,13 +1190,15 @@ pub struct Bucket {
     pub deleting: Option<bool>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct BucketList {
     pub buckets: Vec<Bucket>,
     pub limit: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct DeleteBucketResponse {
     pub name: String,
     pub deleted: bool,
@@ -1130,7 +1207,8 @@ pub struct DeleteBucketResponse {
     pub done: bool,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct DeleteBucketProgress {
     pub name: String,
     pub deleted: bool,
@@ -1140,14 +1218,15 @@ pub struct DeleteBucketProgress {
     pub message: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateBucketRequest {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct BucketCors {
     pub bucket: String,
     pub origins: Vec<String>,
@@ -1160,12 +1239,12 @@ pub struct BucketCors {
     pub max_age_seconds: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SetBucketCorsRequest {
     pub origins: Vec<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PresignRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
@@ -1178,6 +1257,7 @@ pub struct PresignRequest {
     pub inline: Option<bool>,
 }
 
+#[non_exhaustive]
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct PresignResponse {
     pub url: String,
@@ -1189,8 +1269,10 @@ pub struct PresignResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disposition: Option<String>,
 }
+redacted_debug!(PresignResponse);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ObjectListObjectsItem {
     pub key: String,
     pub size: i64,
@@ -1199,14 +1281,16 @@ pub struct ObjectListObjectsItem {
     pub last_modified: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ObjectList {
     pub objects: Vec<ObjectListObjectsItem>,
     pub prefixes: Vec<String>,
     pub cursor: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct MultipartStartResponse {
     pub key: String,
     #[serde(rename = "uploadId")]
@@ -1217,7 +1301,8 @@ pub struct MultipartStartResponse {
     pub max_parts: i64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Network {
     pub id: String,
     pub name: String,
@@ -1231,25 +1316,27 @@ pub struct Network {
     pub members: Option<Vec<NetworkMember>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct NetworkList {
     pub networks: Vec<Network>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateNetworkRequest {
     pub name: String,
     pub cidr: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PrivateNetworkRequest {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ip: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct NetworkMember {
     #[serde(rename = "sandboxId")]
     pub sandbox_id: String,
@@ -1257,7 +1344,7 @@ pub struct NetworkMember {
     pub state: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SecretScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandboxes: Option<SecretScopeSandboxes>,
@@ -1269,7 +1356,7 @@ pub struct SecretScope {
     pub sessions: Option<bool>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SecretDeliveryScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandboxes: Option<SecretScopeSandboxes>,
@@ -1285,7 +1372,8 @@ pub type SecretScopeLabels = BTreeMap<String, String>;
 
 pub type SecretScopeImages = Vec<String>;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SecretInjection {
     pub r#type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1296,7 +1384,7 @@ pub struct SecretInjection {
     pub username: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SecretInjectionRequest {
     pub r#type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1307,7 +1395,8 @@ pub struct SecretInjectionRequest {
     pub username: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SecretBinding {
     pub id: String,
     #[serde(rename = "secretId")]
@@ -1329,7 +1418,8 @@ pub struct SecretBinding {
     pub last_used_at: Option<i64>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SecretDelivery {
     pub id: String,
     #[serde(rename = "secretId")]
@@ -1351,7 +1441,8 @@ pub struct SecretDelivery {
     pub visible_to_code: bool,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Secret {
     pub id: String,
     pub name: String,
@@ -1367,12 +1458,14 @@ pub struct Secret {
     pub deliveries: Vec<SecretDelivery>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SecretList {
     pub secrets: Vec<Secret>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SecretDeleted {
     pub deleted: String,
 }
@@ -1387,6 +1480,7 @@ pub struct CreateSecretRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<bool>,
 }
+redacted_debug!(CreateSecretRequest);
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct RotateSecretRequest {
@@ -1398,8 +1492,9 @@ pub struct RotateSecretRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<bool>,
 }
+redacted_debug!(RotateSecretRequest);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateSecretBindingRequest {
     pub host: String,
     #[serde(rename = "pathPrefix", skip_serializing_if = "Option::is_none")]
@@ -1414,7 +1509,7 @@ pub struct CreateSecretBindingRequest {
     pub enabled: Option<bool>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateSecretDeliveryRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
@@ -1429,7 +1524,7 @@ pub struct CreateSecretDeliveryRequest {
     pub mode: Option<i64>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UpdateSecretGrantRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -1437,7 +1532,8 @@ pub struct UpdateSecretGrantRequest {
     pub expires_at: Option<Option<i64>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct StorageKey {
     pub id: String,
     pub hint: String,
@@ -1454,12 +1550,13 @@ pub struct StorageKey {
     pub last_used_at: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct StorageKeyList {
     pub keys: Vec<StorageKey>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateStorageKeyRequest {
     pub bucket: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1470,6 +1567,7 @@ pub struct CreateStorageKeyRequest {
     pub ttl_seconds: Option<i64>,
 }
 
+#[non_exhaustive]
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct CreateStorageKeyResponse {
     pub id: String,
@@ -1487,14 +1585,17 @@ pub struct CreateStorageKeyResponse {
     pub last_used_at: Option<String>,
     pub key: String,
 }
+redacted_debug!(CreateStorageKeyResponse);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct RevokeStorageKeyResponse {
     pub id: String,
     pub revoked: bool,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct StorageAuditEventsItemDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
@@ -1518,7 +1619,8 @@ pub struct StorageAuditEventsItemDetail {
     pub inline: Option<bool>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct StorageAuditEventsItem {
     pub id: String,
     #[serde(rename = "userId")]
@@ -1532,11 +1634,13 @@ pub struct StorageAuditEventsItem {
     pub at: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct StorageAudit {
     pub events: Vec<StorageAuditEventsItem>,
 }
 
+#[non_exhaustive]
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Share {
     pub id: String,
@@ -1571,14 +1675,16 @@ pub struct Share {
     #[serde(rename = "wsUrl", skip_serializing_if = "Option::is_none")]
     pub ws_url: Option<String>,
 }
+redacted_debug!(Share);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ShareList {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shares: Option<Vec<Share>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateShareRequestRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bucket: Option<String>,
@@ -1588,7 +1694,7 @@ pub struct CreateShareRequestRecord {
     pub segment_seconds: Option<i64>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateShareRequest {
     pub stream: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1607,7 +1713,7 @@ pub struct CreateShareRequest {
     pub record: Option<CreateShareRequestRecord>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ComputerRequest {
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1636,7 +1742,8 @@ pub struct ComputerRequest {
 
 pub type ComputerResponse = BTreeMap<String, Value>;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct TerminalSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -1648,7 +1755,8 @@ pub struct TerminalSession {
     pub busy: Option<bool>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct TerminalSessionList {
     pub sessions: Vec<TerminalSession>,
 }
@@ -1668,8 +1776,10 @@ pub struct CreateTerminalSessionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<i64>,
 }
+redacted_debug!(CreateTerminalSessionRequest);
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateTerminalSessionResponse {
     pub name: String,
     pub created: bool,
@@ -1677,7 +1787,8 @@ pub struct CreateTerminalSessionResponse {
     pub window: Option<Option<BTreeMap<String, Value>>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PushFilesResponse {
     pub bytes: i64,
     pub entries: i64,
@@ -1685,7 +1796,7 @@ pub struct PushFilesResponse {
     pub duration_ms: f64,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateUploadRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dest: Option<String>,
@@ -1693,7 +1804,8 @@ pub struct CreateUploadRequest {
     pub content_type: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CreateUploadResponse {
     #[serde(rename = "uploadId")]
     pub upload_id: String,
@@ -1707,70 +1819,76 @@ pub struct CreateUploadResponse {
     pub os: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UploadPartResponse {
     pub n: i64,
     pub etag: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CompleteUploadRequestPartsItem {
     pub n: i64,
     pub etag: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CompleteUploadRequest {
     pub parts: Vec<CompleteUploadRequestPartsItem>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CompleteMultipartObjectRequestPartsItem {
     #[serde(rename = "partNumber")]
     pub part_number: i64,
     pub etag: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CompleteMultipartObjectRequest {
     pub parts: Vec<CompleteMultipartObjectRequestPartsItem>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ResolveResponse {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct DeleteSandboxPending {
     pub destroyed: bool,
     pub pending: bool,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct UploadChunkResponse {
     pub key: String,
     pub bytes: i64,
     pub stored: bool,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PutObjectResponse {
     pub key: String,
     pub size: i64,
     pub etag: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PutPartResponse {
     #[serde(rename = "partNumber")]
     pub part_number: i64,
     pub etag: String,
 }
 
-pub const OPERATIONS: &[Operation] = &[
+pub(crate) const OPERATIONS: &[Operation] = &[
     Operation { id: "getHealth", method: "GET", path: "/v1/health", keyed: false, input: BodyKind::None, content_types: &[], output: BodyKind::Json },
     Operation { id: "listRegions", method: "GET", path: "/v1/regions", keyed: false, input: BodyKind::None, content_types: &[], output: BodyKind::Json },
     Operation { id: "getMe", method: "GET", path: "/v1/me", keyed: false, input: BodyKind::None, content_types: &[], output: BodyKind::Json },
@@ -1872,7 +1990,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { id: "getStorageAudit", method: "GET", path: "/v1/storage/audit", keyed: false, input: BodyKind::None, content_types: &[], output: BodyKind::Json },
 ];
 
-pub const ERROR_CODES: &[ErrorCode] = &[
+pub(crate) const ERROR_CODES: &[ErrorCode] = &[
     ErrorCode { code: "account_images_unsupported", statuses: &[501], class: Class::Unavailable, retryable: Retryable::Always(false) },
     ErrorCode { code: "account_not_found", statuses: &[404], class: Class::NotFound, retryable: Retryable::Always(false) },
     ErrorCode { code: "agent_unavailable", statuses: &[502], class: Class::Transient, retryable: Retryable::Always(true) },

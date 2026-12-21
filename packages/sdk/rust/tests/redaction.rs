@@ -28,3 +28,52 @@ fn invalid_tokens_stay_out_of_errors() {
             .contains(token)
     );
 }
+
+#[test]
+fn sensitive_models_and_headers_hide_values() {
+    use kyora_sdk::{Answer, CallOptions, Input, wire::*};
+    let value = "sensitive-test-value";
+    let config = ClientOptions {
+        token: Some(value.into()),
+        ..Default::default()
+    };
+    let mut call = CallOptions::default();
+    call.headers.insert("authorization".into(), value.into());
+    let mut token = CreateTokenResponse::default();
+    token.token = value.into();
+    let mut key = CreateStorageKeyResponse::default();
+    key.key = value.into();
+    let secret = CreateSecretRequest {
+        value: value.into(),
+        ..Default::default()
+    };
+    let rotate = RotateSecretRequest {
+        value: value.into(),
+        ..Default::default()
+    };
+    let input = Input::default().json(&secret).unwrap();
+    let raw = Answer::Json(serde_json::json!({"token":value}));
+    let debug = format!("{config:?}{call:?}{token:?}{key:?}{secret:?}{rotate:?}{input:?}{raw:?}");
+    assert!(!debug.contains(value));
+}
+
+#[test]
+fn defaults_read_nonempty_environment_tokens() {
+    const MARKER: &str = "SDK_TOKEN_TEST_CHILD";
+    if let Ok(expected) = std::env::var(MARKER) {
+        assert_eq!(
+            ClientOptions::default().token,
+            (!expected.is_empty()).then_some(expected)
+        );
+        return;
+    }
+    for value in ["test-credential", ""] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "defaults_read_nonempty_environment_tokens"])
+            .env(MARKER, value)
+            .env("KYORA_TOKEN", value)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}

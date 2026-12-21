@@ -16,8 +16,12 @@ type Reply<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn describe() -> Value {
     let default = ClientOptions::default();
+    let retry = default.retry.unwrap_or_default();
     json!({"methods":METHODS,"defaults":{
-        "baseUrl":default.base_url,"timeoutMs":default.timeout.as_millis(),"retry":default.retry,
+        "baseUrl":default.base_url,"timeoutMs":default.timeout.as_millis(),"retry":{
+            "maxAttempts":retry.max_attempts,"baseDelayMs":retry.base_delay.as_millis(),
+            "maxDelayMs":retry.max_delay.as_millis(),"maxRetryAfterMs":retry.max_retry_after.as_millis()
+        },
         "timeouts":{
             "createMs":CREATE_TIMEOUT.as_millis(),"queueGraceMs":QUEUE_GRACE.as_millis(),
             "pollMs":POLL_TIMEOUT.as_millis(),"transferMs":TRANSFER_TIMEOUT.as_millis(),
@@ -46,14 +50,25 @@ fn ms(v: &Value, key: &str) -> Option<Duration> {
 fn retry(value: &Value) -> Reply<Option<RetryOptions>> {
     if value == false {
         Ok(Some(RetryOptions::DISABLED))
+    } else if value.is_null() {
+        Ok(None)
     } else {
-        parse(value)
+        Ok(Some(RetryOptions {
+            max_attempts: field(value, "maxAttempts")?,
+            base_delay: ms(value, "baseDelayMs"),
+            max_delay: ms(value, "maxDelayMs"),
+            max_retry_after: ms(value, "maxRetryAfterMs"),
+        }))
     }
 }
 fn client(v: &Value) -> Reply<Client> {
     let defaults = ClientOptions::default();
     let options = ClientOptions {
-        token: parse(&v["token"])?,
+        token: v
+            .get("token")
+            .map(parse)
+            .transpose()?
+            .unwrap_or(defaults.token),
         base_url: text(v, "baseUrl")?.into(),
         region: parse(&v["region"])?,
         user_agent: v["userAgent"]
@@ -61,9 +76,12 @@ fn client(v: &Value) -> Reply<Client> {
             .map(str::to_owned)
             .unwrap_or(defaults.user_agent),
         timeout: ms(v, "timeoutMs").unwrap_or(defaults.timeout),
-        retry: retry(&v["retry"])?
-            .unwrap_or_default()
-            .apply(defaults.retry),
+        retry: if v["retry"] == false {
+            None
+        } else {
+            let options = retry(&v["retry"])?.unwrap_or_default();
+            defaults.retry.map(|base| options.apply(base))
+        },
     };
     Ok(Client::new(options)?)
 }
@@ -96,6 +114,7 @@ fn wait<'a>(o: &Value, call: CallOptions, events: &'a mut Vec<Value>) -> Reply<W
                 Progress::Queued(v) => json!({"type":"queued","value":v}),
                 Progress::Sandbox(v) => json!({"type":"progress","value":v}),
                 Progress::Snapshot(v) => json!({"type":"progress","value":v}),
+                _ => panic!("unknown progress event"),
             })
         })),
     })
@@ -181,7 +200,16 @@ async fn drain(mut stream: ByteStream) -> Reply<Value> {
     }
     Ok(encode(bytes))
 }
-async fn output(mut stream: ExecStream, events: &mut Vec<Value>) -> Reply<Value> {
+#[derive(Debug)]
+struct CallbackError;
+impl std::fmt::Display for CallbackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("output callback failed")
+    }
+}
+impl std::error::Error for CallbackError {}
+
+async fn output(mut stream: ExecStream, events: &mut Vec<Value>, fail: bool) -> Reply<Value> {
     while let Some(event) = stream.next().await {
         match event? {
             ExecEvent::Stdout(data) => events.push(json!({"type":"stdout","data":encode(data)})),
@@ -192,6 +220,10 @@ async fn output(mut stream: ExecStream, events: &mut Vec<Value>) -> Reply<Value>
                     "execId":r.exec_id,"key":r.key,"truncated":r.truncated,"stdout":encode(r.stdout),"stderr":encode(r.stderr),
                 }));
             }
+            _ => return Err("unknown exec event".into()),
+        }
+        if fail {
+            return Err(CallbackError.into());
         }
     }
     Err("exec ended without a result".into())
@@ -207,10 +239,11 @@ async fn raw(client: &Client, a: &Value, call: CallOptions) -> Reply<Value> {
         body: None,
     };
     if let Some(body) = v.get("body") {
-        input.body = Some(if operation(id)?.input == BodyKind::Binary {
+        input.body = Some(if Client::accepts_binary(id)? {
             match source(body)? {
                 Upload::Bytes(b) => Body::Bytes(b),
                 Upload::Stream(s) => Body::Stream(s),
+                _ => return Err("unknown upload type".into()),
             }
         } else {
             Body::Json(body.clone())
@@ -219,11 +252,12 @@ async fn raw(client: &Client, a: &Value, call: CallOptions) -> Reply<Value> {
     Ok(match client.call(id, input, call).await? {
         Answer::Json(v) => v,
         Answer::Stream { status, body, .. } => json!({"status":status,"body":drain(body).await?}),
+        _ => return Err("unknown answer type".into()),
     })
 }
 
 macro_rules! routes {
-    (|$c:ident, $a:ident, $o:ident, $call:ident, $events:ident| $($name:literal => $result:expr),+ $(,)?) => {
+    (|$c:ident, $a:ident, $o:ident, $call:ident, $events:ident, $fail:ident| $($name:literal => $result:expr),+ $(,)?) => {
         const METHODS: &[&str] = &[$($name),+];
 
         async fn dispatch(
@@ -233,6 +267,7 @@ macro_rules! routes {
             $o: &Value,
             $call: CallOptions,
             $events: &mut Vec<Value>,
+            $fail: bool,
         ) -> Reply<Value> {
             match method {
                 $($name => Ok(serde_json::to_value($result)?),)+
@@ -242,15 +277,15 @@ macro_rules! routes {
     }
 }
 
-routes! { |c, a, o, call, events|
+routes! { |c, a, o, call, events, fail|
     "health" => c.health(call).await?,
     "regions" => c.regions(call).await?,
     "me" => c.me(call).await?,
-    "usage" => c.usage(a["month"].as_str(), call).await?,
+    "usage" => c.usage(UsageOptions { month:field(a, "month")?, call }).await?,
     "setDefaultRegion" => c.set_default_region(a["region"].as_str(), call).await?,
     "call" => raw(c, a, call).await?,
     "sandboxes.create" => c.sandboxes().create(field(a, "spec")?, wait(o, call, events)?).await?,
-    "sandboxes.ticket" => c.sandboxes().ticket(text(a, "ticket")?, field(a, "wait")?, call).await?,
+    "sandboxes.ticket" => c.sandboxes().ticket(text(a, "ticket")?, TicketOptions { wait:field(a, "wait")?, call }).await?,
     "sandboxes.cancelTicket" => c.sandboxes().cancel_ticket(text(a, "ticket")?, call).await?,
     "sandboxes.get" => c.sandboxes().get(text(a, "id")?, call).await?,
     "sandboxes.list" => c.sandboxes().list(list(o, call)?).await?,
@@ -267,8 +302,8 @@ routes! { |c, a, o, call, events|
     "snapshots.iterate" => c.snapshots().iterate(list(o, call)?).try_collect::<Vec<_>>().await?,
     "snapshots.delete" => c.snapshots().delete(text(a, "id")?, call).await?,
     "snapshots.restore" => c.snapshots().restore(text(a, "snapshot")?, field(a, "spec")?, wait(o, call, events)?).await?,
-    "exec.run" => output(c.exec().run_stream(text(a, "sandbox")?, parse(&a["request"])?, exec(o, call)?), events).await?,
-    "exec.attach" => output(c.exec().attach_stream(text(a, "sandbox")?, text(a, "execId")?, exec(o, call)?), events).await?,
+    "exec.run" => output(c.exec().run_stream(text(a, "sandbox")?, parse(&a["request"])?, exec(o, call)?), events, fail).await?,
+    "exec.attach" => output(c.exec().attach_stream(text(a, "sandbox")?, text(a, "execId")?, exec(o, call)?), events, fail).await?,
     "exec.cancel" => c.exec().cancel(text(a, "sandbox")?, text(a, "execId")?, call).await?,
     "files.upload" => c.files().upload(text(a, "sandbox")?, files(&a["files"])?, upload(o, call)?).await?,
     "files.uploadTar" => c.files().upload_tar(text(a, "sandbox")?, source(&a["archive"])?, upload(o, call)?).await?,
@@ -283,11 +318,11 @@ routes! { |c, a, o, call, events|
     "ports.unexpose" => c.ports().unexpose(text(a, "sandbox")?, text(a, "label")?, call).await?,
     "ports.release" => c.ports().release(text(a, "label")?, call).await?,
     "ports.login" => c.ports().login(text(a, "sandbox")?, text(a, "label")?, call).await?,
-    "storage.audit" => c.storage().audit(field(o, "limit")?, call).await?,
+    "storage.audit" => c.storage().audit(AuditOptions { limit:field(o, "limit")?, call }).await?,
     "storage.buckets.list" => c.storage().buckets().list(call).await?,
-    "storage.buckets.create" => c.storage().buckets().create(text(a, "name")?, field(o, "region")?, call).await?,
+    "storage.buckets.create" => c.storage().buckets().create(text(a, "name")?, CreateBucketOptions { region:field(o, "region")?, call }).await?,
     "storage.buckets.get" => c.storage().buckets().get(text(a, "name")?, call).await?,
-    "storage.buckets.delete" => c.storage().buckets().delete(text(a, "name")?, field(o, "force")?, call).await?,
+    "storage.buckets.delete" => c.storage().buckets().delete(text(a, "name")?, DeleteBucketOptions { force:field(o, "force")?, call }).await?,
     "storage.buckets.cors" => c.storage().buckets().cors(text(a, "name")?, call).await?,
     "storage.buckets.setCors" => c.storage().buckets().set_cors(text(a, "name")?, parse(&a["origins"])?, call).await?,
     "storage.buckets.clearCors" => c.storage().buckets().clear_cors(text(a, "name")?, call).await?,
@@ -367,6 +402,7 @@ async fn invoke(input: &Value) -> Reply<Value> {
             o,
             call,
             &mut events,
+            input["failOutput"] == true,
         )
         .await;
         if let Some(timer) = timer {
@@ -377,14 +413,10 @@ async fn invoke(input: &Value) -> Reply<Value> {
     .await;
     match result {
         Ok(value) => reply["result"] = value,
-        Err(err)
-            if err
-                .downcast_ref::<serde_json::Error>()
-                .is_some_and(serde_json::Error::is_data) =>
-        {
+        Err(err) if err.is::<CallbackError>() => {
             reply["error"] = json!({
-                "code": "caller_error", "class": "invalid", "status": 0, "retryable": false,
-                "retryAfterMs": null, "operation": null, "message": "invalid argument type"
+                "code":"callback_error", "class":"invalid", "status":0, "retryable":false,
+                "retryAfterMs":null, "operation":null, "message":err.to_string()
             });
         }
         Err(err) => reply["error"] = serde_json::to_value(err.downcast::<Error>()?)?,
@@ -410,4 +442,19 @@ async fn main() -> Reply<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn malformed_arguments_are_adapter_failures() {
+        let request = json!({
+            "client":{"baseUrl":"https://example.org"},
+            "method":"storage.buckets.delete","args":{"name":"b"},"options":{"force":"yes"}
+        });
+        let error = invoke(&request).await.unwrap_err();
+        assert!(error.is::<serde_json::Error>());
+    }
 }

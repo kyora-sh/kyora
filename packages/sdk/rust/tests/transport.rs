@@ -1,0 +1,613 @@
+use futures::{StreamExt, TryStreamExt};
+use kyora_sdk::{wire::*, *};
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+    time::{self, Instant, timeout},
+};
+
+struct Server {
+    listener: TcpListener,
+    client: Client,
+}
+
+struct Request {
+    stream: TcpStream,
+    target: String,
+    body: Vec<u8>,
+}
+
+impl Server {
+    async fn new() -> Self {
+        Self::configured(ClientOptions {
+            token: None,
+            ..Default::default()
+        })
+        .await
+    }
+
+    async fn configured(mut options: ClientOptions) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        options.base_url = format!("http://{}", listener.local_addr().unwrap());
+        Self {
+            listener,
+            client: Client::new(options).unwrap(),
+        }
+    }
+
+    async fn request(&self) -> Request {
+        timeout(Duration::from_secs(5), async {
+            let (socket, _) = self.listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let target = line.split_once(" HTTP/").unwrap().0.to_owned();
+            let mut size = 0;
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(len) = line.to_lowercase().strip_prefix("content-length:") {
+                    size = len.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).await.unwrap();
+            Request {
+                stream: reader.into_inner(),
+                target,
+                body,
+            }
+        })
+        .await
+        .expect("expected request")
+    }
+
+    async fn reply(&self, status: u16, body: Value) -> String {
+        let request = self.request().await;
+        let target = request.target.clone();
+        let body = body.to_string();
+        request.send(status, &body, body.len()).await;
+        target
+    }
+}
+
+impl Request {
+    async fn send(mut self, status: u16, body: &str, length: usize) -> TcpStream {
+        let data = format!(
+            "HTTP/1.1 {status} Test\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+        );
+        self.stream.write_all(data.as_bytes()).await.unwrap();
+        self.stream
+    }
+}
+
+fn sandbox(status: &str) -> Sandbox {
+    let mut sb = Sandbox::default();
+    sb.id = "s".into();
+    sb.status = status.into();
+    sb
+}
+
+fn queued() -> Value {
+    let mut t = QueueTicket::default();
+    t.ticket = "t".into();
+    t.status = "queued".into();
+    json!(t)
+}
+
+#[tokio::test]
+async fn dropped_ticket_retries_cleanup() {
+    let server = Server::new().await;
+    let client = server.client.clone();
+    let task = tokio::spawn(async move {
+        client
+            .sandboxes()
+            .create(Default::default(), Default::default())
+            .await
+    });
+    server.reply(202, queued()).await;
+    let poll = server.request().await;
+    assert!(poll.target.starts_with("GET /v1/queue/t"));
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        server.reply(503, json!({"error":"do_reset"})).await,
+        "DELETE /v1/queue/t"
+    );
+    assert_eq!(server.reply(200, json!({})).await, "DELETE /v1/queue/t");
+}
+
+#[tokio::test]
+async fn dropped_restore_deletes_owned_sandbox() {
+    let server = Server::new().await;
+    let client = server.client.clone();
+    let task = tokio::spawn(async move {
+        client
+            .snapshots()
+            .restore(
+                "snap",
+                Default::default(),
+                WaitOptions {
+                    interval: Some(Duration::ZERO),
+                    ..Default::default()
+                },
+            )
+            .await
+    });
+    server.reply(201, json!(sandbox("starting"))).await;
+    let poll = server.request().await;
+    assert_eq!(poll.target, "GET /v1/sandboxes/s");
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(server.reply(200, json!({})).await, "DELETE /v1/sandboxes/s");
+}
+
+#[tokio::test]
+async fn dropped_multipart_aborts_started_uploads() {
+    for object in [true, false] {
+        let server = Server::new().await;
+        let client = server.client.clone();
+        let task = tokio::spawn(async move {
+            let data = vec![0u8; 64 * 1024 * 1024 + 1];
+            if object {
+                client
+                    .storage()
+                    .objects()
+                    .put("b", "k", data, Default::default())
+                    .await
+                    .map(drop)
+            } else {
+                client
+                    .files()
+                    .upload_tar("s", data, Default::default())
+                    .await
+                    .map(drop)
+            }
+        });
+        server
+            .reply(
+                201,
+                json!({"uploadId":"u","maxPartBytes":65536,"partSize":65536,"maxParts":2000}),
+            )
+            .await;
+        let part = server.request().await;
+        assert!(part.target.starts_with("PUT "));
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let target = server.reply(200, json!({})).await;
+        assert_eq!(
+            target,
+            if object {
+                "DELETE /v1/storage/buckets/b/o/k?uploadId=u"
+            } else {
+                "DELETE /v1/sandboxes/s/uploads/u"
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_restore_retries_and_reports_orphans() {
+    for status in [200, 403] {
+        let server = Server::new().await;
+        let snapshots = server.client.snapshots();
+        let (result, _) = tokio::join!(
+            snapshots.restore("snap", Default::default(), Default::default()),
+            async {
+                server.reply(201, json!(sandbox("failed"))).await;
+                assert_eq!(
+                    server.reply(503, json!({"error":"do_reset"})).await,
+                    "DELETE /v1/sandboxes/s"
+                );
+                assert_eq!(
+                    server.reply(status, json!({})).await,
+                    "DELETE /v1/sandboxes/s"
+                );
+            }
+        );
+        let err = result.unwrap_err();
+        assert_eq!(err.code, "sandbox_ended");
+        assert_eq!(err.sandbox_id.as_deref(), (status == 403).then_some("s"));
+    }
+}
+
+#[tokio::test]
+async fn queue_rejects_empty_sandbox_ids() {
+    let server = Server::new().await;
+    let sandboxes = server.client.sandboxes();
+    let (result, _) = tokio::join!(
+        sandboxes.ticket("t", Default::default()),
+        server.reply(201, json!(Sandbox::default()))
+    );
+    let err = result.unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("bad_response", 201));
+}
+
+#[tokio::test]
+async fn one_attempt_can_be_overridden() {
+    let server = Server::configured(ClientOptions {
+        token: None,
+        retry: Some(Retry {
+            max_attempts: 1,
+            base_delay: Duration::ZERO,
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await;
+    let (result, _) = tokio::join!(
+        server.client.health(CallOptions {
+            retry: Some(RetryOptions {
+                max_attempts: Some(3),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        async {
+            server.reply(503, json!({})).await;
+            server.reply(503, json!({})).await;
+            server.reply(200, json!(Health::default())).await;
+        }
+    );
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn non_json_redaction_precedes_truncation() {
+    let token = "test-credential-too-long";
+    let server = Server::configured(ClientOptions {
+        token: Some(token.into()),
+        ..Default::default()
+    })
+    .await;
+    let body = format!("{}{token}{}", "a".repeat(185), "z".repeat(100));
+    let (result, _) = tokio::join!(server.client.me(Default::default()), async {
+        server.request().await.send(400, &body, body.len()).await;
+    });
+    let err = result.unwrap_err();
+    assert_eq!(
+        err.message,
+        format!("getMe: {}[redacted]zzzzz", "a".repeat(185))
+    );
+}
+
+#[tokio::test]
+async fn broken_error_keeps_status_and_broken_download_fails() {
+    let server = Server::new().await;
+    let (result, _) = tokio::join!(server.client.me(Default::default()), async {
+        server.request().await.send(404, "{", 100).await;
+    });
+    let err = result.unwrap_err();
+    assert_eq!(
+        (err.code.as_str(), err.class, err.status, err.retryable),
+        ("http_404", Class::NotFound, 404, false)
+    );
+    for files in [true, false] {
+        let (result, _) = tokio::join!(
+            async {
+                let stream = if files {
+                    server
+                        .client
+                        .files()
+                        .download_tar("s", &[], Default::default())
+                        .await
+                } else {
+                    server
+                        .client
+                        .storage()
+                        .objects()
+                        .get_stream("b", "k", Default::default())
+                        .await
+                };
+                stream.unwrap().try_collect::<Vec<_>>().await
+            },
+            async {
+                server.request().await.send(200, "abc", 100).await;
+            }
+        );
+        assert_eq!(result.unwrap_err().code, "network_error");
+    }
+}
+
+async fn expires<T: std::fmt::Debug>(seconds: u64, call: impl Future<Output = Result<T>>) {
+    let start = Instant::now();
+    let expected = Duration::from_secs(seconds);
+    let error = timeout(expected + Duration::from_secs(1), call)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, "timeout");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed.abs_diff(expected) < Duration::from_millis(100),
+        "{elapsed:?} vs {expected:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn default_request_timers_are_applied() {
+    let server = Server::new().await;
+    let c = &server.client;
+    expires(30, c.health(Default::default())).await;
+    expires(
+        120,
+        c.sandboxes().create(Default::default(), Default::default()),
+    )
+    .await;
+    let spec = CreateSandboxRequest {
+        wait: Some(12),
+        ..Default::default()
+    };
+    expires(72, c.sandboxes().create(spec, Default::default())).await;
+    expires(
+        120,
+        c.snapshots()
+            .create("s", Default::default(), Default::default()),
+    )
+    .await;
+    expires(600, c.files().upload_tar("s", "data", Default::default())).await;
+    expires(
+        600,
+        c.storage()
+            .objects()
+            .put("b", "o", "data", Default::default()),
+    )
+    .await;
+    expires(30, c.exec().attach("s", "id", Default::default())).await;
+    let slow = Server::configured(ClientOptions {
+        timeout: Duration::from_secs(7200),
+        token: None,
+        ..Default::default()
+    })
+    .await;
+    expires(
+        3600,
+        slow.client
+            .sandboxes()
+            .wait_until_running("s", Default::default()),
+    )
+    .await;
+}
+
+async fn poll_response<T: std::fmt::Debug>(call: &mut (impl Future<Output = T> + Unpin)) {
+    time::pause();
+    tokio::select! {
+        result = call => panic!("unexpected early result {result:?}"),
+        _ = async {
+            for _ in 0..32 {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+}
+
+#[tokio::test]
+async fn stalled_error_bodies_respect_call_and_header_limits() {
+    for method in ["files", "objects", "exec", "get", "download", "long_exec"] {
+        let server = Server::new().await;
+        let c = &server.client;
+        let mut call = std::pin::pin!(async {
+            match method {
+                "files" => c
+                    .files()
+                    .download_tar("s", &[], Default::default())
+                    .await
+                    .map(drop),
+                "objects" => c
+                    .storage()
+                    .objects()
+                    .get_stream("b", "k", Default::default())
+                    .await
+                    .map(drop),
+                "long_exec" => c
+                    .exec()
+                    .run(
+                        "s",
+                        Default::default(),
+                        ExecOptions {
+                            call: CallOptions {
+                                timeout: Some(Duration::from_secs(300)),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map(drop),
+                "exec" => c
+                    .exec()
+                    .run("s", Default::default(), Default::default())
+                    .await
+                    .map(drop),
+                "get" => c
+                    .storage()
+                    .objects()
+                    .get("b", "k", Default::default())
+                    .await
+                    .map(drop),
+                _ => c
+                    .files()
+                    .download("s", &[], Default::default())
+                    .await
+                    .map(drop),
+            }
+        });
+        let _socket = tokio::select! {
+            result = &mut call => panic!("unexpected early result {result:?}"),
+            request = server.request() => request.send(500,"{",100).await,
+        };
+        poll_response(&mut call).await;
+        expires(if method == "long_exec" { 120 } else { 30 }, &mut call).await;
+        time::resume();
+    }
+}
+
+#[tokio::test]
+async fn silent_start_recovers_by_key_and_attach_collects_output() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let request = ExecRequest {
+        stdin: Some("x".repeat(17)),
+        ..Default::default()
+    };
+    let mut run = std::pin::pin!(exec.run("s", request, Default::default()));
+    let first = tokio::select! {
+        result = &mut run => panic!("unexpected early result {result:?}"),
+        request = server.request() => request,
+    };
+    time::pause();
+    time::advance(Duration::from_secs(119)).await;
+    assert!(futures::poll!(&mut run).is_pending());
+    time::advance(Duration::from_secs(2)).await;
+    assert!(futures::poll!(&mut run).is_pending());
+    time::resume();
+    let exit =
+        "{\"type\":\"stdout\",\"data\":\"ok\"}\n{\"type\":\"exit\",\"code\":0,\"durationMs\":1}\n";
+    let (result, _) = tokio::join!(&mut run, async {
+        let second = server.request().await;
+        assert_eq!(first.target, second.target);
+        assert_eq!(first.body, second.body);
+        second.send(200, exit, exit.len()).await;
+    });
+    let result = result.unwrap();
+    assert!(result.key.unwrap().starts_with("sdk-"));
+    assert_eq!(result.stdout, b"ok");
+    let (attached, _) = tokio::join!(exec.attach("s", "id", Default::default()), async {
+        server.request().await.send(200, exit, exit.len()).await;
+    });
+    assert_eq!(attached.unwrap().stdout, b"ok");
+}
+
+#[tokio::test]
+async fn iteration_restarts_page_timeout_but_keeps_deadline() {
+    let server = Server::new().await;
+    let c = &server.client;
+    let options = ListOptions {
+        call: CallOptions {
+            timeout: Some(Duration::from_secs(1)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut sandboxes = c.sandboxes().iterate(options.clone());
+    let mut snapshots = c.snapshots().iterate(options);
+    let mut objects = c.storage().objects().iterate("b", Default::default());
+    for cursor in [Some("next"), None] {
+        let (sb, _) = tokio::join!(
+            sandboxes.try_next(),
+            server.reply(
+                200,
+                json!({"sandboxes":[sandbox("running")],"next_cursor":cursor})
+            )
+        );
+        assert!(sb.unwrap().is_some());
+        let (snap, _) = tokio::join!(
+            snapshots.try_next(),
+            server.reply(
+                200,
+                json!({"snapshots":[Snapshot::default()],"next_cursor":cursor})
+            )
+        );
+        assert!(snap.unwrap().is_some());
+        let (obj, _) = tokio::join!(
+            objects.try_next(),
+            server.reply(
+                200,
+                json!({"objects":[ObjectListObjectsItem::default()],"prefixes":[],"cursor":cursor})
+            )
+        );
+        assert!(obj.unwrap().is_some());
+        time::pause();
+        time::advance(Duration::from_secs(31)).await;
+        time::resume();
+    }
+    let mut stream = c.sandboxes().iterate(ListOptions {
+        call: CallOptions {
+            deadline: Some(Instant::now() + Duration::from_secs(2)),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let (first, _) = tokio::join!(
+        stream.try_next(),
+        server.reply(
+            200,
+            json!({"sandboxes":[sandbox("running")],"next_cursor":"next"})
+        )
+    );
+    assert!(first.unwrap().is_some());
+    time::pause();
+    time::advance(Duration::from_secs(3)).await;
+    assert_eq!(stream.next().await.unwrap().unwrap_err().code, "timeout");
+}
+
+#[tokio::test(start_paused = true)]
+async fn default_recovery_window_and_stdin_allowance() {
+    let server = Server::new().await;
+    let start = Instant::now();
+    let command = ExecRequest {
+        stdin: Some("a".repeat(16000)),
+        ..Default::default()
+    };
+    let result = timeout(
+        Duration::from_secs(245),
+        server.client.exec().run("s", command, Default::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err().code, "stream_lost");
+    assert!(start.elapsed().abs_diff(Duration::from_secs(241)) < Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn default_idle_breaks_an_attached_stream() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let mut call = std::pin::pin!(exec.attach(
+        "s",
+        "id",
+        ExecOptions {
+            reattach_window: Some(Duration::ZERO),
+            ..Default::default()
+        }
+    ));
+    let _socket = tokio::select! {
+        result = &mut call => panic!("unexpected early result {result:?}"),
+        request = server.request() => request.send(200,"{\"type\":\"attached\"}\n",100).await,
+    };
+    poll_response(&mut call).await;
+    let start = Instant::now();
+    let result = timeout(Duration::from_secs(61), call).await.unwrap();
+    assert_eq!(result.unwrap_err().code, "stream_lost");
+    assert!(start.elapsed().abs_diff(Duration::from_secs(60)) < Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn queue_honors_call_retry_after_cap() {
+    let server = Server::new().await;
+    let options = WaitOptions {
+        call: CallOptions {
+            retry: Some(RetryOptions {
+                max_retry_after: Some(Duration::from_millis(10)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let sandboxes = server.client.sandboxes();
+    let (result, _) = tokio::join!(sandboxes.create(Default::default(), options), async {
+        server.reply(202, queued()).await;
+        server
+            .reply(503, json!({"error":"do_reset","retryAfterMs":500}))
+            .await;
+        assert_eq!(server.reply(200, json!({})).await, "DELETE /v1/queue/t");
+    });
+    let err = result.unwrap_err();
+    assert_eq!(err.retry_after_ms, Some(500));
+}

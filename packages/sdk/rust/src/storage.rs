@@ -1,19 +1,40 @@
 use crate::{
     ByteStream, CallOptions, Client, Error, Input, ListPage, Result,
-    http::read,
+    http::{ResponseMode, read},
     sandbox::follow,
     transfer::{Destination, Upload, UploadOptions},
     wire::*,
 };
 use bytes::Bytes;
-use futures::Stream;
+use futures::stream::BoxStream;
 use serde::Serialize;
 
+#[derive(Debug)]
 pub struct Storage<'a>(&'a Client);
+#[derive(Debug)]
 pub struct Buckets<'a>(&'a Client);
+#[derive(Debug)]
 pub struct StorageKeys<'a>(&'a Client);
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Objects<'a>(&'a Client);
+
+#[derive(Debug, Default)]
+pub struct AuditOptions {
+    pub limit: Option<u32>,
+    pub call: CallOptions,
+}
+
+#[derive(Debug, Default)]
+pub struct CreateBucketOptions {
+    pub region: Option<String>,
+    pub call: CallOptions,
+}
+
+#[derive(Debug, Default)]
+pub struct DeleteBucketOptions {
+    pub force: bool,
+    pub call: CallOptions,
+}
 
 impl Client {
     pub fn storage(&self) -> Storage<'_> {
@@ -30,17 +51,13 @@ impl<'a> Storage<'a> {
     pub fn keys(&self) -> StorageKeys<'a> {
         StorageKeys(self.0)
     }
-    pub async fn audit(
-        &self,
-        limit: Option<u32>,
-        call: CallOptions,
-    ) -> Result<Vec<StorageAuditEventsItem>> {
+    pub async fn audit(&self, options: AuditOptions) -> Result<Vec<StorageAuditEventsItem>> {
         Ok(self
             .0
             .json::<StorageAudit>(
                 "getStorageAudit",
-                Input::default().query("limit", limit),
-                call,
+                Input::default().query("limit", options.limit),
+                options.call,
             )
             .await?
             .events)
@@ -62,18 +79,13 @@ impl Buckets<'_> {
             .await?
             .buckets)
     }
-    pub async fn create(
-        &self,
-        name: &str,
-        region: Option<String>,
-        call: CallOptions,
-    ) -> Result<Bucket> {
+    pub async fn create(&self, name: &str, options: CreateBucketOptions) -> Result<Bucket> {
         let body = CreateBucketRequest {
             name: name.into(),
-            region: region.or_else(|| self.0.config.region.clone()),
+            region: options.region.or_else(|| self.0.config.region.clone()),
         };
         self.0
-            .json("createBucket", Input::default().json(body)?, call)
+            .json("createBucket", Input::default().json(body)?, options.call)
             .await
     }
     pub async fn get(&self, name: &str, call: CallOptions) -> Result<Bucket> {
@@ -82,9 +94,9 @@ impl Buckets<'_> {
     pub async fn delete(
         &self,
         name: &str,
-        force: bool,
-        call: CallOptions,
+        options: DeleteBucketOptions,
     ) -> Result<DeleteBucketResponse> {
+        let DeleteBucketOptions { force, call } = options;
         let call = call.bounded(Some(self.0.config.timeout));
         let mut total = 0_i64;
         loop {
@@ -133,7 +145,8 @@ impl Buckets<'_> {
     }
 }
 
-#[derive(Serialize)]
+#[non_exhaustive]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectInfo {
     pub size: u64,
@@ -141,14 +154,15 @@ pub struct ObjectInfo {
     pub content_type: Option<String>,
     pub last_modified: Option<String>,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ObjectListOptions {
     pub prefix: Option<String>,
     pub limit: Option<u32>,
     pub cursor: Option<String>,
     pub call: CallOptions,
 }
-#[derive(Serialize)]
+#[non_exhaustive]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectPage {
     pub items: Vec<ObjectListObjectsItem>,
@@ -173,8 +187,7 @@ impl<'a> Objects<'a> {
         self,
         name: &'a str,
         mut options: ObjectListOptions,
-    ) -> impl Stream<Item = Result<ObjectListObjectsItem>> + 'a {
-        options.call = options.call.bounded(Some(self.0.config.timeout));
+    ) -> BoxStream<'a, Result<ObjectListObjectsItem>> {
         follow("listObjects", options.cursor.take(), move |cursor| {
             let page = ObjectListOptions {
                 cursor,
@@ -195,7 +208,7 @@ impl<'a> Objects<'a> {
                 "getObject",
                 object(name, key),
                 &call.bounded(crate::STREAM_TIMEOUT),
-                false,
+                ResponseMode::Standard,
                 |r, _| read("getObject", r),
             )
             .await
@@ -210,7 +223,7 @@ impl<'a> Objects<'a> {
                 "headObject",
                 object(name, key),
                 &call,
-                true,
+                ResponseMode::Accept404,
                 |r, _| async move {
                     let status = r.status().as_u16();
                     if status == 404 {
@@ -249,6 +262,9 @@ impl<'a> Objects<'a> {
         data: impl Into<Upload>,
         options: UploadOptions,
     ) -> Result<PutObjectResponse> {
+        if options.dest.is_some() {
+            return Err(Error::caller("object uploads take a key instead of dest"));
+        }
         Destination::Object(name, key)
             .upload(self.0, data.into(), options)
             .await

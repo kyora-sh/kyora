@@ -37,14 +37,35 @@ const ref = (s: string) => nameOf(s.split("/").at(-1)!)
 export function generate(source: string) {
   const spec = Bun.YAML.parse(source) as Spec
   const schemas = spec.components.schemas
+  const requestSchemas = new Set<string>()
+  function visitInput(node: unknown) {
+    if (!node || typeof node !== "object") return
+    if ("$ref" in node && typeof node.$ref === "string" && node.$ref.startsWith("#/components/schemas/")) {
+      const key = node.$ref.split("/").at(-1)!
+      if (requestSchemas.has(key)) return
+      requestSchemas.add(key)
+      visitInput(schemas[key])
+    }
+    for (const child of Object.values(node)) visitInput(child)
+  }
+  for (const path of Object.values(spec.paths)) {
+    for (const op of Object.values(path)) {
+      if ("requestBody" in op) visitInput(op.requestBody)
+    }
+  }
+  const sensitive = new Set([
+    "CreateTokenResponse", "CreateStorageKeyResponse", "CreateSecretRequest", "RotateSecretRequest",
+    "ExecRequest", "ExecFrame", "ExecStartedFrame", "ExecOutputFrame", "CreateTerminalSessionRequest",
+    "Share", "LoginResponse", "PresignResponse", "CreateSandboxRequestSecretsItem",
+  ])
   const definitions = new Map<string, string>()
   const kindOf = (s: Schema) => s.type ?? (s.properties ? "object" : typeof s.const)
-  function rust(schema: Schema, name: string): string {
+  function rust(schema: Schema, name: string, request: boolean): string {
     if (schema.$ref) return ref(schema.$ref)
     if (schema.allOf || (schema.oneOf && !schema.properties)) {
       const union = schema.oneOf
       const parts = (schema.allOf ?? union!).map(s => s.$ref ? schemas[ref(s.$ref)]! : s)
-      if (union?.length === 2 && union[1]?.type === "null") return `Option<${rust(union[0]!, name)}>`
+      if (union?.length === 2 && union[1]?.type === "null") return `Option<${rust(union[0]!, name, request)}>`
       if (parts.some(s => !s.properties)) throw new Error(`unsupported union ${name}`)
       const required = parts.flatMap(s => s.required ?? [])
       const properties: Record<string, Schema> = {}
@@ -59,12 +80,12 @@ export function generate(source: string) {
         type: "object",
         properties,
         required: union ? required.filter(key => parts.every(s => s.required?.includes(key))) : required,
-      }, name)
+      }, name, request)
     }
     const kind = kindOf(schema)
     if (Array.isArray(kind)) {
       const types = kind.filter(t => t !== "null")
-      const inner = types.length === 1 ? rust({ ...schema, type: types[0] }, name) : "Value"
+      const inner = types.length === 1 ? rust({ ...schema, type: types[0] }, name, request) : "Value"
       return kind.includes("null") ? `Option<${inner}>` : inner
     }
     switch (kind) {
@@ -74,15 +95,15 @@ export function generate(source: string) {
       case "boolean": return "bool"
       case "undefined": return "Value"
       case "array":
-        if (schema.prefixItems) return `(${schema.prefixItems.map((s, i) => rust(s, name + i)).join(", ")})`
-        return `Vec<${rust(schema.items ?? {}, name + "Item")}>`
+        if (schema.prefixItems) return `(${schema.prefixItems.map((s, i) => rust(s, name + i, request)).join(", ")})`
+        return `Vec<${rust(schema.items ?? {}, name + "Item", request)}>`
       case "object": {
         const extra = schema.additionalProperties
-        if (!schema.properties) return `BTreeMap<String, ${typeof extra === "object" ? rust(extra, name + "Value") : "Value"}>`
+        if (!schema.properties) return `BTreeMap<String, ${typeof extra === "object" ? rust(extra, name + "Value", request) : "Value"}>`
         const fields: string[] = []
         for (const [key, field] of Object.entries(schema.properties)) {
           if (field.deprecated) continue
-          let ty = rust(field, name + pascal(key))
+          let ty = rust(field, name + pascal(key), request)
           const attrs: string[] = []
           const id = snake(key)
           if (id !== key) attrs.push(`rename = ${quote(key)}`)
@@ -95,7 +116,10 @@ export function generate(source: string) {
           fields.push(`    pub ${["type","ref","match","priv","use","async","in","move","box"].includes(id) ? "r#" : ""}${id}: ${ty},`)
         }
         if (definitions.has(name)) throw new Error(`duplicate ${name}`)
-        definitions.set(name, `#[derive(Clone, Default, Deserialize, Serialize)]\npub struct ${name} {\n${fields.join("\n")}\n}`)
+        const open = request ? "" : "#[non_exhaustive]\n"
+        const debug = sensitive.has(name) ? "" : "Debug, "
+        const custom = sensitive.has(name) ? `\nredacted_debug!(${name});` : ""
+        definitions.set(name, `${open}#[derive(Clone, ${debug}Default, Deserialize, Serialize)]\npub struct ${name} {\n${fields.join("\n")}\n}${custom}`)
         return name
       }
       default: throw new Error(`unsupported type ${kind} in ${name}`)
@@ -103,7 +127,7 @@ export function generate(source: string) {
   }
   for (const [key, schema] of Object.entries(schemas)) {
     const name = nameOf(key)
-    const ty = rust(schema, name)
+    const ty = rust(schema, name, requestSchemas.has(key))
     if (name !== ty) definitions.set(name, `pub type ${name} = ${ty};`)
   }
   const operations: string[] = []
@@ -130,18 +154,18 @@ export function generate(source: string) {
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use crate::{BodyKind, Class, ErrorCode, Operation, Retryable, present};
+use crate::{Class, error::{ErrorCode, Retryable}, http::{BodyKind, Operation}, present};
 
 pub const DEFAULT_BASE_URL: &str = ${quote(spec.servers[0]!.url)};
 pub const SPEC_VERSION: &str = ${quote(spec.info.version)};
 
 ${[...definitions.values()].join("\n\n")}
 
-pub const OPERATIONS: &[Operation] = &[
+pub(crate) const OPERATIONS: &[Operation] = &[
 ${operations.join("\n")}
 ];
 
-pub const ERROR_CODES: &[ErrorCode] = &[
+pub(crate) const ERROR_CODES: &[ErrorCode] = &[
 ${errors.join("\n")}
 ];
 `

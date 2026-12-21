@@ -1,10 +1,10 @@
 use crate::{
     CallOptions, Client, Detached, Error, Input, Result, RetryOptions,
-    http::fresh_key,
+    http::{ResponseMode, fresh_key},
     wire::{ExecCancelResponse, ExecRequest},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,23 +19,25 @@ pub struct Offsets {
     pub stderr: u64,
 }
 
-#[derive(Default, Serialize)]
+#[non_exhaustive]
+#[derive(Debug, Default, Serialize)]
 pub struct Truncated {
     pub stdout: bool,
     pub stderr: bool,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct ExecOptions {
     pub call: CallOptions,
     pub max_output_bytes: Option<usize>,
     pub reattach_window: Option<Duration>,
     pub idle: Option<Duration>,
     pub cancel_on_abort: Option<bool>,
-    pub from: Offsets,
+    pub from: Option<Offsets>,
 }
 
 #[derive(Default)]
+#[non_exhaustive]
 pub struct ExecResult {
     pub exit_code: Option<i64>,
     pub signal: Option<Value>,
@@ -48,6 +50,7 @@ pub struct ExecResult {
     pub key: Option<String>,
 }
 
+#[non_exhaustive]
 pub enum ExecEvent {
     Stdout(Vec<u8>),
     Stderr(Vec<u8>),
@@ -56,6 +59,9 @@ pub enum ExecEvent {
 
 pub type ExecStream = Pin<Box<dyn Stream<Item = Result<ExecEvent>> + Send>>;
 
+redacted_debug!(ExecEvent, ExecResult);
+
+#[derive(Debug)]
 pub struct Exec<'a>(&'a Client);
 impl Client {
     pub fn exec(&self) -> Exec<'_> {
@@ -68,8 +74,15 @@ impl Exec<'_> {
         &self,
         sandbox: &str,
         mut request: ExecRequest,
-        mut options: ExecOptions,
+        options: ExecOptions,
     ) -> ExecStream {
+        if request.resumable.is_some() || options.from.is_some() {
+            return Box::pin(futures::stream::once(async {
+                Err(Error::caller(
+                    "run manages resumability and starts at offset zero",
+                ))
+            }));
+        }
         if request.key.as_deref() == Some("") {
             return Box::pin(futures::stream::once(async {
                 Err(Error::caller("exec key cannot be empty"))
@@ -77,7 +90,6 @@ impl Exec<'_> {
         }
         request.key.get_or_insert_with(fresh_key);
         request.resumable = Some(true);
-        options.from = Offsets::default();
         self.drive(sandbox, Some(request), None, options)
     }
     pub fn attach_stream(&self, sandbox: &str, id: &str, options: ExecOptions) -> ExecStream {
@@ -126,7 +138,7 @@ impl Exec<'_> {
                 key: request.as_ref().and_then(|r| r.key.clone()),
                 ..Default::default()
             },
-            offsets: options.from,
+            offsets: options.from.unwrap_or_default(),
             client,
             sandbox,
             request,
@@ -211,13 +223,11 @@ impl Command {
         {
             return false;
         }
-        if first {
-            self.request.is_some()
-                && (matches!(e.status, 500 | 502 | 504)
-                    || matches!(e.code.as_str(), "network_error" | "do_reset"))
-        } else {
-            e.retryable || e.code == "exec_key_unknown"
-        }
+        let ambiguous = self.request.is_some()
+            && !self.started
+            && (matches!(e.status, 500 | 502 | 504)
+                || matches!(e.code.as_str(), "network_error" | "do_reset"));
+        ambiguous || (!first && (e.retryable || e.code == "exec_key_unknown"))
     }
 
     fn detached(&self, mut e: Error) -> Error {
@@ -238,11 +248,11 @@ impl Command {
             && self.options.cancel_on_abort != Some(false)
             && let Some(id) = &self.result.exec_id
         {
-            let _ = self
-                .client
-                .exec()
-                .cancel(&self.sandbox, id, CallOptions::cleanup())
-                .await;
+            let cleanup = CallOptions {
+                retry: Some(RetryOptions::DISABLED),
+                ..CallOptions::cleanup()
+            };
+            let _ = self.client.exec().cancel(&self.sandbox, id, cleanup).await;
         }
         match err.code.as_str() {
             "timeout" if err.status == 0 => self.detached(Error::timeout(EXEC)),
@@ -277,7 +287,7 @@ impl Command {
                 let ms = err.retry_after_ms.unwrap_or_default();
                 delay = Duration::from_millis(ms);
                 if delay >= left.min(call.remaining())
-                    || ms > self.client.config.retry.max_retry_after_ms
+                    || delay > self.client.config.retry.unwrap_or_default().max_retry_after
                 {
                     return Err(self.detached(err));
                 }
@@ -305,11 +315,13 @@ impl Command {
         } else {
             (EXEC, input.json(self.request.as_ref().ok_or_else(lost)?)?)
         };
-        match timeout(limit, self.client.response(op, input, &call)).await {
-            Ok(answer) => answer,
-            Err(_) if !first => Err(Error::network(op)),
-            Err(_) => Err(Error::timeout(op)),
-        }
+        let mode = ResponseMode::Exec {
+            until: Instant::now() + limit,
+            recover: !first || op == EXEC,
+        };
+        self.client
+            .request(op, input, &call, mode, |r, _| async move { Ok(r) })
+            .await
     }
 
     fn handle(&mut self, v: Value) -> Result<Option<ExecEvent>> {
@@ -411,9 +423,38 @@ impl Command {
     }
 }
 
+const MAX_LINE: usize = 32 * 1024 * 1024;
+
+#[derive(Default)]
+struct Lines {
+    pending: Bytes,
+    partial: BytesMut,
+}
+
+impl Lines {
+    fn next(&mut self) -> Result<Option<Bytes>> {
+        let newline = self.pending.iter().position(|b| *b == b'\n');
+        let n = newline.unwrap_or(self.pending.len());
+        if n > MAX_LINE - self.partial.len() {
+            return Err(Error::bad(EXEC, 200));
+        }
+        let bytes = self.pending.split_to(n);
+        if newline.is_none() {
+            self.partial.extend_from_slice(&bytes);
+            return Ok(None);
+        }
+        let _ = self.pending.split_to(1);
+        if self.partial.is_empty() {
+            return Ok(Some(bytes));
+        }
+        self.partial.extend_from_slice(&bytes);
+        Ok(Some(self.partial.split().freeze()))
+    }
+}
+
 struct Frames {
     response: reqwest::Response,
-    buffer: BytesMut,
+    lines: Lines,
     armed: bool,
     machine: Instant,
     cloud: bool,
@@ -424,7 +465,7 @@ impl Frames {
         let armed = known || response.headers().contains_key("x-kyora-keepalive-ms");
         Self {
             response,
-            buffer: BytesMut::new(),
+            lines: Lines::default(),
             armed,
             machine: Instant::now(),
             cloud: false,
@@ -433,8 +474,10 @@ impl Frames {
     }
     async fn next(&mut self, idle: Duration) -> Result<Option<Value>> {
         loop {
-            if let Some(n) = self.buffer.iter().position(|b| *b == b'\n') {
-                let line = self.buffer.split_to(n + 1);
+            let Ok(line) = self.lines.next() else {
+                return Ok(None);
+            };
+            if let Some(line) = line {
                 let Ok(v) = serde_json::from_slice::<Value>(&line) else {
                     continue;
                 };
@@ -467,13 +510,37 @@ impl Frames {
                 Some(self.response.chunk().await)
             };
             match chunk {
-                Some(Ok(Some(bytes))) => self.buffer.extend_from_slice(&bytes),
-                Some(Ok(None)) if !self.buffer.is_empty() => {
+                Some(Ok(Some(bytes))) => self.lines.pending = bytes,
+                Some(Ok(None)) if !self.lines.partial.is_empty() => {
                     self.eof = true;
-                    self.buffer.extend_from_slice(b"\n");
+                    self.lines.pending = Bytes::from_static(b"\n");
                 }
                 _ => return Ok(None),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_lines_split_chunks_and_reject_overflow() {
+        let mut lines = Lines::default();
+        for _ in 0..1024 {
+            lines.pending = Bytes::from_static(b"ab");
+            assert!(lines.next().unwrap().is_none());
+        }
+        lines.pending = Bytes::from_static(b"c\nd\n");
+        assert_eq!(
+            lines.next().unwrap().unwrap(),
+            format!("{}c", "ab".repeat(1024))
+        );
+        assert_eq!(lines.next().unwrap().unwrap(), "d");
+        lines.partial.resize(MAX_LINE, b'x');
+        lines.pending = Bytes::from_static(b"y");
+        assert_eq!(lines.next().unwrap_err().code, "bad_response");
+        assert_eq!(lines.partial.len(), MAX_LINE);
     }
 }

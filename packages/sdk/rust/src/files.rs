@@ -1,6 +1,8 @@
 use crate::{
     ByteStream, CallOptions, Client, Error, Input, Result, STREAM_TIMEOUT, Upload, UploadOptions,
-    http::read, transfer::Destination, wire::PushFilesResponse,
+    http::{ResponseMode, read},
+    transfer::Destination,
+    wire::PushFilesResponse,
 };
 use bytes::Bytes;
 use std::{
@@ -10,6 +12,7 @@ use std::{
 };
 use tar::{Archive, Builder, EntryType, Header};
 
+#[derive(Debug)]
 pub struct Files<'a>(&'a Client);
 impl Client {
     pub fn files(&self) -> Files<'_> {
@@ -24,6 +27,7 @@ pub struct File {
     pub mode: Option<u32>,
 }
 
+#[non_exhaustive]
 pub struct Entry {
     pub name: String,
     pub kind: &'static str,
@@ -33,6 +37,8 @@ pub struct Entry {
     pub linkname: String,
     pub data: Vec<u8>,
 }
+
+redacted_debug!(File, Entry);
 
 fn pack(files: Vec<File>) -> io::Result<Vec<u8>> {
     let mut tar = Builder::new(Vec::new());
@@ -143,6 +149,9 @@ impl Files<'_> {
         files: Vec<File>,
         mut options: UploadOptions,
     ) -> Result<PushFilesResponse> {
+        if options.content_type.is_some() {
+            return Err(Error::caller("upload packs files as application/x-tar"));
+        }
         options.call = options.call.bounded(STREAM_TIMEOUT);
         let tar = pack(files).map_err(|_| Error::caller("invalid archive path or file"))?;
         self.upload_tar(sandbox, tar, options).await
@@ -178,7 +187,7 @@ impl Files<'_> {
                 "pullFiles",
                 input,
                 &call.bounded(STREAM_TIMEOUT),
-                false,
+                ResponseMode::Standard,
                 |r, _| async move {
                     let status = r.status().as_u16();
                     let bytes = read("pullFiles", r).await?;

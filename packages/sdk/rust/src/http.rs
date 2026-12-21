@@ -1,4 +1,4 @@
-use crate::{CancellationToken, Error, Result, wire::*};
+use crate::{Error, Result, wire::*};
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -6,20 +6,27 @@ use reqwest::{
     Response, Url,
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT},
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fmt, pin::Pin, time::Duration};
 use tokio::time::{Instant, sleep, sleep_until};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum BodyKind {
+pub(crate) enum BodyKind {
     None,
     Json,
     Binary,
     Ndjson,
 }
 
-pub struct Operation {
+#[derive(Clone, Copy)]
+pub(crate) enum ResponseMode {
+    Standard,
+    Accept404,
+    Exec { until: Instant, recover: bool },
+}
+
+pub(crate) struct Operation {
     pub id: &'static str,
     pub method: &'static str,
     pub path: &'static str,
@@ -29,7 +36,7 @@ pub struct Operation {
     pub output: BodyKind,
 }
 
-pub fn operation(id: &str) -> Result<&'static Operation> {
+fn operation(id: &str) -> Result<&'static Operation> {
     OPERATIONS
         .iter()
         .find(|op| op.id == id)
@@ -39,11 +46,26 @@ pub fn operation(id: &str) -> Result<&'static Operation> {
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 pub type Headers = BTreeMap<String, String>;
 
+#[non_exhaustive]
 pub enum Body {
     Json(Value),
     Bytes(Bytes),
     Stream(ByteStream),
 }
+
+pub(crate) fn byte_stream<E>(
+    stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+) -> ByteStream {
+    Box::pin(stream.map(|item| item.map_err(|_| Error::caller("failed to read input stream"))))
+}
+
+impl Body {
+    pub fn stream<E>(source: impl Stream<Item = Result<Bytes, E>> + Send + 'static) -> Self {
+        Self::Stream(byte_stream(source))
+    }
+}
+
+redacted_debug!(Body, Answer, Input, ClientOptions, CallOptions);
 
 #[derive(Default)]
 pub struct Input {
@@ -79,6 +101,7 @@ impl Input {
     }
 }
 
+#[non_exhaustive]
 pub enum Answer {
     Json(Value),
     Stream {
@@ -88,54 +111,43 @@ pub enum Answer {
     },
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug)]
 pub struct Retry {
     pub max_attempts: u32,
-    pub base_delay_ms: u64,
-    pub max_delay_ms: u64,
-    pub max_retry_after_ms: u64,
+    pub base_delay: Duration,
+    pub max_delay: Duration,
+    pub max_retry_after: Duration,
 }
 impl Default for Retry {
     fn default() -> Self {
         Self {
             max_attempts: 4,
-            base_delay_ms: 250,
-            max_delay_ms: 5000,
-            max_retry_after_ms: 30000,
+            base_delay: Duration::from_millis(250),
+            max_delay: Duration::from_secs(5),
+            max_retry_after: Duration::from_secs(30),
         }
     }
 }
-impl Retry {
-    pub const DISABLED: Self = Self {
-        max_attempts: 1,
-        base_delay_ms: 0,
-        max_delay_ms: 0,
-        max_retry_after_ms: 0,
-    };
-}
-
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct RetryOptions {
     pub max_attempts: Option<u32>,
-    pub base_delay_ms: Option<u64>,
-    pub max_delay_ms: Option<u64>,
-    pub max_retry_after_ms: Option<u64>,
+    pub base_delay: Option<Duration>,
+    pub max_delay: Option<Duration>,
+    pub max_retry_after: Option<Duration>,
 }
 impl RetryOptions {
     pub const DISABLED: Self = Self {
         max_attempts: Some(1),
-        base_delay_ms: None,
-        max_delay_ms: None,
-        max_retry_after_ms: None,
+        base_delay: None,
+        max_delay: None,
+        max_retry_after: None,
     };
     pub fn apply(self, base: Retry) -> Retry {
         Retry {
             max_attempts: self.max_attempts.unwrap_or(base.max_attempts),
-            base_delay_ms: self.base_delay_ms.unwrap_or(base.base_delay_ms),
-            max_delay_ms: self.max_delay_ms.unwrap_or(base.max_delay_ms),
-            max_retry_after_ms: self.max_retry_after_ms.unwrap_or(base.max_retry_after_ms),
+            base_delay: self.base_delay.unwrap_or(base.base_delay),
+            max_delay: self.max_delay.unwrap_or(base.max_delay),
+            max_retry_after: self.max_retry_after.unwrap_or(base.max_retry_after),
         }
     }
 }
@@ -147,7 +159,7 @@ pub struct ClientOptions {
     pub region: Option<String>,
     pub user_agent: String,
     pub timeout: Duration,
-    pub retry: Retry,
+    pub retry: Option<Retry>,
 }
 impl Default for ClientOptions {
     fn default() -> Self {
@@ -157,9 +169,33 @@ impl Default for ClientOptions {
             region: None,
             user_agent: format!("kyora-sdk-rust (api {SPEC_VERSION})"),
             timeout: Duration::from_secs(30),
-            retry: Retry::default(),
+            retry: Some(Retry::default()),
         }
     }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CancellationToken(tokio_util::sync::CancellationToken);
+
+impl CancellationToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn cancel(&self) {
+        self.0.cancel()
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+    pub async fn cancelled(&self) {
+        self.0.cancelled().await
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UsageOptions {
+    pub month: Option<String>,
+    pub call: CallOptions,
 }
 
 #[derive(Clone, Default)]
@@ -223,7 +259,6 @@ impl CallOptions {
     pub(crate) fn cleanup() -> Self {
         Self {
             timeout: Some(Duration::from_secs(5)),
-            retry: Some(RetryOptions::DISABLED),
             ..Self::default()
         }
     }
@@ -238,6 +273,33 @@ impl CallOptions {
             }
         }
         Ok(key.map(str::to_owned))
+    }
+}
+
+pub(crate) struct Cleanup(Option<futures::future::BoxFuture<'static, Result<()>>>);
+
+impl Cleanup {
+    pub(crate) fn new(action: impl Future<Output = Result<()>> + Send + 'static) -> Self {
+        Self(Some(Box::pin(action)))
+    }
+
+    pub(crate) async fn finish(mut self, failed: bool) -> Result<()> {
+        let outcome = match &mut self.0 {
+            Some(action) if failed => action.await,
+            _ => Ok(()),
+        };
+        self.0 = None;
+        outcome
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(action) = self.0.take()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(action);
+        }
     }
 }
 
@@ -329,6 +391,10 @@ pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> 
 }
 
 impl Client {
+    pub fn accepts_binary(id: &str) -> Result<bool> {
+        Ok(operation(id)?.input == BodyKind::Binary)
+    }
+
     pub fn new(mut config: ClientOptions) -> Result<Self> {
         if config
             .token
@@ -365,7 +431,7 @@ impl Client {
         id: &str,
         input: Input,
         options: &CallOptions,
-        accept_404: bool,
+        mode: ResponseMode,
         reader: F,
     ) -> Result<T>
     where
@@ -420,24 +486,34 @@ impl Client {
             .headers(headers)
             .build()
             .map_err(|_| Error::caller("invalid request"))?;
-        let policy = if self.config.retry.max_attempts <= 1 {
-            Retry::DISABLED
-        } else {
-            options.retry.unwrap_or_default().apply(self.config.retry)
-        };
-        let mut delay = policy.base_delay_ms.min(policy.max_delay_ms);
+        let policy = self.config.retry.map_or_else(
+            || RetryOptions::DISABLED.apply(Retry::default()),
+            |base| options.retry.unwrap_or_default().apply(base),
+        );
+        let mut delay = policy.base_delay.min(policy.max_delay);
         let mut attempt = 1;
         loop {
             let next = request.try_clone();
             let result = options
                 .guard(id, async {
-                    let response = self
-                        .http
-                        .execute(request)
-                        .await
-                        .map_err(|_| Error::network(id))?;
+                    let send = self.http.execute(request);
+                    let response = match mode {
+                        ResponseMode::Exec { until, recover } => {
+                            tokio::time::timeout_at(until, send).await.map_err(|_| {
+                                if recover && !options.remaining().is_zero() {
+                                    Error::network(id)
+                                } else {
+                                    Error::timeout(id)
+                                }
+                            })?
+                        }
+                        _ => send.await,
+                    }
+                    .map_err(|_| Error::network(id))?;
                     let status = response.status();
-                    if status.is_success() || (accept_404 && status.as_u16() == 404) {
+                    if status.is_success()
+                        || (matches!(mode, ResponseMode::Accept404) && status.as_u16() == 404)
+                    {
                         return reader(response, attempt).await;
                     }
                     if status.is_redirection() {
@@ -448,11 +524,23 @@ impl Client {
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_owned);
-                    let bytes = read(id, response).await?;
-                    let mut err = Error::response(id, status.as_u16(), after.as_deref(), &bytes);
-                    err.message = self.redact(&err.message);
-                    err.code = self.redact(&err.code);
-                    Err(err)
+                    let mut end = options
+                        .deadline
+                        .unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
+                    if let ResponseMode::Exec { until, .. } = mode {
+                        end = end.min(until);
+                    }
+                    let bytes = tokio::time::timeout_at(end, response.bytes())
+                        .await
+                        .map_err(|_| Error::timeout(id))?
+                        .unwrap_or_default();
+                    Err(Error::response(
+                        self,
+                        id,
+                        status.as_u16(),
+                        after.as_deref(),
+                        &bytes,
+                    ))
                 })
                 .await;
             let err = match result {
@@ -460,21 +548,25 @@ impl Client {
                 Err(e) => e,
             };
             let Some(replay) = next else { return Err(err) };
-            let wait = Duration::from_millis(err.retry_after_ms.unwrap_or(delay));
+            let wait = err
+                .retry_after_ms
+                .map(Duration::from_millis)
+                .unwrap_or(delay);
             if attempt >= policy.max_attempts
                 || !err.retryable
                 || err.code == "timeout"
                 || (!keyed && op.method == "POST" && err.status != 429)
                 || err
                     .retry_after_ms
-                    .is_some_and(|ms| ms > policy.max_retry_after_ms)
+                    .is_some_and(|ms| Duration::from_millis(ms) > policy.max_retry_after)
                 || wait >= options.remaining()
+                || matches!(mode, ResponseMode::Exec {until, ..} if wait >= until.saturating_duration_since(Instant::now()))
             {
                 return Err(err);
             }
             options.pause(id, wait).await?;
             request = replay;
-            delay = delay.saturating_mul(2).min(policy.max_delay_ms);
+            delay = delay.saturating_mul(2).min(policy.max_delay);
             attempt += 1;
         }
     }
@@ -487,10 +579,16 @@ impl Client {
     ) -> Result<T> {
         let id = operation(id)?.id;
         let call = options.bounded(Some(self.config.timeout));
-        self.request(id, input, &call, false, |r, _| async move {
-            let status = r.status().as_u16();
-            decode(id, status, &read(id, r).await?)
-        })
+        self.request(
+            id,
+            input,
+            &call,
+            ResponseMode::Standard,
+            |r, _| async move {
+                let status = r.status().as_u16();
+                decode(id, status, &read(id, r).await?)
+            },
+        )
         .await
     }
 
@@ -501,10 +599,16 @@ impl Client {
         options: CallOptions,
     ) -> Result<(u16, Value)> {
         let call = options.bounded(Some(self.config.timeout));
-        self.request(id, input, &call, false, |r, _| async move {
-            let status = r.status().as_u16();
-            Ok((status, decode(id, status, &read(id, r).await?)?))
-        })
+        self.request(
+            id,
+            input,
+            &call,
+            ResponseMode::Standard,
+            |r, _| async move {
+                let status = r.status().as_u16();
+                Ok((status, decode(id, status, &read(id, r).await?)?))
+            },
+        )
         .await
     }
 
@@ -522,20 +626,10 @@ impl Client {
             id,
             input,
             &options.bounded(Some(self.config.timeout)),
-            true,
+            ResponseMode::Accept404,
             |r, n| async move { Ok(r.status().as_u16() != 404 || n > 1) },
         )
         .await
-    }
-
-    pub(crate) async fn response(
-        &self,
-        id: &str,
-        input: Input,
-        call: &CallOptions,
-    ) -> Result<Response> {
-        self.request(id, input, call, false, |r, _| async move { Ok(r) })
-            .await
     }
 
     pub(crate) async fn stream(
@@ -550,7 +644,15 @@ impl Client {
             crate::STREAM_TIMEOUT
         };
         let call = options.bounded(fallback);
-        let response = self.response(id, input, &call).await?;
+        let response = self
+            .request(
+                id,
+                input,
+                &call,
+                ResponseMode::Standard,
+                |r, _| async move { Ok(r) },
+            )
+            .await?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         let mut data = response.bytes_stream();
@@ -586,9 +688,13 @@ impl Client {
     pub async fn me(&self, options: CallOptions) -> Result<Me> {
         self.json("getMe", Input::default(), options).await
     }
-    pub async fn usage(&self, month: Option<&str>, options: CallOptions) -> Result<Usage> {
-        self.json("getUsage", Input::default().query("month", month), options)
-            .await
+    pub async fn usage(&self, options: UsageOptions) -> Result<Usage> {
+        self.json(
+            "getUsage",
+            Input::default().query("month", options.month),
+            options.call,
+        )
+        .await
     }
     pub async fn set_default_region(
         &self,
@@ -603,5 +709,32 @@ impl Client {
             )
             .await?
             .region)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[test]
+    fn dropping_cleanup_without_a_runtime_is_safe() {
+        drop(Cleanup::new(async { panic!("no runtime") }));
+    }
+
+    #[tokio::test]
+    async fn drop_during_cleanup_continues_the_same_operation() {
+        let (resume, wait) = oneshot::channel();
+        let (done, finished) = oneshot::channel();
+        let cleanup = Cleanup::new(async move {
+            wait.await.unwrap();
+            done.send(()).unwrap();
+            Ok(())
+        });
+        let mut action = Box::pin(cleanup.finish(true));
+        assert!(futures::poll!(&mut action).is_pending());
+        drop(action);
+        resume.send(()).unwrap();
+        finished.await.unwrap();
     }
 }

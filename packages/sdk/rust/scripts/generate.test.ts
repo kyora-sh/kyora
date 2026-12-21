@@ -25,3 +25,14 @@ test("server, method, enum and error changes flow through generation", () => {
   expect(output).toMatch(/pub struct ExecFrame \{[^}]*pub from: Option<Value>/)
   expect(output).toContain('code: "test_error", statuses: &[400,503], class: Class::Transient, retryable: Retryable::Statuses(&[503])')
 })
+
+test("requests stay constructible and responses can grow", () => {
+  const output = generate(source)
+  for (const name of ["Sandbox", "SandboxDisplay", "ObjectListObjectsItem", "CreateTokenResponse"]) {
+    expect(output).toMatch(new RegExp(`#\\[non_exhaustive\\]\\n#\\[derive.*\\]\\npub struct ${name} `))
+  }
+  for (const name of ["CreateSandboxRequest", "CreateSandboxRequestDisplay", "SecretScope", "TokenConstraints"]) {
+    expect(output).toMatch(new RegExp(`\\n\\n#\\[derive.*\\]\\npub struct ${name} `))
+  }
+  expect(output).not.toMatch(/pub const (OPERATIONS|ERROR_CODES)/)
+})

@@ -1,24 +1,34 @@
 use crate::{
     ByteStream, CallOptions, Client, Error, Input, Result, STREAM_TIMEOUT, TRANSFER_TIMEOUT,
-    storage::object, wire::CreateUploadRequest,
+    http::{Cleanup, byte_stream},
+    storage::object,
+    wire::CreateUploadRequest,
 };
 use bytes::{Bytes, BytesMut};
-use futures::StreamExt;
+use futures::{Stream, StreamExt};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 const SINGLE: usize = 64 * 1024 * 1024;
 const BINARY: &str = "application/octet-stream";
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct UploadOptions {
     pub dest: Option<String>,
     pub content_type: Option<String>,
     pub call: CallOptions,
 }
+#[non_exhaustive]
 pub enum Upload {
     Bytes(Bytes),
     Stream(ByteStream),
+}
+redacted_debug!(Upload);
+
+impl Upload {
+    pub fn stream<E>(source: impl Stream<Item = Result<Bytes, E>> + Send + 'static) -> Self {
+        Self::Stream(byte_stream(source))
+    }
 }
 impl From<Bytes> for Upload {
     fn from(data: Bytes) -> Self {
@@ -181,18 +191,20 @@ impl Destination<'_> {
             max,
             status,
         };
+        let mut cleanup = CallOptions::cleanup();
+        cleanup.retry = Some(crate::RetryOptions::DISABLED);
+        let abort = match self {
+            Self::Files(_) => "abortUpload",
+            Self::Object(..) => {
+                cleanup.headers = call.headers.clone();
+                "deleteObject"
+            }
+        };
+        let input = self.session(id);
+        let owner = client.clone();
+        let guard = Cleanup::new(async move { owner.void(abort, input, cleanup).await });
         let result = self.send_parts(client, &mut source, &session, &call).await;
-        if result.is_err() {
-            let mut cleanup = CallOptions::cleanup();
-            let abort = match self {
-                Self::Files(_) => "abortUpload",
-                Self::Object(..) => {
-                    cleanup.headers = call.headers;
-                    "deleteObject"
-                }
-            };
-            let _ = client.void(abort, self.session(id), cleanup).await;
-        }
+        let _ = guard.finish(result.is_err()).await;
         result
     }
 

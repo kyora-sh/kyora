@@ -30,3 +30,6 @@ workspace = true
 [[example]]
 name = "sdk-conformance"
 path = "conformance/main.rs"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "test-util"] }

@@ -1,10 +1,11 @@
-use crate::{ERROR_CODES, Offsets};
+use crate::{Client, Offsets, wire::ERROR_CODES};
 use serde::Serialize;
 use serde_json::Value;
 use std::{fmt, time::SystemTime};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Class {
     Transient,
     Limit,
@@ -15,19 +16,21 @@ pub enum Class {
     Unavailable,
 }
 
-pub enum Retryable {
+#[non_exhaustive]
+pub(crate) enum Retryable {
     Always(bool),
     Statuses(&'static [u16]),
 }
 
-pub struct ErrorCode {
+pub(crate) struct ErrorCode {
     pub code: &'static str,
+    #[allow(dead_code)]
     pub statuses: &'static [u16],
     pub class: Class,
     pub retryable: Retryable,
 }
 
-pub fn classify(code: &str, status: u16) -> (Class, bool) {
+fn classify(code: &str, status: u16) -> (Class, bool) {
     use Class::*;
     if let Some(entry) = ERROR_CODES.iter().find(|e| e.code == code) {
         return (
@@ -57,6 +60,7 @@ pub fn classify(code: &str, status: u16) -> (Class, bool) {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Detached {
     pub exec_id: Option<String>,
     pub key: Option<String>,
@@ -138,6 +142,7 @@ impl Error {
     }
 
     pub(crate) fn response(
+        client: &Client,
         op: &'static str,
         status: u16,
         header: Option<&str>,
@@ -154,15 +159,16 @@ impl Error {
         let detail = fields["message"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+            .map(|s| client.redact(s))
             .unwrap_or_else(|| {
                 if text.is_empty() || text.starts_with('<') {
                     format!("HTTP {status}")
                 } else {
-                    text.chars().take(200).collect()
+                    client.redact(text).chars().take(200).collect()
                 }
             });
         let mut err = Self::new(op, code, status, &detail);
+        err.code = client.redact(code);
         if let Some(flag) = fields["retryable"].as_bool() {
             err.retryable = flag;
             err.refused = !flag;

@@ -1,10 +1,16 @@
 use crate::{CallOptions, Client, Error, Input, Result, wire::*};
 
+#[derive(Debug)]
 pub struct Ports<'a>(&'a Client);
+#[derive(Debug)]
 pub struct Domains<'a>(&'a Client);
+#[derive(Debug)]
 pub struct Pages<'a>(&'a Client);
+#[derive(Debug)]
 pub struct Tokens<'a>(&'a Client);
+#[derive(Debug)]
 pub struct Networks<'a>(&'a Client);
+#[derive(Debug)]
 pub struct Secrets<'a>(&'a Client);
 
 impl Client {
@@ -149,15 +155,24 @@ impl Pages<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Scope {
     pub org: Option<String>,
     pub call: CallOptions,
 }
 
+impl Scope {
+    fn organization(&self) -> Result<Option<&str>> {
+        match self.org.as_deref() {
+            Some("") => Err(Error::caller("organization cannot be empty")),
+            org => Ok(org),
+        }
+    }
+}
+
 impl Tokens<'_> {
     pub async fn list(&self, scope: Scope) -> Result<Vec<Token>> {
-        let (op, input) = match scope.org {
+        let (op, input) = match scope.organization()? {
             Some(org) => ("listOrgTokens", Input::default().path("org", org)),
             None => ("listTokens", Input::default()),
         };
@@ -173,14 +188,14 @@ impl Tokens<'_> {
         scope: Scope,
     ) -> Result<CreateTokenResponse> {
         let input = Input::default().json(request)?;
-        let (op, input) = match scope.org {
+        let (op, input) = match scope.organization()? {
             Some(org) => ("createOrgToken", input.path("org", org)),
             None => ("createToken", input),
         };
         self.0.json(op, input, scope.call).await
     }
     pub async fn delete(&self, id: &str, scope: Scope) -> Result<()> {
-        let (op, input) = match scope.org {
+        let (op, input) = match scope.organization()? {
             Some(org) => ("deleteOrgToken", Input::id(id).path("org", org)),
             None => ("deleteToken", Input::id(id)),
         };
