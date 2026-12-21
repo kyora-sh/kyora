@@ -561,14 +561,14 @@ function named(relay: Relay, error: string | null, unnamed = false): string | nu
  * The deadline passed: the stream is dropped already. A command with an id is cancelled by it
  * (a plain one dies with its stream); the caller destroys the sandbox or leaves it.
  */
-async function giveUp(api: VmsClient, id: string, execId: string | null, deadline: Deadline): Promise<ExecOutcome> {
+async function giveUp(api: VmsClient, id: string, execId: string | null, deadline: Deadline, resultMessage: typeof message): Promise<ExecOutcome> {
   let what = "dropped its stream"
   if (execId) {
     try {
       await api.cancelExec(id, execId)
       what = "cancelled it"
     } catch (error) {
-      what = `could not cancel it (${message(error)})`
+      what = `could not cancel it (${resultMessage(error)})`
     }
   }
   return { code: TIMED_OUT, exit: null, error: `gave up on the command in ${id}: ${deadline.why} and no exit status came; ${what}`, expired: true }
@@ -588,8 +588,9 @@ export async function runExec(
   api: VmsClient,
   id: string,
   request: ExecRequest,
-  options: { json: boolean; signal?: AbortSignal; policy?: ReattachPolicy; network?: NetworkWait; deadline?: Deadline | null; output?: OutputSink },
+  options: { json: boolean; signal?: AbortSignal; policy?: ReattachPolicy; network?: NetworkWait; deadline?: Deadline | null; output?: OutputSink; resultMessage?: typeof message },
 ): Promise<ExecOutcome> {
+  const resultMessage = options.resultMessage ?? message
   const policy = options.policy ?? reattachPolicy()
   const network = options.network ?? new NetworkWait(api, policy)
   const startBy = options.deadline?.startBy ?? Infinity
@@ -681,10 +682,10 @@ export async function runExec(
             const forgotten = error instanceof ApiError && error.status === 404 && error.code === "exec_not_found"
             const why = forgotten && !relay.commandConfirmed ? "Kyora can't tell whether the command ran" : "it can't be reattached"
             const result = forgotten ? ". The command's result is unknown" : ""
-            return ended({ code: FAILED, exit: null, error: `lost the command's stream (${last}), and ${why}: ${message(error)}${result}`, lost: true })
+            return ended({ code: FAILED, exit: null, error: `lost the command's stream (${last}), and ${why}: ${resultMessage(error)}${result}`, lost: true })
           }
-          last = message(error)
-          state.why = last
+          last = resultMessage(error)
+          state.why = message(error)
         }
       }
       ending = await relay.read(attached, signal, reattached)
@@ -701,7 +702,7 @@ export async function runExec(
     if (error instanceof NetworkUnavailable && !relay.execId) {
       return ended({ code: Date.now() >= startBy ? TIMED_OUT : FAILED, exit: null, error: `${error.message}. The command never ran`, notStarted: true })
     }
-    if (expires?.signal.aborted || (options.deadline && Date.now() >= options.deadline.at)) return ended(await giveUp(api, id, relay.execId, options.deadline!))
+    if (expires?.signal.aborted || (options.deadline && Date.now() >= options.deadline.at)) return ended(await giveUp(api, id, relay.execId, options.deadline!, resultMessage))
     if (error instanceof NetworkUnavailable) return ended({ code: FAILED, exit: null, error: `${error.message}. The command's result is unknown in ${id}`, lost: true })
     throw error
   } finally {

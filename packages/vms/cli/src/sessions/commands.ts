@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { ApiError, type CreateSpec, type VmsClient } from "../api"
+import { machineMessage } from "../error-message"
 import { DEFAULT_URL } from "../client-config"
 import { collectExec } from "../exec"
 import { extractTar } from "../extract"
@@ -71,7 +72,6 @@ export async function untrackedFiles(top: string): Promise<{ files: string[]; se
   return { files, secrets: files.filter((file) => SECRET_NAME.test(file)), leftOut: all.filter((file) => PERSONAL_FILE.test(file)) }
 }
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const iso = () => new Date().toISOString()
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 12) : "-")
 
@@ -400,7 +400,7 @@ async function rotatedSlots(state: SessionState): Promise<Guarded[]> {
 export async function status(api: VmsClient, name: string | undefined, repo: string | null, asJson: boolean): Promise<number> {
   const state = await resolveState(name, repo)
   const platform = (await api.kind()) === "platform" && state.id.startsWith("ses_")
-  const cloud = platform ? await getSession(api, state.id).catch((error) => ({ error: message(error) })) : null
+  const cloud = platform ? await getSession(api, state.id).catch((error) => ({ error: machineMessage(error) })) : null
   const remote = state.driver === "cloud" ? await remoteState(api, state) : null
   const localHash = await fileHash(state.local.file)
   const resumedHere = state.driver === "cloud" && localHash !== null && localHash !== state.local.hash

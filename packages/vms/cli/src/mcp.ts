@@ -2,6 +2,7 @@ import { Console } from "node:console"
 import { setTimeout as delay } from "node:timers/promises"
 import { format } from "node:util"
 import { VERSION } from "./api"
+import { machineMessage } from "./error-message"
 import { createsInFlight, kyoraTools, toolContext, ToolInputError, type Tool, type ToolContext } from "./mcp-tools"
 import { note } from "./output"
 import { knownSecrets, redact } from "./redact"
@@ -164,7 +165,7 @@ export class McpServer {
       // a cancelled call gets no answer: the client stopped waiting for one
       if (controller.signal.aborted && message(controller.signal.reason) === CANCELLED) return null
       if (error instanceof ToolInputError) return this.error(id, INVALID_PARAMS, `${tool.name}: ${error.message}`)
-      return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: this.redact(message(error)) }], isError: true } }
+      return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: this.redact(machineMessage(error)) }], isError: true } }
     } finally {
       if (id !== null) this.running.delete(id)
     }

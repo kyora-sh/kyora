@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { VmsClient } from "./api"
-import { toolContext } from "./mcp-tools"
+import { McpServer } from "./mcp"
+import { kyoraTools, toolContext } from "./mcp-tools"
 import { cli, platformEnv } from "./testing/fixtures"
 
 const platformHint = "no capacity is available for that right now; `kyora vms regions` shows the room in each region; ask for less or retry later"
@@ -44,7 +45,36 @@ test("a name binding failure explains the 503 and when to retry on either server
   }
 })
 
-test("a 503 includes the code only in the human-readable diagnostic", async () => {
+test("a retryable 503 keeps the JSON and MCP messages while explaining the refusal on stderr", async () => {
+  const body = { error: "label_unavailable", message: "could not bind the sandbox name", retryable: true }
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json(body, { status: 503, headers: { "retry-after": "5" } }) })
+  try {
+    const env = platformEnv(server.url.toString())
+    const diagnostic = `${body.message} (label_unavailable); retry after 5 s`
+    const refused = await cli(["create", "--json"], { env })
+    expect(refused.code).toBe(125)
+    expect(refused.stdout).toBe("")
+    expect(refused.stderr).toContain(`create sandbox: ${diagnostic}`)
+    expect(refused.stderr).not.toContain("capacity")
+    expect(refused.stderr).not.toContain("kyora vms regions")
+    const report = await cli(["snapshot", "rm", "snap_a", "--json"], { env })
+    expect(report.stderr).toContain(`delete snapshot snap_a: ${diagnostic}`)
+    expect(report.stderr).not.toContain("capacity")
+    expect(JSON.parse(report.stdout).failed).toEqual([{ id: "snap_a", error: `delete snapshot snap_a: ${body.message}; ${platformHint}` }])
+    const pull = await cli(["pull", "sb_0123456789abcdef", "out", "--json"], { env: { ...env, KYORA_VMS_REATTACH_WINDOW_MS: "10" } })
+    expect(pull.stderr).toContain(`download /work/out: ${diagnostic}; still failing after 10ms of retries`)
+    expect(JSON.parse(pull.stdout).downloads).toEqual([{ path: "/work/out", error: `download /work/out: ${body.message}; ${platformHint}; still failing after 10ms of retries` }])
+    const mcp = new McpServer({ tools: kyoraTools(), context: (signal) => toolContext(signal, env), secrets: () => [env.KYORA_TOKEN] })
+    for (const [name, text] of [["vms_create", `create sandbox: ${body.message}; ${platformHint}`], ["projects_list", `projects: ${body.message}`]]) {
+      const [frame] = await mcp.line(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name } }))
+      expect(frame).toMatchObject({ result: { isError: true, content: [{ type: "text", text }] } })
+    }
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("a final 503 includes the code without a retry delay", async () => {
   const body = { error: "network_unavailable", message: "network setup failed", retryable: false }
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json(body, { status: 503, headers: { "retry-after": "5" } }) })
   try {
@@ -53,10 +83,11 @@ test("a 503 includes the code only in the human-readable diagnostic", async () =
     expect(refused.code).toBe(125)
     expect(refused.stdout).toBe("")
     expect(refused.stderr).toContain("create sandbox: network setup failed (network_unavailable)")
+    expect(refused.stderr).not.toContain("retry after")
     const report = await cli(["snapshot", "rm", "snap_a", "--json"], { env })
     expect(JSON.parse(report.stdout).failed).toEqual([{ id: "snap_a", error: "delete snapshot snap_a: network setup failed" }])
     const context = await toolContext(new AbortController().signal, env)
-    await expect(context.api.create({})).rejects.toMatchObject({ message: "create sandbox: network setup failed" })
+    await expect(context.api.create({})).rejects.toMatchObject({ message: "create sandbox: network setup failed (network_unavailable)" })
   } finally {
     server.stop(true)
   }

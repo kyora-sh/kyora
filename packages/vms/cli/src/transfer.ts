@@ -1,6 +1,7 @@
 import { posix } from "node:path"
 import { WindowsNames } from "../../shared/windows-names"
 import { ApiError, finalRefusal, type MultipartUpload, type UploadResult, type VmsClient } from "./api"
+import { machineMessage, withMachineMessage } from "./error-message"
 import { NetworkWait } from "./network"
 import { reattachPolicy, STILL_RECONNECTING_MS, type ReattachPolicy } from "./exec"
 import { extractTar, type ExtractResult } from "./extract"
@@ -156,7 +157,8 @@ function watched(body: ReadableStream<Uint8Array>): { stream: ReadableStream<Uin
           if (done) controller.close()
           else controller.enqueue(value)
         } catch (error) {
-          failure = error instanceof ApiError && finalRefusal(error) ? error : new BrokenStream(`the download broke off: ${errorText(error)}`)
+          failure = error instanceof ApiError && finalRefusal(error) ? error
+            : withMachineMessage(new BrokenStream(`the download broke off: ${errorText(error)}`), `the download broke off: ${machineMessage(error)}`)
           controller.error(failure)
         }
       },
@@ -393,8 +395,10 @@ export async function pull(api: VmsClient, id: string, path: string, to: string,
   const started = Date.now()
   let failing: { since: number; deadline: number; delay: number; noted: number; last: unknown } | null = null
   const stillFailing = (error: unknown) => {
-    const message = `${errorText(error)}; still failing after ${formatMs(policy!.windowMs)} of retries`
-    return error instanceof ApiError ? new ApiError(message, error.status, error.code) : new BrokenStream(message)
+    const suffix = `; still failing after ${formatMs(policy!.windowMs)} of retries`
+    const message = errorText(error) + suffix
+    const failure = error instanceof ApiError ? new ApiError(message, error.status, error.code) : new BrokenStream(message)
+    return withMachineMessage(failure, machineMessage(error) + suffix)
   }
   for (let attempt = 1; ; attempt++) {
     let window: AbortSignal | undefined

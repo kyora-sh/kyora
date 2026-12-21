@@ -599,7 +599,6 @@ export async function vmsMain(argv: string[]): Promise<number> {
     return 0
   }
   const api = new VmsClient(config)
-  api.machineOutput = asJson
   const wanted = values["private-network"] === undefined ? undefined : parsePrivateNetworks(values["private-network"], usage)
   // built once, after the verb's own checks: the spec's flags first, then its network names looked up
   let built: Promise<CreateSpec> | undefined

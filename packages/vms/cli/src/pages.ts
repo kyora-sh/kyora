@@ -4,6 +4,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path"
 import { parseArgs } from "node:util"
 import { ApiError, VmsClient, type Page } from "./api"
 import { loadConfig } from "./config"
+import { machineMessage, withMachineMessage } from "./error-message"
 import { note, printJson } from "./output"
 import { StorageClient } from "./storage"
 import { formatBytes } from "./units"
@@ -362,7 +363,10 @@ export async function publishPage(deps: PagesDeps, options: PublishOptions): Pro
     if (refused(error)) return discard(error)
     // no answer, or not one to go by: the switch may have happened, or may still happen, so the files stay
     const live = await api.pages().then((pages) => pages.find((one) => one.bucket === bucket && one.prefix === prefix), () => undefined)
-    if (!live) throw new Error(`${message(error)}; the page may still switch to ${bucket}/${prefix}, so its files are kept (\`kyora pages ls\` shows where each page points)`)
+    if (!live) {
+      const suffix = `; the page may still switch to ${bucket}/${prefix}, so its files are kept (\`kyora pages ls\` shows where each page points)`
+      throw withMachineMessage(new Error(message(error) + suffix), machineMessage(error) + suffix)
+    }
     page = live
   }
   let replaced: PublishResult["replaced"] = null
