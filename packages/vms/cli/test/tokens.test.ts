@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { cli, platformEnv } from "./support/fixtures"
-import { calls, record, root, server, useTokens } from "./support/tokens"
+import { cli, platformEnv, write } from "./support/fixtures"
+import { authorizations, calls, record, root, server, useTokens } from "./support/tokens"
 
 useTokens()
 
@@ -50,4 +50,24 @@ test("token completion includes project scopes and constraints in every shell", 
     expect(response.stdout).toContain(shell === "fish" ? "-l project" : "--project")
     expect(response.stdout).toContain("create ls revoke")
   }
+})
+
+async function activeOrg() {
+  const origin = server.url.origin
+  await write(root, ".config/kyora/credentials.json", JSON.stringify({ [origin]: { token: "kyora_personal", login: "owner", url: origin, use: "acme", orgs: { acme: { token: "kyora_active_org", id: "usr_acme", login: "acme", actor: "owner", expiresAt: null } } } }))
+}
+
+test("explicit org token management sends the stored personal credential after org use", async () => {
+  await activeOrg()
+  const env = platformEnv(server.url.href, { HOME: root, KYORA_TOKEN: undefined })
+  for (const args of [["ls"], ["create", "deploy", "--scope", "vms:write"], ["revoke", "tok_deploy"]]) {
+    expect((await cli(["tokens", ...args, "--org", "acme", "--json"], { cwd: root, env })).code).toBe(0)
+  }
+  expect(authorizations).toEqual(["Bearer kyora_personal", "Bearer kyora_personal", "Bearer kyora_personal"])
+})
+
+test("explicit environment credentials keep precedence for org token management", async () => {
+  await activeOrg()
+  expect((await cli(["tokens", "ls", "--org", "acme", "--json"], { cwd: root, env: platformEnv(server.url.href, { HOME: root, KYORA_TOKEN: "kyora_explicit" }) })).code).toBe(0)
+  expect(authorizations).toEqual(["Bearer kyora_explicit"])
 })

@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { join } from "node:path"
 import { startFakePlatform } from "./support/fake-vmd"
-import { cli, makeRepo, platformEnv, write } from "./support/fixtures"
+import { cli, makeRepo, platformEnv, sh, write } from "./support/fixtures"
 import { calls, root, server, useWindows } from "./support/windows"
 
 setDefaultTimeout(30_000)
@@ -65,3 +65,53 @@ test("run --os windows refuses what a Windows guest can't take before it creates
     expect(refused.stderr).toContain(said)
   }
 })
+
+test("the created sandbox carries its os", async () => {
+  const result = await run(["create", "--os", "windows", "--json"])
+  expect(result.code).toBe(0)
+  expect(JSON.parse(result.stdout).os).toBe("windows")
+})
+
+test("a Windows push refuses case collisions across all shards before sending parts, Linux accepts both", async () => {
+  const cloud = await startFakePlatform()
+  try {
+    await write(root, "src/Readme.md", "one\n")
+    await write(root, "src/README.md", "one\n")
+    sh(["git", "init", "-q"], root)
+    sh(["git", "config", "core.ignorecase", "false"], root)
+    sh(["git", "add", "src/Readme.md", "src/README.md"], root)
+    const env = platformEnv(cloud.url)
+    const id = (await cli(["create"], { cwd: root, env })).stdout.trim()
+    const push = (shards: number) => cli(["push", id, root, "--shards", String(shards), "--json"], { cwd: root, env })
+    cloud.options.uploadOs = "windows"
+    for (const shards of [1, 2]) {
+      const result = await push(shards)
+      expect(result.code).toBe(125)
+      expect(result.stderr).toContain("src/README.md and src/Readme.md are one name on Windows")
+    }
+    expect(cloud.requests.filter((request) => request.includes("/parts/") || request.endsWith("/complete"))).toEqual([])
+    delete cloud.options.uploadOs
+    cloud.requests.length = 0
+    const result = await push(2)
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout).shards).toBe(2)
+    expect(cloud.requests.filter((request) => !request.includes("/uploads"))).toEqual([])
+  } finally {
+    await cloud.stop()
+  }
+})
+
+for (const code of ["macos_not_enabled", "windows_not_enabled"]) {
+  test(`${code} says to leave out --os, not that --network open is refused`, async () => {
+    const refusing = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ error: code, message: "not enabled for this account" }, { status: 403 }) })
+    try {
+      const result = await cli(["create", "--os", "windows"], { cwd: root, env: platformEnv(refusing.url.origin) })
+      expect(result.code).toBe(125)
+      expect(result.stderr).toContain("not enabled for this account")
+      expect(result.stderr).toContain("leave out --os for a Linux sandbox")
+      expect(result.stderr).not.toContain("--network open")
+    } finally {
+      refusing.stop(true)
+    }
+  })
+}

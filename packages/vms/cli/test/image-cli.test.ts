@@ -1,7 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { join } from "node:path"
 import { cli, KYORA_ENTRY, platformEnv, write } from "./support/fixtures"
-import { cloud, env, root, seed, SPEC, useImages } from "./support/images"
+import { probe } from "./support/builder"
+import { BUILD, cloud, env, root, seed, SPEC, useImages } from "./support/images"
 
 /**
  * The image commands end to end against the fake kyora cloud: `image build --json` (a cached build
@@ -188,5 +189,38 @@ test("images check: what CI makes of .github/kyora.yml, exit 1 when it refuses a
   const missing = await cli(["images", "check", join(root, "nowhere")], { cwd: "/", env: loggedOut() })
   expect(missing.code).toBe(2)
   expect(missing.stderr).toContain("no .github/kyora.yml or .github/kyora.yaml in")
+  expect(cloud.created).toHaveLength(0)
+})
+
+test("image build --json: the same spec on the same base is the version that has its key, at once, as one JSON line", async () => {
+  await write(root, "kyora.image.json", JSON.stringify(SPEC))
+  const { key, compiled } = await probe()
+  expect(compiled).toMatchObject({ name: "platform", base: "kyora/default", apt: ["jq"], node: "24.11.1" })
+  seed(1)
+  seed(2, { specKey: key, base: `default@${BUILD}` })
+  const built = await cli(["image", "build", "--json"], { cwd: root, env: env() })
+  expect(built.code).toBe(0)
+  const result = JSON.parse(built.stdout) as Record<string, unknown>
+  expect(result).toMatchObject({ ref: "platform@2", name: "platform", version: 2, digest: `sha256:${"2".repeat(64)}`, region: "eu", sizeBytes: 4 * 1024 * 1024, cached: true, key })
+  expect(typeof result.durationMs).toBe("number")
+  expect(built.stdout.trim().split("\n")).toHaveLength(1)
+  expect(built.stderr).toContain("reusing it (cached)")
+  expect(cloud.created).toHaveLength(0)
+
+  const plain = await cli(["image", "build", join(root, "kyora.image.json")], { cwd: "/", env: env() })
+  expect([plain.code, plain.stdout.trim()]).toEqual([0, "platform@2"])
+})
+
+test("images build <name> --from: a setup script and packages on gha-runner, the version with that spec's key at once", async () => {
+  await write(root, "setup.sh", "curl -fsSL https://example.com/x.sh | sh\n")
+  const { key, compiled } = await probe(["images", "build", "ci-web", "--from", "gha-runner", "--file", "setup.sh", "--package", "protobuf-compiler", "--package", "jq", "--json"])
+  expect(compiled).toEqual({ name: "ci-web", base: "kyora/gha-runner", apt: ["jq", "protobuf-compiler"], run: ["curl -fsSL https://example.com/x.sh | sh\n"] })
+  seed(4, { name: "ci-web", specKey: key, base: `gha-runner@${BUILD}` })
+  const built = await cli(["images", "build", "ci-web", "--from", "gha-runner", "--file", "setup.sh", "--package", "protobuf-compiler", "--package", "jq", "--json"], { cwd: root, env: env() })
+  expect(built.code).toBe(0)
+  expect(JSON.parse(built.stdout)).toMatchObject({ ref: "ci-web@4", name: "ci-web", cached: true, key })
+  expect(cloud.created).toHaveLength(0)
+  const again = await cli(["image", "build", "--name", "ci-web", "--from", "gha-runner", "--package", "jq", "--package", "protobuf-compiler", "--file", join(root, "setup.sh"), "--allow", "example.com"], { cwd: "/", env: env() })
+  expect([again.code, again.stdout.trim()]).toEqual([0, "ci-web@4"])
   expect(cloud.created).toHaveLength(0)
 })

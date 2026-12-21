@@ -1,6 +1,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdir, rm, stat } from "node:fs/promises"
+import { lstat, mkdir, readdir, readlink, rm, stat, symlink } from "node:fs/promises"
 import { join } from "node:path"
+import { hostileTar } from "./support/archive"
 import { env, root, useCli, useQueuedPlatform, vmd } from "./support/cli"
 import { KEY, startFakeVmd } from "./support/fake-vmd"
 import { alive, cli, LONG_NAME, makeRepo, platformEnv, spawnCli, waitFor, write } from "./support/fixtures"
@@ -539,4 +540,30 @@ test("resize accepts --disk, resolves a name, and prints the new size", async ()
   expect(JSON.parse(grown.stdout)).toMatchObject({ diskGb: 20 })
   expect((await cli(["resize", "grow-box"], { cwd: root, env: env() })).code).toBe(125)
   expect((await cli(["resize", "grow-box", "--disk", "5G"], { cwd: root, env: env() })).code).not.toBe(0)
+})
+
+describe("kyora vms run", () => {
+  test("refuses every entry of a hostile download that would land outside --to", async () => {
+    const repo = await makeRepo(root)
+    const outside = join(root, "outside")
+    await mkdir(outside)
+    const to = join(root, "dest", "to")
+    await mkdir(to, { recursive: true })
+    await symlink(outside, join(to, "planted"))
+
+    vmd.options.download = () => new Response(hostileTar(), { headers: { "content-type": "application/x-tar" } })
+    const result = await cli(["run", "--out", "target", "--to", to, "--", "true"], { cwd: repo, env: env() })
+
+    expect(result.code).toBe(125)
+    expect(result.stderr).toContain("refused 6 unsafe entries")
+    expect(await Bun.file(join(to, "ok.txt")).text()).toBe("fine")
+    expect((await stat(join(to, "ok.txt"))).mode & 0o7777).toBe(0o755)
+    expect(await readlink(join(to, "inner"))).toBe("ok.txt")
+    expect(await readdir(outside)).toEqual([])
+    expect((await readdir(join(root, "dest"))).sort()).toEqual(["to"])
+    expect(await Bun.file(join(root, "escape.txt")).exists()).toBe(false)
+    expect(await lstat(join(to, "evil")).catch(() => null)).toBeNull()
+    expect(await lstat(join(to, "abs-link")).catch(() => null)).toBeNull()
+    expect(vmd.destroyed).toHaveLength(1)
+  })
 })

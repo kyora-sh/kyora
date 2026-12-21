@@ -433,3 +433,39 @@ test("help documents --stealth for users", async () => {
   expect(result.stdout).toContain("dedicated GPU")
   expect(result.stdout).toContain("windows-desktop")
 })
+
+test("completion includes desktop as a subcommand and sandbox target", async () => {
+  for (const shell of ["bash", "zsh", "fish"]) {
+    const result = await run(["completion", shell])
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("desktop")
+  }
+})
+
+test("a desktop queued past --wait still boots without cancelling the ticket", async () => {
+  const polls: string[] = []
+  const queued = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname
+    if (request.method === "POST" && path === "/v1/sandboxes") {
+      const body = await request.json() as { wait?: number }
+      if (body.wait !== 1) return new Response(null, { status: 400 })
+      await Bun.sleep(1050)
+      return Response.json({ status: "queued", ticket: "desktop", ahead: 0 }, { status: 202 })
+    }
+    if (path === "/v1/queue/desktop") {
+      polls.push(request.method)
+      return Response.json(created)
+    }
+    return new Response(null, { status: 404 })
+  } })
+  try {
+    await Promise.all(["linux", "windows"].map(async (os) => {
+      const result = await cli(["create", "--os", os, "--stealth", "--wait", "1s", "--json"], { env: platformEnv(queued.url.origin), cwd: root })
+      expect(result.code).toBe(0)
+      expect(JSON.parse(result.stdout).id).toBe(id)
+    }))
+    expect(polls).toEqual(["GET", "GET"])
+  } finally {
+    queued.stop(true)
+  }
+})

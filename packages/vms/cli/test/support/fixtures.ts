@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { KEY, TOKEN } from "./fake-vmd"
 
 export const ENTRY = join(import.meta.dir, "..", "..", "src", "index.ts")
@@ -11,10 +11,21 @@ export const KYORA_ENTRY = join(import.meta.dir, "..", "..", "src", "kyora.ts")
 export const UNDER_NATIVE = Boolean(process.env.KYORA_TEST_BIN)
 export const UNDER_DENO = !UNDER_NATIVE && (process.env.KYORA_TEST_RUNTIME ?? "").includes("deno")
 
+let alias: string | undefined
+
+function nativeAlias(bin: string): string {
+  if (!alias) {
+    const path = join(TEST_HOME, "kyora-vms")
+    symlinkSync(Bun.which(bin) ?? resolve(bin), path)
+    alias = path
+  }
+  return alias
+}
+
 /** run KYORA_TEST_BIN first, else the built bin under KYORA_TEST_RUNTIME (JSON argv), else Bun on source */
 export function cliCommand(entry = ENTRY, loadDotenv = false): string[] {
   const native = process.env.KYORA_TEST_BIN
-  if (native) return entry === ENTRY ? [native, "vms"] : [native]
+  if (native) return entry === ENTRY ? [nativeAlias(native)] : [native]
   const runtime = process.env.KYORA_TEST_RUNTIME
   // the runtime by its full path: some tests narrow PATH (no git) for the CLI they start
   const [bin, ...flags] = runtime ? (JSON.parse(runtime) as string[]) : []

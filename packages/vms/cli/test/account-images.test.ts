@@ -1,5 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { randomBytes } from "node:crypto"
+import { open } from "node:fs/promises"
 import { join } from "node:path"
+import { zstdDecompressSync } from "node:zlib"
 import { CHUNK_SIZE } from "../../shared/image-chunks"
 import { sha256Hex } from "../../shared/image-chunks-bun"
 import { TOKEN } from "./support/fake-vmd"
@@ -99,4 +102,42 @@ test("kyora image … is the same command", async () => {
   expect(stdout.trim()).toBe("via-kyora@1")
   expect([...cloud.accountImages.values()].at(-1)?.name).toBe("via-kyora")
   expect(stdout + stderr).not.toContain(TOKEN)
+})
+
+test("a push larger than the chunk cache skips known chunks, holes and duplicates on the second pass", async () => {
+  const seed = await imageFile("seed.ext4", [21])
+  expect((await cli(["image", "push", seed.path, "--name", "seed"], { cwd: root, env: env() })).code).toBe(0)
+  const file = await imageFile("big.ext4", [21, null, 22, 23, 22])
+  const original = await Bun.file(file.path).bytes()
+  const handle = await open(file.path, "a")
+  try {
+    for (let i = 0; i < 65; i++) await handle.writeFile(randomBytes(CHUNK_SIZE))
+  } finally {
+    await handle.close()
+  }
+  const received = new Map<string, string>()
+  cloud.options.respond = async (request, url) => {
+    if (request.method === "PUT" && url.pathname.includes("/chunks/")) {
+      const compressed = new Uint8Array(await request.clone().arrayBuffer())
+      received.set(url.pathname.split("/").at(-1)!, sha256Hex(zstdDecompressSync(compressed, { maxOutputLength: CHUNK_SIZE })))
+    }
+    if (request.method === "POST" && url.pathname === "/v1/images") {
+      const { chunks } = await request.clone().json() as { chunks: [number, string, string, number][] }
+      for (const [index, , key, bytes] of chunks) if (index >= 5) cloud.imageChunks.set(key, bytes)
+    }
+    return null
+  }
+  const pushed = await cli(["image", "push", file.path, "--name", "big", "--json"], { cwd: root, env: env() })
+  expect(pushed.code).toBe(0)
+  expect(JSON.parse(pushed.stdout)).toMatchObject({ chunks: 69, uploaded: 2, status: "ready" })
+  const { chunks } = [...cloud.accountImages.values()].at(-1)!
+  expect(chunks.slice(0, 4).map(([index]) => index)).toEqual([0, 2, 3, 4])
+  expect(chunks.slice(4).reduce((total, entry) => total + entry[3], 0)).toBeGreaterThan(256 * 1024 * 1024)
+  expect(cloud.imageChunkPuts).toHaveLength(3)
+  expect(new Set(cloud.imageChunkPuts)).toEqual(new Set(chunks.slice(0, 4).map((entry) => entry[2])))
+  expect(chunks[1]![2]).toBe(chunks[3]![2])
+  for (const [index, raw, key] of chunks.slice(0, 4)) {
+    expect(raw).toBe(sha256Hex(original.subarray(index * CHUNK_SIZE, (index + 1) * CHUNK_SIZE)))
+    if (index !== 0) expect(received.get(key)).toBe(raw)
+  }
 })

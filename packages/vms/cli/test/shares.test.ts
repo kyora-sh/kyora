@@ -130,3 +130,33 @@ test("--segment-seconds N sets the recording's segment length (2-10 s), only wit
   }
   expect(calls).toHaveLength(made)
 })
+
+test("unconfirmed --no-share destroys the sandbox on create and restore", async () => {
+  const seen: Array<{ method: string; path: string }> = []
+  let confirm = false
+  const legacy = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname
+    seen.push({ method: request.method, path })
+    if (request.method === "DELETE") return new Response(null, { status: 204 })
+    const body = await request.json() as Record<string, unknown>
+    const sandbox = { id: "sb_abcdef_abcdefghijklmnop", status: body.fromSnapshot ? "starting" : "running", ...(confirm ? { shareable: false } : {}) }
+    return Response.json(sandbox, { status: body.fromSnapshot ? 202 : 201 })
+  } })
+  try {
+    const env = baseEnv(legacy.url.origin)
+    for (const args of [["create", "private-run"], ["restore", "snap_abcdefghijklmnop", "--name", "private-restore"]]) {
+      const failed = await cli([...args, "--no-share"], { cwd: root, env })
+      expect(failed.code).toBe(125)
+      expect(failed.stderr).toContain("asked for shareable: false")
+      expect(failed.stderr).toContain("did not confirm it")
+      expect(seen.at(-1)).toEqual({ method: "DELETE", path: "/v1/sandboxes/sb_abcdef_abcdefghijklmnop" })
+    }
+    confirm = true
+    const result = await cli(["create", "private-run", "--no-share", "--json"], { cwd: root, env })
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({ shareable: false })
+    expect(seen.at(-1)!.method).toBe("POST")
+  } finally {
+    legacy.stop(true)
+  }
+})

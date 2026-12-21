@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { baseEnv, cli } from "./support/fixtures"
+import { baseEnv, cli, spawnCli, waitFor } from "./support/fixtures"
 import { calls, makeSandbox, makeSnapshot, root, SANDBOX_ID, server, state, useSnapshots } from "./support/snapshots"
 
 useSnapshots()
@@ -201,3 +201,72 @@ test("ls --label __proto__=x is sent as a label, not dropped", async () => {
   expect(result.stdout).not.toContain("plain")
   expect(calls.find((call) => call.path === "/v1/sandboxes")!.query.getAll("label")).toEqual(["__proto__=x"])
 })
+
+test("list filters labels, follows paging and manages ports", async () => {
+  state.sandboxesList = [
+    makeSandbox({ id: "sb_match1", labels: { team: "a", env: "prod" } }),
+    makeSandbox({ id: "sb_other1", labels: { team: "a" } }),
+    makeSandbox({ id: "sb_none11", labels: {} }),
+  ]
+  const list = async (...args: string[]) => JSON.parse((await run(["ls", ...args, "--json"])).stdout).sandboxes.map((sandbox: { id: string }) => sandbox.id)
+  expect(await list("--label", "team=a", "--label", "env=prod")).toEqual(["sb_match1"])
+  expect(calls.at(-1)!.query.getAll("label")).toEqual(["team=a", "env=prod"])
+  calls.length = 0
+  await list()
+  expect(calls.at(-1)!.query.toString()).toBe("")
+  state.listPaging = true
+  expect(await list()).toEqual(["sb_page1", "sb_page2"])
+  state.listPaging = false
+  state.snapshotPaging = true
+  expect(JSON.parse((await run(["snapshots", "--json"])).stdout).snapshots.map((snapshot: { id: string }) => snapshot.id)).toEqual(["snap_p1", "snap_p2"])
+  state.snapshotPaging = false
+  calls.length = 0
+  const exposure = JSON.parse((await run(["expose", "sb_test", "3000", "--name", "my-app", "--public", "--json"])).stdout)
+  expect(exposure.url).toBe("https://my-app.kyora.run")
+  expect(calls.at(-1)).toMatchObject({ method: "POST", path: "/v1/sandboxes/sb_test/ports", body: { port: 3000, name: "my-app", public: true } })
+  expect(JSON.parse((await run(["expose", "sb_test", "--list", "--json"])).stdout).ports[0]!.label).toBe("my-app")
+  expect(calls.at(-1)).toMatchObject({ method: "GET", path: "/v1/sandboxes/sb_test/ports" })
+  expect(JSON.parse((await run(["expose", "--list", "--json"])).stdout).ports[0]!.label).toBe("my-app")
+  expect(calls.at(-1)).toMatchObject({ method: "GET", path: "/v1/ports" })
+  expect((await run(["unexpose", "sb_test", "my-app"])).code).toBe(0)
+  expect(calls.at(-1)).toMatchObject({ method: "DELETE", path: "/v1/sandboxes/sb_test/ports/my-app" })
+  expect((await run(["unexpose", "my-app"])).code).toBe(0)
+  expect(calls.at(-1)).toMatchObject({ method: "DELETE", path: "/v1/ports/my-app" })
+}, 30_000)
+
+test("a listing that never stops paging fails instead of passing off a partial list", async () => {
+  state.endlessPaging = true
+  const result = await run(["snapshots", "--json"])
+  expect(result.code).toBe(125)
+  expect(result.stderr).toContain("kept answering next_cursor (100 pages)")
+  expect(result.stdout).toBe("")
+  expect(calls.filter((call) => call.path === "/v1/snapshots")).toHaveLength(100)
+}, 15_000)
+
+test("interrupted restore destroys its starting sandbox", async () => {
+  const proc = spawnCli(["restore", "snap_x"], { cwd: root, env: baseEnv(server.url.origin, { KYORA_VMS_POLL_MS: "1000" }) })
+  await waitFor(() => state.restorePolls === 1)
+  proc.proc.kill("SIGINT")
+  expect((await proc.done).code).toBe(130)
+  expect(calls.some((call) => call.method === "DELETE" && call.path === "/v1/sandboxes/sb_restored1")).toBe(true)
+})
+
+test("a 429 poll uses retryAfterMs from the body ahead of the whole-second Retry-After header", async () => {
+  const polls: number[] = []
+  const limited = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    if (request.method === "POST") return Response.json(makeSnapshot({ status: "creating" }), { status: 202 })
+    polls.push(Date.now())
+    if (polls.length === 1) return Response.json({ error: "snapshot_quota", message: "too many snapshots", retryable: true, retryAfterMs: 1250 }, { status: 429, headers: { "retry-after": "5" } })
+    return Response.json(makeSnapshot())
+  } })
+  try {
+    const result = await cli(["snapshot", SANDBOX_ID], { cwd: root, env: baseEnv(limited.url.origin, { KYORA_VMS_POLL_MS: "1" }) })
+    expect(result.code).toBe(0)
+    expect(result.stdout).toBe("snap_1\n")
+    expect(polls).toHaveLength(2)
+    expect(polls[1]! - polls[0]!).toBeGreaterThanOrEqual(1240)
+    expect(polls[1]! - polls[0]!).toBeLessThan(4000)
+  } finally {
+    limited.stop(true)
+  }
+}, 10_000)
