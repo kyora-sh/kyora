@@ -16,7 +16,7 @@ Python SDK
 - Ignore new fields in secret scopes and injections on responses.
 - Treat invalid base64 exec output as a stream break and resume from the last valid offsets.
 - Recover repeated ambiguous exec starts using the original key.
-- Reject invalid sandbox paths before trying exec recovery.
+- Reject invalid sandbox paths before trying exec recovery. Raise a plain validation error even when `exec.attach` receives nonzero offsets.
 - Retry cut or stalled error responses during exec recovery by key or ID, respecting the client's `max_retry_after`.
 - Catch terminal errors of a started exec by their usual class (such as `NotFoundError`) or by `ExecDetachedError` to access the command ID, key and offsets.
 - Ignore malformed byte totals in exec exit frames.
