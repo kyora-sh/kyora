@@ -190,13 +190,24 @@ async def test_a_silent_stream_is_given_up_on_and_reattached(client):
     assert len(requests) == 2
 
 
-async def test_attach_reports_a_local_error_as_it_is(client):
+@pytest.mark.parametrize("from_", [None, ByteOffsets(1, 0)])
+async def test_attach_reports_a_local_error_as_it_is(client, from_):
     kyora, requests = client(lambda r, i: ndjson([]))
     with pytest.raises(KyoraError) as caught:
-        await kyora.exec.attach("..", ID)
+        await kyora.exec.attach("..", ID, from_=from_)
     assert (caught.value.code, caught.value.status) == ("invalid_request", 0)
     assert not isinstance(caught.value, ExecDetachedError)
     assert requests == []
+
+
+async def test_invalid_id_from_a_started_frame_keeps_recovery_details(client):
+    kyora, requests = client(lambda r, i: ndjson([started(id=".."), {"type": "stdout", "data": "hi"}]))
+    with pytest.raises(ExecDetachedError) as caught:
+        await kyora.exec.run("sb_1", {"cmd": ["x"], "key": "k"})
+    failure = caught.value
+    assert (failure.code, failure.status) == ("invalid_request", 0)
+    assert (failure.exec_id, failure.key, failure.offsets) == ("..", "k", ByteOffsets(2, 0))
+    assert len(requests) == 1
 
 
 async def test_a_boolean_total_truncates_nothing(client):

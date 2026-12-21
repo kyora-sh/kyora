@@ -216,6 +216,78 @@ async fn exhausted_part_limit_aborts_before_another_put() {
     assert_eq!((err.code.as_str(), err.status), ("invalid_request", 0));
 }
 
+async fn restore_request(
+    server: &Server,
+    status: &str,
+    restore: &mut (impl Future<Output = Result<Sandbox>> + Unpin),
+) -> Request {
+    tokio::select! {
+        result = restore => panic!("unexpected early result {result:?}"),
+        request = async {
+            server.reply(201, json!(sandbox(status))).await;
+            server.request().await
+        } => request,
+    }
+}
+
+#[tokio::test]
+async fn restore_deadline_leaves_one_delete_running() {
+    for status in ["starting", "failed"] {
+        let server = Server::new().await;
+        let snapshots = server.client.snapshots();
+        let options = WaitOptions {
+            interval: Some(Duration::ZERO),
+            call: CallOptions {
+                timeout: Some(Duration::from_secs(3)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut restore = std::pin::pin!(snapshots.restore("snap", Default::default(), options));
+        let request = restore_request(&server, status, &mut restore).await;
+        time::pause();
+        time::advance(Duration::from_secs(3)).await;
+        let err = timeout(Duration::from_secs(1), restore)
+            .await
+            .unwrap()
+            .unwrap_err();
+        time::resume();
+        assert_eq!(err.sandbox_id.as_deref(), Some("s"));
+        let mut delete = if status == "starting" {
+            assert_eq!(request.target, "GET /v1/sandboxes/s");
+            assert_eq!(err.code, "timeout");
+            server.request().await
+        } else {
+            assert_eq!(err.code, "sandbox_ended");
+            request
+        };
+        assert_eq!(delete.target, "DELETE /v1/sandboxes/s");
+        let mut byte = [0];
+        tokio::select! {
+            _ = delete.stream.read(&mut byte) => panic!("delete abandoned"),
+            _ = server.listener.accept() => panic!("duplicate delete"),
+            _ = time::sleep(Duration::from_millis(100)) => {}
+        }
+        delete.send(204, "", 0).await;
+    }
+}
+
+#[tokio::test]
+async fn failed_restore_waits_for_delete_with_time_left() {
+    let server = Server::new().await;
+    let snapshots = server.client.snapshots();
+    let mut restore =
+        std::pin::pin!(snapshots.restore("snap", Default::default(), Default::default()));
+    let delete = restore_request(&server, "failed", &mut restore).await;
+    assert_eq!(delete.target, "DELETE /v1/sandboxes/s");
+    poll_response(&mut restore).await;
+    time::resume();
+    delete.send(204, "", 0).await;
+    let err = restore.await.unwrap_err();
+    assert_eq!(err.code, "sandbox_ended");
+    assert_eq!(err.sandbox_id, None);
+}
+
 #[tokio::test]
 async fn failed_restore_retries_and_reports_orphans() {
     for status in [200, 403] {
@@ -277,6 +349,26 @@ async fn queued_sandbox_cannot_replace_a_missing_ticket() {
     );
     let err = result.unwrap_err();
     assert_eq!((err.code.as_str(), err.status), ("bad_response", 202));
+}
+
+#[tokio::test]
+async fn only_create_accepts_a_sandbox_on_202() {
+    let server = Server::new().await;
+    let sandboxes = server.client.sandboxes();
+    let body = json!(sandbox("running"));
+    let (created, _) = tokio::join!(
+        sandboxes.create(Default::default(), Default::default()),
+        server.reply(202, body.clone())
+    );
+    assert_eq!(created.unwrap().id, "s");
+
+    let (ticket, _) = tokio::join!(
+        sandboxes.ticket("t", Default::default()),
+        server.reply(202, body)
+    );
+    let err = ticket.unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("bad_response", 202));
+    assert_eq!(err.operation, Some("getQueueTicket"));
 }
 
 #[tokio::test]
@@ -1001,6 +1093,34 @@ fn assert_resume_info(err: Error, code: &str) {
     assert_eq!(err.code, code);
     let detached = err.detached.unwrap();
     assert_eq!(detached.exec_id.as_deref(), Some("e"));
+    assert_eq!(detached.key.as_deref(), Some("k"));
+    assert_eq!((detached.offsets.stdout, detached.offsets.stderr), (2, 1));
+}
+
+#[tokio::test]
+async fn invalid_exec_paths_keep_resume_info_only_after_start() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let options = ExecOptions {
+        from: Some(Offsets {
+            stdout: 1,
+            stderr: 0,
+        }),
+        ..Default::default()
+    };
+    let err = exec.attach("..", "e", options).await.unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("invalid_request", 0));
+    assert!(err.detached.is_none());
+
+    let body = STARTED.replace(r#""e""#, r#""..""#);
+    let (result, _) = tokio::join!(
+        exec.run("s", Default::default(), Default::default()),
+        async { server.request().await.send(200, &body, body.len()).await }
+    );
+    let err = result.unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("invalid_request", 0));
+    let detached = err.detached.unwrap();
+    assert_eq!(detached.exec_id.as_deref(), Some(".."));
     assert_eq!(detached.key.as_deref(), Some("k"));
     assert_eq!((detached.offsets.stdout, detached.offsets.stderr), (2, 1));
 }

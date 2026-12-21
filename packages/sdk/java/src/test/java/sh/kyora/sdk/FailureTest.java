@@ -211,6 +211,23 @@ class FailureTest {
     }
 
     @Test
+    void onlyAnInvalidPathBeforeStartIsALocalError() {
+        KyoraException local = assertThrows(KyoraException.class, () -> client().exec().attach("..", "ex_a"));
+        assertEquals("invalid_request", local.code());
+        assertEquals(0, local.status());
+        assertFalse(local instanceof ExecDetachedException);
+        assertTrue(requests.isEmpty());
+
+        replies.add(json(200, STARTED.replace("ex_a", "..") + HI));
+        ExecRequest keyed = COMMAND.toBuilder().key("mine").build();
+        ExecDetachedException error = assertThrows(ExecDetachedException.class, () -> client().exec().run("sb_a", keyed));
+        assertEquals("invalid_request", error.code());
+        assertEquals(Optional.of(".."), error.execId());
+        assertEquals(Optional.of("mine"), error.key());
+        assertEquals(new ByteOffsets(2, 0), error.offsets());
+    }
+
+    @Test
     void everyFinalErrorOfAStartedCommandSaysWhereItWas() {
         replies.add(json(200, STARTED + HI));
         replies.add(json(404, "{\"error\":\"exec_not_found\"}"));
