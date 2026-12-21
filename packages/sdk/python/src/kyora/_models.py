@@ -955,6 +955,7 @@ class CreateSnapshotRequest(BaseModel):
 
 class Port(BaseModel):
     model_config = ConfigDict(
+        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     label: str
@@ -999,6 +1000,7 @@ class ExposePortRequest(BaseModel):
 
 class LoginResponse(BaseModel):
     model_config = ConfigDict(
+        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     login_url: Annotated[AnyUrl, Field(alias='loginUrl')]
@@ -1049,6 +1051,7 @@ class MissingItem(BaseModel):
 
 class Domain(BaseModel):
     model_config = ConfigDict(
+        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     hostname: str
@@ -1105,6 +1108,7 @@ class CreateDomainRequest(BaseModel):
 
 class Page(BaseModel):
     model_config = ConfigDict(
+        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     name: str
@@ -1354,6 +1358,7 @@ class PresignRequest(BaseModel):
 
 class PresignResponse(BaseModel):
     model_config = ConfigDict(
+        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     url: AnyUrl
@@ -1475,7 +1480,6 @@ class SecretInjection1(BaseModel):
     """
 
     model_config = ConfigDict(
-        extra='forbid',
         populate_by_name=True,
     )
     type: Literal['header'] | str
@@ -1495,7 +1499,6 @@ class SecretInjection2(BaseModel):
     """
 
     model_config = ConfigDict(
-        extra='forbid',
         populate_by_name=True,
     )
     type: Literal['basic'] | str
@@ -1508,7 +1511,6 @@ class SecretInjection3(BaseModel):
     """
 
     model_config = ConfigDict(
-        extra='forbid',
         populate_by_name=True,
     )
     type: Literal['query'] | str
@@ -1741,6 +1743,7 @@ class StorageAudit(BaseModel):
 
 class Share(BaseModel):
     model_config = ConfigDict(
+        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     id: str
@@ -2191,6 +2194,10 @@ class SecretDeliveryScope(BaseModel):
     ] = None
 
 
+class SecretScopeResponse(SecretScope):
+    model_config = ConfigDict(extra='ignore')
+
+
 class SecretBinding(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -2206,7 +2213,7 @@ class SecretBinding(BaseModel):
             description='How the egress broker puts the secret into a request, as stored.'
         ),
     ]
-    scope: SecretScope
+    scope: SecretScopeResponse
     enabled: bool
     expires_at: Annotated[
         int | None,
@@ -2227,6 +2234,10 @@ class SecretBinding(BaseModel):
     ]
 
 
+class SecretDeliveryScopeResponse(SecretDeliveryScope):
+    model_config = ConfigDict(extra='ignore')
+
+
 class SecretDelivery(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -2241,7 +2252,7 @@ class SecretDelivery(BaseModel):
         int | None,
         Field(description="A file's mode (256 for 0400, 288 for 0440); null for env."),
     ]
-    scope: SecretDeliveryScope
+    scope: SecretDeliveryScopeResponse
     enabled: bool
     expires_at: Annotated[
         int | None,

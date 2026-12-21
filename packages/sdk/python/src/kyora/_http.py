@@ -6,13 +6,14 @@ import math
 import re
 import time
 import uuid
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, TypedDict, TypeVar
 from urllib.parse import quote, urlencode
 
 import httpx
+from pydantic import BaseModel, ValidationError
 
 from ._error_codes import SPEC_VERSION
 from ._errors import KyoraError, from_response, make_error
@@ -21,10 +22,13 @@ from ._operations import OPERATIONS
 DEFAULT_BASE_URL = "https://api.kyora.sh"
 USER_AGENT = f"kyora-sdk-python (api {SPEC_VERSION})"
 
+STREAM_TIMEOUT: float | None = None
+
 T = TypeVar("T")
+M = TypeVar("M", bound=BaseModel)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Retry:
     """How a call repeats a request that failed in a way that can succeed later."""
 
@@ -36,6 +40,26 @@ class Retry:
     """seconds: the longest backoff"""
     max_retry_after: float = 30.0
     """seconds: a Retry-After longer than this is never waited out; the error is raised instead"""
+
+    def __init__(
+        self,
+        max_attempts: int | None = None,
+        base_delay: float | None = None,
+        max_delay: float | None = None,
+        max_retry_after: float | None = None,
+    ) -> None:
+        if max_attempts is not None:
+            object.__setattr__(self, "max_attempts", max_attempts)
+        if base_delay is not None:
+            object.__setattr__(self, "base_delay", base_delay)
+        if max_delay is not None:
+            object.__setattr__(self, "max_delay", max_delay)
+        if max_retry_after is not None:
+            object.__setattr__(self, "max_retry_after", max_retry_after)
+
+    def _over(self, client: Retry) -> Retry:
+        """only explicitly set fields live on the instance, the defaults live on the class"""
+        return replace(client, **vars(self))
 
 
 DEFAULT_RETRY = Retry()
@@ -85,7 +109,7 @@ SEGMENT = re.compile(r"\{([A-Za-z0-9_]+)\}")
 INF = math.inf
 
 
-def end_of(options: WaitOptions, fallback: float | None = None) -> float:
+def end_of(options: WaitOptions, fallback: float | None = STREAM_TIMEOUT) -> float:
     """the epoch seconds a call must end by, or inf"""
     now = time.time()
     timeout = options.get("timeout", fallback)
@@ -171,7 +195,7 @@ class Transport:
         retry: Retry | Literal[False],
         user_agent: str,
     ) -> None:
-        if token is not None and not TOKEN.match(token):
+        if token is not None and not TOKEN.fullmatch(token):
             raise ValueError(
                 "the kyora token has characters an HTTP header can't carry (spaces, line breaks or non-ASCII)"
             )
@@ -312,10 +336,12 @@ class Transport:
         """a call whose open response the caller reads (a stream) and closes"""
         return await self._request(operation, parts or RequestParts(), options or {}, None)
 
-    async def json(self, operation: str, parts: RequestParts | None = None, options: CallOptions | None = None) -> Any:
+    async def json(
+        self, operation: str, parts: RequestParts | None = None, options: CallOptions | None = None
+    ) -> JsonResponse:
         """a call whose answer is JSON (or None, on a 204)"""
 
-        async def read(response: httpx.Response, _: int) -> Any:
+        async def read(response: httpx.Response, _: int) -> JsonResponse:
             return read_json(operation, response.status_code, await response.aread())
 
         return await self._request(operation, parts or RequestParts(), options or {}, read)
@@ -330,9 +356,11 @@ class Transport:
         the call's deadline."""
         spec = OPERATIONS[operation]
         streamed = spec["response"] in ("ndjson", "binary")
-        until = end_of(options, None if streamed else self.timeout)
+        until = end_of(options, STREAM_TIMEOUT if streamed else self.timeout)
         override = options.get("retry")
-        retry = None if override is False or self.retry is False else override or self.retry
+        retry = None if override is False or self.retry is False else self.retry
+        if retry and override:
+            retry = override._over(retry)
         headers = dict(options.get("headers") or {})
         keyed = parts.keyed
         if spec["idempotency_key"]:
@@ -340,7 +368,7 @@ class Transport:
             key = caller_key(operation, parts.idempotency_key, options.get("headers"))
             headers["Idempotency-Key"] = key or random_key("sdk-")
             keyed = True
-        replayable = not isinstance(parts.body, AsyncIterable)
+        replayable = spec["body"] != "binary" or isinstance(parts.body, (bytes, str, type(None)))
 
         def repeatable(error: KyoraError) -> bool:
             if not replayable or not error.retryable:
@@ -446,11 +474,31 @@ class Transport:
         return response
 
 
-def read_json(operation: str, status: int, data: bytes) -> Any:
-    if status == 204 or not data:
-        return None
+@dataclass
+class JsonResponse:
+    operation: str
+    status: int
+    body: Any
+
+    def invalid(self, reason: str) -> KyoraError:
+        return make_error(
+            f"{self.operation}: {reason}",
+            code="bad_response",
+            status=self.status,
+            operation=self.operation,
+            body=self.body,
+        )
+
+    def load(self, model: type[M]) -> M:
+        try:
+            return model.model_validate(self.body)
+        except ValidationError as error:
+            raise self.invalid(f"the answer does not match the API's schema ({error.error_count()} errors)") from error
+
+
+def read_json(operation: str, status: int, data: bytes) -> JsonResponse:
     try:
-        return json.loads(data)
+        return JsonResponse(operation, status, json.loads(data) if status != 204 and data else None)
     except ValueError:
         raise make_error(
             f"{operation}: the answer is not JSON", code="bad_response", status=status, operation=operation

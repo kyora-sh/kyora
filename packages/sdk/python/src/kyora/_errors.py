@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from ._error_codes import ERROR_CODES, ErrorClass
@@ -139,9 +140,9 @@ def retry_after_seconds(header: str | None, now: float) -> float | None:
 
         try:
             return max(0.0, parsedate_to_datetime(header).timestamp() - now)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError, OSError):
             return None
-    return None if seconds < 0 or seconds != seconds else round(seconds, 3)
+    return None if seconds < 0 or not math.isfinite(seconds) else round(seconds, 3)
 
 
 def final_refusal(error: KyoraError) -> bool:

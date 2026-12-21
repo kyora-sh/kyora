@@ -90,6 +90,24 @@ def narrowed(text: str) -> str:
     return text
 
 
+def response_fields(text: str) -> str:
+    """allow additive fields in answers while keeping shared request scopes strict"""
+    for model in ("Port", "LoginResponse", "Domain", "Page", "PresignResponse", "Share"):
+        start = text.index(f"class {model}(BaseModel):")
+        config = text.index("    model_config = ConfigDict(\n", start) + len("    model_config = ConfigDict(\n")
+        text = text[:config] + "        url_preserve_empty_path=True,\n" + text[config:]
+    for name in ("SecretInjection1", "SecretInjection2", "SecretInjection3"):
+        start = text.index(f"class {name}(BaseModel):")
+        end = text.index("    )", text.index("    model_config", start))
+        text = text[:start] + text[start:end].replace("        extra='forbid',\n", "") + text[end:]
+    for owner, scope in (("SecretBinding", "SecretScope"), ("SecretDelivery", "SecretDeliveryScope")):
+        start = text.index(f"class {owner}(BaseModel):")
+        end = text.index(f"    scope: {scope}\n", start) + len(f"    scope: {scope}")
+        subclass = f"class {scope}Response({scope}):\n    model_config = ConfigDict(extra='ignore')\n\n\n"
+        text = text[:start] + subclass + text[start:end] + "Response" + text[end:]
+    return text
+
+
 def models(spec: Path) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "models.py"
@@ -110,7 +128,7 @@ def models(spec: Path) -> str:
         text = out.read_text()
     # /v1 adds enum values without notice: an unknown one must still parse
     text = STRING_LITERAL.sub(r"Literal[\1] | str", text)
-    text = narrowed(text)
+    text = response_fields(narrowed(text))
     # pydantic's regex engine has no look-around: the client checks the rest, the API the whole pattern
     text = PATTERN.sub(without_look_around, text)
     text = renamed(text)

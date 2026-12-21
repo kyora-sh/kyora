@@ -128,6 +128,7 @@ class Portal:
         if self.loop.is_running():
             try:
                 asyncio.run_coroutine_threadsafe(_settle(), self.loop).result(3 * SETTLE)
+                asyncio.run_coroutine_threadsafe(self.loop.shutdown_asyncgens(), self.loop).result(SETTLE)
             except Exception:
                 pass
             self.loop.call_soon_threadsafe(self.loop.stop)

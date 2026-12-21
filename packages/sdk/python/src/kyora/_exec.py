@@ -213,7 +213,11 @@ async def read_stream(response: httpx.Response, collector: Collector, idle: floa
             machine = time.monotonic()
         if kind in ("stdout", "stderr"):
             if isinstance(frame.get("b64"), str):
-                data = base64.b64decode(frame["b64"])
+                try:
+                    data = base64.b64decode(frame["b64"], validate=True)
+                except ValueError:
+                    ending = Ending("break", message="invalid base64 output", progressed=progressed)
+                    return
             else:
                 data = (frame.get("data") if isinstance(frame.get("data"), str) else "").encode()
             if data:
@@ -411,7 +415,7 @@ class Exec:
         answer = await self._transport.json(
             "cancelExec", RequestParts(path={"id": sandbox, "execId": exec_id}), options
         )
-        return ExecCancelResponse.model_validate(answer)
+        return answer.load(ExecCancelResponse)
 
     def _attach_once(
         self, sandbox: str, collector: Collector, options: CallOptions, headers: float = ATTACH_TIMEOUT
