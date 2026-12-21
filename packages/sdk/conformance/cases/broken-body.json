@@ -1,0 +1,21 @@
+{
+  "rules": ["R02"],
+  "client": {"token":"sample-token","retry":false},
+  "calls": [
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "headers": {"authorization":"Bearer sample-token"},
+          "reply": {"status":200,"chunks":["{"],"break":true}
+        }
+      ],
+      "expect": {
+        "error": {"code":"network_error","operation":"getMe","class":"transient","status":0,"retryable":true,"retryAfterMs":null}
+      }
+    }
+  ]
+}

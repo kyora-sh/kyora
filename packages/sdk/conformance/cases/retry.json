@@ -1,0 +1,23 @@
+{
+  "rules": ["R05", "R07"],
+  "client": {"retry": {"baseDelayMs": 1}},
+  "calls": [{
+    "method": "setDefaultRegion",
+    "args": {"region": null},
+    "requests": [
+      {
+        "method": "PUT", "path": "/v1/me/region", "json": {"region": null},
+        "reply": {"status": 503, "json": {"error": "waking", "message": "warming up"}}
+      },
+      {
+        "method": "PUT", "path": "/v1/me/region", "json": {"region": null},
+        "reply": {"status": 429, "headers": {"Retry-After": "60"}, "json": {"error": "rate_limited", "message": "slow down", "retryAfterMs": 100}}
+      },
+      {
+        "method": "PUT", "path": "/v1/me/region", "json": {"region": null}, "minDelayMs": 90,
+        "reply": {"status": 200, "json": {"region": null}}
+      }
+    ],
+    "expect": {"result": null}
+  }]
+}

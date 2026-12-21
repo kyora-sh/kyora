@@ -1,0 +1,71 @@
+{
+  "rules": ["R07"],
+  "client": {"retry":{"baseDelayMs":1}},
+  "calls": [
+    {
+      "method": "me",
+      "args": {},
+      "options": {"timeoutMs":2500},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"},"headers":{"retry-after":"5"}}
+        }
+      ],
+      "expect": {
+        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":5000}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "options": {"retry":{"maxRetryAfterMs":500}},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"},"headers":{"retry-after":"3"}}
+        }
+      ],
+      "expect": {
+        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":3000}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "options": {"retry":false},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {
+            "status": 503,
+            "json": {"error":"waking","message":"warming up"},
+            "headers": {"retry-after":"Thu, 01 Jan 1970 00:00:00 GMT"}
+          }
+        }
+      ],
+      "expect": {"error":{"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":0}}
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"},"headers":{"retry-after":"1"}}
+        },
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up","retryable":false}},
+          "minDelayMs": 980
+        }
+      ],
+      "expect": {"error":{"code":"waking","operation":"getMe","class":"limit","status":503,"retryable":false,"retryAfterMs":null}}
+    }
+  ]
+}

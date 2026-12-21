@@ -1,0 +1,82 @@
+{
+  "rules": ["R23","R33","R38"],
+  "calls": [
+    {
+      "method": "sandboxes.create",
+      "args": {},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {},
+          "headers": {"idempotency-key":"$key:malformed"},
+          "reply": {"status":201,"json":{}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "createSandbox",
+          "class": "unavailable",
+          "status": 201,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "exec.cancel",
+      "args": {"sandbox":"sb_a","execId":"0123456789abcdef0123456789abcdef"},
+      "requests": [{"method":"POST","path":"/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/cancel","reply":{"status":200,"json":{}}}],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "cancelExec",
+          "class": "unavailable",
+          "status": 200,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "storage.objects.head",
+      "args": {"bucket":"demo","key":"big"},
+      "options": {"retry":false},
+      "requests": [
+        {
+          "method": "HEAD",
+          "path": "/v1/storage/buckets/demo/o/big",
+          "reply": {"status":200,"headers":{"content-length":"wrong"}}
+        }
+      ],
+      "expect": {
+        "error": [
+          {"code":"bad_response","class":"unavailable","operation":"headObject","retryable":false,"retryAfterMs":null},
+          {"code":"network_error","class":"transient","operation":"headObject","retryable":true,"retryAfterMs":null}
+        ]
+      }
+    },
+    {
+      "method": "exec.cancel",
+      "args": {"sandbox":"sb_a","execId":"0123456789abcdef0123456789abcdef"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/cancel",
+          "reply": {"status":200,"json":{"cancelled":true,"running":"false"}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "cancelExec",
+          "class": "unavailable",
+          "status": 200,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    }
+  ]
+}

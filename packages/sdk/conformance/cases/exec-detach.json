@@ -1,0 +1,213 @@
+{
+  "rules": ["R14","R16","R25"],
+  "calls": [
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": ["{\"type\":\"started\",\"resumable\":false}\n","{\"type\":\"detached\",\"reason\":\"shutdown\"}\n"]
+          }
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "stream_lost",
+          "operation": "execCommand",
+          "class": "transient",
+          "status": 0,
+          "retryable": true,
+          "retryAfterMs": null,
+          "key": "rejoin",
+          "execId": null,
+          "offsets": {"stdout":0,"stderr":0}
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "options": {"reattachWindowMs":0},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"stdout\",\"b64\":\"YQ==\"}\n",
+              "{\"type\":\"detached\",\"reason\":\"shutdown\"}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "events": [{"type":"stdout","data":{"base64":"YQ=="}}],
+        "error": {
+          "code": "stream_lost",
+          "operation": "execCommand",
+          "class": "transient",
+          "status": 0,
+          "retryable": true,
+          "retryAfterMs": null,
+          "key": "rejoin",
+          "execId": "0123456789abcdef0123456789abcdef",
+          "offsets": {"stdout":1,"stderr":0}
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "options": {"timeoutMs":2200},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n"],
+            "stall": true
+          }
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "timeout",
+          "operation": "execCommand",
+          "class": "transient",
+          "status": 0,
+          "retryable": true,
+          "retryAfterMs": null,
+          "key": "rejoin",
+          "execId": "0123456789abcdef0123456789abcdef",
+          "offsets": {"stdout":0,"stderr":0}
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "options": {"cancelAfterMs":2200},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n"],
+            "stall": true
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/cancel",
+          "reply": {"status":200,"json":{"cancelled":true}}
+        }
+      ],
+      "expect": {"error":{"code":"cancelled","operation":null,"class":"invalid","status":0,"retryable":false,"retryAfterMs":null}}
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "options": {"cancelAfterMs":2200,"cancelOnAbort":false},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n"],
+            "stall": true
+          }
+        }
+      ],
+      "expect": {"error":{"code":"cancelled","operation":null,"class":"invalid","status":0,"retryable":false,"retryAfterMs":null}}
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"stdout\",\"b64\":\"w6k=\"}\n",
+              "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n",
+              "{\"type\":\"error\",\"message\":\"failed\"}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "events": [{"type":"stdout","data":{"base64":"w6k="}},{"type":"stderr","data":{"base64":"YQ=="}}],
+        "error": {
+          "code": "exec_error",
+          "execId": "0123456789abcdef0123456789abcdef",
+          "key": "rejoin",
+          "offsets": {"stdout":2,"stderr":1},
+          "operation": "execCommand",
+          "class": "unavailable",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":false}\n",
+              "{\"type\":\"stdout\",\"b64\":\"w6k=\"}\n",
+              "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n",
+              "{\"type\":\"error\",\"message\":\"failed\"}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "events": [{"type":"stdout","data":{"base64":"w6k="}},{"type":"stderr","data":{"base64":"YQ=="}}],
+        "error": {
+          "code": "exec_error",
+          "execId": null,
+          "key": "rejoin",
+          "offsets": {"stdout":2,"stderr":1},
+          "operation": "execCommand",
+          "class": "unavailable",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    }
+  ]
+}

@@ -427,7 +427,7 @@ describe("uploads that stall or fail early", () => {
       const path = request.url.pathname
       if (path.endsWith("/uploads")) return json(201, { uploadId: "up_h", partSize: 32 * MiB, maxPartBytes: 32 * MiB, expiresAt: "x" })
       if (request.method === "DELETE") return new Promise<Response>(() => {})
-      return new Promise<Response>((resolve) => setTimeout(() => resolve(json(200, { n: 1, etag: "e" })), 80))
+      return new Promise<Response>((resolve) => setTimeout(() => resolve(json(200, { n: Number(path.split("/").at(-1)), etag: "e" })), 80))
     })
     const started = Date.now()
     await expect(kyora.files.uploadTar("sb_1", new Uint8Array(65 * MiB), { timeoutMs: 200 })).rejects.toMatchObject({ code: "timeout" })

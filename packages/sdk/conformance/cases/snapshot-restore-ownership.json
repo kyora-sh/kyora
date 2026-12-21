@@ -1,0 +1,140 @@
+{
+  "rules": ["R12","R23","R13"],
+  "calls": [
+    {
+      "method": "snapshots.restore",
+      "args": {"snapshot":"snap_a"},
+      "options": {"idempotencyKey":"custom"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"fromSnapshot":"snap_a"},
+          "headers": {"idempotency-key":"custom"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id": "sb_a",
+              "status": "failed",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":null},
+          {
+            "type": "progress",
+            "value": {
+              "id": "sb_a",
+              "status": "failed",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "error": {
+          "code": "sandbox_ended",
+          "operation": "getSandbox",
+          "class": "conflict",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null,
+          "sandboxId": "sb_a"
+        }
+      }
+    },
+    {
+      "method": "snapshots.restore",
+      "args": {"snapshot":"snap_a"},
+      "options": {"idempotencyKey":"custom"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"fromSnapshot":"snap_a"},
+          "headers": {"idempotency-key":"custom"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id": "sb_a",
+              "status": "failed",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            },
+            "headers": {"idempotent-replayed":"false"}
+          }
+        },
+        {"method":"DELETE","path":"/v1/sandboxes/sb_a","reply":{"status":204}}
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":false},
+          {
+            "type": "progress",
+            "value": {
+              "id": "sb_a",
+              "status": "failed",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "error": {
+          "code": "sandbox_ended",
+          "operation": "getSandbox",
+          "class": "conflict",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    }
+  ]
+}

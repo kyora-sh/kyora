@@ -1,0 +1,164 @@
+{
+  "rules": ["R07","R10","R20"],
+  "client": {"retry":false},
+  "calls": [
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":401,"json":{"error":"new_error","message":"failed"}}}],
+      "expect": {
+        "error": {"code":"new_error","operation":"getMe","class":"auth","status":401,"retryable":false,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":402,"json":{"error":"new_error","message":"failed"}}}],
+      "expect": {
+        "error": {"code":"new_error","operation":"getMe","class":"limit","status":402,"retryable":false,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":410,"json":{"error":"new_error","message":"failed"}}}],
+      "expect": {
+        "error": {"code":"new_error","operation":"getMe","class":"not_found","status":410,"retryable":false,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":409,"json":{"error":"new_error","message":"failed"}}}],
+      "expect": {
+        "error": {"code":"new_error","operation":"getMe","class":"conflict","status":409,"retryable":false,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":429,"json":{"error":"new_error","message":"failed"}}}],
+      "expect": {
+        "error": {"code":"new_error","operation":"getMe","class":"transient","status":429,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":500,"json":{"error":"new_error","message":"failed"}}}],
+      "expect": {
+        "error": {"code":"new_error","operation":"getMe","class":"unavailable","status":500,"retryable":false,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":400,"json":{"error":"new_error","message":"failed"}}}],
+      "expect": {
+        "error": {"code":"new_error","operation":"getMe","class":"invalid","status":400,"retryable":false,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":400,"json":{"error":"download_failed","message":"failed"}}}],
+      "expect": {
+        "error": {
+          "code": "download_failed",
+          "operation": "getMe",
+          "class": "unavailable",
+          "status": 400,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":502,"json":{"error":"download_failed","message":"failed"}}}],
+      "expect": {
+        "error": {
+          "code": "download_failed",
+          "operation": "getMe",
+          "class": "unavailable",
+          "status": 502,
+          "retryable": true,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":501,"json":{"error":"egress_unavailable","message":"failed"}}}],
+      "expect": {
+        "error": {
+          "code": "egress_unavailable",
+          "operation": "getMe",
+          "class": "unavailable",
+          "status": 501,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":503,"json":{"error":"egress_unavailable","message":"failed"}}}],
+      "expect": {
+        "error": {
+          "code": "egress_unavailable",
+          "operation": "getMe",
+          "class": "unavailable",
+          "status": 503,
+          "retryable": true,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"failed","retryAfterMs":-1},"headers":{"retry-after":"3"}}
+        }
+      ],
+      "expect": {
+        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":3000}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"failed"},"headers":{"retry-after":"-1"}}
+        }
+      ],
+      "expect": {
+        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"failed"},"headers":{"retry-after":"later"}}
+        }
+      ],
+      "expect": {
+        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":null}
+      }
+    }
+  ]
+}

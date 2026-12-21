@@ -68,6 +68,24 @@ describe("the token", () => {
   })
 })
 
+test("redirects discard open bodies and omit encoded destinations", async () => {
+  let cancelled = false
+  const { kyora } = client(() => new Response(new ReadableStream({
+    cancel() { cancelled = true },
+  }), { status: 307, headers: { location: "/v1/health?token=sample%2Btoken" } }), { token: "sample+token" })
+  const failure = await kyora.me().catch((error: KyoraError) => error)
+  expect(failure).toMatchObject({ code: "bad_response", status: 307 })
+  expect(String(failure)).not.toContain("sample%2Btoken")
+  expect(cancelled).toBeTrue()
+})
+
+test("token creation rejects an empty organization through its promise", async () => {
+  const { kyora, requests } = client(() => json(201, {}))
+  await expect(kyora.tokens.create({ name: "reader", scopes: ["vms:read"] }, { org: "" })).rejects.toThrow(TypeError)
+  await expect(kyora.files.upload("sb_a", { "../out": "" })).rejects.toThrow(RangeError)
+  expect(requests).toHaveLength(0)
+})
+
 describe("answers that break off", () => {
   const broken = () =>
     new Response(
@@ -103,6 +121,13 @@ describe("deletes", () => {
 })
 
 describe("call()", () => {
+  test("raw headers override call options regardless of casing", async () => {
+    const { kyora, requests } = client(() => json(200, {}))
+    await kyora.call("getImage", { path: { id: "img" }, headers: { "x-example": "raw" } }, { headers: { "X-Example": "option", "x-other": "keep" } })
+    expect(requests[0]!.headers.get("x-example")).toBe("raw")
+    expect(requests[0]!.headers.get("x-other")).toBe("keep")
+  })
+
   test("HEAD answers its Response, headers and all", async () => {
     const { kyora } = client(() => new Response(null, { status: 200, headers: { etag: '"abc"', "content-length": "12" } }))
     const response = await kyora.call("headObject", { path: { name: "a", objectKey: "dir/file.txt" } })
@@ -178,4 +203,39 @@ describe("final round", () => {
     expect(cause.name).toBe("TypeError")
     expect((cause.cause as Error).message).toBe("header Authorization: Bearer [token]")
   })
+})
+
+test("download streams fill BYOB views through the last partial read and EOF", async () => {
+  const { kyora } = client(() => new Response(new Uint8Array([1, 2, 3])))
+  for (const stream of [await kyora.files.downloadTar("sb_a", ["a"]), await kyora.storage.objects.getStream("b", "k")]) {
+    const reader = stream.getReader({ mode: "byob" })
+    expect(await reader.read(new Uint8Array(2))).toEqual({ value: new Uint8Array([1, 2]), done: false })
+    expect(await reader.read(new Uint8Array(2))).toEqual({ value: new Uint8Array([3]), done: false })
+    expect(await reader.read(new Uint8Array(2))).toEqual({ value: new Uint8Array(0), done: true })
+  }
+})
+
+test("paused downloads report the first failure through closed and read", async () => {
+  for (const reason of ["cancel", "break", "deadline"]) {
+    const abort = new AbortController()
+    let source!: ReadableStreamDefaultController<Uint8Array>
+    const { kyora, requests } = client(() => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller
+        controller.enqueue(Uint8Array.of(1))
+      },
+    })))
+    const stream = await kyora.storage.objects.getStream("b", "k", { timeoutMs: 80, signal: abort.signal })
+    const reader = stream.getReader()
+    expect((await reader.read()).value).toEqual(Uint8Array.of(1))
+    const closed = reader.closed.catch(error => error)
+    if (reason === "cancel") abort.abort(new Error("stop"))
+    if (reason === "break") source.error(new Error("disconnected"))
+    const failure = await closed
+    if (reason === "cancel") expect(failure).toBe(abort.signal.reason)
+    else expect(failure).toMatchObject({ code: reason === "break" ? "network_error" : "timeout", status: 0 })
+    await Bun.sleep(100)
+    expect(requests[0]!.signal!.aborted).toBe(reason !== "break")
+    await expect(reader.read()).rejects.toBe(failure)
+  }
 })

@@ -1,0 +1,15 @@
+{
+  "rules": ["R06"],
+  "client": {"retry":false},
+  "calls": [
+    {
+      "method": "me",
+      "args": {},
+      "options": {"retry":{"maxAttempts":2}},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":503,"json":{"error":"waking","message":"warming up"}}}],
+      "expect": {
+        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":null}
+      }
+    }
+  ]
+}

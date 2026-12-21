@@ -1,0 +1,71 @@
+{
+  "calls": [
+    {
+      "method": "regions",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/regions",
+          "reply": {
+            "status": 200,
+            "json": {"regions":[],"you":{"region":"west","by":"default","strict":false,"overflow":[]},"default":null}
+          }
+        }
+      ],
+      "expect": {"result":{"regions":[],"you":{"region":"west","by":"default","strict":false,"overflow":[]},"default":null}}
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {
+            "status": 200,
+            "json": {
+              "id": "user",
+              "kind": "user",
+              "login": "sample",
+              "name": null,
+              "avatarUrl": null,
+              "role": "member",
+              "memberships": [],
+              "vmsAccess": true,
+              "limits": {"maxSandboxes":2,"snapshots":{"maxCount":4,"maxBytes":4096,"ttlDays":2,"fullTtlDays":null,"full":false}},
+              "token": {"id":"t1"}
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "id": "user",
+          "kind": "user",
+          "login": "sample",
+          "name": null,
+          "avatarUrl": null,
+          "role": "member",
+          "memberships": [],
+          "vmsAccess": true,
+          "limits": {"maxSandboxes":2,"snapshots":{"maxCount":4,"maxBytes":4096,"ttlDays":2,"fullTtlDays":null,"full":false}},
+          "token": {"id":"t1"}
+        }
+      }
+    },
+    {
+      "method": "usage",
+      "args": {"month":"2026-01"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/usage",
+          "query": {"month":"2026-01"},
+          "reply": {"status":200,"json":{"month":"2026-01","currency":"USD","estimate":true,"totalUsd":0.25}}
+        }
+      ],
+      "expect": {"result":{"month":"2026-01","currency":"USD","estimate":true,"totalUsd":0.25}}
+    }
+  ]
+}

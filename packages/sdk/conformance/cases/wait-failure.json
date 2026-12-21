@@ -1,0 +1,229 @@
+{
+  "rules": ["R13"],
+  "calls": [
+    {
+      "method": "sandboxes.waitUntilRunning",
+      "args": {
+        "sandbox": {
+          "id": "sb_a",
+          "status": "lost",
+          "shareable": false,
+          "network": "none",
+          "egressAllow": [],
+          "vcpus": 1,
+          "allocatedVcpus": 1,
+          "memoryMb": 512,
+          "diskGb": 2,
+          "image": "base",
+          "labels": {"env":"test"},
+          "ttlSeconds": 3600,
+          "idleSeconds": 60,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "expiresAt": "2026-01-02T00:00:00Z"
+        }
+      },
+      "requests": [],
+      "expect": {
+        "events": [
+          {
+            "type": "progress",
+            "value": {
+              "id": "sb_a",
+              "status": "lost",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "error": {
+          "code": "sandbox_ended",
+          "operation": "getSandbox",
+          "class": "conflict",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "sandboxes.waitUntilRunning",
+      "args": {
+        "sandbox": {
+          "id": "sb_a",
+          "status": "destroyed",
+          "shareable": false,
+          "network": "none",
+          "egressAllow": [],
+          "vcpus": 1,
+          "allocatedVcpus": 1,
+          "memoryMb": 512,
+          "diskGb": 2,
+          "image": "base",
+          "labels": {"env":"test"},
+          "ttlSeconds": 3600,
+          "idleSeconds": 60,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "expiresAt": "2026-01-02T00:00:00Z"
+        }
+      },
+      "requests": [],
+      "expect": {
+        "events": [
+          {
+            "type": "progress",
+            "value": {
+              "id": "sb_a",
+              "status": "destroyed",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "error": {
+          "code": "sandbox_ended",
+          "operation": "getSandbox",
+          "class": "conflict",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "snapshots.create",
+      "args": {"sandbox":"sb_a"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/snapshots",
+          "json": {},
+          "reply": {
+            "status": 200,
+            "json": {
+              "id": "snap_a",
+              "kind": "fs",
+              "status": "failed",
+              "name": null,
+              "sandbox": "sb_a",
+              "bytes": null,
+              "logicalBytes": null,
+              "dataBytes": null,
+              "image": "base",
+              "resumable": false,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "events": [
+          {
+            "type": "progress",
+            "value": {
+              "id": "snap_a",
+              "kind": "fs",
+              "status": "failed",
+              "name": null,
+              "sandbox": "sb_a",
+              "bytes": null,
+              "logicalBytes": null,
+              "dataBytes": null,
+              "image": "base",
+              "resumable": false,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "error": {
+          "code": "snapshot_failed",
+          "operation": "getSnapshot",
+          "class": "unavailable",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "snapshots.create",
+      "args": {"sandbox":"sb_a"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/snapshots",
+          "json": {},
+          "reply": {
+            "status": 200,
+            "json": {
+              "id": "snap_a",
+              "kind": "fs",
+              "status": "deleted",
+              "name": null,
+              "sandbox": "sb_a",
+              "bytes": null,
+              "logicalBytes": null,
+              "dataBytes": null,
+              "image": "base",
+              "resumable": false,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "events": [
+          {
+            "type": "progress",
+            "value": {
+              "id": "snap_a",
+              "kind": "fs",
+              "status": "deleted",
+              "name": null,
+              "sandbox": "sb_a",
+              "bytes": null,
+              "logicalBytes": null,
+              "dataBytes": null,
+              "image": "base",
+              "resumable": false,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "error": {
+          "code": "not_found",
+          "operation": "getSnapshot",
+          "class": "not_found",
+          "status": 404,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    }
+  ]
+}

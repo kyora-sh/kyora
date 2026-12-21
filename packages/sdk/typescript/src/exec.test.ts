@@ -7,6 +7,25 @@ const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 const exit = (code: number | null, extra: Record<string, unknown> = {}) => ({ type: "exit", code, signal: null, durationMs: 12, timedOut: false, ...extra })
 
 describe("exec stream", () => {
+  test("local path validation never enters start recovery", async () => {
+    const { kyora, requests } = client(() => ndjson([]))
+    await expect(kyora.exec.run("", { cmd: ["echo"] }, { reattachWindowMs: 0 })).rejects.toMatchObject({
+      code: "invalid_request", operation: "execCommand", status: 0,
+    })
+    const attached = await kyora.exec.attach("", ID, { from: { stdout: 1, stderr: 0 } }).catch((error: unknown) => error)
+    expect(attached).toMatchObject({ code: "invalid_request", status: 0 })
+    expect(attached).not.toBeInstanceOf(ExecDetachedError)
+    expect(requests).toHaveLength(0)
+  })
+
+  test("an invalid id from a started frame keeps recovery details", async () => {
+    const { kyora, requests } = client(() => ndjson([{ type: "started", id: "..", resumable: true }, { type: "stdout", data: "hi" }]))
+    const failure = await kyora.exec.run("sb_1", { cmd: ["x"], key: "k" }).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(ExecDetachedError)
+    expect(failure).toMatchObject({ code: "invalid_request", status: 0, execId: "..", key: "k", offsets: { stdout: 2, stderr: 0 } })
+    expect(requests).toHaveLength(1)
+  })
+
   for (const [status, code] of [[500, "internal"], [404, "exec_key_unknown"]] as const) {
     test(`a final ${code} stops exec even when following the key`, async () => {
       const { kyora, requests } = client((_, index) => {
@@ -80,10 +99,18 @@ describe("exec stream", () => {
     expect((await short.kyora.exec.run("sb_1", { cmd: ["x"] })).truncated).toEqual({ stdout: true, stderr: false })
   })
 
-  test("an error frame is a KyoraError", async () => {
-    const { kyora } = client(() => ndjson([{ type: "started", id: ID, resumable: true }, { type: "error", message: "the machine went away" }]))
-    await expect(kyora.exec.run("sb_1", { cmd: ["x"] })).rejects.toMatchObject({ code: "exec_error" })
-  })
+  for (const execId of [ID, null]) {
+    test(`an error frame preserves the command key and offsets ${execId ? "with" : "without"} an id`, async () => {
+      const { kyora } = client(() => ndjson([
+        { type: "started", id: execId ?? undefined, resumable: !!execId },
+        { type: "stderr", data: "ab" },
+        { type: "error", message: "the machine went away" },
+      ]))
+      await expect(kyora.exec.run("sb_1", { cmd: ["x"], key: "job" })).rejects.toMatchObject({
+        code: "exec_error", execId, key: "job", offsets: { stdout: 0, stderr: 2 },
+      })
+    })
+  }
 
   test("a refused exec is the refusal, after retrying one that never started", async () => {
     const { kyora, requests } = client((_, index) => (index === 0 ? error(503, "exec_not_started", { retryable: true, retryAfterMs: 1 }) : error(409, "not_running")))

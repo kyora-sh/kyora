@@ -1,0 +1,63 @@
+{
+  "rules": ["R18","R19","R30","R32"],
+  "client": {"region":"west"},
+  "calls": [
+    {
+      "method": "storage.buckets.create",
+      "args": {"name":"demo"},
+      "options": {"region":"east"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets",
+          "json": {"name":"demo","region":"east"},
+          "reply": {"status":201,"json":{"name":"demo","region":"east","createdAt":"2026-01-01T00:00:00Z"}}
+        }
+      ],
+      "expect": {"result":{"name":"demo","region":"east","createdAt":"2026-01-01T00:00:00Z"}}
+    },
+    {
+      "method": "storage.buckets.delete",
+      "args": {"name":"demo"},
+      "options": {"force":false},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/storage/buckets/demo",
+          "reply": {"status":202,"json":{"name":"demo","done":false,"deleted":false,"objectsDeleted":1,"message":"more"}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "deleteBucket",
+          "class": "unavailable",
+          "status": 202,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "storage.objects.head",
+      "args": {"bucket":"demo","key":"absent"},
+      "requests": [{"method":"HEAD","path":"/v1/storage/buckets/demo/o/absent","reply":{"status":404}}],
+      "expect": {
+        "error": {
+          "code": "not_found",
+          "operation": "headObject",
+          "class": "not_found",
+          "status": 404,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "call",
+      "args": {"operation":"headObject","input":{"path":{"name":"demo","objectKey":"file"}}},
+      "requests": [{"method":"HEAD","path":"/v1/storage/buckets/demo/o/file","reply":{"status":200}}],
+      "expect": {"result":{"status":200,"body":{"base64":""}}}
+    }
+  ]
+}

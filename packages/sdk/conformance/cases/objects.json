@@ -1,0 +1,163 @@
+{
+  "rules": ["R05","R30","R09","R11"],
+  "calls": [
+    {
+      "method": "storage.objects.put",
+      "args": {"bucket":"demo","key":"dir/file","data":{"chunks":["AAE=","/w=="]}},
+      "requests": [
+        {
+          "method": "PUT",
+          "path": "/v1/storage/buckets/demo/o/dir/file",
+          "base64": "AAH/",
+          "headers": {"content-type":"application/octet-stream"},
+          "reply": {"status":200,"json":{"key":"dir/file","size":3,"etag":"abc"}}
+        }
+      ],
+      "expect": {"result":{"key":"dir/file","size":3,"etag":"abc"}}
+    },
+    {
+      "method": "storage.objects.list",
+      "args": {"bucket":"demo"},
+      "options": {"prefix":"dir/","limit":2,"cursor":"abc"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/storage/buckets/demo/o",
+          "query": {"prefix":"dir/","limit":"2","cursor":"abc"},
+          "reply": {
+            "status": 200,
+            "json": {
+              "objects": [{"key":"dir/file","size":3,"etag":"abc","lastModified":"2026-01-01T00:00:00Z"}],
+              "prefixes": ["dir/"],
+              "cursor": "next"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "items": [{"key":"dir/file","size":3,"etag":"abc","lastModified":"2026-01-01T00:00:00Z"}],
+          "prefixes": ["dir/"],
+          "nextCursor": "next"
+        }
+      }
+    },
+    {
+      "method": "storage.objects.iterate",
+      "args": {"bucket":"demo"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/storage/buckets/demo/o",
+          "reply": {
+            "status": 200,
+            "json": {
+              "objects": [{"key":"dir/file","size":3,"etag":"abc","lastModified":"2026-01-01T00:00:00Z"}],
+              "prefixes": ["dir/"],
+              "cursor": "next"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/storage/buckets/demo/o",
+          "query": {"cursor":"next"},
+          "reply": {"status":200,"json":{"objects":[],"prefixes":[],"cursor":null}}
+        }
+      ],
+      "expect": {"result":[{"key":"dir/file","size":3,"etag":"abc","lastModified":"2026-01-01T00:00:00Z"}]}
+    },
+    {
+      "method": "storage.objects.get",
+      "args": {"bucket":"demo","key":"dir/%2e/a b?#"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/storage/buckets/demo/o/dir/%252e/a%20b%3F%23",
+          "reply": {"status":200,"base64":"AAH/"}
+        }
+      ],
+      "expect": {"result":{"base64":"AAH/"}}
+    },
+    {
+      "method": "storage.objects.get",
+      "args": {"bucket":"demo","key":"dir/../x"},
+      "requests": [],
+      "expect": {
+        "error": {
+          "code": "invalid_request",
+          "operation": "getObject",
+          "class": "invalid",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "storage.objects.getStream",
+      "args": {"bucket":"demo","key":"dir/file"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/storage/buckets/demo/o/dir/file",
+          "reply": {"status":200,"chunks":["ab","cd"],"chunkDelayMs":20}
+        }
+      ],
+      "expect": {"result":{"base64":"YWJjZA=="}}
+    },
+    {
+      "method": "storage.objects.head",
+      "args": {"bucket":"demo","key":"dir/file"},
+      "requests": [
+        {
+          "method": "HEAD",
+          "path": "/v1/storage/buckets/demo/o/dir/file",
+          "reply": {"status":503}
+        },
+        {
+          "method": "HEAD",
+          "path": "/v1/storage/buckets/demo/o/dir/file",
+          "reply": {"status":200,"headers":{"content-length":"3","content-type":"text/plain","etag":"abc"}}
+        }
+      ],
+      "expect": {"result":{"size":3,"etag":"abc","contentType":"text/plain","lastModified":null}}
+    },
+    {
+      "method": "storage.objects.presign",
+      "args": {"bucket":"demo","request":{"key":"dir/file"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets/demo/presign",
+          "json": {"key":"dir/file"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "url": "https://example.org/file",
+              "method": "GET",
+              "key": "dir/file",
+              "expiresAt": "2026-01-02T00:00:00Z",
+              "headers": {}
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "url": "https://example.org/file",
+          "method": "GET",
+          "key": "dir/file",
+          "expiresAt": "2026-01-02T00:00:00Z",
+          "headers": {}
+        }
+      }
+    },
+    {
+      "method": "storage.objects.delete",
+      "args": {"bucket":"demo","key":"dir/file"},
+      "requests": [{"method":"DELETE","path":"/v1/storage/buckets/demo/o/dir/file","reply":{"status":204}}],
+      "expect": {"result":null}
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+{
+  "calls": [
+    {
+      "method": "networks.create",
+      "args": {"request":{"name":"mesh","cidr":"10.1.0.0/24"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/networks",
+          "json": {"name":"mesh","cidr":"10.1.0.0/24"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id": "net_0123456789abcdef0123",
+              "name": "mesh",
+              "cidr": "10.1.0.0/24",
+              "gateway": "10.1.0.1",
+              "createdAt": "2026-01-01T00:00:00Z",
+              "memberCount": 0
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "id": "net_0123456789abcdef0123",
+          "name": "mesh",
+          "cidr": "10.1.0.0/24",
+          "gateway": "10.1.0.1",
+          "createdAt": "2026-01-01T00:00:00Z",
+          "memberCount": 0
+        }
+      }
+    },
+    {
+      "method": "networks.list",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/networks",
+          "reply": {
+            "status": 200,
+            "json": {
+              "networks": [
+                {
+                  "id": "net_0123456789abcdef0123",
+                  "name": "mesh",
+                  "cidr": "10.1.0.0/24",
+                  "gateway": "10.1.0.1",
+                  "createdAt": "2026-01-01T00:00:00Z",
+                  "memberCount": 0
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": [
+          {
+            "id": "net_0123456789abcdef0123",
+            "name": "mesh",
+            "cidr": "10.1.0.0/24",
+            "gateway": "10.1.0.1",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "memberCount": 0
+          }
+        ]
+      }
+    },
+    {
+      "method": "networks.get",
+      "args": {"id":"net_0123456789abcdef0123"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/networks/net_0123456789abcdef0123",
+          "reply": {
+            "status": 200,
+            "json": {
+              "id": "net_0123456789abcdef0123",
+              "name": "mesh",
+              "cidr": "10.1.0.0/24",
+              "gateway": "10.1.0.1",
+              "createdAt": "2026-01-01T00:00:00Z",
+              "memberCount": 0
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "id": "net_0123456789abcdef0123",
+          "name": "mesh",
+          "cidr": "10.1.0.0/24",
+          "gateway": "10.1.0.1",
+          "createdAt": "2026-01-01T00:00:00Z",
+          "memberCount": 0
+        }
+      }
+    },
+    {
+      "method": "networks.delete",
+      "args": {"id":"net_0123456789abcdef0123"},
+      "requests": [{"method":"DELETE","path":"/v1/networks/net_0123456789abcdef0123","reply":{"status":204}}],
+      "expect": {"result":null}
+    }
+  ]
+}

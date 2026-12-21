@@ -1,4 +1,4 @@
-import { finalRefusal, KyoraError } from "./errors.js"
+import { KyoraTypeError, finalRefusal, KyoraError } from "./errors.js"
 import { Exec } from "./exec.js"
 import { OPERATIONS, type OperationId, type Operations } from "./generated/operations.js"
 import type {
@@ -68,7 +68,7 @@ import type {
   UploadPartResponse,
   Usage,
 } from "./generated/schemas.js"
-import { callerKey, DEFAULT_BASE_URL, DEFAULT_RETRY, endOf, pause, readJson, timeoutError, Transport, USER_AGENT, type CallOptions, type RequestParts, type RetryOptions, type WaitOptions } from "./http.js"
+import { callerKey, DEFAULT_BASE_URL, DEFAULT_RETRY, DEFAULT_TIMEOUTS, endOf, pause, readJson, timeoutError, Transport, USER_AGENT, type CallOptions, type RequestParts, type RetryOptions, type WaitOptions } from "./http.js"
 import { follow, labelQuery, matching, type ListOptions, type ListPage } from "./paging.js"
 import { packFiles, unpack, type FileInput, type TarEntry } from "./tar.js"
 
@@ -122,24 +122,24 @@ export interface UploadOptions extends CallOptions {
 export type CallInput<O extends OperationId> = ((typeof OPERATIONS)[O]["pathParams"] extends readonly [] ? { path?: Record<string, never> } : { path: Operations[O]["path"] }) & {
   query?: Operations[O]["query"]
   body?: Operations[O]["body"]
-  headers?: Operations[O]["headers"]
+  headers?: Record<string, string>
   contentType?: string
 }
 
 /** JSON operations answer their parsed body; streamed, binary and HEAD ones the Response, headers and all */
 export type CallResult<O extends OperationId> = (typeof OPERATIONS)[O]["method"] extends "HEAD" ? Response : (typeof OPERATIONS)[O]["response"] extends "json" | "none" ? Operations[O]["response"] : Response
 
-const CREATE_TIMEOUT_MS = 120_000
+const CREATE_TIMEOUT_MS = DEFAULT_TIMEOUTS.createMs
 const QUEUE_POLL_S = 25
-const QUEUE_GRACE_MS = 60_000
+const QUEUE_GRACE_MS = DEFAULT_TIMEOUTS.queueGraceMs
 /** failed polls in a row before the wait in line gives up */
 const QUEUE_RETRIES = 8
-const POLL_TIMEOUT_MS = 60 * 60_000
+const POLL_TIMEOUT_MS = DEFAULT_TIMEOUTS.pollMs
 /** an archive up to this size goes up in one PUT; a larger one in parts */
 const SINGLE_UPLOAD_BYTES = 64 * 1024 * 1024
 
 /** one request per part of a large upload may take this long */
-const TRANSFER_TIMEOUT_MS = 10 * 60_000
+const TRANSFER_TIMEOUT_MS = DEFAULT_TIMEOUTS.transferMs
 /** the part sizes the SDK accepts from kyora: a part is held in memory whole */
 const MIN_PART_BYTES = 64 * 1024
 const MAX_PART_BYTES = 256 * 1024 * 1024
@@ -257,8 +257,8 @@ async function deleted(transport: Transport, operation: "deleteSandbox" | "delet
 }
 
 /** a poll that failed on the way, not with the create's outcome: nothing answered, a gateway, or a restart (do_reset) */
-const lostOnTheWay = (error: unknown) =>
-  error instanceof KyoraError && !finalRefusal(error) && error.code !== "timeout" && (error.status === 0 || error.status === 502 || error.status === 504 || error.code === "do_reset" || error.code.startsWith("http_"))
+const lostOnTheWay = (error: unknown): error is KyoraError =>
+  error instanceof KyoraError && !finalRefusal(error) && ((error.status === 0 && error.code === "network_error") || error.status === 502 || error.status === 504 || error.code === "do_reset" || (error.retryable && error.code.startsWith("http_")))
 
 /** a keyed create's Idempotent-Replayed: null when kyora doesn't say */
 function replayedOf(response: Response): boolean | null {
@@ -266,7 +266,14 @@ function replayedOf(response: Response): boolean | null {
   return value === "true" ? true : value === "false" ? false : null
 }
 
-const isTicket = (body: unknown): body is QueueTicket => typeof body === "object" && body !== null && (body as { status?: unknown }).status === "queued" && typeof (body as { ticket?: unknown }).ticket === "string"
+const hasSandboxId = (body: unknown): body is Sandbox =>
+  typeof body === "object" && body !== null && "id" in body && typeof body.id === "string" && !!body.id &&
+  !("status" in body && body.status === "queued")
+
+function isTicket(body: unknown): body is QueueTicket {
+  return typeof body === "object" && body !== null && "status" in body && body.status === "queued" &&
+    "ticket" in body && typeof body.ticket === "string" && body.ticket.trim().length > 0
+}
 
 function environment(name: string): string | undefined {
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
@@ -292,7 +299,7 @@ export class Kyora {
 
   constructor(options: KyoraOptions = {}) {
     const fetcher = options.fetch ?? globalThis.fetch
-    if (typeof fetcher !== "function") throw new TypeError("no fetch: pass one as options.fetch")
+    if (typeof fetcher !== "function") throw new KyoraTypeError("no fetch: pass one as options.fetch")
     this.transport = new Transport(
       {
         baseUrl: (options.baseUrl ?? (environment("KYORA_VMS_URL")?.trim() || DEFAULT_BASE_URL)).replace(/\/+$/, ""),
@@ -357,7 +364,10 @@ export class Kyora {
     const parts: RequestParts = { body: input.body, ...(input.contentType ? { contentType: input.contentType } : {}) }
     if (input.path) parts.path = input.path as Record<string, string | number>
     if (input.query) parts.query = input.query as RequestParts["query"]
-    const headers = { ...options.headers, ...(input.headers as Record<string, string> | undefined) }
+    const overridden = new Set(Object.keys(input.headers ?? {}).map(name => name.toLowerCase()))
+    const defaults = Object.entries(options.headers ?? {}).filter(([name]) => !overridden.has(name.toLowerCase()))
+    const headers = { ...Object.fromEntries(defaults), ...input.headers }
+    if (!Object.hasOwn(OPERATIONS, operation)) throw new KyoraTypeError(`${operation}: unknown operation`)
     const spec = OPERATIONS[operation]
     if (spec.method !== "HEAD" && (spec.response === "json" || spec.response === "none")) return (await this.transport.json(operation, parts, { ...options, headers })) as CallResult<O>
     return (await this.transport.send(operation, parts, { ...options, headers })) as CallResult<O>
@@ -401,7 +411,7 @@ export class Sandboxes {
     // read inside the call: a body that breaks off is asked again, under the same Idempotency-Key
     const { status, answer, replayed } = await this.transport.read("createSandbox", parts, { ...options, timeoutMs: Infinity, deadline: until }, async (response) => ({ status: response.status, answer: await readJson<unknown>("createSandbox", response), replayed: replayedOf(response) }))
     if (status === 202 && isTicket(answer)) return this.waitInLine(answer, until, options, replayed, !key || replayed === false)
-    if (!answer || typeof answer !== "object" || !("id" in answer) || typeof answer.id !== "string" || !answer.id) {
+    if (!hasSandboxId(answer)) {
       throw new KyoraError({ code: "bad_response", status, message: "createSandbox: expected a sandbox or queue ticket", operation: "createSandbox" })
     }
     try {
@@ -411,7 +421,7 @@ export class Sandboxes {
       else if (error instanceof KyoraError) error.sandboxId = answer.id
       throw error
     }
-    return answer as Sandbox
+    return answer
   }
 
   private async waitInLine(ticket: QueueTicket, until: number, options: CreateOptions, replayed: boolean | null, owned: boolean): Promise<Sandbox> {
@@ -430,12 +440,17 @@ export class Sandboxes {
           ;({ status, answer } = await this.transport.read("getQueueTicket", { path: { ticket: ticket.ticket }, query: { wait } }, { signal: options.signal, timeoutMs: (wait + 30) * 1000, deadline: until, retry: false }, async (response) => ({ status: response.status, answer: await readJson<unknown>("getQueueTicket", response) })))
         } catch (error) {
           if (options.signal?.aborted || !lostOnTheWay(error) || ++failures > QUEUE_RETRIES) throw error
-          await pause(Math.min(5_000, 250 * 2 ** failures, Math.max(0, until - Date.now())), options.signal)
+          const retry = { ...(this.transport.config.retry || DEFAULT_RETRY), ...options.retry }
+          const cap = retry.maxRetryAfterMs
+          const after = error.retryAfterMs
+          if (after !== undefined && (after > cap || Date.now() + after >= until)) throw error
+          await pause(after ?? Math.min(5_000, 250 * 2 ** failures, Math.max(0, until - Date.now())), options.signal)
           continue
         }
         failures = 0
-        if (status !== 202 || !isTicket(answer)) return answer as Sandbox
-        options.onQueued?.(answer)
+        if (status === 202 && isTicket(answer)) options.onQueued?.(answer)
+        else if (status !== 202 && hasSandboxId(answer)) return answer
+        else throw new KyoraError({ code: "bad_response", status, message: "getQueueTicket: expected a sandbox or queue ticket", operation: "getQueueTicket" })
       }
     } catch (error) {
       // out of line, so kyora never places a sandbox nobody waits for
@@ -446,7 +461,10 @@ export class Sandboxes {
 
   /** a queued create's ticket; `wait` long-polls up to that many seconds (at most 30) */
   async ticket(ticket: string, wait?: number, options: CallOptions = {}): Promise<QueueTicket | Sandbox> {
-    return this.transport.json("getQueueTicket", { path: { ticket }, query: { wait } }, options)
+    const { status, body } = await this.transport.jsonWithStatus<unknown>("getQueueTicket", { path: { ticket }, query: { wait } }, options)
+    if (status === 202 && isTicket(body)) return body
+    if (status !== 202 && hasSandboxId(body)) return body
+    throw new KyoraError({ code: "bad_response", status, message: "getQueueTicket: expected a sandbox or queue ticket", operation: "getQueueTicket" })
   }
 
   async cancelTicket(ticket: string, options: CallOptions = {}): Promise<void> {
@@ -580,7 +598,7 @@ export class Files {
   constructor(private readonly transport: Transport) {}
 
   /** writes files into the sandbox, as one archive unpacked at `dest` */
-  upload(sandbox: string, files: readonly FileInput[] | Record<string, string | Uint8Array>, options: UploadOptions = {}): Promise<PushFilesResponse> {
+  async upload(sandbox: string, files: readonly FileInput[] | Record<string, string | Uint8Array>, options: UploadOptions = {}): Promise<PushFilesResponse> {
     const list: FileInput[] = Array.isArray(files) ? [...files] : Object.entries(files).map(([path, data]) => ({ path, data }))
     return this.uploadTar(sandbox, packFiles(list), options)
   }
@@ -604,17 +622,24 @@ export class Files {
       if (first.length <= SINGLE_UPLOAD_BYTES) {
         return await this.transport.json<PushFilesResponse>("pushFiles", { path: { id: sandbox }, query: { dest: options.dest }, body: first, contentType }, call)
       }
-      upload = await this.transport.json<CreateUploadResponse>("createUpload", { path: { id: sandbox }, body: { ...(options.dest ? { dest: options.dest } : {}), contentType } }, call)
+      const { status, body: opened } = await this.transport.jsonWithStatus<CreateUploadResponse>("createUpload", { path: { id: sandbox }, body: { ...(options.dest ? { dest: options.dest } : {}), contentType } }, call)
+      if (typeof opened?.uploadId !== "string" || !opened.uploadId.trim()) {
+        throw new KyoraError({ code: "bad_response", status, message: "createUpload: missing upload id", operation: "createUpload" })
+      }
+      upload = opened
       const size = Math.min(upload.partSize, upload.maxPartBytes)
       if (!Number.isInteger(size) || size < MIN_PART_BYTES || size > MAX_PART_BYTES) {
-        throw new KyoraError({ code: "bad_response", status: 0, message: `createUpload: kyora asked for ${size}-byte parts`, operation: "createUpload" })
+        throw new KyoraError({ code: "bad_response", status, message: `createUpload: kyora asked for ${size}-byte parts`, operation: "createUpload" })
       }
       source.unread(first)
       const parts: Array<{ n: number; etag: string }> = []
       for (let n = 1; ; n++) {
         const part = await read(size)
         if (part.length === 0) break
-        const answer = await this.transport.json<UploadPartResponse>("uploadPart", { path: { id: sandbox, upload: upload.uploadId, n }, body: part }, call)
+        const { status, body: answer } = await this.transport.jsonWithStatus<UploadPartResponse>("uploadPart", { path: { id: sandbox, upload: upload.uploadId, n }, body: part }, call)
+        if (answer?.n !== n || typeof answer.etag !== "string" || !answer.etag.trim()) {
+          throw new KyoraError({ code: "bad_response", status, message: "uploadPart: invalid part receipt", operation: "uploadPart" })
+        }
         parts.push({ n, etag: answer.etag })
       }
       return await this.transport.json<PushFilesResponse>("completeUpload", { path: { id: sandbox, upload: upload.uploadId }, body: { parts } }, call)
@@ -631,9 +656,7 @@ export class Files {
 
   /** the tar of `paths` as it streams in */
   async downloadTar(sandbox: string, paths: readonly string[], options: CallOptions = {}): Promise<ReadableStream<Uint8Array>> {
-    const response = await this.transport.send("pullFiles", { path: { id: sandbox }, query: { path: paths } }, options)
-    if (!response.body) throw new KyoraError({ code: "bad_response", status: response.status, message: "pullFiles: the answer had no body", operation: "pullFiles" })
-    return response.body
+    return this.transport.stream("pullFiles", { path: { id: sandbox }, query: { path: paths } }, options)
   }
 
   /** the entries of `paths`, read whole into memory; for large trees, use downloadTar */
@@ -765,13 +788,13 @@ export class Buckets {
    */
   async delete(name: string, options: { force?: boolean } & CallOptions = {}): Promise<DeleteBucketResponse> {
     const { force = false, ...rest } = options
-    if (typeof force !== "boolean") throw new TypeError("deleteBucket: force must be a boolean")
-    const { timeoutMs: _, ...call } = { ...rest, deadline: endOf(rest, this.transport.config.timeoutMs) }
+    if (typeof force !== "boolean") throw new KyoraTypeError("deleteBucket: force must be a boolean")
+    const call = { ...rest, deadline: endOf(rest, this.transport.config.timeoutMs) }
     let objectsDeleted = 0
     for (;;) {
-      const answer = await this.transport.json<DeleteBucketResponse | DeleteBucketProgress>("deleteBucket", { path: { name }, query: { force: force ? "true" : undefined } }, call)
-      if (!answer || typeof answer.done !== "boolean" || answer.deleted !== answer.done || !Number.isSafeInteger(answer.objectsDeleted) || answer.objectsDeleted < 0 || (!force && !answer.done)) {
-        throw new KyoraError({ code: "bad_response", status: 0, message: "deleteBucket: invalid deletion progress", operation: "deleteBucket" })
+      const { status, body: answer } = await this.transport.jsonWithStatus<DeleteBucketResponse | DeleteBucketProgress>("deleteBucket", { path: { name }, query: { force: force ? "true" : undefined } }, call)
+      if (!answer || typeof answer.done !== "boolean" || answer.deleted !== answer.done || status !== (answer.done ? 200 : 202) || !Number.isSafeInteger(answer.objectsDeleted) || answer.objectsDeleted < 0 || (!force && !answer.done)) {
+        throw new KyoraError({ code: "bad_response", status, message: "deleteBucket: invalid deletion progress", operation: "deleteBucket" })
       }
       objectsDeleted += answer.objectsDeleted
       if (answer.done) return { ...answer, objectsDeleted }
@@ -814,16 +837,18 @@ export class Objects {
 
   /** the object as it streams in */
   async getStream(bucket: string, key: string, options: CallOptions = {}): Promise<ReadableStream<Uint8Array>> {
-    const response = await this.transport.send("getObject", { path: { name: bucket, objectKey: key } }, options)
-    if (!response.body) throw new KyoraError({ code: "bad_response", status: response.status, message: "getObject: the answer had no body", operation: "getObject" })
-    return response.body
+    return this.transport.stream("getObject", { path: { name: bucket, objectKey: key } }, options)
   }
 
   /** the object's size, etag, type and last change; a missing object is a not_found error */
   head(bucket: string, key: string, options: CallOptions = {}): Promise<ObjectInfo> {
     return this.transport.read("headObject", { path: { name: bucket, objectKey: key }, accept: [404] }, options, async ({ status, headers }) => {
       if (status === 404) throw new KyoraError({ code: "not_found", status, message: `headObject: ${bucket}/${key} does not exist`, operation: "headObject" })
-      return { size: Number(headers.get("content-length") ?? 0), etag: headers.get("etag"), contentType: headers.get("content-type"), lastModified: headers.get("last-modified") }
+      const length = headers.get("content-length") ?? "0"
+      if (!/^\d+$/.test(length) || !Number.isSafeInteger(Number(length))) {
+        throw new KyoraError({ code: "bad_response", status, message: "headObject: invalid content length", operation: "headObject" })
+      }
+      return { size: Number(length), etag: headers.get("etag"), contentType: headers.get("content-type"), lastModified: headers.get("last-modified") }
     })
   }
 
@@ -845,17 +870,17 @@ export class Objects {
       if (first.length <= SINGLE_UPLOAD_BYTES) {
         return await this.transport.json<PutObjectResponse>("putObject", { path, body: first, contentType: contentType ?? "application/octet-stream" }, call)
       }
-      const opened = await this.transport.json<MultipartStartResponse>("multipartObject", { path, query: { uploads: "" } }, { ...call, headers: { ...call.headers, ...(contentType ? { "content-type": contentType } : {}) } })
+      const { status, body: opened } = await this.transport.jsonWithStatus<MultipartStartResponse>("multipartObject", { path, query: { uploads: "" } }, { ...call, headers: { ...call.headers, ...(contentType ? { "content-type": contentType } : {}) } })
       if (!opened || typeof opened.uploadId !== "string" || !opened.uploadId.trim()) {
-        throw new KyoraError({ code: "bad_response", status: 0, message: "multipartObject: missing upload id", operation: "multipartObject" })
+        throw new KyoraError({ code: "bad_response", status, message: "multipartObject: missing upload id", operation: "multipartObject" })
       }
       upload = opened
       if (!Number.isSafeInteger(upload.maxParts) || upload.maxParts < 1 || !Number.isSafeInteger(upload.maxPartBytes)) {
-        throw new KyoraError({ code: "bad_response", status: 0, message: "multipartObject: invalid upload limits", operation: "multipartObject" })
+        throw new KyoraError({ code: "bad_response", status, message: "multipartObject: invalid upload limits", operation: "multipartObject" })
       }
       const size = Math.min(SINGLE_UPLOAD_BYTES, upload.maxPartBytes)
       if (!Number.isInteger(size) || size < MIN_PART_BYTES || size > MAX_PART_BYTES) {
-        throw new KyoraError({ code: "bad_response", status: 0, message: `multipartObject: kyora allows ${size}-byte parts`, operation: "multipartObject" })
+        throw new KyoraError({ code: "bad_response", status, message: `multipartObject: kyora allows ${size}-byte parts`, operation: "multipartObject" })
       }
       source.unread(first)
       const parts: Array<{ partNumber: number; etag: string }> = []
@@ -863,9 +888,9 @@ export class Objects {
         const part = await read(size)
         if (part.length === 0) break
         if (partNumber > upload.maxParts) throw new KyoraError({ code: "invalid_request", status: 0, message: `putObject: more than ${upload.maxParts} parts of ${size} bytes`, operation: "putObject", class: "invalid", retryable: false })
-        const answer = await this.transport.json<PutPartResponse>("putObject", { path, query: { uploadId: upload.uploadId, partNumber }, body: part, contentType: "application/octet-stream" }, call)
+        const { status, body: answer } = await this.transport.jsonWithStatus<PutPartResponse>("putObject", { path, query: { uploadId: upload.uploadId, partNumber }, body: part, contentType: "application/octet-stream" }, call)
         if (answer?.partNumber !== partNumber || typeof answer.etag !== "string" || !answer.etag.trim()) {
-          throw new KyoraError({ code: "bad_response", status: 0, message: "putObject: invalid part receipt", operation: "putObject" })
+          throw new KyoraError({ code: "bad_response", status, message: "putObject: invalid part receipt", operation: "putObject" })
         }
         parts.push({ partNumber, etag: answer.etag })
       }
@@ -923,7 +948,7 @@ export class Domains {
   async create(hostname: string, target: DomainTarget, options: DomainOptions = {}): Promise<Domain> {
     const { dcv, ...call } = options
     const { label, page } = target
-    if ((label === undefined) === (page === undefined)) throw new TypeError("createDomain: give exactly one of label and page")
+    if ((label === undefined) === (page === undefined)) throw new KyoraTypeError("createDomain: give exactly one of label and page")
     const body = { hostname, ...(label !== undefined ? { label } : {}), ...(page !== undefined ? { page } : {}), ...(dcv !== undefined ? { dcv } : {}) }
     return this.transport.json("createDomain", { body }, call)
   }
@@ -978,22 +1003,30 @@ export interface TokenScope {
   org?: string
 }
 
+function organization(scope: TokenScope): string | undefined {
+  if (scope.org === "") throw new KyoraTypeError("tokens: org must not be empty")
+  return scope.org
+}
+
 export class Tokens {
   constructor(private readonly transport: Transport) {}
 
   async list(options: TokenScope & CallOptions = {}): Promise<Token[]> {
-    const answer = options.org ? await this.transport.json<TokenList>("listOrgTokens", { path: { org: options.org } }, options) : await this.transport.json<TokenList>("listTokens", {}, options)
+    const org = organization(options)
+    const answer = org ? await this.transport.json<TokenList>("listOrgTokens", { path: { org } }, options) : await this.transport.json<TokenList>("listTokens", {}, options)
     return answer.tokens
   }
 
   /** a new token; its secret is in the answer only */
-  create(request: CreateTokenRequest, options: TokenScope & CallOptions = {}): Promise<CreateTokenResponse> {
-    return options.org ? this.transport.json("createOrgToken", { path: { org: options.org }, body: request }, options) : this.transport.json("createToken", { body: request }, options)
+  async create(request: CreateTokenRequest, options: TokenScope & CallOptions = {}): Promise<CreateTokenResponse> {
+    const org = organization(options)
+    return org ? this.transport.json("createOrgToken", { path: { org }, body: request }, options) : this.transport.json("createToken", { body: request }, options)
   }
 
   /** revokes a token */
   async delete(id: string, options: TokenScope & CallOptions = {}): Promise<void> {
-    if (options.org) await this.transport.json("deleteOrgToken", { path: { org: options.org, id } }, options)
+    const org = organization(options)
+    if (org) await this.transport.json("deleteOrgToken", { path: { org, id } }, options)
     else await this.transport.json("deleteToken", { path: { id } }, options)
   }
 }

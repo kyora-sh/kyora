@@ -1,0 +1,180 @@
+{
+  "rules": ["R12","R33"],
+  "calls": [
+    {
+      "method": "sandboxes.create",
+      "args": {"spec":{"wait":60}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"wait":60},
+          "headers": {"idempotency-key":"$key:invalid-create"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket": "",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "createSandbox",
+          "status": 202,
+          "class": "unavailable",
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "sandboxes.ticket",
+      "args": {"ticket":"t1","wait":2},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/queue/t1",
+          "query": {"wait":"2"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket": "",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "getQueueTicket",
+          "status": 202,
+          "class": "unavailable",
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "sandboxes.create",
+      "args": {"spec":{"wait":60}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"wait":60},
+          "headers": {"idempotency-key":"$key:invalid-poll"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket": "t1",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/t1"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/queue/t1",
+          "query": {"wait":"25"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket": "",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/"
+            }
+          }
+        },
+        {"method":"DELETE","path":"/v1/queue/t1","reply":{"status":204}}
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":null},
+          {
+            "type": "queued",
+            "value": {
+              "ticket": "t1",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/t1"
+            }
+          }
+        ],
+        "error": {
+          "code": "bad_response",
+          "operation": "getQueueTicket",
+          "status": 202,
+          "class": "unavailable",
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "sandboxes.create",
+      "args": {"spec":{"wait":60}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"wait":60},
+          "headers": {"idempotency-key":"$key:blank"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket": " ",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/",
+              "id": "sb_a"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "createSandbox",
+          "status": 202,
+          "class": "unavailable",
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    }
+  ]
+}

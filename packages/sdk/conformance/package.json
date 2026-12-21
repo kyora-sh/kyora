@@ -1,0 +1,15 @@
+{
+  "name": "@repo/sdk-conformance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check-types": "tsrs --noEmit",
+    "conformance": "bun driver.ts",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@repo/typescript-config": "workspace:*",
+    "@types/bun": "1.4.2",
+    "ajv": "^8.17.1"
+  }
+}

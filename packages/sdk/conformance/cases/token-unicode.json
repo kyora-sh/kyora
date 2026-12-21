@@ -1,0 +1,14 @@
+{
+  "rules": ["R01"],
+  "client": {"token":"badé"},
+  "calls": [
+    {
+      "method": "health",
+      "args": {},
+      "requests": [],
+      "expect": {
+        "error": {"code":"caller_error","operation":null,"class":"invalid","status":0,"retryable":false,"retryAfterMs":null}
+      }
+    }
+  ]
+}
