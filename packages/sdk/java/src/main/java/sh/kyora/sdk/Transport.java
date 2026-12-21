@@ -423,14 +423,16 @@ final class Transport {
     @SuppressWarnings("unchecked")
     private KyoraException failure(Operation operation, Answer answer, Bound until) throws InterruptedException {
         byte[] bytes;
+        boolean damaged = false;
         try {
             bytes = answer.body().all(until, MAX_ERROR_BYTES);
         } catch (TimeoutException stalled) {
             // kyora had answered, so nothing is left to find out by asking again
-            throw new KyoraException.Details("timeout", 0, operation.id() + ": the error answer (HTTP " + answer.status() + ") did not end in time").operation(operation.id()).finalRefusal(true).build();
+            throw new KyoraException.Details("timeout", 0, operation.id() + ": the error answer (HTTP " + answer.status() + ") did not end in time").operation(operation.id()).finalRefusal(true).damaged(true).build();
         } catch (IOException broken) {
             // the status is known and says enough
             bytes = new byte[0];
+            damaged = true;
         }
         // read before the token is taken out, which can hit a field's name
         Map<?, ?> said = Map.of();
@@ -447,7 +449,7 @@ final class Transport {
         else if (!raw.isEmpty() && !raw.startsWith("<")) message = raw.substring(0, Math.min(200, raw.length()));
         ErrorClass family = KyoraException.classify(code, status);
         KyoraException.Details details = new KyoraException.Details(redact(code), status, operation.id() + ": " + message)
-                .operation(operation.id()).errorClass(family).retryable(KyoraException.retryable(code, status)).body((Map<String, Object>) redactAll(said));
+                .operation(operation.id()).errorClass(family).retryable(KyoraException.retryable(code, status)).damaged(damaged).body((Map<String, Object>) redactAll(said));
         if (said.get("retryAfterMs") instanceof Number after && after.doubleValue() >= 0 && Double.isFinite(after.doubleValue())) details.retryAfterMs(Math.round(after.doubleValue()));
         else details.retryAfterMs(parseRetryAfter(answer.header("retry-after"), Instant.now()));
         if (said.get("retryable") instanceof Boolean retryable) {

@@ -149,6 +149,63 @@ class FailureTest {
         assertEquals(2, requests.size());
     }
 
+    /** an answer whose connection closes before its body is whole */
+    private static Reply cut(int status) {
+        return exchange -> {
+            exchange.sendResponseHeaders(status, 50);
+            exchange.getResponseBody().write('{');
+            exchange.getResponseBody().flush();
+            exchange.close();
+        };
+    }
+
+    private static final String HI = "{\"type\":\"stdout\",\"data\":\"hi\"}\n";
+
+    private static void assertLocated(String code, KyoraException error) {
+        assertEquals(code, error.code());
+        ExecDetachedException located = assertInstanceOf(ExecDetachedException.class, error);
+        assertEquals(Optional.of("ex_a"), located.execId());
+        assertTrue(located.key().isPresent());
+        assertEquals(new ByteOffsets(2, 0), located.offsets());
+    }
+
+    @Test
+    void aCutErrorAnswerToAReattachIsOneFailedTry() {
+        for (int status : new int[] {500, 404}) {
+            replies.add(json(200, STARTED + HI));
+            replies.add(cut(status));
+            replies.add(json(200, "{\"type\":\"attached\",\"id\":\"ex_a\"}\n{\"type\":\"exit\",\"code\":0}\n"));
+            ExecResult result = client().exec().run("sb_a", COMMAND);
+            assertTrue(result.succeeded());
+            assertEquals("hi", result.stdoutText());
+        }
+        assertEquals(6, requests.size());
+    }
+
+    @Test
+    void aStalledErrorAnswerToAReattachLastsNoLongerThanTheWindow() {
+        replies.add(json(200, STARTED + HI));
+        replies.add(open(503, "{"));
+        assertLocated("stream_lost", assertThrows(KyoraException.class, () -> client().exec().run("sb_a", COMMAND, window(800))));
+    }
+
+    @Test
+    void theDeadlineStillEndsAStalledReattach() {
+        replies.add(json(200, STARTED + HI));
+        replies.add(open(503, "{"));
+        ExecOptions options = ExecOptions.builder().timeout(Duration.ofSeconds(1)).build();
+        assertLocated("timeout", assertThrows(KyoraException.class, () -> client().exec().run("sb_a", COMMAND, options)));
+    }
+
+    @Test
+    void everyFinalErrorOfAStartedCommandSaysWhereItWas() {
+        replies.add(json(200, STARTED + HI));
+        replies.add(json(404, "{\"error\":\"exec_not_found\"}"));
+        assertLocated("exec_not_found", assertThrows(KyoraException.class, () -> client().exec().run("sb_a", COMMAND)));
+        replies.add(json(200, STARTED.replace("\"id\"", "\"key\":\"k\",\"id\"") + HI + "{\"type\":\"error\",\"message\":\"gone\"}\n"));
+        assertLocated("exec_error", assertThrows(KyoraException.class, () -> client().exec().run("sb_a", COMMAND)));
+    }
+
     @Test
     void keepsTheTokenOutOfWhatKyoraEchoes() {
         replies.add(json(200, STARTED + "{\"type\":\"error\",\"message\":\"no " + TOKEN + "\"}\n"));

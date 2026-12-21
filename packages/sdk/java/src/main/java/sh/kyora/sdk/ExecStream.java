@@ -134,7 +134,8 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
             throw detached("timeout", "the deadline passed", null);
         } catch (KyoraException error) {
             if (stop.stopped()) throw stopped();
-            if (!until.expired() || error instanceof ExecDetachedException) throw error;
+            if (error instanceof ExecDetachedException) throw error;
+            if (!until.expired()) throw collector.execId != null || collector.started ? located(error, error.getMessage()) : error;
             // a refusal that came before the deadline stays what it is: the command never started
             if (!error.is("timeout") && collector.execId == null && error.status() != 0) throw error;
             throw detached("timeout", "the deadline passed", error);
@@ -213,11 +214,18 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
                 live = reader(collector.execId != null ? attach(RetryOptions.NONE, min(Defaults.EXEC_ATTACH_TIMEOUT, left)) : start(RetryOptions.NONE, min(Defaults.EXEC_START_TIMEOUT, left)), episode);
                 return;
             } catch (KyoraException error) {
-                if (until.expired() || error.finalRefusal() || !(error.retryable() || error.is(ErrorCodes.EXEC_KEY_UNKNOWN) || (collector.execId == null && ambiguous(error)))) throw error;
+                if (until.expired() || !worthAnotherTry(error)) throw error;
                 last = transport.describe(error);
                 if (error.retryAfterMs() != null) later = error;
             }
         }
+    }
+
+    private boolean worthAnotherTry(KyoraException error) {
+        // the command runs, whatever an answer that never arrived whole would have said
+        if (collector.execId != null && error.damaged()) return true;
+        if (error.finalRefusal()) return false;
+        return error.retryable() || error.is(ErrorCodes.EXEC_KEY_UNKNOWN) || (collector.execId == null && ambiguous(error));
     }
 
     private static Duration min(Duration left, Duration right) {
@@ -267,7 +275,12 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
 
     /** kyora asked to wait past the window or the deadline: its error, with what to reattach to */
     private ExecDetachedException stillRunning(KyoraException error) {
-        KyoraException.Details details = new KyoraException.Details(error.code(), error.status(), error.getMessage() + "; the command may still be running")
+        return located(error, error.getMessage() + "; the command may still be running");
+    }
+
+    /** the same error with the command's id, key and offsets */
+    private ExecDetachedException located(KyoraException error, String message) {
+        KyoraException.Details details = new KyoraException.Details(error.code(), error.status(), message)
                 .operation(error.operation().orElse(Operation.EXEC_COMMAND.id())).errorClass(error.errorClass()).retryable(error.retryable())
                 .retryAfterMs(error.retryAfterMs()).body(error.body()).cause(error);
         return new ExecDetachedException(details, collector.execId, collector.key, collector.offsets());

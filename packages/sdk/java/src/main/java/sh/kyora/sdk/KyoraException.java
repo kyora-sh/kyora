@@ -21,6 +21,7 @@ public class KyoraException extends RuntimeException {
     private final boolean retryable;
     private final Long retryAfterMs;
     private final boolean finalRefusal;
+    private final boolean damaged;
     private final String operation;
     private final transient Map<String, Object> body;
     private String sandboxId;
@@ -37,6 +38,7 @@ public class KyoraException extends RuntimeException {
         retryable = details.retryable != null ? details.retryable : retryable(code, status);
         retryAfterMs = details.retryAfterMs;
         finalRefusal = details.finalRefusal;
+        damaged = details.damaged;
         operation = details.operation;
         body = details.body;
     }
@@ -97,6 +99,11 @@ public class KyoraException extends RuntimeException {
         return finalRefusal;
     }
 
+    /** the error answer broke off or stalled, so what it would have said is unknown */
+    boolean damaged() {
+        return damaged;
+    }
+
     static ErrorClass classify(String code, int status) {
         switch (code) {
             case "timeout", "network_error", "stream_lost":
@@ -129,6 +136,7 @@ public class KyoraException extends RuntimeException {
         Boolean retryable;
         Long retryAfterMs;
         boolean finalRefusal;
+        boolean damaged;
         String operation;
         Map<String, Object> body;
         Throwable cause;
@@ -161,6 +169,11 @@ public class KyoraException extends RuntimeException {
 
         Details finalRefusal(boolean value) {
             finalRefusal = value;
+            return this;
+        }
+
+        Details damaged(boolean value) {
+            damaged = value;
             return this;
         }
 

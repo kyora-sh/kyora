@@ -4,7 +4,8 @@ import java.util.Optional;
 
 /**
  * The call stopped waiting while the command may still run: its deadline passed ({@code timeout}) or
- * its stream broke and could not be reattached in time ({@code stream_lost}). Carry on with
+ * its stream broke and could not be reattached in time ({@code stream_lost}). Any other error of a
+ * command that had started comes as one too, with its own code. Carry on with
  * {@link Exec#attach(String, String, ByteOffsets, ExecOptions)} from {@link #offsets()}, or run the
  * same request with the same key.
  */
