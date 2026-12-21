@@ -190,6 +190,21 @@ async def test_a_silent_stream_is_given_up_on_and_reattached(client):
     assert len(requests) == 2
 
 
+async def test_attach_reports_a_local_error_as_it_is(client):
+    kyora, requests = client(lambda r, i: ndjson([]))
+    with pytest.raises(KyoraError) as caught:
+        await kyora.exec.attach("..", ID)
+    assert (caught.value.code, caught.value.status) == ("invalid_request", 0)
+    assert not isinstance(caught.value, ExecDetachedError)
+    assert requests == []
+
+
+async def test_a_boolean_total_truncates_nothing(client):
+    kyora, _ = client(lambda r, i: ndjson([started(), exit(0, bytes={"stdout": True, "stderr": 0})]))
+    result = await kyora.exec.run("sb_1", {"cmd": ["x"]})
+    assert (result.truncated.stdout, result.truncated.stderr) == (False, False)
+
+
 async def test_attach_by_id_reads_the_rest_of_a_commands_output(client):
     kyora, requests = client(lambda r, i: ndjson([attached(True), {"type": "stdout", "data": "rest"}, exit(1)]))
     result = await kyora.exec.attach("sb_1", ID, from_=ByteOffsets(stdout=10, stderr=2))

@@ -177,7 +177,7 @@ class Collector:
             totals = {}
         for stream in ("stdout", "stderr"):
             total = totals.get(stream)
-            if isinstance(total, int) and total > getattr(self.offsets, stream):
+            if isinstance(total, int) and not isinstance(total, bool) and total > getattr(self.offsets, stream):
                 setattr(self.truncated, stream, True)
         return ExecResult(
             exit_code=exit.get("code"),
@@ -574,7 +574,8 @@ class Exec:
             if isinstance(error, ExecDetachedError):
                 raise
             if not past_deadline():
-                if collector.exec_id or not collector.untouched:
+                local = error.status == 0 and error.code == "invalid_request" and collector.untouched
+                if not local and (collector.exec_id or not collector.untouched):
                     raise with_offsets(error) from error
                 raise
             # a Retry-After past the deadline comes back as its own error: the command never started
