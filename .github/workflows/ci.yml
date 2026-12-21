@@ -197,7 +197,7 @@ jobs:
       matrix:
         include:
           - sdk: go
-            adapter: go -C ../go/conformance run .
+            adapter: ../../../target/go-conformance
           - sdk: java
             adapter: sh ../java/conformance/run.sh
           - sdk: rust
@@ -239,6 +239,8 @@ jobs:
       - if: matrix.sdk == 'java'
         run: ./mvnw -B -ntp -DskipTests -Dmaven.javadoc.skip package dependency:copy-dependencies
         working-directory: packages/sdk/java
+      - if: matrix.sdk == 'go'
+        run: mkdir -p target && go -C packages/sdk/go/conformance build -o "$PWD/target/go-conformance" .
       - run: bun run conformance --adapter "${{ matrix.adapter }}"
         working-directory: packages/sdk/conformance
 
