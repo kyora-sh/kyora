@@ -7,6 +7,10 @@
     "requests": [
       {
         "method": "PUT", "path": "/v1/me/region", "json": {"region": null},
+        "reply": {"status": 503, "json": {"error": "waking", "message": "warming up"}}
+      },
+      {
+        "method": "PUT", "path": "/v1/me/region", "json": {"region": null},
         "reply": {"status": 429, "headers": {"Retry-After": "60"}, "json": {"error": "rate_limited", "message": "slow down", "retryAfterMs": 100}}
       },
       {

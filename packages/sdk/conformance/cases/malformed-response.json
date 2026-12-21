@@ -56,6 +56,27 @@
           {"code":"network_error","class":"transient","operation":"headObject","retryable":true,"retryAfterMs":null}
         ]
       }
+    },
+    {
+      "method": "exec.cancel",
+      "args": {"sandbox":"sb_a","execId":"0123456789abcdef0123456789abcdef"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/cancel",
+          "reply": {"status":200,"json":{"cancelled":true,"running":"false"}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "cancelExec",
+          "class": "unavailable",
+          "status": 200,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
     }
   ]
 }

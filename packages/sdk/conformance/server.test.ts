@@ -91,3 +91,67 @@ test("closing the server releases a pending chunk delay", async () => {
     clearTimeout(timer)
   }
 })
+
+test("query equivalence is specific to the helper and input", async () => {
+  async function check(method: string, query: Record<string, string | string[]>, actual: string, valid: boolean) {
+    const server = await fakeServer([{ method: "GET", path: "/", query, reply: { status: 204 } }], new Map(), method)
+    try {
+      await fetch(server.baseUrl + "/?" + actual)
+      if (valid) server.verify()
+      else expect(server.verify).toThrow("query")
+    } finally {
+      server.close()
+    }
+  }
+  const labels = { label: ["a=b", "c=d"] }
+  await check("sandboxes.list", labels, "label=c=d&label=a=b", true)
+  await check("sandboxes.list", labels, "label=c=d&label=c=d", false)
+  await check("call", labels, "label=c=d&label=a=b", false)
+  await check("sandboxes.create", { wait: "25" }, "wait=20", true)
+  await check("sandboxes.create", { wait: "25" }, "wait=26", false)
+  await check("sandboxes.create", { wait: "25" }, "wait=1&wait=2", false)
+  await check("sandboxes.ticket", { wait: "2" }, "wait=20", false)
+  await check("exec.run", { from: "0,0" }, "", true)
+  await check("exec.attach", { from: "1,0" }, "", false)
+  await check("storage.buckets.delete", { force: "true" }, "force", true)
+  await check("storage.buckets.delete", { force: "true" }, "force=1", true)
+  await check("storage.buckets.delete", { force: "true" }, "force=0", false)
+  await check("storage.buckets.delete", { force: "true" }, "force=false", false)
+})
+
+test("verification rejects an unfinished request body", async () => {
+  const server = await fakeServer([{ method: "DELETE", path: "/", reply: { status: 204 } }], new Map())
+  const socket = await Bun.connect({
+    hostname: "127.0.0.1", port: Number(new URL(server.baseUrl).port),
+    socket: { data() {} },
+  })
+  try {
+    socket.write("DELETE / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\nx")
+    await Bun.sleep(80)
+    expect(server.verify).toThrow("validation unfinished")
+  } finally {
+    socket.end()
+    server.close()
+  }
+})
+
+test("generated exec keys must be present, stable on recovery and fresh for a new run", async () => {
+  const keys = new Map<string, string>()
+  async function send(binding: string, key?: string) {
+    const server = await fakeServer([{
+      method: "POST", path: "/", json: { key: binding }, reply: { status: 204 },
+    }], keys, "exec.run")
+    try {
+      await fetch(server.baseUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key }) })
+      server.verify()
+    } finally {
+      server.close()
+    }
+  }
+  await expect(send("$key:a")).rejects.toThrow("invalid generated key")
+  await send("$key:a", "first")
+  await send("$key:a", "first")
+  await expect(send("$key:a", "changed")).rejects.toThrow("expected")
+  await expect(send("$key:b", "first")).rejects.toThrow("fresh key")
+  await send("$key:b", "second")
+})

@@ -1,6 +1,6 @@
 {
   "rules": ["R02","R03"],
-  "client": {"token":"sample-token"},
+  "client": {"token":"sample+token"},
   "calls": [
     {
       "method": "me",
@@ -9,8 +9,8 @@
         {
           "method": "GET",
           "path": "/v1/me",
-          "headers": {"authorization":"Bearer sample-token"},
-          "reply": {"status":307,"headers":{"location":"/v1/health?token=sample-token"}}
+          "headers": {"authorization":"Bearer sample+token"},
+          "reply": {"status":307,"headers":{"location":"/v1/health?token=sample+token"}}
         }
       ],
       "expect": {
@@ -22,6 +22,21 @@
           "retryable": false,
           "retryAfterMs": null
         }
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "headers": {"authorization":"Bearer sample+token"},
+          "reply": {"status":307,"headers":{"location":"/v1/health?token=sample%2Btoken"}}
+        }
+      ],
+      "expect": {
+        "error": {"code":"bad_response","operation":"getMe","class":"unavailable","status":307,"retryable":false,"retryAfterMs":null}
       }
     }
   ]

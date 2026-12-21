@@ -1,0 +1,246 @@
+{
+  "rules": ["R12","R13","R19","R23"],
+  "client": {"region":"west"},
+  "calls": [
+    {
+      "method": "snapshots.restore",
+      "args": {"snapshot":"snap_a","spec":{"wait":60}},
+      "options": {"intervalMs":80,"idempotencyKey":"custom"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"wait":60,"region":"west","fromSnapshot":"snap_a"},
+          "headers": {"idempotency-key":"custom"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket":"t1","status":"queued","position":1,"ahead":0,"depth":1,"enqueuedAt":"2026-01-01T00:00:00Z",
+              "waitUntil":"2026-01-02T00:00:00Z","poll":"/v1/queue/t1"
+            },
+            "headers": {"idempotent-replayed":"false"}
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/queue/t1",
+          "query": {"wait":"25"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id":"sb_a","status":"starting","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a",
+          "minDelayMs": 70,
+          "reply": {
+            "status": 200,
+            "json": {
+              "id":"sb_a","status":"running","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":false},
+          {
+            "type": "queued",
+            "value": {
+              "ticket":"t1","status":"queued","position":1,"ahead":0,"depth":1,"enqueuedAt":"2026-01-01T00:00:00Z",
+              "waitUntil":"2026-01-02T00:00:00Z","poll":"/v1/queue/t1"
+            }
+          },
+          {
+            "type": "progress",
+            "value": {
+              "id":"sb_a","status":"starting","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          },
+          {
+            "type": "progress",
+            "value": {
+              "id":"sb_a","status":"running","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "result": {
+          "id":"sb_a","status":"running","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+          "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+          "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+        }
+      }
+    },
+    {
+      "method": "snapshots.restore",
+      "args": {"snapshot":"snap_a","spec":{"wait":60}},
+      "options": {"intervalMs":80,"idempotencyKey":"custom"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"wait":60,"region":"west","fromSnapshot":"snap_a"},
+          "headers": {"idempotency-key":"custom"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket":"t1","status":"queued","position":1,"ahead":0,"depth":1,"enqueuedAt":"2026-01-01T00:00:00Z",
+              "waitUntil":"2026-01-02T00:00:00Z","poll":"/v1/queue/t1"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/queue/t1",
+          "query": {"wait":"25"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id":"sb_a","status":"starting","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a",
+          "minDelayMs": 70,
+          "reply": {
+            "status": 200,
+            "json": {
+              "id":"sb_a","status":"failed","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":null},
+          {
+            "type": "queued",
+            "value": {
+              "ticket":"t1","status":"queued","position":1,"ahead":0,"depth":1,"enqueuedAt":"2026-01-01T00:00:00Z",
+              "waitUntil":"2026-01-02T00:00:00Z","poll":"/v1/queue/t1"
+            }
+          },
+          {
+            "type": "progress",
+            "value": {
+              "id":"sb_a","status":"starting","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          },
+          {
+            "type": "progress",
+            "value": {
+              "id":"sb_a","status":"failed","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "error": {
+          "code": "sandbox_ended",
+          "operation": "getSandbox",
+          "class": "conflict",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null,
+          "sandboxId": "sb_a"
+        }
+      }
+    },
+    {
+      "method": "snapshots.restore",
+      "args": {"snapshot":"snap_a","spec":{"wait":60}},
+      "options": {"intervalMs":80,"idempotencyKey":"custom"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"wait":60,"region":"west","fromSnapshot":"snap_a"},
+          "headers": {"idempotency-key":"custom"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket":"t1","status":"queued","position":1,"ahead":0,"depth":1,"enqueuedAt":"2026-01-01T00:00:00Z",
+              "waitUntil":"2026-01-02T00:00:00Z","poll":"/v1/queue/t1"
+            },
+            "headers": {"idempotent-replayed":"false"}
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/queue/t1",
+          "query": {"wait":"25"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id":"sb_a","status":"starting","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a",
+          "minDelayMs": 70,
+          "reply": {
+            "status": 200,
+            "json": {
+              "id":"sb_a","status":"failed","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          }
+        },
+        {"method":"DELETE","path":"/v1/sandboxes/sb_a","reply":{"status":204}}
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":false},
+          {
+            "type": "queued",
+            "value": {
+              "ticket":"t1","status":"queued","position":1,"ahead":0,"depth":1,"enqueuedAt":"2026-01-01T00:00:00Z",
+              "waitUntil":"2026-01-02T00:00:00Z","poll":"/v1/queue/t1"
+            }
+          },
+          {
+            "type": "progress",
+            "value": {
+              "id":"sb_a","status":"starting","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          },
+          {
+            "type": "progress",
+            "value": {
+              "id":"sb_a","status":"failed","shareable":false,"network":"none","egressAllow":[],"vcpus":1,
+              "allocatedVcpus":1,"memoryMb":512,"diskGb":2,"image":"base","labels":{"env":"test"},"ttlSeconds":3600,
+              "idleSeconds":60,"createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "error": {"code":"sandbox_ended","operation":"getSandbox","class":"conflict","status":0,"retryable":false,"retryAfterMs":null}
+      }
+    }
+  ]
+}

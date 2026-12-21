@@ -1,5 +1,5 @@
 {
-  "rules": ["R14","R16"],
+  "rules": ["R14","R16","R25"],
   "calls": [
     {
       "method": "exec.run",
@@ -152,14 +152,55 @@
             "headers": {"content-type":"application/x-ndjson"},
             "chunks": [
               "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"stdout\",\"b64\":\"w6k=\"}\n",
+              "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n",
               "{\"type\":\"error\",\"message\":\"failed\"}\n"
             ]
           }
         }
       ],
       "expect": {
+        "events": [{"type":"stdout","data":{"base64":"w6k="}},{"type":"stderr","data":{"base64":"YQ=="}}],
         "error": {
           "code": "exec_error",
+          "execId": "0123456789abcdef0123456789abcdef",
+          "key": "rejoin",
+          "offsets": {"stdout":2,"stderr":1},
+          "operation": "execCommand",
+          "class": "unavailable",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":false}\n",
+              "{\"type\":\"stdout\",\"b64\":\"w6k=\"}\n",
+              "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n",
+              "{\"type\":\"error\",\"message\":\"failed\"}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "events": [{"type":"stdout","data":{"base64":"w6k="}},{"type":"stderr","data":{"base64":"YQ=="}}],
+        "error": {
+          "code": "exec_error",
+          "execId": null,
+          "key": "rejoin",
+          "offsets": {"stdout":2,"stderr":1},
           "operation": "execCommand",
           "class": "unavailable",
           "status": 0,
