@@ -82,6 +82,7 @@ test("redirects discard open bodies and omit encoded destinations", async () => 
 test("token creation rejects an empty organization through its promise", async () => {
   const { kyora, requests } = client(() => json(201, {}))
   await expect(kyora.tokens.create({ name: "reader", scopes: ["vms:read"] }, { org: "" })).rejects.toThrow(TypeError)
+  await expect(kyora.files.upload("sb_a", { "../out": "" })).rejects.toThrow(RangeError)
   expect(requests).toHaveLength(0)
 })
 
