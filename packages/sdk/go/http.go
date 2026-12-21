@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -235,49 +236,121 @@ func (b *streamBody) Close() error {
 }
 
 func (b *streamBody) Read(p []byte) (int, error) {
+	if b.ctx.Err() != nil {
+		return 0, interrupted(b.ctx, b.op)
+	}
 	n, err := b.ReadCloser.Read(p)
-	if b.ctx.Err() != nil || err != nil && err != io.EOF {
+	if b.ctx.Err() != nil {
+		return 0, interrupted(b.ctx, b.op)
+	}
+	if err != nil && err != io.EOF {
 		return n, interrupted(b.ctx, b.op)
 	}
 	return n, err
 }
 
 type downloadBody struct {
-	*io.PipeReader
-	source io.Closer
+	source   *streamBody
+	ctx      context.Context
+	done     chan struct{}
+	closeErr error
+
+	mu         sync.Mutex
+	changed    *sync.Cond
+	buf        [64 << 10]byte
+	head, size int
+	err        error
 }
 
-func (b *downloadBody) Close() error {
-	b.PipeReader.Close()
-	return b.source.Close()
+func (b *streamBody) download(ctx context.Context) io.ReadCloser {
+	d := &downloadBody{source: b, ctx: ctx, done: make(chan struct{})}
+	d.changed = sync.NewCond(&d.mu)
+	go d.run()
+	return d
 }
 
-// read one chunk ahead so a disconnect during a pause wins over a later deadline.
-func (b *streamBody) download() io.ReadCloser {
-	reader, writer := io.Pipe()
-	stop := context.AfterFunc(b.ctx, func() {
-		writer.CloseWithError(interrupted(b.ctx, b.op))
+func (d *downloadBody) run() {
+	defer close(d.done)
+	closed := make(chan struct{})
+	stop := context.AfterFunc(d.source.ctx, func() {
+		d.mu.Lock()
+		d.changed.Broadcast()
+		d.mu.Unlock()
+		d.closeErr = d.source.Close()
+		close(closed)
 	})
-	go func() {
-		defer stop()
-		buf := make([]byte, 32<<10)
-		for {
-			n, err := b.Read(buf)
-			if err != nil && err != io.EOF {
-				stop()
-			}
-			if n > 0 {
-				if _, writeErr := writer.Write(buf[:n]); writeErr != nil {
-					return
-				}
-			}
-			if err != nil {
-				writer.CloseWithError(err)
-				return
-			}
+	d.fill()
+	if stop() {
+		d.closeErr = d.source.Close()
+	} else {
+		<-closed
+	}
+}
+
+// read directly into the unused region of the ring while the consumer drains it.
+func (d *downloadBody) fill() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for d.err == nil {
+		if d.source.ctx.Err() != nil {
+			d.err = interrupted(d.source.ctx, d.source.op)
+			d.changed.Broadcast()
+			return
 		}
-	}()
-	return &downloadBody{reader, b}
+		if d.size == len(d.buf) {
+			d.changed.Wait()
+			continue
+		}
+		tail := (d.head + d.size) % len(d.buf)
+		free := d.buf[tail : tail+min(len(d.buf)-tail, len(d.buf)-d.size)]
+		d.mu.Unlock()
+		n, err := d.source.Read(free)
+		d.mu.Lock()
+		if d.err == nil {
+			d.size += n
+			d.err = err
+			d.changed.Broadcast()
+		}
+	}
+}
+
+func (d *downloadBody) Read(p []byte) (int, error) {
+	d.mu.Lock()
+	for d.size == 0 && d.err == nil {
+		d.changed.Wait()
+	}
+	if d.ctx.Err() != nil && (d.err == nil || d.err == io.EOF && d.size > 0) {
+		d.err = interrupted(d.ctx, d.source.op)
+		d.changed.Broadcast()
+	}
+	if e, ok := d.err.(*Error); ok && !e.isLocal("network_error") {
+		d.size = 0
+	}
+	if d.size == 0 {
+		err := d.err
+		d.mu.Unlock()
+		<-d.done
+		return 0, err
+	}
+	n := copy(p, d.buf[d.head:d.head+min(d.size, len(d.buf)-d.head)])
+	d.head = (d.head + n) % len(d.buf)
+	d.size -= n
+	d.changed.Broadcast()
+	d.mu.Unlock()
+	return n, nil
+}
+
+func (d *downloadBody) Close() error {
+	d.mu.Lock()
+	d.size = 0
+	if d.err == nil {
+		d.err = io.ErrClosedPipe
+	}
+	d.changed.Broadcast()
+	d.mu.Unlock()
+	d.source.cancel()
+	<-d.done
+	return d.closeErr
 }
 
 func (t *transport) attempts(ctx context.Context, op string, in Input, o CallOptions, read readResponse) (*http.Response, *Error) {
@@ -411,7 +484,7 @@ func (t *transport) once(op string, req *http.Request, in Input, read readRespon
 		body := &streamBody{cancelBody{r.Body, cancel}, ctx, op}
 		r.Body = body
 		if operations[op].response == "binary" {
-			r.Body = body.download()
+			r.Body = body.download(req.Context())
 		}
 		return r, nil
 	}

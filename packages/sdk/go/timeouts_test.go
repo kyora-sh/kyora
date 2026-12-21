@@ -352,28 +352,186 @@ func TestPausedDownloads(t *testing.T) {
 }
 
 func TestPausedPartialRead(t *testing.T) {
+	for _, mode := range []string{"same read", "two reads", "chunk during pause"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				data := io.MultiReader(strings.NewReader("xy"), iotest.ErrReader(io.ErrUnexpectedEOF))
+				var writer *io.PipeWriter
+				switch mode {
+				case "same read":
+					data = iotest.DataErrReader(data)
+				case "chunk during pause":
+					r, w := io.Pipe()
+					defer r.Close()
+					writer = w
+					data = io.MultiReader(strings.NewReader("x"), r)
+				}
+				client, err := New(Options{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(data)}, nil
+				})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stream, err := client.Storage.Objects.GetStream(t.Context(), "bucket", "key", CallOptions{Timeout: Ptr(time.Second)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stream.Close()
+				var first [1]byte
+				if _, err := io.ReadFull(stream, first[:]); err != nil || first[0] != 'x' {
+					t.Fatalf("first read: %q, %v", first, err)
+				}
+				if writer != nil {
+					if _, err := writer.Write([]byte("y")); err != nil {
+						t.Fatal(err)
+					}
+					writer.CloseWithError(io.ErrUnexpectedEOF)
+				}
+				time.Sleep(2 * time.Second)
+				rest, err := io.ReadAll(stream)
+				var e *Error
+				if string(rest) != "y" || !errors.As(err, &e) || e.Code != "network_error" {
+					t.Fatalf("remaining bytes: %q, error: %v", rest, err)
+				}
+			})
+		})
+	}
+}
+
+func TestExecCancelBeforeExit(t *testing.T) {
+	const output = `{"type":"started","resumable":true,"id":"job"}
+{"type":"stdout","data":"hi"}
+`
+	const exit = `{"type":"exit","code":0}
+`
+	for _, mode := range []string{"next read", "same read"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cancels := 0
+			client, err := New(Options{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+				if req.Body != nil {
+					defer req.Body.Close()
+				}
+				if strings.HasSuffix(req.URL.Path, "/execs/job/cancel") {
+					cancels++
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"cancelled":true}`))}, nil
+				}
+				body := io.MultiReader(strings.NewReader(output), strings.NewReader(exit))
+				if mode == "same read" {
+					body = strings.NewReader(output + exit)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(body)}, nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Exec.Run(ctx, "box", ExecRequest{Cmd: []string{"echo"}}, ExecOptions{
+				OnOutput: func(string, []byte) error {
+					cancel()
+					return nil
+				},
+			})
+			var e *Error
+			if !errors.As(err, &e) || e.Code != "cancelled" || !errors.Is(err, context.Canceled) || cancels != 1 {
+				t.Fatalf("got %v and %d cancel requests", err, cancels)
+			}
+		})
+	}
+}
+
+type cancelReader struct {
+	cancel context.CancelFunc
+	calls  int
+}
+
+func (r *cancelReader) Read(p []byte) (int, error) {
+	r.calls++
+	r.cancel()
+	return copy(p, "x"), io.EOF
+}
+
+func TestStreamReadCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r := &cancelReader{cancel: cancel}
+	b := streamBody{cancelBody{io.NopCloser(r), cancel}, ctx, "execCommand"}
+	for range 2 {
+		n, err := b.Read(make([]byte, 1))
+		if n != 0 || !errors.Is(err, context.Canceled) || r.calls != 1 {
+			t.Fatalf("got %d bytes, %v, %d underlying reads", n, err, r.calls)
+		}
+	}
+}
+
+func TestDownloadBuffer(t *testing.T) {
+	for _, mode := range []string{"drain", "close", "cancel", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				data := strings.Repeat("abcdefg", 30000)
+				r := strings.NewReader(data)
+				client, err := New(Options{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(r)}, nil
+				})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stream, err := client.Storage.Objects.GetStream(ctx, "bucket", "key", CallOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stream.Close()
+				synctest.Wait()
+				if ahead := len(data) - r.Len(); ahead != 64<<10 {
+					t.Fatalf("read %d bytes ahead", ahead)
+				}
+				switch mode {
+				case "drain":
+					got, err := io.ReadAll(stream)
+					if err != nil || string(got) != data {
+						t.Fatalf("read %d bytes, %v", len(got), err)
+					}
+				case "close":
+					if err := stream.Close(); err != nil {
+						t.Fatal(err)
+					}
+				case "cancel", "timeout":
+					if mode == "cancel" {
+						cancel()
+					} else {
+						<-ctx.Done()
+					}
+					if n, err := stream.Read(make([]byte, 1)); n != 0 || !errors.Is(err, ctx.Err()) {
+						t.Fatalf("read %d bytes, %v", n, err)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestCloseBlockedDownload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		r, w := io.Pipe()
+		defer w.Close()
 		client, err := New(Options{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
-			data := io.MultiReader(strings.NewReader("xy"), iotest.ErrReader(io.ErrUnexpectedEOF))
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.DataErrReader(data))}, nil
+			return &http.Response{StatusCode: 200, Body: r}, nil
 		})})
 		if err != nil {
 			t.Fatal(err)
 		}
-		stream, err := client.Storage.Objects.GetStream(t.Context(), "bucket", "key", CallOptions{Timeout: Ptr(time.Second)})
+		stream, err := client.Files.DownloadTar(t.Context(), "box", []string{"file"}, CallOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer stream.Close()
-		var first [1]byte
-		if _, err := io.ReadFull(stream, first[:]); err != nil || first[0] != 'x' {
-			t.Fatalf("first read: %q, %v", first, err)
+		synctest.Wait()
+		if err := stream.Close(); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(2 * time.Second)
-		rest, err := io.ReadAll(stream)
-		var e *Error
-		if string(rest) != "y" || !errors.As(err, &e) || e.Code != "network_error" {
-			t.Fatalf("remaining bytes: %q, error: %v", rest, err)
+		if _, err := w.Write([]byte("x")); err != io.ErrClosedPipe {
+			t.Fatalf("source still open: %v", err)
 		}
 	})
 }

@@ -196,7 +196,7 @@ func (r *idleReader) Read(b []byte) (int, error) {
 	return r.ReadCloser.Read(b)
 }
 
-func (c *collector) read(t *transport, r *http.Response) (done, progress bool, err error) {
+func (c *collector) read(ctx context.Context, t *transport, r *http.Response) (done, progress bool, err error) {
 	defer r.Body.Close()
 	reader := &idleReader{
 		ReadCloser: r.Body,
@@ -206,7 +206,7 @@ func (c *collector) read(t *transport, r *http.Response) (done, progress bool, e
 	}
 	lines := bufio.NewScanner(reader)
 	lines.Buffer(nil, 64<<20)
-	for lines.Scan() {
+	for lines.Scan() && ctx.Err() == nil {
 		line := lines.Bytes()
 		var f ExecFrame
 		if json.Unmarshal(line, &f) == nil && f.Type != "" {
@@ -349,7 +349,7 @@ func (x Exec) drive(ctx context.Context, sandbox string, request *ExecRequest, i
 		} else {
 			var done bool
 			var err error
-			done, progress, err = c.read(x.t, r)
+			done, progress, err = c.read(ctx, x.t, r)
 			if err != nil {
 				return ExecResult{}, err
 			}
