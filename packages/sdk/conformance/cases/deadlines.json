@@ -1,0 +1,39 @@
+{
+  "rules": ["R04"],
+  "calls": [
+    {
+      "method": "me",
+      "args": {},
+      "options": {"deadlineMs":-50},
+      "requests": [],
+      "expect": {
+        "error": {"code":"timeout","operation":"getMe","class":"transient","status":0,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "options": {"timeoutMs":500,"deadlineMs":10000},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":200,"chunks":["{"],"stall":true}}],
+      "expect": {
+        "error": {"code":"timeout","operation":"getMe","class":"transient","status":0,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "options": {"timeoutMs":10000,"deadlineMs":500},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":200,"chunks":["{"],"stall":true}}],
+      "expect": {
+        "error": {"code":"timeout","operation":"getMe","class":"transient","status":0,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "options": {"cancelAfterMs":500},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":200,"chunks":["{"],"stall":true}}],
+      "expect": {"error":{"code":"cancelled","operation":null,"class":"invalid","status":0,"retryable":false,"retryAfterMs":null}}
+    }
+  ]
+}

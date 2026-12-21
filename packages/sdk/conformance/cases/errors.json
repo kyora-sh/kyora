@@ -1,0 +1,49 @@
+{
+  "rules": ["R10"],
+  "client": {"retry":false},
+  "calls": [
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":403,"json":{"error":"future_code","message":"denied","context":{}}}
+        }
+      ],
+      "expect": {
+        "error": {"code":"future_code","operation":"getMe","class":"auth","status":403,"retryable":false,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":502,"json":{"error":"constructor","message":"unavailable"}}}],
+      "expect": {
+        "error": {"code":"constructor","operation":"getMe","class":"transient","status":502,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":200,"chunks":["not json"]}}],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "getMe",
+          "class": "unavailable",
+          "status": 200,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "networks.list",
+      "args": {},
+      "requests": [{"method":"GET","path":"/v1/networks","reply":{"status":200,"json":{"networks":[],"newField":42}}}],
+      "expect": {"result":[]}
+    }
+  ]
+}

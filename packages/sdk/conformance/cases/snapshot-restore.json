@@ -1,0 +1,197 @@
+{
+  "rules": ["R08","R13"],
+  "calls": [
+    {
+      "method": "snapshots.restore",
+      "args": {"snapshot":"snap_a"},
+      "options": {"wait":false},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"fromSnapshot":"snap_a"},
+          "headers": {"idempotency-key":"$key:restore"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id": "sb_a",
+              "status": "starting",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "events": [{"type":"replayed","value":null}],
+        "result": {
+          "id": "sb_a",
+          "status": "starting",
+          "shareable": false,
+          "network": "none",
+          "egressAllow": [],
+          "vcpus": 1,
+          "allocatedVcpus": 1,
+          "memoryMb": 512,
+          "diskGb": 2,
+          "image": "base",
+          "labels": {"env":"test"},
+          "ttlSeconds": 3600,
+          "idleSeconds": 60,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "expiresAt": "2026-01-02T00:00:00Z"
+        }
+      }
+    },
+    {
+      "method": "snapshots.restore",
+      "args": {"snapshot":"snap_a"},
+      "options": {"intervalMs":10},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"fromSnapshot":"snap_a"},
+          "headers": {"idempotency-key":"$key:owned"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id": "sb_a",
+              "status": "failed",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/sandboxes/sb_a",
+          "reply": {"status":204}
+        }
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":null},
+          {
+            "type": "progress",
+            "value": {
+              "id": "sb_a",
+              "status": "failed",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "error": {
+          "code": "sandbox_ended",
+          "operation": "getSandbox",
+          "class": "conflict",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "snapshots.restore",
+      "args": {"snapshot":"snap_a"},
+      "options": {"idempotencyKey":"custom"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"fromSnapshot":"snap_a"},
+          "headers": {"idempotency-key":"custom"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id": "sb_a",
+              "status": "failed",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            },
+            "headers": {"idempotent-replayed":"true"}
+          }
+        }
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":true},
+          {
+            "type": "progress",
+            "value": {
+              "id": "sb_a",
+              "status": "failed",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "error": {
+          "code": "sandbox_ended",
+          "operation": "getSandbox",
+          "class": "conflict",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null,
+          "sandboxId": "sb_a"
+        }
+      }
+    }
+  ]
+}
