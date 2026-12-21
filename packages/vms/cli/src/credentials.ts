@@ -60,9 +60,9 @@ async function readRaw(path: string): Promise<Record<string, unknown>> {
   return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
 }
 
-export async function readCredentials(path: string): Promise<Credentials> {
+function loginsIn(raw: Record<string, unknown>): Credentials {
   const logins: Credentials = {}
-  for (const [origin, value] of Object.entries(await readRaw(path))) {
+  for (const [origin, value] of Object.entries(raw)) {
     if (!isLogin(value)) continue
     const orgs = Object.fromEntries(Object.entries(value.orgs ?? {}).filter(([, org]) => isOrgLogin(org)))
     logins[origin] = { ...value, login: typeof value.login === "string" ? value.login : "?", orgs, ...(typeof value.use === "string" && orgs[value.use] ? { use: value.use } : { use: undefined }) }
@@ -71,25 +71,60 @@ export async function readCredentials(path: string): Promise<Credentials> {
   return logins
 }
 
+export const readCredentials = async (path: string): Promise<Credentials> => loginsIn(await readRaw(path))
+
 export function loginOrigins(url: string): string[] {
   const origin = originOf(url)
   if (!isCloudOrigin(origin)) return [origin]
   return [origin, origin === DEFAULT_URL ? LEGACY_CLOUD_URL : DEFAULT_URL]
 }
 
-export const samePerson = (a: string | undefined, b: string | undefined) => !!a && !!b && a !== "?" && a.toLowerCase() === b.toLowerCase()
+const samePerson = (a: unknown, b: unknown) => typeof a === "string" && typeof b === "string" && a !== "" && a !== "?" && a.toLowerCase() === b.toLowerCase()
 
-/** both kyora cloud hosts' entries as one when they are one person's; `origin` is the key to save it back under */
-export async function readLogin(path: string, url: string): Promise<{ origin: string; stored: StoredLogin | undefined }> {
-  const logins = await readCredentials(path)
-  const [own, other] = loginOrigins(url).filter((candidate) => logins[candidate])
+/** the first of one person's two tokens, unless it expired and the second is still good */
+function better<T extends { token: string; expiresAt?: string | null }>(first: T, second: T | undefined): T {
+  const live = (login: T) => !!login.token && (!login.expiresAt || !(Date.parse(login.expiresAt) <= Date.now()))
+  return second?.token && (!first.token || (!live(first) && live(second))) ? second : first
+}
+
+/** a login as commands see it: `origin` is the key to save it back under, `merged` the other host's key once its tokens are all in here */
+export interface FoundLogin {
+  origin: string
+  stored: StoredLogin | undefined
+  merged?: string
+}
+
+/** both kyora cloud hosts' entries as one when they are one person's */
+export async function readLogin(path: string, url: string): Promise<FoundLogin> {
+  const raw = await readRaw(path)
+  const logins = loginsIn(raw)
+  const [origin, other] = loginOrigins(url).filter((candidate) => logins[candidate])
   // a new kyora cloud login goes where every version of the CLI looks for it
-  if (!own) return { origin: isCloudOrigin(originOf(url)) ? LEGACY_CLOUD_URL : originOf(url), stored: undefined }
-  const stored = logins[own]!
+  if (!origin) return { origin: isCloudOrigin(originOf(url)) ? LEGACY_CLOUD_URL : originOf(url), stored: undefined }
+  const stored = logins[origin]!
   const rest = other ? logins[other]! : undefined
-  if (!rest || !samePerson(stored.login, rest.login)) return { origin: own, stored }
-  const personal = stored.token ? stored : rest
-  return { origin: own, stored: { ...stored, token: personal.token, expiresAt: personal.expiresAt, orgs: { ...rest.orgs, ...stored.orgs } } }
+  if (!rest || !samePerson(stored.login, rest.login)) return { origin, stored }
+  const theirs = Object.entries(rest.orgs ?? {})
+  const own = theirs.filter(([, org]) => samePerson(org.actor, stored.login))
+  const orgs = { ...stored.orgs }
+  for (const [name, org] of own) orgs[name] = orgs[name] && samePerson(orgs[name].actor, stored.login) ? better(orgs[name], org) : (orgs[name] ?? org)
+  const { token, expiresAt } = better(stored, rest)
+  const use = (raw[origin] as StoredLogin).use
+  const all = own.length === theirs.length && own.every(([name, org]) => samePerson(orgs[name]!.actor, org.actor))
+  return { origin, stored: { ...stored, token, expiresAt, orgs, ...(use && orgs[use] ? { use } : {}) }, ...(all ? { merged: other } : {}) }
+}
+
+/** what a new login as `person` keeps: on kyora cloud only that person's tokens, from either host; elsewhere all of them */
+export async function readLoginOf(path: string, url: string, person: string | undefined): Promise<FoundLogin> {
+  const found = await readLogin(path, url)
+  if (!isCloudOrigin(originOf(url)) || !found.stored) return found
+  const orgsOf = (login: StoredLogin) => Object.fromEntries(Object.entries(login.orgs ?? {}).filter(([, org]) => samePerson(org.actor, person)))
+  if (samePerson(found.stored.login, person)) return { ...found, stored: { ...found.stored, orgs: orgsOf(found.stored) } }
+  const other = loginOrigins(url).find((origin) => origin !== found.origin)!
+  const theirs = (await readCredentials(path))[other]
+  if (!theirs || !samePerson(theirs.login, person)) return { origin: found.origin, stored: undefined }
+  const orgs = orgsOf(theirs)
+  return { origin: found.origin, stored: { ...theirs, orgs }, ...(Object.keys(orgs).length === Object.keys(theirs.orgs ?? {}).length ? { merged: other } : {}) }
 }
 
 /**
@@ -119,14 +154,10 @@ async function writeRaw(path: string, content: Record<string, unknown>): Promise
   }
 }
 
-/** the other kyora cloud host's entry goes when it is the same person's (readLogin merged it); another account's stays */
-export async function saveLogin(path: string, origin: string, login: StoredLogin): Promise<void> {
+export async function saveLogin(path: string, origin: string, login: StoredLogin, merged?: string): Promise<void> {
   const content = await readRaw(path)
   content[origin] = login
-  for (const alias of loginOrigins(origin)) {
-    const entry = content[alias]
-    if (alias !== origin && isLogin(entry) && samePerson(entry.login, login.login)) delete content[alias]
-  }
+  if (merged) delete content[merged]
   await writeRaw(path, content)
 }
 

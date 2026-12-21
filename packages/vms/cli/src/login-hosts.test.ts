@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import type { DevicePoll, VmsClient } from "./api"
+import { VmsClient, type DevicePoll } from "./api"
 import { DEFAULT_URL, LEGACY_CLOUD_URL } from "./client-config"
 import { loadConfig } from "./config"
 import { readCredentials, removeLogin, type StoredLogin } from "./credentials"
@@ -85,4 +85,72 @@ test("a new login is stored where older versions of the CLI read it", async () =
   await signIn(DEFAULT_URL, "alice")
   expect(Object.keys(await readCredentials(path()))).toEqual([LEGACY_CLOUD_URL])
   expect(await keyAt()).toBe("kyora_alice")
+})
+
+describe("files with an entry for each host", () => {
+  const [api, cloud] = [DEFAULT_URL, LEGACY_CLOUD_URL]
+  const past = "2020-01-01T00:00:00.000Z"
+  const text = () => Bun.file(path()).text()
+
+  test("a login through the other person's host keeps the signer's saved tokens", async () => {
+    await seed({ [api]: personal("bob", api), [cloud]: personal("alice", cloud, { orgs: org("acme", "alice") }) })
+    await signIn(api, "alice", "bravo")
+    expect(await keyAt()).toBe("kyora_alice_bravo")
+    await orgUse(await configFor(), "acme", true)
+    expect(await keyAt()).toBe("kyora_alice_acme")
+    await orgUse(await configFor(), "personal", true)
+    expect([await keyAt(), await keyAt(cloud)]).toEqual(["kyora_alice", "kyora_alice"])
+    expect(await text()).not.toContain("bob")
+  })
+
+  test("an org token minted by someone else is not taken from the other host, nor deleted", async () => {
+    for (const actor of ["bob", "?"]) {
+      await seed({ [api]: personal("alice", api, { token: "", orgs: org("bravo", "alice") }), [cloud]: personal("alice", cloud, { token: "", orgs: org("acme", actor) }) })
+      await expect(orgUse(await configFor(), "acme", true)).rejects.toThrow("no token for the org acme")
+      await orgUse(await configFor(), "bravo", true)
+      expect(await text()).toContain(`kyora_${actor}_acme`)
+    }
+  })
+
+  test("a live token wins over an expired one", async () => {
+    const acme = org("acme", "alice")
+    await seed({ [api]: personal("alice", api, { token: "kyora_old", expiresAt: past, orgs: { acme: { ...acme.acme!, token: "kyora_old_acme", expiresAt: past } } }), [cloud]: personal("alice", cloud, { orgs: acme }) })
+    await orgUse(await configFor(), "personal", true)
+    expect(await keyAt()).toBe("kyora_alice")
+    await orgUse(await configFor(), "acme", true)
+    expect(await keyAt()).toBe("kyora_alice_acme")
+  })
+
+  test("the org in use may be stored under the other host", async () => {
+    await seed({ [api]: personal("alice", api, { use: "acme", orgs: org("bravo", "alice") }), [cloud]: personal("alice", cloud, { orgs: org("acme", "alice") }) })
+    expect(await keyAt()).toBe("kyora_alice_acme")
+  })
+
+  test("malformed names count as unknown", async () => {
+    await write(home, ".config/kyora/credentials.json", JSON.stringify({ [api]: { ...personal("alice", api), orgs: { acme: { ...org("acme", "alice").acme, actor: 42 } } }, [cloud]: { ...personal("alice", cloud), login: 42 } }))
+    await signIn(api, "alice", "bravo")
+    expect(await keyAt()).toBe("kyora_alice_bravo")
+  })
+})
+
+test("a login to another server keeps its org tokens as before", async () => {
+  const url = "https://kyora.example.test"
+  await seed({ [url]: personal("alice", url, { orgs: org("acme", "?") }) })
+  await signIn(url, "alice")
+  await orgUse(await configFor(url), "acme", true)
+  expect(await keyAt(url)).toBe("kyora_?_acme")
+})
+
+test("a logout while org use mints a token stands", async () => {
+  await seed({ [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL) })
+  const mint = spyOn(VmsClient.prototype, "orgToken").mockImplementation(async () => {
+    await removeLogin(path(), DEFAULT_URL)
+    return { token: "kyora_late", org: { id: "acme", login: "acme" }, actor: "alice", expiresAt: null } as unknown as Awaited<ReturnType<VmsClient["orgToken"]>>
+  })
+  try {
+    await expect(orgUse(await configFor(), "acme", true)).rejects.toThrow("changed meanwhile")
+    expect(await readCredentials(path())).toEqual({})
+  } finally {
+    mint.mockRestore()
+  }
 })
