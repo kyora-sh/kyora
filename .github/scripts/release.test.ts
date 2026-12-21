@@ -8,10 +8,17 @@ import {
   crateTag,
   goTag,
   lockVersion,
+  mavenChecksums,
+  mavenFiles,
+  mavenMetadata,
+  mavenTag,
+  mavenVersions,
   metadataProblems,
   needsRelease,
   npmPublished,
   pep440,
+  pomCommit,
+  pomVersion,
   publishOutcome,
   publishedCommit,
   pypiProgress,
@@ -24,7 +31,10 @@ import {
   withCargoLockVersion,
   withCargoVersion,
   withGitHead,
+  withJavaReadmeVersion,
   withLockVersion,
+  withPomCommit,
+  withPomVersion,
   withPyprojectVersion,
   withSourceCommit,
 } from "./release"
@@ -117,11 +127,13 @@ version = "0.0.0"
   expect(() => cargoLockVersion(member + member, "kyora")).toThrow("2 workspace entries")
 })
 
-test("preflight requires the exact SDK version in Rust and its PEP 440 form in Python", () => {
+test("preflight requires the exact SDK version in Rust and Java and its PEP 440 form in Python", () => {
   const ts = "1.2.3-rc.1"
   checkSdkVersion("rust", ts, ts)
+  checkSdkVersion("java", ts, ts)
   checkSdkVersion("python", "1.2.3rc1", ts)
   expect(() => checkSdkVersion("rust", "1.2.3", ts)).toThrow("sdk-version-sync")
+  expect(() => checkSdkVersion("java", "1.2.3", ts)).toThrow("sdk-version-sync")
   expect(() => checkSdkVersion("python", ts, ts)).toThrow("sdk-version-sync")
 })
 
@@ -264,4 +276,85 @@ test("after npm succeeds and PyPI fails, only missing release work remains", () 
     expect(sourceCommit(partial.projectUrls)).toBe(sha)
   }
   expect(pypiProgress("0.3.0", false, pypiRelease(pypiJson([wheel, sdist]))).missing).toEqual([])
+})
+
+test("the Java pom and both install snippets follow @kyora-sh/sdk", async () => {
+  const { version } = await Bun.file(join(root, "packages/sdk/typescript/package.json")).json()
+  const pom = await Bun.file(join(root, "packages/sdk/java/pom.xml")).text()
+  const readme = await Bun.file(join(root, "packages/sdk/java/README.md")).text()
+  expect(pomVersion(pom)).toBe(version)
+  expect(pomCommit(pom)).toBe("HEAD")
+  expect(pomVersion(readme)).toBe(version)
+  expect(readme).toContain(`implementation("sh.kyora:kyora-sdk:${version}")`)
+  const synced = withJavaReadmeVersion(readme, "1.2.3-rc.1")
+  expect(pomVersion(synced)).toBe("1.2.3-rc.1")
+  expect(synced).toContain('implementation("sh.kyora:kyora-sdk:1.2.3-rc.1")')
+})
+
+test("version sync preserves parent, dependency and plugin versions in the pom", () => {
+  const coordinate = "<groupId>sh.kyora</groupId><artifactId>kyora-sdk</artifactId><version>0.0.0</version>"
+  const pom = `<project><parent><version>1</version></parent>${coordinate}
+    <dependencies><dependency><version>2</version></dependency></dependencies>
+    <build><plugins><plugin><version>3</version></plugin></plugins></build></project>`
+  expect(withPomVersion(pom, "1.2.3-rc.1")).toBe(pom.replace("0.0.0", "1.2.3-rc.1"))
+  expect(() => withPomVersion(pom.replace(coordinate, ""), "1.2.3")).toThrow("no sh.kyora:kyora-sdk version")
+})
+
+test("a missing Maven tag goes on the commit in the published pom's scm tag", () => {
+  const name = mavenTag("1.2.3-rc.1")
+  expect(name).toBe("maven/kyora-sdk@1.2.3-rc.1")
+  const pom = "<project><configuration><tag>other</tag></configuration><scm><tag>HEAD</tag></scm></project>"
+  const stamped = withPomCommit(pom, sha)
+  expect(stamped).toBe(pom.replace("HEAD", sha))
+  expect(publishedCommit(name, pomCommit(stamped), "scm")).toBe(sha)
+  expect(() => publishedCommit(name, pomCommit(pom), "scm")).toThrow("names no commit")
+  expect(() => withPomCommit("<project><tag>HEAD</tag></project>", sha)).toThrow("no scm tag")
+})
+
+test("Maven uploads the jars and all checksums before the pom", () => {
+  const base = "sh/kyora/kyora-sdk/1.2.3/kyora-sdk-1.2.3"
+  const files = mavenFiles("1.2.3")
+  expect(files.at(-1)).toBe(`${base}.pom`)
+  const artifacts = [".pom", ".jar", "-sources.jar", "-javadoc.jar"]
+  expect(files.sort()).toEqual(artifacts.flatMap(file => ["", ".md5", ".sha1", ".sha256", ".sha512"].map(ext => base + file + ext)).sort())
+})
+
+test("Maven checksums contain only the lowercase hex digest of the bytes", () => {
+  expect(mavenChecksums(new Uint8Array([97, 98, 99]))).toEqual({
+    md5: "900150983cd24fb0d6963f7d28e17f72",
+    sha1: "a9993e364706816aba3e25717850c26c9cd0d89d",
+    sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    sha512: "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+  })
+})
+
+const now = new Date("2026-01-02T03:04:05.678+01:00")
+
+test("the first Maven version sets latest, release and a UTC timestamp", () => {
+  const xml = mavenMetadata(undefined, "0.9.0", now)!
+  expect(mavenVersions(xml)).toEqual(["0.9.0"])
+  expect(xml).toContain("<groupId>sh.kyora</groupId>")
+  expect(xml).toContain("<artifactId>kyora-sdk</artifactId>")
+  expect(xml).toContain("<latest>0.9.0</latest>")
+  expect(xml).toContain("<release>0.9.0</release>")
+  expect(xml).toContain("<lastUpdated>20260102020405</lastUpdated>")
+})
+
+test("Maven lists 0.10.0 after 0.9.0 and leaves an already listed version untouched", () => {
+  const first = mavenMetadata(undefined, "0.9.0", now)
+  const second = mavenMetadata(first, "0.10.0", now)!
+  expect(mavenVersions(second)).toEqual(["0.9.0", "0.10.0"])
+  expect(second).toContain("<latest>0.10.0</latest>")
+  expect(second).toContain("<release>0.10.0</release>")
+  expect(mavenMetadata(second, "0.9.0", new Date(0))).toBeUndefined()
+})
+
+test("a Maven prerelease can be latest but never release, even when published first", () => {
+  const first = mavenMetadata(undefined, "1.0.0-rc.10", now)!
+  expect(first).not.toContain("<release>")
+  const stable = mavenMetadata(first, "0.9.0", now)
+  const xml = mavenMetadata(stable, "1.0.0-rc.2", now)!
+  expect(mavenVersions(xml)).toEqual(["0.9.0", "1.0.0-rc.2", "1.0.0-rc.10"])
+  expect(xml).toContain("<latest>1.0.0-rc.10</latest>")
+  expect(xml).toContain("<release>0.9.0</release>")
 })
