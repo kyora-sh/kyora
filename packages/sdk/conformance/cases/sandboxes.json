@@ -89,10 +89,10 @@
           "method": "GET",
           "path": "/v1/sandboxes",
           "query": {"stats":"1"},
-          "reply": {"status":200,"json":{"account":"a","at":1,"sandboxes":[]}}
+          "reply": {"status":200,"json":{"account":"a","at":1,"sandboxes":[{"id":"sb_a","vcpus":1}]}}
         }
       ],
-      "expect": {"result":{"account":"a","at":1,"sandboxes":[]}}
+      "expect": {"result":{"account":"a","at":1,"sandboxes":[{"id":"sb_a","vcpus":1}]}}
     },
     {
       "method": "sandboxes.update",

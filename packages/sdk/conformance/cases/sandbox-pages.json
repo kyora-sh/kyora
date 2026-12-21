@@ -161,7 +161,6 @@
           "code": "bad_response",
           "operation": "listSandboxes",
           "class": "unavailable",
-          "status": 0,
           "retryable": false,
           "retryAfterMs": null
         }

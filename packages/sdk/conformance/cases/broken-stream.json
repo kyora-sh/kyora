@@ -1,0 +1,42 @@
+{
+  "rules": ["R40"],
+  "calls": [
+    {
+      "method": "storage.objects.getStream",
+      "args": {"bucket":"demo","key":"dir/file"},
+      "requests": [{"method":"GET","path":"/v1/storage/buckets/demo/o/dir/file","reply":{"status":200,"chunks":["ab"],"break":true}}],
+      "expect": {
+        "error": {
+          "code": "network_error",
+          "operation": "getObject",
+          "status": 0,
+          "class": "transient",
+          "retryable": true,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "files.downloadTar",
+      "args": {"sandbox":"sb_a","paths":["a","b c"]},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/files",
+          "query": {"path":["a","b c"]},
+          "reply": {"status":200,"chunks":["ab"],"break":true}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "network_error",
+          "operation": "pullFiles",
+          "status": 0,
+          "class": "transient",
+          "retryable": true,
+          "retryAfterMs": null
+        }
+      }
+    }
+  ]
+}

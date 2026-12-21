@@ -1,0 +1,14 @@
+{
+  "rules": ["R04"],
+  "calls": [
+    {
+      "method": "storage.objects.getStream",
+      "options": {"timeoutMs":2200},
+      "args": {"bucket":"demo","key":"dir/file"},
+      "requests": [{"method":"GET","path":"/v1/storage/buckets/demo/o/dir/file","reply":{"status":500,"chunks":["{"],"stall":true}}],
+      "expect": {
+        "error": {"code":"timeout","operation":"getObject","status":0,"class":"transient","retryable":true,"retryAfterMs":null}
+      }
+    }
+  ]
+}

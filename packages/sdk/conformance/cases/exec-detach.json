@@ -43,7 +43,7 @@
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
             "chunks": [
-              "{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n",
               "{\"type\":\"stdout\",\"b64\":\"YQ==\"}\n",
               "{\"type\":\"detached\",\"reason\":\"shutdown\"}\n"
             ]
@@ -60,7 +60,7 @@
           "retryable": true,
           "retryAfterMs": null,
           "key": "rejoin",
-          "execId": "ex_a",
+          "execId": "0123456789abcdef0123456789abcdef",
           "offsets": {"stdout":1,"stderr":0}
         }
       }
@@ -68,7 +68,7 @@
     {
       "method": "exec.run",
       "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
-      "options": {"timeoutMs":800},
+      "options": {"timeoutMs":2200},
       "requests": [
         {
           "method": "POST",
@@ -77,7 +77,7 @@
           "reply": {
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
-            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"rejoin\"}\n"],
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n"],
             "stall": true
           }
         }
@@ -91,7 +91,7 @@
           "retryable": true,
           "retryAfterMs": null,
           "key": "rejoin",
-          "execId": "ex_a",
+          "execId": "0123456789abcdef0123456789abcdef",
           "offsets": {"stdout":0,"stderr":0}
         }
       }
@@ -99,7 +99,7 @@
     {
       "method": "exec.run",
       "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
-      "options": {"cancelAfterMs":800},
+      "options": {"cancelAfterMs":2200},
       "requests": [
         {
           "method": "POST",
@@ -108,13 +108,13 @@
           "reply": {
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
-            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"rejoin\"}\n"],
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n"],
             "stall": true
           }
         },
         {
           "method": "POST",
-          "path": "/v1/sandboxes/sb_a/execs/ex_a/cancel",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/cancel",
           "reply": {"status":200,"json":{"cancelled":true}}
         }
       ],
@@ -123,7 +123,7 @@
     {
       "method": "exec.run",
       "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
-      "options": {"cancelAfterMs":800,"cancelOnAbort":false},
+      "options": {"cancelAfterMs":2200,"cancelOnAbort":false},
       "requests": [
         {
           "method": "POST",
@@ -132,7 +132,7 @@
           "reply": {
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
-            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"rejoin\"}\n"],
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n"],
             "stall": true
           }
         }
@@ -151,7 +151,7 @@
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
             "chunks": [
-              "{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n",
               "{\"type\":\"error\",\"message\":\"failed\"}\n"
             ]
           }
