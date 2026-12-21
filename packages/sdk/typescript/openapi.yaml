@@ -4,7 +4,7 @@ info:
   version: 1.0.0-beta.1
   summary: Sandboxes, snapshots, public URLs, pages, images and object storage on kyora cloud.
   description: |
-    The HTTP API the `kyora` CLI and integrators use at `https://cloud.kyora.sh`.
+    The HTTP API the `kyora` CLI and integrators use at `https://api.kyora.sh`.
 
     ## Conventions
 
@@ -38,7 +38,9 @@ info:
     name: kyora
     url: https://kyora.sh
 servers:
+  - url: https://api.kyora.sh
   - url: https://cloud.kyora.sh
+    description: Legacy host
 security:
   - bearer: []
 tags:

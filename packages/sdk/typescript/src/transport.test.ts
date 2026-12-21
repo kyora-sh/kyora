@@ -4,6 +4,20 @@ import { Kyora } from "./client.js"
 import { KyoraError } from "./errors.js"
 import { client, error, fakeFetch, json, sandbox } from "./testing/fake.js"
 
+test("baseUrl takes precedence over KYORA_VMS_URL and the default API host", () => {
+  const previous = process.env.KYORA_VMS_URL
+  try {
+    delete process.env.KYORA_VMS_URL
+    expect(new Kyora().transport.config.baseUrl).toBe("https://api.kyora.sh")
+    process.env.KYORA_VMS_URL = "https://cloud.kyora.sh/"
+    expect(new Kyora().transport.config.baseUrl).toBe("https://cloud.kyora.sh")
+    expect(new Kyora({ baseUrl: "https://kyora.test/" }).transport.config.baseUrl).toBe("https://kyora.test")
+  } finally {
+    if (previous === undefined) delete process.env.KYORA_VMS_URL
+    else process.env.KYORA_VMS_URL = previous
+  }
+})
+
 describe("path parameters", () => {
   test("dot segments are refused before anything is sent, so a URL never resolves them away", async () => {
     const { kyora, requests } = client(() => json(204, null))

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { ApiError, type CreateSpec, type VmsClient } from "../api"
+import { DEFAULT_URL } from "../client-config"
 import { collectExec } from "../exec"
 import { extractTar } from "../extract"
 import { gitMax, installHistory, prepareHistory, withHistory } from "../history"
@@ -105,7 +106,7 @@ async function credentialPlan(api: VmsClient, options: UpOptions, platform: bool
         `--unsafe-copy-credentials: the login in ${options.agent}/${slot.name} is readable by everything in the VM and may sign this laptop out. Revoke it if the VM ran code you do not trust.`,
     }
   }
-  if (!platform) throw new Error("sessions require kyora cloud; set KYORA_VMS_URL to https://cloud.kyora.sh, or pass --unsafe-copy-credentials <slot>")
+  if (!platform) throw new Error(`sessions require kyora cloud; set KYORA_VMS_URL to ${DEFAULT_URL}, or pass --unsafe-copy-credentials <slot>`)
   if (options.agent !== "claude") throw new Error(`${adapter.label} sessions require --unsafe-copy-credentials <slot>`)
   const { credentials } = await listCredentials(api)
   const usable = credentials.filter((credential) => credential.provider === "claude" && credential.cloudOwned && credential.state !== "revoked")
@@ -651,7 +652,7 @@ async function uploaded(credential: CloudCredential, fromSlot: boolean): Promise
  * slot's copy is spent then, and `creds return` brings the live one back), or with --force.
  */
 export async function credsSync(api: VmsClient, options: SyncOptions): Promise<number> {
-  if ((await api.kind()) !== "platform") throw new Error("credential sync requires kyora cloud; set KYORA_VMS_URL to https://cloud.kyora.sh")
+  if ((await api.kind()) !== "platform") throw new Error(`credential sync requires kyora cloud; set KYORA_VMS_URL to ${DEFAULT_URL}`)
   const done: CloudCredential[] = []
   const refused: Array<{ slot: string; why: string }> = []
   const unchanged: string[] = []

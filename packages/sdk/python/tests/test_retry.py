@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fakes import error, hang, json, sandbox
 
-from kyora import AsyncKyora, KyoraError, Retry
+from kyora import AsyncKyora, Kyora, KyoraError, Retry
 
 pytestmark = pytest.mark.anyio
 
@@ -411,7 +411,25 @@ def test_the_token_defaults_to_kyora_token(monkeypatch):
     monkeypatch.setenv("KYORA_TOKEN", "kyora_env")
     assert AsyncKyora().transport._token == "kyora_env"
     assert AsyncKyora(token="kyora_arg").transport._token == "kyora_arg"
-    assert AsyncKyora().transport.base_url == "https://cloud.kyora.sh"
+
+
+async def test_base_url_precedence(monkeypatch):
+    monkeypatch.delenv("KYORA_VMS_URL", raising=False)
+    async with AsyncKyora() as default:
+        assert default.transport.base_url == "https://api.kyora.sh"
+    monkeypatch.setenv("KYORA_VMS_URL", "https://cloud.kyora.sh/")
+    async with AsyncKyora() as configured:
+        assert configured.transport.base_url == "https://cloud.kyora.sh"
+    async with AsyncKyora(base_url="https://kyora.test/") as explicit:
+        assert explicit.transport.base_url == "https://kyora.test"
+
+
+def test_sync_base_url_precedence(monkeypatch):
+    monkeypatch.setenv("KYORA_VMS_URL", "https://cloud.kyora.sh/")
+    with Kyora() as configured:
+        assert configured.aio.transport.base_url == "https://cloud.kyora.sh"
+    with Kyora(base_url="https://kyora.test/") as explicit:
+        assert explicit.aio.transport.base_url == "https://kyora.test"
 
 
 async def test_a_read_whose_body_fails_is_retried(client):

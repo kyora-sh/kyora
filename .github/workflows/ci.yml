@@ -125,9 +125,9 @@ jobs:
       - run: uv run pytest
 
   lint:
-    uses: kyora-sh/kyora-workflows/.github/workflows/ts-lint.yml@v1.4
+    uses: ./.github/workflows/ts-lint.yml
     with:
-      runner: kyora-2x4-apac
+      runner: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
       args: .
 
   ci-ok:
