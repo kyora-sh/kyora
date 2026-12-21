@@ -160,6 +160,7 @@ export async function sessionMain(argv: string[]): Promise<number> {
   if (verb === "list") return list(json)
 
   const api = new VmsClient(await loadConfig())
+  api.machineOutput = json
   switch (verb) {
     case "up":
     case "detach": {

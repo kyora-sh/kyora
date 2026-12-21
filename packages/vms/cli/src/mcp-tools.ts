@@ -56,6 +56,7 @@ export async function toolContext(signal: AbortSignal, env: Record<string, strin
   if (!config.key) throw new Error(`not logged in to ${config.url}: run \`kyora login\` in a terminal (the next call picks it up), or set KYORA_TOKEN in the MCP server's environment`)
   const progress = (message: string) => note(message)
   const api = new VmsClient(config)
+  api.machineOutput = true
   return {
     api,
     config,

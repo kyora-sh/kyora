@@ -716,7 +716,7 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-async function apiError(action: string, response: Response, kind: Kind, hints = true): Promise<ApiError> {
+async function apiError(action: string, response: Response, kind: Kind, hints = true, machineOutput = false): Promise<ApiError> {
   const text = await response.text().catch(() => "")
   let code: string | undefined
   let message: string | undefined
@@ -742,15 +742,23 @@ async function apiError(action: string, response: Response, kind: Kind, hints = 
     if (text.trim() && !text.trimStart().startsWith("<")) message = text.trim().slice(0, 200)
   }
   message ??= `the server request failed (HTTP ${response.status})`
+  after ??= retryAfterMs(response.headers.get("retry-after"))
   const final = said === false
+  const explain503 = !machineOutput && response.status === 503 && code !== "no_capacity" && code !== "capacity"
+  if (explain503) {
+    const label = code || "HTTP 503"
+    if (!message.includes(label)) message += ` (${label})`
+    if (!final && after) message += `; retry after ${Math.ceil(after / 1000)} s`
+  }
+  const statusHint = final || explain503 ? undefined : HINTS[kind][response.status]
   // a private network's or a token constraint's refusal says itself what to do; a status's generic hint would mislead
   const own = code !== undefined && (/^(?:privnet|network)_/.test(code) || code === "token_constraint")
   const hint = hints && !own
     ? code === "image_unavailable"
       ? kind === "platform" ? "`kyora vms images` shows availability; choose an available region or ask an admin to build the profile" : "build this profile on the host before retrying"
-      : ((code === "quota_exceeded" && action.startsWith("snapshot ") ? SHARED_CODE_HINTS.snapshot_quota : undefined) ?? (kind === "platform" && code ? CODE_HINTS[code] : undefined) ?? (code ? SHARED_CODE_HINTS[code] : undefined) ?? (final ? undefined : HINTS[kind][response.status]))
+      : ((code === "quota_exceeded" && action.startsWith("snapshot ") ? SHARED_CODE_HINTS.snapshot_quota : undefined) ?? (kind === "platform" && code ? CODE_HINTS[code] : undefined) ?? (code ? SHARED_CODE_HINTS[code] : undefined) ?? statusHint)
     : undefined
-  return new ApiError(`${action}: ${message}${hint ? `; ${hint}` : ""}`, response.status, code, after ?? retryAfterMs(response.headers.get("retry-after")), ended, said, endedCause)
+  return new ApiError(`${action}: ${message}${hint ? `; ${hint}` : ""}`, response.status, code, after, ended, said, endedCause)
 }
 
 /**
@@ -815,6 +823,8 @@ export class VmsClient {
   private detected: Kind | null = null
   /** @internal */
   hasAnswered = false
+  /** @internal */
+  machineOutput = false
   /** when an exec of ours last delivered its exit, by sandbox: a 409 exec_busy right after it is that exec's slot, still being freed */
   private readonly exited = new Map<string, number>()
 
@@ -928,7 +938,7 @@ export class VmsClient {
     }
     if (!response.ok && !options.accept?.includes(response.status)) {
       const body = options.preserveErrorBody ? await response.clone().json().catch(() => null) : null
-      const error = await apiError(action, response, this.guess() ?? "vmd", !options.noHint)
+      const error = await apiError(action, response, this.guess() ?? "vmd", !options.noHint, this.machineOutput)
       throw options.preserveErrorBody ? new ApiResponseError(error, body) : error
     }
     return response
@@ -1060,10 +1070,12 @@ export class VmsClient {
       signal?.throwIfAborted()
       const response = await this.send("create sandbox", "POST", "/v1/sandboxes", { json, timeout: createTimeout(json), headers, accept: [500, 503] })
       if (response.ok) return response
-      const error = await apiError("create sandbox", response.clone(), "platform")
+      const error = await apiError("create sandbox", response.clone(), "platform", true, this.machineOutput)
       const keyed = response.headers.get("idempotency-key") === key && (error.code === "do_reset" || error.code === "internal")
       if (finalRefusal(error) || !keyed || attempt >= KEYED_CREATE_TRIES) throw error
-      await pause(Math.min(RESET_MAX_WAIT_MS, Math.max(500, error.retryAfterMs ?? 2_000)), signal)
+      const wait = Math.max(500, error.retryAfterMs ?? 2_000)
+      if (wait > RESET_MAX_WAIT_MS) throw error
+      await pause(wait, signal)
     }
   }
 

@@ -7,12 +7,12 @@ afterEach(() => { globalThis.fetch = realFetch })
 const reset = (retryAfter = "0") => Response.json({ error: "do_reset", message: "kyora cloud restarted while it answered; try again" }, { status: 503, headers: { "retry-after": retryAfter } })
 const client = () => new VmsClient({ url: "https://cloud.test", key: "kyora_test" })
 
-function serve(answers: Array<() => Response>): { calls: Array<{ method: string; path: string; at: number }> } {
+function serve(answers: Array<(headers: Headers) => Response>): { calls: Array<{ method: string; path: string; at: number }> } {
   const calls: Array<{ method: string; path: string; at: number }> = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ method: init?.method ?? "GET", path: new URL(String(input)).pathname, at: Date.now() })
     const next = answers[Math.min(calls.length - 1, answers.length - 1)]!
-    return next()
+    return next(new Headers(init?.headers))
   }) as typeof fetch
   return { calls }
 }
@@ -67,6 +67,29 @@ test("a create answered do_reset is never sent again", async () => {
   await expect(client().create({ image: "default" } as never)).rejects.toMatchObject({ status: 503, code: "do_reset" })
   expect(calls.filter((call) => call.method === "POST")).toHaveLength(1)
   expect(calls).toHaveLength(1)
+})
+
+const keyedReset = (seconds: string) => (headers: Headers) => {
+  const response = reset(seconds)
+  response.headers.set("idempotency-key", headers.get("idempotency-key")!)
+  return response
+}
+
+test("a keyed create waits for a short Retry-After before repeating", async () => {
+  const { calls } = serve([keyedReset("1"), () => Response.json({ id: "sb_a" }, { status: 201 })])
+  expect(await client().create({})).toMatchObject({ id: "sb_a" })
+  expect(calls.map((call) => call.method)).toEqual(["POST", "POST"])
+  expect(calls[1]!.at - calls[0]!.at).toBeGreaterThanOrEqual(900)
+})
+
+test("a keyed create stops after one POST when Retry-After exceeds the wait limit", async () => {
+  const { calls } = serve([keyedReset("11")])
+  const started = Date.now()
+  await expect(client().create({})).rejects.toMatchObject({
+    status: 503, code: "do_reset", retryAfterMs: 11_000, message: expect.stringContaining("(do_reset); retry after 11 s"),
+  })
+  expect(calls.map((call) => call.method)).toEqual(["POST"])
+  expect(Date.now() - started).toBeLessThan(1_000)
 })
 
 test("a create whose do_reset or internal error carries its key back is sent again with the same key, and only then", async () => {
