@@ -1,7 +1,11 @@
 use crate::{Error, Result, wire::*};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+};
 use bytes::Bytes;
 use futures::{Stream, StreamExt, TryStreamExt};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use reqwest::{
     Response, Url,
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT},
@@ -9,8 +13,9 @@ use reqwest::{
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
-    fmt,
+    fmt::{self, Write},
     pin::Pin,
     sync::{
         Arc,
@@ -403,6 +408,44 @@ pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> 
     response.bytes().await.map_err(|_| Error::network(op))
 }
 
+fn contains_encoded_token(value: &str, token: &str) -> bool {
+    if value.len() < token.len() {
+        return false;
+    }
+    let mut hex = String::with_capacity(token.len() * 2);
+    for byte in token.bytes() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    let variants = [
+        STANDARD_NO_PAD.encode(token),
+        URL_SAFE_NO_PAD.encode(token),
+        hex,
+    ];
+    let mut text = Cow::Borrowed(value);
+    for depth in 0..=2 {
+        if variants.iter().any(|s| text.contains(s.as_str())) || (depth > 0 && text.contains(token))
+        {
+            return true;
+        }
+        if depth == 2 || !text.contains(['%', '\\']) {
+            break;
+        }
+        let escaped = text
+            .replace("\\u00", "%")
+            .replace("\\x", "%")
+            .replace("\\/", "/")
+            .replace("\\\"", "\"")
+            .replace("\\'", "'")
+            .replace("\\\\", "\\");
+        let decoded = percent_decode_str(&escaped).decode_utf8_lossy();
+        if decoded == text {
+            break;
+        }
+        text = Cow::Owned(decoded.into_owned());
+    }
+    false
+}
+
 impl Client {
     pub fn accepts_binary(id: &str) -> Result<bool> {
         Ok(operation(id)?.input == BodyKind::Binary)
@@ -435,6 +478,7 @@ impl Client {
     }
     pub(crate) fn redact(&self, value: &str) -> String {
         match &self.config.token {
+            Some(t) if contains_encoded_token(value, t) => "[redacted]".into(),
             Some(t) => value.replace(t, "[redacted]"),
             None => value.into(),
         }

@@ -217,6 +217,30 @@ async fn failed_restore_retries_and_reports_orphans() {
 }
 
 #[tokio::test]
+async fn blank_ticket_fails_before_progress() {
+    let server = Server::new().await;
+    let sandboxes = server.client.sandboxes();
+    let mut body = queued();
+    body["ticket"] = json!(" \t\n");
+    let mut reported = false;
+    let options = WaitOptions {
+        on_progress: Some(Box::new(|_| reported = true)),
+        ..Default::default()
+    };
+    let (result, _) = tokio::join!(
+        timeout(
+            Duration::from_secs(2),
+            sandboxes.create(Default::default(), options)
+        ),
+        server.reply(202, body)
+    );
+    let err = result.unwrap().unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("bad_response", 202));
+    assert_eq!(err.operation, Some("createSandbox"));
+    assert!(!reported);
+}
+
+#[tokio::test]
 async fn queue_rejects_empty_sandbox_ids() {
     let server = Server::new().await;
     let sandboxes = server.client.sandboxes();
@@ -255,6 +279,37 @@ async fn one_attempt_can_be_overridden() {
         }
     );
     result.unwrap();
+}
+
+#[tokio::test]
+async fn encoded_token_echoes_stay_out_of_errors() {
+    let server = Server::configured(ClientOptions {
+        token: Some("ab?cde".into()),
+        ..Default::default()
+    })
+    .await;
+    for echo in [
+        "ab%3Fcde",
+        "ab%253fcde",
+        r"ab\u003fcde",
+        r"ab\x3fcde",
+        "YWI/Y2Rl",
+        "YWI_Y2Rl",
+        "61623f636465",
+    ] {
+        let (result, _) = tokio::join!(
+            server.client.me(Default::default()),
+            server.reply(
+                400,
+                json!({"error":echo, "message": format!("invalid {echo}")})
+            )
+        );
+        let err = result.unwrap_err();
+        assert!(!format!("{err:?}").contains(echo));
+        assert!(!serde_json::to_string(&err).unwrap().contains(echo));
+        assert!(err.message.contains("[redacted]"));
+        assert_eq!(err.code, "[redacted]");
+    }
 }
 
 #[tokio::test]

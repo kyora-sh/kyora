@@ -42,7 +42,7 @@ impl Placement {
         let status = response.status().as_u16();
         let placement = decode(op, status, &read(op, response).await?)?;
         let valid = match &placement {
-            Self::Queued(t) => status == 202 && t.status == "queued" && !t.ticket.is_empty(),
+            Self::Queued(t) => status == 202 && t.status == "queued" && !t.ticket.trim().is_empty(),
             Self::Placed(s) => !s.id.is_empty(),
         };
         if !valid {
@@ -280,7 +280,7 @@ impl<'a> Sandboxes<'a> {
                 }
                 Err(e)
                     if failures < 8
-                        && !e.refused
+                        && e.retryable
                         && (matches!(e.status, 502 | 504)
                             || matches!(e.code.as_str(), "network_error" | "do_reset")
                             || e.code.starts_with("http_")) =>
