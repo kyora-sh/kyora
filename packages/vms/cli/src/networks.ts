@@ -1,10 +1,10 @@
 import { ApiError, type CreateSpec, type PrivateNetwork, type VmsClient } from "./api"
 
 export const NetworkUsage = `usage:
-  kyora vms networks create <name> --cidr <cidr> [--json]   create a private IPv4 subnet
-  kyora vms networks ls [--json]                  your private networks
-  kyora vms networks show <id|name> [--json]      network details and members
-  kyora vms networks rm <id|name> [--json]        remove an empty network`
+  kyora vm networks create <name> --cidr <cidr> [--json]    create a private IPv4 subnet
+  kyora vm networks ls [--json]                   your private networks
+  kyora vm networks show <id|name> [--json]       network details and members
+  kyora vm networks rm <id|name> [--json]         remove an empty network`
 
 type Print = (line: string) => void
 
@@ -56,7 +56,7 @@ export async function networksCommand(api: VmsClient, args: { positionals: strin
     if (target !== undefined) usage(NetworkUsage)
     const networks = await api.networks()
     if (args.json) print(JSON.stringify({ networks }))
-    else if (!networks.length) print("no private networks yet: kyora vms networks create <name> --cidr <cidr>")
+    else if (!networks.length) print("no private networks yet: kyora vm networks create <name> --cidr <cidr>")
     else printNetworks(networks, print)
     return 0
   }

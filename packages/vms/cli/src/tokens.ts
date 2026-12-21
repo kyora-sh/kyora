@@ -8,9 +8,9 @@ import { printTable } from "./session"
 import { memoryMb, parseSeconds, positiveInt } from "./units"
 
 const HELP = `usage:
-  kyora vms tokens create <name> --scope CAPABILITY... [options]
-  kyora vms tokens ls [--org ORG] [--json]
-  kyora vms tokens revoke <id> [--org ORG] [--json]
+  kyora vm tokens create <name> --scope CAPABILITY... [options]
+  kyora vm tokens ls [--org ORG] [--json]
+  kyora vm tokens revoke <id> [--org ORG] [--json]
 
 Capabilities: vms:read, vms:write, vms:exec, vms:share, public-urls, images, images:build, storage, storage:presign, projects:read, deploys
 
@@ -67,7 +67,7 @@ export async function tokensMain(args: string[]): Promise<number> {
   const config = await loadConfig()
   if (values.org && config.keySource === config.credentials) {
     const personal = (await readLogin(config.credentials, config.url)).stored?.token
-    if (!personal) throw new Error(`there is no personal login for ${config.url} here; run kyora vms login`)
+    if (!personal) throw new Error(`there is no personal login for ${config.url} here; run kyora vm login`)
     config.key = personal
   }
   const api = new VmsClient(config)

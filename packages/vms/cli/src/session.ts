@@ -25,10 +25,10 @@ export function printTable(rows: string[][]): void {
 }
 
 /**
- * Prints only the id on stdout, so `id=$(kyora vms create)` works. With no room on kyora cloud it
+ * Prints only the id on stdout, so `id=$(kyora vm create)` works. With no room on kyora cloud it
  * waits in line up to `wait` seconds; Ctrl-C meanwhile takes it out of line, and a sandbox that
  * arrives after a Ctrl-C is destroyed rather than printed. With `open`, also opens its desktop as
- * `kyora vms desktop` does; the sandbox stays and is printed when that fails.
+ * `kyora vm desktop` does; the sandbox stays and is printed when that fails.
  */
 export async function create(api: VmsClient, spec: CreateSpec, wait: number, asJson: boolean, open = false): Promise<number> {
   const interrupt = new Interrupt()
@@ -67,7 +67,7 @@ async function openNew(api: VmsClient, sandbox: Sandbox, asJson: boolean): Promi
   } catch (error) {
     if (asJson) printJson(sandbox)
     const gone = error instanceof ApiError && error.status === 404 ? await sandboxEnded(api, id, interrupt.signal) : null
-    note(gone ?? `${id} is running, its desktop is not open: try kyora vms desktop ${id}, or end it with kyora vms rm ${id}`)
+    note(gone ?? `${id} is running, its desktop is not open: try kyora vm desktop ${id}, or end it with kyora vm rm ${id}`)
     if (interrupt.interrupted) return interrupt.code!
     throw error
   } finally {
@@ -270,7 +270,7 @@ async function cloudHealth(api: VmsClient, config: Config, status: Health, asJso
   const capacity = status.capacity
   console.log(`${status.ok ? "ok" : "not ok"} · ${config.url} · kyora cloud`)
   if (capacity) console.log(`capacity: ${capacity.vcpusFree ?? "?"} vCPU, ${capacity.memoryMbFree !== undefined ? memory(capacity.memoryMbFree) : "?"} RAM free`)
-  if (!config.key) console.log("token: not logged in (`kyora vms login`)")
+  if (!config.key) console.log("token: not logged in (`kyora vm login`)")
   else if (token.accepted) console.log(`token: accepted (from ${token.source}) as ${token.login}, ${token.sandboxes} sandbox${token.sandboxes === 1 ? "" : "es"} running`)
   else console.log(`token: rejected (from ${token.source}): ${token.error}`)
   return ready ? 0 : FAILED
@@ -293,7 +293,7 @@ function machineStatus(node: NodeInfo, now = Date.now()): string {
 /** kyora cloud's machines, their sizes, versions and load: an admin's view (anyone else gets none) */
 export async function nodes(api: VmsClient, asJson: boolean): Promise<number> {
   if ((await api.kind()) !== "platform") {
-    throw new Error(`${api.url} does not support nodes. Run \`kyora vms health\` to check capacity`)
+    throw new Error(`${api.url} does not support nodes. Run \`kyora vm health\` to check capacity`)
   }
   const machines = await api.nodes()
   if (asJson) {
@@ -301,7 +301,7 @@ export async function nodes(api: VmsClient, asJson: boolean): Promise<number> {
     return 0
   }
   if (machines.length === 0) {
-    console.log("no machines listed: only admins see machines; `kyora vms regions` shows the room in each region")
+    console.log("no machines listed: only admins see machines; `kyora vm regions` shows the room in each region")
     return 0
   }
   const admin = machines.some((node) => node.capacity !== undefined)

@@ -31,108 +31,108 @@ import { MAX_SHARDS } from "./shard"
 import { remotePath, WORK } from "./transfer"
 import { diskGb, memoryMb, parseSeconds, positiveInt } from "./units"
 
-export const HELP = `kyora vms: run commands in disposable VMs
+export const HELP = `kyora vm: run commands in disposable VMs
 
 happy path:
-  kyora vms new [name] [-- cmd…]            start a fresh VM and enter its shell
-  kyora vms ls [name|id-prefix]             your sandboxes, by name
-  kyora vms usage [--json]                 monthly spend estimate and spend limit
-  kyora vms top [--once|--json]             live usage of your running VMs (--interval 2, --region ID)
-  kyora vms attach [name|id-prefix]         back into its main shell (also ssh)
-  kyora vms rm <name|id-prefix>… | --all    destroy sandboxes (--all confirms; --yes for scripts)
-  kyora vms run [options] -- <cmd…>        upload this directory, run <cmd> in a fresh
+  kyora vm new [name] [-- cmd…]             start a fresh VM and enter its shell
+  kyora vm ls [name|id-prefix]              your sandboxes, by name
+  kyora vm usage [--json]                   monthly spend estimate and spend limit
+  kyora vm top [--once|--json]              live usage of your running VMs (--interval 2, --region ID)
+  kyora vm attach [name|id-prefix]          back into its main shell (also ssh)
+  kyora vm rm <name|id-prefix>… | --all     destroy sandboxes (--all confirms; --yes for scripts)
+  kyora vm run [options] -- <cmd…>          upload this directory, run <cmd> in a fresh
                                             sandbox, stream its output, fetch --out, destroy
 
 more commands (every sandbox argument accepts a name, id or unique id prefix):
-  kyora vms rename <x> <name>               change a sandbox name
-  kyora vms ttl <x> <duration|none>         set total lifetime from creation
-  kyora vms completion bash|zsh|fish        shell completions with sandbox names
-  kyora vms create [name] [options]         start a sandbox, print its id; --open also opens its desktop in
-                                            your browser, as kyora vms desktop does (--image desktop)
-  kyora vms network <id> --allow HOST... [--no-registries | --none]
+  kyora vm rename <x> <name>                change a sandbox name
+  kyora vm ttl <x> <duration|none>          set total lifetime from creation
+  kyora vm completion bash|zsh|fish         shell completions with sandbox names
+  kyora vm create [name] [options]          start a sandbox, print its id; --open also opens its desktop in
+                                            your browser, as kyora vm desktop does (--image desktop)
+  kyora vm network <id> --allow HOST... [--no-registries | --none]
                                             replace allowed hosts, optionally drop registries
                                             --no-registries keeps omitted hosts; --none clears them
                                             unless --allow supplies a replacement
-  kyora vms exec <id> [options] -- <cmd…>   run a command in a sandbox
-  kyora vms push <id> [dir] [--dest /work]  upload a directory (git-aware, like run; --no-git,
+  kyora vm exec <id> [options] -- <cmd…>    run a command in a sandbox
+  kyora vm push <id> [dir] [--dest /work]   upload a directory (git-aware, like run; --no-git,
                                             --git, --git-depth, --git-base, --shards too)
-  kyora vms pull <id> <path>… [--to dir]    download sandbox paths and unpack them here
-  kyora vms screenshot <id> [-o file.png]   a screenshot of a desktop sandbox's screen (--image desktop)
-  kyora vms computer <id> <action> [args…]  drive its desktop: left_click 640 400, type "hello", key ctrl+l,
+  kyora vm pull <id> <path>… [--to dir]     download sandbox paths and unpack them here
+  kyora vm screenshot <id> [-o file.png]    a screenshot of a desktop sandbox's screen (--image desktop)
+  kyora vm computer <id> <action> [args…]   drive its desktop: left_click 640 400, type "hello", key ctrl+l,
                                             scroll down 5, … (actions under "desktop" below)
-  kyora vms shell <id> [-- cmd…]            a terminal in the sandbox: a tmux session that keeps running
+  kyora vm shell <id> [-- cmd…]             a terminal in the sandbox: a tmux session that keeps running
                                             when you detach or the network drops (options under "shell")
-  kyora vms share <x> screen|tty:SESSION   show a live run to your team, view only (--ttl 2h); another X display
+  kyora vm share <x> screen|tty:SESSION     show a live run to your team, view only (--ttl 2h); another X display
                                             with --socket PATH [--xauthority PATH], a constrained viewer --quality low;
                                             --mode broadcast for larger audiences, --mode vnc (default);
                                             a broadcast's --keys full shows viewers the characters typed (masked by default);
                                             --record BUCKET[/PREFIX] keeps it as fMP4 and HLS in your bucket (a broadcast),
                                             in segments of --segment-seconds N (2-10, default 10)
-  kyora vms share <x> --list|--revoke ID   list active shares or revoke one and close its viewers
-  kyora vms share <x> screen --control      print a link to the desktop with full control (--ttl 2h, at most 24h);
+  kyora vm share <x> --list|--revoke ID     list active shares or revoke one and close its viewers
+  kyora vm share <x> screen --control       print a link to the desktop with full control (--ttl 2h, at most 24h);
                                             --list shows it, --revoke ID ends it, desktop <x> --stop ends all;
                                             an account without durable links gets one that must be opened
                                             within 60 s, and --ttl does not apply to it
-  kyora vms desktop <x> [--no-open]         open a desktop sandbox's screen in your browser, full control, behind
+  kyora vm desktop <x> [--no-open]          open a desktop sandbox's screen in your browser, full control, behind
                                             your kyora login; prints its URL (run it again to sign in again);
                                             --no-open and --json print the 60 s sign-in link instead of opening it
-  kyora vms desktop <x> --stop              end the desktop link and close its viewers
-  kyora vms expose <id> <port> [--name label] [--public] [--trusted]   print a private URL through kyora cloud
-  kyora vms expose [<id>] --list            list exposed ports, or all held names
-  kyora vms unexpose [<id>] <label>         release a name (30-day cooldown for other accounts)
-  kyora vms snapshot <x> [--full] [--name N] [--ttl 7d] [--no-wait]
+  kyora vm desktop <x> --stop               end the desktop link and close its viewers
+  kyora vm expose <id> <port> [--name label] [--public] [--trusted]    print a private URL through kyora cloud
+  kyora vm expose [<id>] --list             list exposed ports, or all held names
+  kyora vm unexpose [<id>] <label>          release a name (30-day cooldown for other accounts)
+  kyora vm snapshot <x> [--full] [--name N] [--ttl 7d] [--no-wait]
                                             save a sandbox's files (--full: memory too, if allowed); prints snap_…
-  kyora vms snapshot ls | show <snap> | rm <snap>…
-                                            your snapshots (also kyora vms snapshots)
-  kyora vms restore <snap> [create options] [--no-resume]
+  kyora vm snapshot ls | show <snap> | rm <snap>…
+                                            your snapshots (also kyora vm snapshots)
+  kyora vm restore <snap> [create options] [--no-resume]
                                             a new sandbox from a snapshot; waits until it runs
-  kyora vms ls --label key=value            only sandboxes with that label (repeatable)
-  kyora vms domain add <hostname> --to <label> [--dcv http|txt]
+  kyora vm ls --label key=value             only sandboxes with that label (repeatable)
+  kyora vm domain add <hostname> --to <label> [--dcv http|txt]
                                             serve a public name on your own domain: prints the DNS
                                             records to add (a CNAME to custom.kyora.run); --page <name>
                                             instead of --to serves one of your public pages
-  kyora vms domain ls | status <hostname> | rm <hostname>
+  kyora vm domain ls | status <hostname> | rm <hostname>
                                             your custom domains and their current status
-  kyora vms networks create <name> --cidr <cidr>
+  kyora vm networks create <name> --cidr <cidr>
                                             a private IPv4 subnet your sandboxes can join (--private-network)
-  kyora vms networks ls | show <id|name> | rm <id|name>
+  kyora vm networks ls | show <id|name> | rm <id|name>
                                             your private networks and their members (--json)
-  kyora vms resize <id> --disk <size>       grow a running sandbox disk, for example --disk 60G
-  kyora vms health                          is the host up, is the key accepted
-  kyora vms regions [default <id>|global]   kyora cloud's regions, what is free in each, and
+  kyora vm resize <id> --disk <size>        grow a running sandbox disk, for example --disk 60G
+  kyora vm health                           is the host up, is the key accepted
+  kyora vm regions [default <id>|global]    kyora cloud's regions, what is free in each, and
                                             where your creates go; make one your default
-  kyora vms images [--json]                 fleet image availability
-  kyora vms images build <profile> --node <name> | --all   admin: rebuild now
-  kyora vms image build [kyora.image.json]  build your image from a spec in a throwaway sandbox and store it
+  kyora vm images [--json]                  fleet image availability
+  kyora vm images build <profile> --node <name> | --all    admin: rebuild now
+  kyora vm image build [kyora.image.json]   build your image from a spec in a throwaway sandbox and store it
                                             as name@N (the same spec, files and base: reused at once); --json,
                                             --name N, --region R; create --image name[@N] boots it
-  kyora vms images build <name> --from gha-runner [--file setup.sh] [--package P]... [--allow HOST]...
+  kyora vm images build <name> --from gha-runner [--file setup.sh] [--package P]... [--allow HOST]...
                                             the same from a setup script or packages on a kyora image: a CI
                                             class image or --image; --allow is build.allow; images is image
                                             for every subcommand
-  kyora vms image check [dir]               what CI makes of dir/.github/kyora.yml: each warning, exit 1 when
+  kyora vm image check [dir]                what CI makes of dir/.github/kyora.yml: each warning, exit 1 when
                                             it refuses some (a Dockerfile, a file it can't read); --json
-  kyora vms image lock [kyora.image.json]   pin the newest version in kyora.image.lock: create --image name
+  kyora vm image lock [kyora.image.json]    pin the newest version in kyora.image.lock: create --image name
                                             here boots the pinned one
-  kyora vms image ls | versions <name> | rm <name@N|img_…> | usage
+  kyora vm image ls | versions <name> | rm <name@N|img_…> | usage
                                             your images by name, one name's versions, delete one, storage
-  kyora vms image push <file.ext4> --name N [--region R]   store an ext4 you built yourself as name's next version
-  kyora vms nodes                           kyora cloud's machines (admins only)
-  kyora vms session …                       move a Claude Code session to a VM and back
-                                            (also \`kyora session …\`; \`kyora vms session --help\`)
-  kyora vms storage …                       private object storage: buckets, put, get, ls, rm,
-                                            presign (\`kyora vms storage --help\`)
+  kyora vm image push <file.ext4> --name N [--region R]    store an ext4 you built yourself as name's next version
+  kyora vm nodes                            kyora cloud's machines (admins only)
+  kyora vm session …                        move a Claude Code session to a VM and back
+                                            (also \`kyora session …\`; \`kyora vm session --help\`)
+  kyora vm storage …                        private object storage: buckets, put, get, ls, rm,
+                                            presign (\`kyora vm storage --help\`)
 
 account (kyora cloud):
-  kyora vms login [--url URL]               sign in through the browser; the token is kept
+  kyora vm login [--url URL]                sign in through the browser; the token is kept
                                             in ~/.config/kyora/credentials.json (0600)
-  kyora vms login --org ORG                 a token that acts as an org you're in (its sandboxes,
+  kyora vm login --org ORG                  a token that acts as an org you're in (its sandboxes,
                                             caps and tokens are shared by its members)
-  kyora vms org ls                          your orgs, and which account commands act as
-  kyora vms org use <org>|personal          act as that org from now on (or as yourself again)
-  kyora vms logout [--url URL]              forget the tokens for that server here
-  kyora vms whoami                          whose token is in use
-  kyora vms tokens create|ls|revoke         scoped API tokens (tokens --help for options)
+  kyora vm org ls                           your orgs, and which account commands act as
+  kyora vm org use <org>|personal           act as that org from now on (or as yourself again)
+  kyora vm logout [--url URL]               forget the tokens for that server here
+  kyora vm whoami                           whose token is in use
+  kyora vm tokens create|ls|revoke          scoped API tokens (tokens --help for options)
 
 sandbox (run, create, new):
   --no-share        never allow view share links, for this sandbox or restores of its snapshots
@@ -160,7 +160,7 @@ sandbox (run, create, new):
   --image NAME      the guest image, e.g. desktop (default: $KYORA_VMS_IMAGE, else the machine's
                     default image); desktop for a screen to drive (computer use); one of your
                     account's images as name (its newest; the version kyora.image.lock pins, if
-                    this directory has one), name@N, name@sha256:… or img_… (kyora vms image ls)
+                    this directory has one), name@N, name@sha256:… or img_… (kyora vm image ls)
   --arch arm64      create only, Linux on Apple silicon (limited capacity). Boots desktop
                     on network open. Use --open --json for desktopLink.loginUrl.
   --os linux|macos|windows  macos (create and run) boots macOS on arm64 (image macos-15)
@@ -214,9 +214,9 @@ run:
   --to DIR          where --out lands (default --dir), laid out as under /work
   --keep            keep the sandbox and print its id instead of destroying it. Without it,
                     an --out that failed to download (not a missing path) or a lost stream
-                    keeps it 1h (KYORA_VMS_KEEP_ON_FAILURE_TTL, seconds) for kyora vms pull,
+                    keeps it 1h (KYORA_VMS_KEEP_ON_FAILURE_TTL, seconds) for kyora vm pull,
                     and a command its exec limit refused on every try (it never ran) keeps it
-                    as long, or until its idle timeout, for kyora vms exec or kyora vms rm
+                    as long, or until its idle timeout, for kyora vm exec or kyora vm rm
 
 shell (a persistent terminal):
   --name NAME       the session (default main); another name is another session
@@ -255,7 +255,7 @@ A command that succeeded but left an --out path missing is 125 too, and the mess
 
 config: KYORA_VMS_URL, and KYORA_VMS_KEY (a server's kvms_… key) or KYORA_TOKEN (a
 kyora cloud kyora_… token), from the environment, else KEY=VALUE lines in
-~/.config/kyora-vms/env, else the \`kyora vms login\` for that URL. With nothing set it
+~/.config/kyora-vms/env, else the \`kyora vm login\` for that URL. With nothing set it
 is kyora cloud, ${DEFAULT_URL} (a kvms_ key alone still means https://vms.kyora.sh).`
 
 const OPTIONS = {
@@ -536,7 +536,7 @@ function historyOptions(values: Values): HistoryOptions | null {
 }
 
 async function execRequest(values: Values, cmd: string[]): Promise<ExecRequest> {
-  if (cmd.length === 0) usage("no command: put it after --, e.g. `kyora vms run -- cargo build --release`")
+  if (cmd.length === 0) usage("no command: put it after --, e.g. `kyora vm run -- cargo build --release`")
   const request: ExecRequest = { cmd, cwd: values.cwd ? remotePath(values.cwd) : WORK }
   const env = parseEnv(values.env)
   if (env) request.env = env
@@ -545,12 +545,12 @@ async function execRequest(values: Values, cmd: string[]): Promise<ExecRequest> 
   return request
 }
 
-/** `kyora vms …`, which `kyora-vms …` also is */
+/** `kyora vm …`, which `kyora-vms …` also is */
 export async function vmsMain(argv: string[]): Promise<number> {
   if (argv[0] === "top") return topCommand(argv.slice(1))
   // kyora session …: a command group of its own
   if (argv[0] === "session") return sessionMain(argv.slice(1))
-  // kyora vms storage …: managed object storage
+  // kyora vm storage …: managed object storage
   if (argv[0] === "storage") return storageMain(argv.slice(1))
   if (argv[0] === "tokens") return tokensMain(argv.slice(1))
   const split = argv.indexOf("--")
@@ -577,7 +577,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
   const targets = sandboxArgs(verb, positionals, tail)
   positionals = targets.positionals
   tail = targets.tail
-  const allowed = VERBS[verb] ?? usage(`unknown command "${rawVerb}"; run \`kyora vms --help\``)
+  const allowed = VERBS[verb] ?? usage(`unknown command "${rawVerb}"; run \`kyora vm --help\``)
   for (const name of Object.keys(values) as Option[]) {
     if (name !== "json" && !allowed.includes(name)) usage(`${verb} does not take --${name}`)
   }
@@ -595,7 +595,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
   const config = await loadConfig()
   if (bare && !config.key) {
     console.log(HELP)
-    note("run kyora vms login to get started")
+    note("run kyora vm login to get started")
     return 0
   }
   const api = new VmsClient(config)
@@ -619,7 +619,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
       return 0
     case "expose": {
       const [id, portText, extra] = positionals
-      if (extra || (values.private && values.public) || (values.list ? portText || values.name || values.private || values.public || values.trusted : !id || !portText)) usage("usage: kyora vms expose <sandbox> <port> [--name label] [--public] [--trusted], or expose [<sandbox>] --list")
+      if (extra || (values.private && values.public) || (values.list ? portText || values.name || values.private || values.public || values.trusted : !id || !portText)) usage("usage: kyora vm expose <sandbox> <port> [--name label] [--public] [--trusted], or expose [<sandbox>] --list")
       if (values.list) {
         const ports = await api.ports(id)
         if (asJson) console.log(JSON.stringify({ ports }))
@@ -650,7 +650,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
       return networksCommand(api, { positionals, cidr: values.cidr, json: asJson }, usage)
     case "unexpose": {
       const [id, label, extra] = positionals
-      if (!id || extra) usage("usage: kyora vms unexpose [<sandbox>] <label>")
+      if (!id || extra) usage("usage: kyora vm unexpose [<sandbox>] <label>")
       if (label) await api.unexpose(id, label)
       else await api.releaseName(id)
       if (asJson) console.log(JSON.stringify({ released: true, label: label ?? id }))
@@ -689,13 +689,13 @@ export async function vmsMain(argv: string[]): Promise<number> {
     }
     case "exec": {
       const [id, ...rest] = positionals
-      if (!id) usage("exec needs a sandbox id: kyora vms exec <id> -- <cmd…>")
+      if (!id) usage("exec needs a sandbox id: kyora vm exec <id> -- <cmd…>")
       if (tail !== null && rest.length > 0) usage(`unexpected ${rest.join(" ")} before --`)
       const request = await execRequest(values, tail ?? rest)
       return exec(api, await resolveTarget(api, id), request, asJson)
     }
     case "create": {
-      if (positionals.length > 1 || (positionals.length > 0 && values.name !== undefined)) usage("usage: kyora vms create [name] [options]")
+      if (positionals.length > 1 || (positionals.length > 0 && values.name !== undefined)) usage("usage: kyora vm create [name] [options]")
       const name = positionals.length ? validName(positionals[0]!) : undefined
       const wait = waitSeconds(values)
       const made = await spec()
@@ -704,14 +704,14 @@ export async function vmsMain(argv: string[]): Promise<number> {
     }
     case "resize": {
       const [id, extra] = positionals
-      if (!id || extra || !values.disk) usage("usage: kyora vms resize <id> --disk <size>")
+      if (!id || extra || !values.disk) usage("usage: kyora vm resize <id> --disk <size>")
       const sandbox = await api.resize(id, diskGb(values.disk))
       console.log(asJson ? JSON.stringify(sandbox) : `${sandbox.id}: ${sandbox.diskGb}G disk`)
       return 0
     }
     case "network": {
       const [id, extra] = positionals
-      if (!id || extra || (values.none && values["no-registries"]) || (!values.none && !values.allow && !values["no-registries"])) usage("usage: kyora vms network <id> --allow HOST... [--no-registries], or --none")
+      if (!id || extra || (values.none && values["no-registries"]) || (!values.none && !values.allow && !values["no-registries"])) usage("usage: kyora vm network <id> --allow HOST... [--no-registries], or --none")
       let hosts: string[] | undefined
       try { hosts = values.allow === undefined ? values.none ? [] : undefined : userEgressAllow(values.allow, true) } catch (error) { usage(error instanceof Error ? error.message : String(error)) }
       const policy = await api.network(id, { ...(hosts ? { egressAllow: hosts } : {}), ...(values.none || values["no-registries"] ? { network: "none" } : {}) })
@@ -734,13 +734,13 @@ export async function vmsMain(argv: string[]): Promise<number> {
       if (bare) {
         const sandboxes = await api.list()
         await list(api, undefined, asJson, sandboxes)
-        if (!asJson) console.log(sandboxes.length ? "back in: kyora vms attach <name> · fresh VM: kyora vms new" : "start a fresh VM: kyora vms new [name] · detach with ~. after Enter")
+        if (!asJson) console.log(sandboxes.length ? "back in: kyora vm attach <name> · fresh VM: kyora vm new" : "start a fresh VM: kyora vm new [name] · detach with ~. after Enter")
         return 0
       }
       return list(api, positionals.length ? await resolveTarget(api, positionals[0]!) : undefined, asJson)
     case "push": {
       const [id, dir = ".", extra] = positionals
-      if (!id || extra) usage("usage: kyora vms push <id> [dir] [--dest /work]")
+      if (!id || extra) usage("usage: kyora vm push <id> [dir] [--dest /work]")
       const options = {
         dir: resolve(dir),
         git: !values["no-git"],
@@ -753,11 +753,11 @@ export async function vmsMain(argv: string[]): Promise<number> {
     }
     case "pull": {
       const [id, ...paths] = positionals
-      if (!id || paths.length === 0) usage("usage: kyora vms pull <id> <path>… [--to dir]")
+      if (!id || paths.length === 0) usage("usage: kyora vm pull <id> <path>… [--to dir]")
       return pullPaths(api, await resolveTarget(api, id), paths.map((path) => remotePath(path)), resolve(values.to ?? "."), asJson)
     }
     case "rm": {
-      if (Boolean(values.all) === (positionals.length > 0)) usage("usage: kyora vms rm <name|id>… or kyora vms rm --all")
+      if (Boolean(values.all) === (positionals.length > 0)) usage("usage: kyora vm rm <name|id>… or kyora vm rm --all")
       if (values.all) {
         if (!values.yes && !(process.stdin.isTTY && process.stdout.isTTY)) usage("rm --all needs --yes without a TTY")
         const sandboxes = await api.list()
@@ -775,13 +775,13 @@ export async function vmsMain(argv: string[]): Promise<number> {
     }
     case "screenshot": {
       const [id, extra] = positionals
-      if (!id || extra) usage("usage: kyora vms screenshot <id> [-o file.png] [--region x,y,w,h] [--scale F]")
+      if (!id || extra) usage("usage: kyora vm screenshot <id> [-o file.png] [--region x,y,w,h] [--scale F]")
       if ((values.out ?? []).length > 1) usage("screenshot takes one -o")
       return screenshot(api, await resolveTarget(api, id), { out: values.out?.[0], region: values.region, scale: values.scale, json: asJson })
     }
     case "computer": {
       const [id, name, ...rest] = positionals
-      if (!id || !name) usage("usage: kyora vms computer <id> <action> [args…], e.g. computer <id> left_click 640 400")
+      if (!id || !name) usage("usage: kyora vm computer <id> <action> [args…], e.g. computer <id> left_click 640 400")
       if ((values.out ?? []).length > 1) usage("computer takes one -o")
       const repeat = values.repeat === undefined ? undefined : positiveInt(values.repeat, "--repeat")
       const action = computerAction(name, [...rest, ...(tail ?? [])], {
@@ -796,18 +796,18 @@ export async function vmsMain(argv: string[]): Promise<number> {
       const [target, stream, extra] = positionals
       for (const [name, value] of Object.entries(values)) if (typeof value === "string" && !value.trim()) usage(`--${name} needs a value`)
       if (values.control) {
-        if (!target || positionals.length !== 2 || stream !== "screen" || Object.keys(values).some((name) => name !== "control" && name !== "json" && name !== "ttl")) usage("usage: kyora vms share <sandbox> screen --control [--ttl 2h] [--json]")
+        if (!target || positionals.length !== 2 || stream !== "screen" || Object.keys(values).some((name) => name !== "control" && name !== "json" && name !== "ttl")) usage("usage: kyora vm share <sandbox> screen --control [--ttl 2h] [--json]")
         const ttl = values.ttl ? parseSeconds(values.ttl, "--ttl") : undefined
         if (ttl !== undefined && ttl > 86400) usage("share --ttl is at most 24h")
         const id = await resolveTarget(api, target)
         const link = await controlLink(api, id, ttl)
-        if (!link.id) note(`Durable control links aren't enabled for this account, so this link must be opened within 60 s${ttl === undefined ? "" : " and --ttl did not apply"}. Anyone who opens it in time gets full control. End all desktop sessions with kyora vms desktop ${id} --stop`)
-        else if (!asJson) note(`Anyone with this link has full control until ${link.expiresAt}. End it with kyora vms share ${id} --revoke ${link.id}`)
+        if (!link.id) note(`Durable control links aren't enabled for this account, so this link must be opened within 60 s${ttl === undefined ? "" : " and --ttl did not apply"}. Anyone who opens it in time gets full control. End all desktop sessions with kyora vm desktop ${id} --stop`)
+        else if (!asJson) note(`Anyone with this link has full control until ${link.expiresAt}. End it with kyora vm share ${id} --revoke ${link.id}`)
         if (asJson) printJson({ url: link.url, control: true, sandboxId: id, ...(link.id ? { id: link.id, expiresAt: link.expiresAt } : {}) })
         else console.log(link.url)
         return 0
       }
-      if (!target || extra || (values.list && values.revoke) || ((values.list || values.revoke) && (stream || values.ttl))) usage("usage: kyora vms share <sandbox> screen|tty:<session> [--ttl 2h], or --list, or --revoke <id>")
+      if (!target || extra || (values.list && values.revoke) || ((values.list || values.revoke) && (stream || values.ttl))) usage("usage: kyora vm share <sandbox> screen|tty:<session> [--ttl 2h], or --list, or --revoke <id>")
       const tty = stream?.startsWith("tty:") ? stream.slice(4) : undefined
       if (!values.list && !values.revoke && stream !== "screen" && (!tty || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(tty))) usage("share takes screen or tty:<existing-session>")
       const ttlSeconds = values.ttl ? parseSeconds(values.ttl, "--ttl") : undefined
@@ -827,7 +827,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
         ...(slash < 0 ? { bucket: values.record } : { bucket: values.record.slice(0, slash), ...(values.record.slice(slash + 1) ? { prefix: values.record.slice(slash + 1) } : {}) }),
         ...(segment !== undefined ? { segmentSeconds: Number(segment) } : {}),
       }
-      if (record && !/^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/.test(record.bucket)) usage("--record takes a bucket of yours (kyora vms storage ls), and a prefix in it: BUCKET or BUCKET/PREFIX")
+      if (record && !/^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/.test(record.bucket)) usage("--record takes a bucket of yours (kyora vm storage ls), and a prefix in it: BUCKET or BUCKET/PREFIX")
       if (values.xauthority && !values.socket) usage("--xauthority needs --socket")
       for (const [flag, path] of [["--socket", values.socket], ["--xauthority", values.xauthority]] as const) {
         if (path !== undefined && (!path.startsWith("/") || path.split("/").slice(1).some((part) => part === "" || part === "." || part === ".."))) usage(`${flag} takes the absolute path of the X server's ${flag === "--socket" ? "socket" : "xauthority file"}`)
@@ -856,7 +856,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
     }
     case "desktop": {
       const [target] = positionals
-      if (positionals.length !== 1 || !target || (values.stop && values["no-open"])) usage("usage: kyora vms desktop <sandbox> [--no-open], or desktop <sandbox> --stop")
+      if (positionals.length !== 1 || !target || (values.stop && values["no-open"])) usage("usage: kyora vm desktop <sandbox> [--no-open], or desktop <sandbox> --stop")
       if (values.stop) {
         await api.endDesktop(await resolveDestructiveTarget(api, target))
         if (asJson) printJson({ ended: true })
@@ -874,7 +874,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
     }
     case "shell": {
       let [id, extra] = positionals
-      if (!id || extra) usage("usage: kyora vms shell <id> [--name NAME] [--view] [-- cmd…], or shell <id> --list | --kill NAME")
+      if (!id || extra) usage("usage: kyora vm shell <id> [--name NAME] [--view] [-- cmd…], or shell <id> --list | --kill NAME")
       const name = values.name ?? "main"
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(name)) usage("--name takes 1-32 characters of A-Z, a-z, 0-9, _ and -, starting with a letter or digit")
       if (values.list || values.kill !== undefined) {
@@ -886,7 +886,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
       }
       if (asJson) usage("shell is interactive; --json goes with --list or --kill")
       if ((values.env || values.cwd) && tail === null) usage("--env and --cwd are for the window a command runs in: put it after --")
-      if (tail !== null && tail.length === 0) usage("nothing after --; give the command to run, e.g. kyora vms shell <id> -- claude")
+      if (tail !== null && tail.length === 0) usage("nothing after --; give the command to run, e.g. kyora vm shell <id> -- claude")
       const env = parseEnv(values.env)
       id = await resolveTarget(api, id)
       const sandbox = await api.get(id)
@@ -910,9 +910,9 @@ export async function vmsMain(argv: string[]): Promise<number> {
         if (values.node !== undefined || values.all) usage("--node and --all go with images build <profile>")
         return imageCommand(api, positionals, { name: values.name, region: values.region, from: values.from, file: values.file, package: values.package, allow: values.allow }, asJson, usage)
       }
-      if (values.name !== undefined || values.region !== undefined || values.from !== undefined || values.file !== undefined || values.package !== undefined || values.allow !== undefined) usage("usage: kyora vms images [--json], or images build <profile> --node <name> | --all")
+      if (values.name !== undefined || values.region !== undefined || values.from !== undefined || values.file !== undefined || values.package !== undefined || values.allow !== undefined) usage("usage: kyora vm images [--json], or images build <profile> --node <name> | --all")
       if (sub === "build") {
-        if (!profile || extra || (Boolean(values.node) === Boolean(values.all))) usage("usage: kyora vms images build <profile> --node <name> | --all")
+        if (!profile || extra || (Boolean(values.node) === Boolean(values.all))) usage("usage: kyora vm images build <profile> --node <name> | --all")
         const response = await api.buildImage(profile, values.node)
         const result = await response.json() as { builds: Array<{ machine: string; accepted: boolean; error?: unknown }> }
         if (asJson) await json(result)
@@ -935,7 +935,7 @@ export async function vmsMain(argv: string[]): Promise<number> {
       return nodes(api, asJson)
     case "regions": {
       const [sub, id, extra] = positionals
-      if (sub !== undefined && (sub !== "default" || !id || extra !== undefined)) usage("usage: kyora vms regions, or kyora vms regions default <id>|global")
+      if (sub !== undefined && (sub !== "default" || !id || extra !== undefined)) usage("usage: kyora vm regions, or kyora vm regions default <id>|global")
       if (id !== undefined && id !== "auto" && !REGION_PATTERN.test(id)) usage("regions default takes a region id, e.g. eu, or global")
       return regions(api, positionals, asJson)
     }
@@ -946,10 +946,10 @@ export async function vmsMain(argv: string[]): Promise<number> {
       const [sub, ref, extra] = positionals
       if ((sub === "ls" || sub === "list") && ref === undefined) return orgList(api, config, asJson)
       if (sub === "use" && ref !== undefined && extra === undefined) {
-        if (!ORG_PATTERN.test(ref) && !["personal", "-", "me"].includes(ref)) usage("org use takes an org's handle (kyora vms org ls), or personal")
+        if (!ORG_PATTERN.test(ref) && !["personal", "-", "me"].includes(ref)) usage("org use takes an org's handle (kyora vm org ls), or personal")
         return orgUse(config, ref, asJson)
       }
-      return usage("usage: kyora vms org ls, or kyora vms org use <org>|personal")
+      return usage("usage: kyora vm org ls, or kyora vm org use <org>|personal")
     }
     case "login":
     case "logout": {
@@ -966,9 +966,9 @@ export async function vmsMain(argv: string[]): Promise<number> {
 
 /** the note that follows a failure: where its command's usage is */
 export function usageHint(error: unknown): string | null {
-  if (error instanceof UsageError || error instanceof ComputerUsage) return "run `kyora vms --help` for usage"
+  if (error instanceof UsageError || error instanceof ComputerUsage) return "run `kyora vm --help` for usage"
   if (error instanceof SessionUsage) return "run `kyora session --help` for usage"
-  if (error instanceof StorageUsage) return "run `kyora vms storage --help` for usage"
-  if (error instanceof TokenUsage) return "run `kyora vms tokens --help` for usage"
+  if (error instanceof StorageUsage) return "run `kyora vm storage --help` for usage"
+  if (error instanceof TokenUsage) return "run `kyora vm tokens --help` for usage"
   return null
 }

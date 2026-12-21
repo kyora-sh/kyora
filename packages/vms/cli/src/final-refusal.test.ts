@@ -126,6 +126,6 @@ test("a queued create stops polling at a final refusal", async () => {
 test("a 429 sandbox_limit keeps its own hint, final or not", async () => {
   for (const extra of [{}, { retryable: false }]) {
     serve(() => Response.json({ error: "sandbox_limit", message: "at your limit", ...extra }, { status: 429 }))
-    await expect(client().list()).rejects.toThrow("you are at your limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`")
+    await expect(client().list()).rejects.toThrow("you are at your limit of concurrent sandboxes; `kyora vm ls`, then `kyora vm rm <id>`")
   }
 })

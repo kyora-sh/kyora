@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { VmsClient, type Sandbox } from "./api"
-import { completion, completionNames } from "./completion"
+import { COMMANDS, completion, completionNames } from "./completion"
 import { attachSandbox, newSandbox, selectSandbox } from "./ergonomics"
 import { friendlyName, resolveDestructiveTarget, resolveTarget, resolveSandbox, sandboxArgs, shortIds, validName } from "./names"
 import { KEY, startFakeVmd, type FakeVmd } from "./testing/fake-vmd"
@@ -53,7 +53,7 @@ test("new creates with interactive defaults before attaching main, carrying a co
 
 test("attach without an argument: none, one, several and a TTY picker", async () => {
   const api = await setup()
-  await expect(selectSandbox(api, undefined, false)).rejects.toThrow("kyora vms new")
+  await expect(selectSandbox(api, undefined, false)).rejects.toThrow("kyora vm new")
   const first = await api.create({ name: "brisk-otter" })
   expect((await selectSandbox(api, undefined, false)).id).toBe(first.id)
   const second = await api.create({ name: "calm-fox" })
@@ -109,7 +109,7 @@ test("new -- command works without a TTY, defaults and overrides; bare new doesn
   const result = await cli(["new", "brisk-otter", "--network", "none", "--ttl", "2h", "--", "echo", "hello"], { env })
   expect(result.code).toBe(0)
   expect(result.stdout).toBe("hello\n")
-  expect(result.stderr).toContain("back in: kyora vms attach brisk-otter · gone: kyora vms rm brisk-otter")
+  expect(result.stderr).toContain("back in: kyora vm attach brisk-otter · gone: kyora vm rm brisk-otter")
   expect(vmd!.created[0]).toMatchObject({ network: "none", ttlSeconds: 7200, idleSeconds: 3600 })
 })
 
@@ -128,9 +128,9 @@ test("completion scripts and five-second cache include sandbox names", async () 
   expect(await completionNames(api, cacheKey)).toEqual(["brisk-otter"])
 })
 
-test("images completes like image, under kyora and kyora vms", async () => {
+test("images completes like image, under kyora and kyora vm", async () => {
   const script = `${completion("bash")}
-for words in "kyora image ch" "kyora images ch" "kyora vms image ch" "kyora vms images ch" "kyora-vms images ch"; do
+for words in "kyora image ch" "kyora images ch" "kyora vm image ch" "kyora vm images ch" "kyora vms image ch" "kyora vms images ch" "kyora-vms images ch"; do
   read -ra COMP_WORDS <<< "$words"
   COMP_CWORD=$((\${#COMP_WORDS[@]} - 1))
   _kyora
@@ -139,11 +139,16 @@ done
 `
   const proc = Bun.spawn(["bash", "-c", script], { stdout: "pipe", stderr: "pipe" })
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
-  expect([out, err, code]).toEqual(["check\n".repeat(5), "", 0])
+  expect([out, err, code]).toEqual(["check\n".repeat(7), "", 0])
+  expect(COMMANDS.split(" ")).toContain("vm")
+  expect(COMMANDS.split(" ")).not.toContain("vms")
+  expect(completion("zsh")).toContain(`CURRENT == 2 )); then candidates=(${COMMANDS})`)
+  expect(completion("zsh")).toContain("$words[2] == (vm|vms)")
   expect(completion("zsh")).toContain("$words[2] == (image|images)")
   expect(completion("zsh")).toContain("$words[n] == (image|images)")
-  expect(completion("fish")).toContain("__fish_seen_subcommand_from image images; and not __fish_seen_subcommand_from vms")
-  expect(completion("fish")).toContain("__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from image images'")
+  expect(completion("fish")).toContain(`complete -c kyora -n '__fish_use_subcommand' -a '${COMMANDS}'`)
+  expect(completion("fish")).toContain("__fish_seen_subcommand_from image images; and not __fish_seen_subcommand_from vm vms")
+  expect(completion("fish")).toContain("__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from image images'")
 })
 
 test("real terminal: bare hints, new creates and attaches, attach picks the only sandbox", async () => {
@@ -193,14 +198,14 @@ finally:
   }
   const before = vmd!.requests.length
   const fresh = await terminal([], { KYORA_VMS_KEY: "", KYORA_TOKEN: "" })
-  expect(fresh).toContain("kyora vms login")
+  expect(fresh).toContain("kyora vm login")
   expect(fresh).not.toContain("no API key")
   expect(vmd!.requests).toHaveLength(before)
-  expect(await terminal([])).toContain("start a fresh VM: kyora vms new")
-  expect(await terminal(["new", "brisk-otter"])).toContain("back in: kyora vms attach brisk-otter · gone: kyora vms rm brisk-otter")
+  expect(await terminal([])).toContain("start a fresh VM: kyora vm new")
+  expect(await terminal(["new", "brisk-otter"])).toContain("back in: kyora vm attach brisk-otter · gone: kyora vm rm brisk-otter")
   expect(vmd!.created).toHaveLength(1)
-  expect(await terminal([])).toContain("back in: kyora vms attach <name>")
-  expect(await terminal(["attach"])).toContain("back in: kyora vms attach brisk-otter")
+  expect(await terminal([])).toContain("back in: kyora vm attach <name>")
+  expect(await terminal(["attach"])).toContain("back in: kyora vm attach brisk-otter")
 }, 40_000)
 
 test("names use authoritative get before list; an old full id remains idempotent", async () => {
@@ -218,7 +223,7 @@ test("leading-dash names work after --, including remote command separators", as
   expect((await cli(["create", "--", "-box"], { env })).code).toBe(0)
   const fresh = await cli(["new", "--name=-fresh", "--", "echo", "fresh"], { env })
   expect(fresh.code).toBe(0)
-  expect(fresh.stderr).toContain("back in: kyora vms attach -- -fresh · gone: kyora vms rm -- -fresh")
+  expect(fresh.stderr).toContain("back in: kyora vm attach -- -fresh · gone: kyora vm rm -- -fresh")
   expect(JSON.parse((await cli(["ls", "--json", "--", "-box"], { env })).stdout)).toMatchObject({ name: "-box" })
   expect((await cli(["exec", "--", "-box", "--", "echo", "escaped"], { env })).stdout).toBe("escaped\n")
   expect(sandboxArgs("shell", [], ["-box"])).toEqual({ positionals: ["-box"], tail: null })

@@ -95,7 +95,7 @@ for (const kind of ["vmd", "platform"] as const) {
     return { vmd: fake, api, id, io, run, sent }
   }
 
-  describe(`kyora vms shell (${kind === "vmd" ? "kyora-vmd" : "kyora cloud"})`, () => {
+  describe(`kyora vm shell (${kind === "vmd" ? "kyora-vmd" : "kyora cloud"})`, () => {
     test("attach and reconnect use plain checks and a 409 during reconnect allows another attempt", async () => {
       const { vmd, io, run } = await setup()
       const calls = refuseListings(vmd, 1)
@@ -144,7 +144,7 @@ for (const kind of ["vmd", "platform"] as const) {
       await waitFor(() => vmd.tty.attaches.length === 1, 5_000, "the attach")
       io.type("~.")
       expect(await done).toBe(0)
-      expect(io.statuses.at(-1)).toBe("back in: kyora vms attach brisk-otter · gone: kyora vms rm brisk-otter")
+      expect(io.statuses.at(-1)).toBe("back in: kyora vm attach brisk-otter · gone: kyora vm rm brisk-otter")
       expect(io.raw.at(-1)).toBe(false)
     })
 
@@ -283,7 +283,7 @@ for (const kind of ["vmd", "platform"] as const) {
       vmd.tty.refuse = true
       vmd.tty.cut()
       expect(await done).toBe(125)
-      expect(io.statuses.at(-1)).toMatch(/^gave up reattaching after .*; the session keeps running: kyora vms shell /)
+      expect(io.statuses.at(-1)).toMatch(/^gave up reattaching after .*; the session keeps running: kyora vm shell /)
       expect(io.raw).toEqual([true, false])
     })
 
@@ -514,7 +514,7 @@ describe("Escapes", () => {
   })
 })
 
-describe("kyora vms shell (the command)", () => {
+describe("kyora vm shell (the command)", () => {
   test("ls and shell --list show unknown sleeping terminals without waking them", async () => {
     vmd = await startFakeVmd()
     const root = await realpath(await tempDir("shell"))
@@ -705,7 +705,7 @@ print(json.dumps({"before": before, "raw": raw, "after": after, "code": os.waits
       // raw as ssh makes it: no echo, no line editing, no signals from keys, and no output processing (a newline from tmux moves down, never to the first column)
       expect(report.raw).toEqual({ echo: false, icanon: false, isig: false, opost: false, icrnl: false })
       expect(report.after).toEqual(report.before)
-      expect(report.seen).toContain("back in: kyora vms attach")
+      expect(report.seen).toContain("back in: kyora vm attach")
       expect(vmd.tty.messages.filter((message) => message.kind === 0).map((message) => message.text).join("")).toBe("hello\r")
     } finally {
       await rm(root, { recursive: true, force: true })

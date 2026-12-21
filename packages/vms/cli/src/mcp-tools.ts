@@ -27,7 +27,7 @@ import { diskGb, memoryMb, parseSeconds } from "./units"
 export interface ToolContext {
   api: VmsClient
   config: Config
-  /** KYORA_STORAGE_KEY's scoped key when it is set, else the login's, as for `kyora vms storage` */
+  /** KYORA_STORAGE_KEY's scoped key when it is set, else the login's, as for `kyora vm storage` */
   storage: StorageClient
   pages: PagesDeps
   /** where relative local paths start */

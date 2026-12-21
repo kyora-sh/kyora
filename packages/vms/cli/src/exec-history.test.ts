@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { ApiError, type VmsClient } from "./api"
 
-/** vms exec, vms new -- cmd (both session.exec) and image builds name the exec by kyora cloud's history id when it gave one */
+/** kyora vm exec, kyora vm new -- cmd (both session.exec) and image builds name the exec by kyora cloud's history id when it gave one */
 
 const HISTORY = "r_AbCdEfGh-_123456"
 const answering = (headers: Record<string, string>, started: Record<string, unknown>) =>
@@ -28,7 +28,7 @@ async function stderrOf(work: () => Promise<unknown>): Promise<string[]> {
   return lines
 }
 
-test("vms exec and vms new -- cmd: the history id from the header only, else the command's id", async () => {
+test("kyora vm exec and kyora vm new -- cmd: the history id from the header only, else the command's id", async () => {
   const { exec } = await import("./session")
   expect(await stderrOf(() => exec(answering({ "x-kyora-exec-history": HISTORY }, {}), "sb_test", { cmd: ["true"] }, false))).toContain(`exec ${HISTORY}: remote error: boom`)
   expect(await stderrOf(() => exec(answering({}, { historyId: HISTORY }), "sb_test", { cmd: ["true"] }, false))).toContain(`exec ${"a".repeat(32)}: remote error: boom`)

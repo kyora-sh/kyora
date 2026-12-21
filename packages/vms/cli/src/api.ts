@@ -603,15 +603,15 @@ const HINTS: Record<Kind, Record<number, string>> = {
     403: "this key is not allowed to do that (--network open needs a key with allowOpenNetwork)",
     409: "the sandbox is already running a command; it takes one exec at a time",
     413: "that is over this key's upload limit; keep build output and caches out of the upload (.gitignore them) or push less",
-    429: "this key is at its limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`",
+    429: "this key is at its limit of concurrent sandboxes; `kyora vm ls`, then `kyora vm rm <id>`",
     503: "the host is out of capacity or restarting; retry in a minute",
   },
   platform: {
     401: "a KYORA_TOKEN or KYORA_VMS_KEY that is set comes before a stored login",
     403: "this account may not do that (--network open is for admins; an admin grants vms access)",
     409: "the sandbox is busy with an exclusive operation or still starting; older sandboxes take one exec at a time",
-    429: "you are at your limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`",
-    503: "no capacity is available for that right now; `kyora vms regions` shows the room in each region; ask for less or retry later",
+    429: "you are at your limit of concurrent sandboxes; `kyora vm ls`, then `kyora vm rm <id>`",
+    503: "no capacity is available for that right now; `kyora vm regions` shows the room in each region; ask for less or retry later",
   },
 }
 
@@ -620,8 +620,8 @@ const CODE_HINTS: Record<string, string> = {
   unschedulable: "the requested size exceeds available capacity, so waiting would not help; ask for less (--cpus, --memory, --disk)",
   queue_limit: "you already have that many creates waiting for capacity; let them finish or stop some",
   queue_full: "the queue for capacity is full; retry in a minute",
-  region_unavailable: "capacity is unavailable in that region; `kyora vms regions` lists the regions; --region global uses capacity in any region",
-  unknown_region: "`kyora vms regions` lists the regions there are",
+  region_unavailable: "capacity is unavailable in that region; `kyora vm regions` lists the regions; --region global uses capacity in any region",
+  unknown_region: "`kyora vm regions` lists the regions there are",
   region_conflict: "a create pinned to a machine runs in that machine's region; leave out --region",
   macos_not_enabled: "leave out --os for a Linux sandbox",
   windows_not_enabled: "leave out --os for a Linux sandbox",
@@ -630,14 +630,14 @@ const CODE_HINTS: Record<string, string> = {
 /** codes both servers answer with, whose hint beats the one for their status; an empty one leaves the server's message alone */
 const SHARED_CODE_HINTS: Record<string, string> = {
   exec_limit: "the sandbox has reached its concurrent exec limit; wait for a command to finish or cancel it",
-  sandbox_limit: "you are at your limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`",
+  sandbox_limit: "you are at your limit of concurrent sandboxes; `kyora vm ls`, then `kyora vm rm <id>`",
   rate_limited: "",
   share_disabled: "sharing is fixed when a sandbox is created (--no-share), and its snapshots and session sandboxes keep it",
   vmd_update_required: "update the machine software, then retry",
-  snapshot_quota: "delete snapshots you no longer need: `kyora vms snapshot ls`, then `kyora vms snapshot rm <snap>`",
+  snapshot_quota: "delete snapshots you no longer need: `kyora vm snapshot ls`, then `kyora vm snapshot rm <snap>`",
   full_snapshots_not_allowed: "take a filesystem snapshot (leave out --full), or ask an admin to allow full snapshots",
-  snapshot_busy: "a snapshot of that sandbox is being taken; `kyora vms snapshot ls` shows when it is done",
-  snapshot_not_ready: "the snapshot is still being taken; `kyora vms snapshot show <snap>` shows when it is ready",
+  snapshot_busy: "a snapshot of that sandbox is being taken; `kyora vm snapshot ls` shows when it is done",
+  snapshot_not_ready: "the snapshot is still being taken; `kyora vm snapshot show <snap>` shows when it is ready",
 }
 
 export const WINDOWS_DESKTOP = "windows-desktop"
@@ -747,7 +747,7 @@ async function apiError(action: string, response: Response, kind: Kind, hints = 
   const own = code !== undefined && (/^(?:privnet|network)_/.test(code) || code === "token_constraint")
   const hint = hints && !own
     ? code === "image_unavailable"
-      ? kind === "platform" ? "`kyora vms images` shows availability; choose an available region or ask an admin to build the profile" : "build this profile on the host before retrying"
+      ? kind === "platform" ? "`kyora vm images` shows availability; choose an available region or ask an admin to build the profile" : "build this profile on the host before retrying"
       : ((code === "quota_exceeded" && action.startsWith("snapshot ") ? SHARED_CODE_HINTS.snapshot_quota : undefined) ?? (kind === "platform" && code ? CODE_HINTS[code] : undefined) ?? (code ? SHARED_CODE_HINTS[code] : undefined) ?? (final ? undefined : HINTS[kind][response.status]))
     : undefined
   return new ApiError(`${action}: ${message}${hint ? `; ${hint}` : ""}`, response.status, code, after ?? retryAfterMs(response.headers.get("retry-after")), ended, said, endedCause)
@@ -973,8 +973,8 @@ export class VmsClient {
   private async missingKey(): Promise<string> {
     const kind = await this.kind().catch(() => null)
     if (kind === "vmd") return "no API key; set KYORA_VMS_KEY, or put KYORA_VMS_KEY=kvms_… in ~/.config/kyora-vms/env"
-    if (kind === "platform") return `not logged in to ${this.url}; run \`kyora vms login\`, or set KYORA_TOKEN`
-    return `no credentials for ${this.url}: \`kyora vms login\` for kyora cloud, or KYORA_VMS_KEY=kvms_… for a machine you manage`
+    if (kind === "platform") return `not logged in to ${this.url}; run \`kyora vm login\`, or set KYORA_TOKEN`
+    return `no credentials for ${this.url}: \`kyora vm login\` for kyora cloud, or KYORA_VMS_KEY=kvms_… for a machine you manage`
   }
 
   images(): Promise<Response> {
@@ -1212,7 +1212,7 @@ export class VmsClient {
     }, {
       ...options,
       gone: () => new ApiError(`snapshot ${snapshot.id} not found`, 404, "not_found"),
-      late: () => new ApiError(`snapshot ${snapshot.id} timed out; it may still finish (kyora vms snapshot show ${snapshot.id})`, 0, "snapshot_timeout"),
+      late: () => new ApiError(`snapshot ${snapshot.id} timed out; it may still finish (kyora vm snapshot show ${snapshot.id})`, 0, "snapshot_timeout"),
     })
   }
 
@@ -1312,7 +1312,7 @@ export class VmsClient {
       // nothing half-restored is left behind, aborted or failed: the caller may never have heard its id
       const destroyed = await this.destroy(sandbox.id).then(() => true, () => false)
       if (!(error instanceof ApiError)) throw error
-      throw new ApiError(`${error.message}; ${destroyed ? `${sandbox.id} was destroyed` : `destroy ${sandbox.id} yourself (kyora vms rm ${sandbox.id}), it may still start`}`, error.status, error.code, error.retryAfterMs, error.ended, error.retryable)
+      throw new ApiError(`${error.message}; ${destroyed ? `${sandbox.id} was destroyed` : `destroy ${sandbox.id} yourself (kyora vm rm ${sandbox.id}), it may still start`}`, error.status, error.code, error.retryAfterMs, error.ended, error.retryable)
     }
   }
 
@@ -1580,7 +1580,7 @@ export class VmsClient {
     }
   }
 
-  /** the orgs the person behind this token is in (`kyora vms org ls`); works without vms access of their own */
+  /** the orgs the person behind this token is in (`kyora vm org ls`); works without vms access of their own */
   async orgs(): Promise<OrgInfo[]> {
     const response = await this.send("list orgs", "GET", "/v1/orgs", { timeout: TIMEOUTS.short })
     return ((await response.json()) as { orgs?: OrgInfo[] }).orgs ?? []
@@ -1592,7 +1592,7 @@ export class VmsClient {
     return await response.json() as { tickets: import("./support.js").SupportTicket[] } | { ticket: import("./support.js").SupportTicket }
   }
 
-  /** an org token for the person behind this personal token (`kyora vms org use`) */
+  /** an org token for the person behind this personal token (`kyora vm org use`) */
   async orgToken(org: string, name: string): Promise<OrgToken> {
     const response = await this.send(`get a token for the org ${org}`, "POST", `/v1/orgs/${encodeURIComponent(org)}/tokens`, { json: { name }, timeout: TIMEOUTS.short })
     return (await response.json()) as OrgToken
@@ -1689,7 +1689,7 @@ export class VmsClient {
     return ((await response.json()) as { nodes?: NodeInfo[] }).nodes ?? []
   }
 
-  /** `org`: the token is to act as that org (kyora vms login --org); the approver must be in it */
+  /** `org`: the token is to act as that org (kyora vm login --org); the approver must be in it */
   async deviceStart(hostname: string, org?: string): Promise<DeviceStart> {
     const response = await this.send("login", "POST", "/v1/auth/device", { auth: false, json: { client: "kyora-vms", hostname, ...(org ? { org } : {}) }, timeout: TIMEOUTS.short })
     const start = (await response.json().catch(() => null)) as Partial<DeviceStart> | null

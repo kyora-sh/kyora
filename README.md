@@ -23,23 +23,23 @@ Run this from a directory you want to upload. Approve the login code in your bro
 
 ```sh
 kyora login
-kyora vms run -- pwd
+kyora vm run -- pwd
 ```
 
-`kyora vms run` uploads the current directory to a fresh VM, streams the command's output, then destroys the VM. Here, `pwd` prints `/work`.
+`kyora vm run` uploads the current directory to a fresh VM, streams the command's output, then destroys the VM. Here, `pwd` prints `/work`.
 
 ## Work in a named VM
 
 | Command | Action |
 | --- | --- |
-| `kyora vms new dev` | Start a VM named `dev` and enter its shell. Press Enter, then `~.` to detach. |
-| `kyora vms ls` | List your VMs. |
-| `kyora vms push dev` | Upload the current directory to `/work`. |
-| `kyora vms exec dev -- find .` | List the files and directories under `/work`. |
-| `kyora vms attach dev` | Reconnect to the same shell. |
-| `kyora vms rm dev` | Destroy the VM. |
+| `kyora vm new dev` | Start a VM named `dev` and enter its shell. Press Enter, then `~.` to detach. |
+| `kyora vm ls` | List your VMs. |
+| `kyora vm push dev` | Upload the current directory to `/work`. |
+| `kyora vm exec dev -- find .` | List the files and directories under `/work`. |
+| `kyora vm attach dev` | Reconnect to the same shell. |
+| `kyora vm rm dev` | Destroy the VM. |
 
-For the full command list, see `kyora --help`, `kyora vms --help` or the [docs](https://docs.kyora.sh).
+For the full command list, see `kyora --help`, `kyora vm --help` or the [docs](https://docs.kyora.sh).
 
 ## Pages and MCP
 

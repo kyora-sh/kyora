@@ -40,7 +40,7 @@ export async function fromSpec(name: string, options: FromOptions, usage: (messa
 }
 
 /**
- * `kyora vms image check [dir]`: what CI makes of <dir>/.github/kyora.yml, each warning on its own line;
+ * `kyora vm image check [dir]`: what CI makes of <dir>/.github/kyora.yml, each warning on its own line;
  * 0 when nothing is refused (warnings may remain), 1 when CI ignores the file or an image in it, 2 no file
  */
 export async function checkCommand(options: { dir?: string; json: boolean }): Promise<number> {
@@ -71,7 +71,7 @@ export async function checkCommand(options: { dir?: string; json: boolean }): Pr
 }
 
 /**
- * `kyora vms image build [spec] [--name N] [--region R] [--json]`, or `image build <name> --from <base> [--file F] [--package P]... [--allow HOST]...`:
+ * `kyora vm image build [spec] [--name N] [--region R] [--json]`, or `image build <name> --from <base> [--file F] [--package P]... [--allow HOST]...`:
  * 0 built or reused, 1 the build failed, 2 a bad spec, 125 kyora failed
  */
 export async function buildCommand(api: VmsClient, options: { spec?: string; name?: string; region?: string; json: boolean } & FromOptions, usage: (message: string) => never): Promise<number> {
@@ -83,7 +83,7 @@ export async function buildCommand(api: VmsClient, options: { spec?: string; nam
     // the positional is the image's name here, not a spec
     if (options.spec !== undefined && name !== undefined && options.spec !== name) usage(`image build --from: the name is ${options.spec} or --name ${name}, not both`)
     name = name ?? options.spec
-    if (name === undefined) usage("image build --from needs the image's name: kyora vms images build <name> --from gha-runner --file setup.sh")
+    if (name === undefined) usage("image build --from needs the image's name: kyora vm images build <name> --from gha-runner --file setup.sh")
     if (!ACCOUNT_IMAGE_NAME.test(name)) usage("the image's name is 1-64 lowercase letters, digits and dashes, a letter first")
     raw = await fromSpec(name, options, usage)
     specPath = `--from ${options.from}`
@@ -102,7 +102,7 @@ export async function buildCommand(api: VmsClient, options: { spec?: string; nam
       const { ref, name, version, digest, region, sizeBytes, storedBytes, durationMs, cached, id, key, base } = result
       await json({ ref, name, version, digest, region, sizeBytes, storedBytes, durationMs, cached, id, key, base })
     } else {
-      note(`${result.ref}${result.cached ? " (cached)" : ""}: ${formatBytes(result.sizeBytes)}, ${result.digest.slice(0, 19)}…, in ${result.region ?? "-"}, ${formatMs(result.durationMs)}; boot it with kyora vms create --image ${result.ref}`)
+      note(`${result.ref}${result.cached ? " (cached)" : ""}: ${formatBytes(result.sizeBytes)}, ${result.digest.slice(0, 19)}…, in ${result.region ?? "-"}, ${formatMs(result.durationMs)}; boot it with kyora vm create --image ${result.ref}`)
       await write(process.stdout, `${result.ref}\n`)
     }
     return 0
@@ -123,7 +123,7 @@ export async function buildCommand(api: VmsClient, options: { spec?: string; nam
   }
 }
 
-/** `kyora vms image lock [spec] [--name N]`: the spec's name's newest version, pinned in kyora.image.lock next to the spec */
+/** `kyora vm image lock [spec] [--name N]`: the spec's name's newest version, pinned in kyora.image.lock next to the spec */
 export async function lockCommand(api: VmsClient, options: { spec?: string; name?: string; json: boolean }, usage: (message: string) => never): Promise<number> {
   const specPath = resolve(options.spec ?? SPEC_FILE)
   let name = options.name
@@ -138,7 +138,7 @@ export async function lockCommand(api: VmsClient, options: { spec?: string; name
   }
   if (!name || !ACCOUNT_IMAGE_NAME.test(name)) usage("image lock: the spec has no image name; pass --name")
   const latest = findVersion(await listAccountImages(api), name)
-  if (!latest) throw new ApiError(`no ready version of ${name} in this account: kyora vms image build first`, 404, "image_not_found")
+  if (!latest) throw new ApiError(`no ready version of ${name} in this account: kyora vm image build first`, 404, "image_not_found")
   const path = await writeLock(dirname(specPath), latest)
   if (options.json) await json({ lock: path, name, ref: latest.ref, version: latest.version, digest: `sha256:${latest.sha256}`, id: latest.id, region: latest.region })
   else note(`${path}: ${name} pinned to ${latest.ref} (sha256:${latest.sha256.slice(0, 12)}…)`)

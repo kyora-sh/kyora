@@ -35,22 +35,22 @@ export async function completionNames(api: VmsClient, key: string): Promise<stri
   return names
 }
 
-/** kyora's own commands; `kyora vms` takes SUBCOMMANDS, and `kyora-vms` is `kyora vms` */
-export const COMMANDS = "vms run tui detach back session switch top support projects link deploy deployments image images login logout whoami org help"
+/** kyora's own commands; `kyora vm` takes SUBCOMMANDS, and `kyora-vms` is `kyora vm` */
+export const COMMANDS = "vm run tui detach back session switch top support projects link deploy deployments image images login logout whoami org help"
 const IMAGE = "build check lock ls versions rm push usage"
 
 /**
  * One completion function for `kyora` and `kyora-vms`: `n` is where the sandbox verb sits, 1 for
- * `kyora-vms <verb>`, 2 for `kyora vms <verb>`, none for kyora's other commands.
+ * `kyora-vms <verb>`, 2 for `kyora vm <verb>`, none for kyora's other commands.
  */
 export function completion(shell: string): string {
-  if (shell === "bash") return `# source <(kyora vms completion bash)
+  if (shell === "bash") return `# source <(kyora vm completion bash)
 _kyora() {
   local cur="\${COMP_WORDS[COMP_CWORD]}" words="" n=1
   if [ "\${COMP_WORDS[0]##*/}" != "kyora-vms" ]; then
     n=0
     if [ "$COMP_CWORD" -eq 1 ]; then words="${COMMANDS}"
-    elif [ "\${COMP_WORDS[1]}" = "vms" ]; then n=2
+    elif [ "\${COMP_WORDS[1]}" = "vm" ] || [ "\${COMP_WORDS[1]}" = "vms" ]; then n=2
     elif { [ "\${COMP_WORDS[1]}" = "image" ] || [ "\${COMP_WORDS[1]}" = "images" ]; } && [ "$COMP_CWORD" -eq 2 ]; then words="${IMAGE}"
     fi
   fi
@@ -68,15 +68,15 @@ _kyora() {
           fi ;;
         image|images) words="${IMAGE}" ;;
         snapshot|snapshots)
-          if [ "$at" -eq 1 ]; then words="${SNAPSHOT_SUBCOMMANDS}"; [ "\${COMP_WORDS[n]}" = "snapshot" ] && words="$words $(kyora vms __complete 2>/dev/null)"
-          elif [ "$at" -eq 2 ] && [ "\${COMP_WORDS[n+1]}" = "create" ]; then words="$(kyora vms __complete 2>/dev/null)"
+          if [ "$at" -eq 1 ]; then words="${SNAPSHOT_SUBCOMMANDS}"; [ "\${COMP_WORDS[n]}" = "snapshot" ] && words="$words $(kyora vm __complete 2>/dev/null)"
+          elif [ "$at" -eq 2 ] && [ "\${COMP_WORDS[n+1]}" = "create" ]; then words="$(kyora vm __complete 2>/dev/null)"
           elif [ "\${COMP_WORDS[n+1]}" = "restore" ]; then words="${RESTORE_FLAGS}"
           elif [[ " ls list show rm delete " == *" \${COMP_WORDS[n+1]} "* ]]; then words="--json"
           else words="${SNAPSHOT_FLAGS}"
           fi ;;
         restore) [ "$at" -gt 1 ] && words="${RESTORE_FLAGS}" ;;
-        ls) words="--label --json $(kyora vms __complete 2>/dev/null)" ;;
-        ${TARGETS.split(" ").join("|")}) words="$(kyora vms __complete 2>/dev/null)" ;;
+        ls) words="--label --json $(kyora vm __complete 2>/dev/null)" ;;
+        ${TARGETS.split(" ").join("|")}) words="$(kyora vm __complete 2>/dev/null)" ;;
       esac
     fi
   fi
@@ -89,14 +89,14 @@ _kyora() {
   done
 }
 complete -F _kyora kyora kyora-vms`
-  if (shell === "zsh") return `# source <(kyora vms completion zsh)
+  if (shell === "zsh") return `# source <(kyora vm completion zsh)
 _kyora() {
   local -a candidates
   local n=2
   if [[ \${words[1]:t} != kyora-vms ]]; then
     n=0
     if (( CURRENT == 2 )); then candidates=(${COMMANDS})
-    elif [[ $words[2] == vms ]]; then n=3
+    elif [[ $words[2] == (vm|vms) ]]; then n=3
     elif [[ $words[2] == (image|images) ]] && (( CURRENT == 3 )); then candidates=(${IMAGE})
     fi
   fi
@@ -113,8 +113,8 @@ _kyora() {
     elif [[ $words[n] == (image|images) ]] && (( CURRENT == n + 1 )); then
       candidates=(${IMAGE})
     elif [[ $words[n] == (snapshot|snapshots) ]]; then
-      if (( CURRENT == n + 1 )); then candidates=(${SNAPSHOT_SUBCOMMANDS}); [[ $words[n] == snapshot ]] && candidates+=(\${(f)"$(kyora vms __complete 2>/dev/null)"})
-      elif (( CURRENT == n + 2 )) && [[ $words[n+1] == create ]]; then candidates=(\${(f)"$(kyora vms __complete 2>/dev/null)"})
+      if (( CURRENT == n + 1 )); then candidates=(${SNAPSHOT_SUBCOMMANDS}); [[ $words[n] == snapshot ]] && candidates+=(\${(f)"$(kyora vm __complete 2>/dev/null)"})
+      elif (( CURRENT == n + 2 )) && [[ $words[n+1] == create ]]; then candidates=(\${(f)"$(kyora vm __complete 2>/dev/null)"})
       elif [[ $words[n+1] == restore ]]; then candidates=(${RESTORE_FLAGS})
       elif [[ $words[n+1] == (ls|list|show|rm|delete) ]]; then candidates=(--json)
       else candidates=(${SNAPSHOT_FLAGS})
@@ -122,9 +122,9 @@ _kyora() {
     elif [[ $words[n] == restore ]] && (( CURRENT > n + 1 )); then
       candidates=(${RESTORE_FLAGS})
     elif [[ $words[n] == ls ]]; then
-      candidates=(--label --json \${(f)"$(kyora vms __complete 2>/dev/null)"})
+      candidates=(--label --json \${(f)"$(kyora vm __complete 2>/dev/null)"})
     elif [[ " ${TARGETS} " == *" $words[n] "* ]]; then
-      candidates=(\${(f)"$(kyora vms __complete 2>/dev/null)"})
+      candidates=(\${(f)"$(kyora vm __complete 2>/dev/null)"})
     fi
   fi
   compadd -- $candidates
@@ -132,14 +132,14 @@ _kyora() {
 compdef _kyora kyora kyora-vms`
   if (shell === "fish") {
     const vms = (command: string, seen: string) => `complete -c ${command} -n '${seen}; and not __fish_seen_subcommand_from ${SUBCOMMANDS}' -a '${SUBCOMMANDS}'
-complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from ${TARGETS}; and not __fish_seen_subcommand_from snapshot snapshots restore tokens' -a '(kyora vms __complete 2>/dev/null)'
+complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from ${TARGETS}; and not __fish_seen_subcommand_from snapshot snapshots restore tokens' -a '(kyora vm __complete 2>/dev/null)'
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from completion' -a 'bash zsh fish'
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from tokens' -a 'create ls revoke'
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l scope -r -a '${TOKEN_SCOPES}'
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l project -r
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l image -r
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from ${SNAPSHOT_SUBCOMMANDS}' -a '${SNAPSHOT_SUBCOMMANDS}'
-complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from snapshot; and not __fish_seen_subcommand_from ls list show rm delete restore' -a '(kyora vms __complete 2>/dev/null)'
+complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from snapshot; and not __fish_seen_subcommand_from ls list show rm delete restore' -a '(kyora vm __complete 2>/dev/null)'
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from snapshot snapshots' -l json
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l full
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l name -r
@@ -148,11 +148,11 @@ complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from snapshot sna
 ${RESTORE_FLAGS.split(" ").map((flag) => `complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from restore' -l ${flag.slice(2)}`).join("\n")}
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from ls; and not __fish_seen_subcommand_from snapshot snapshots tokens' -l label -r
 complete -c ${command} -n '${seen}; and __fish_seen_subcommand_from image images' -a '${IMAGE}'`
-    return `# kyora vms completion fish | source
+    return `# kyora vm completion fish | source
 complete -c kyora -f
 complete -c kyora -n '__fish_use_subcommand' -a '${COMMANDS}'
-complete -c kyora -n '__fish_seen_subcommand_from image images; and not __fish_seen_subcommand_from vms' -a '${IMAGE}'
-${vms("kyora", "__fish_seen_subcommand_from vms")}
+complete -c kyora -n '__fish_seen_subcommand_from image images; and not __fish_seen_subcommand_from vm vms' -a '${IMAGE}'
+${vms("kyora", "__fish_seen_subcommand_from vm vms")}
 complete -c kyora-vms -f
 ${vms("kyora-vms", "true")}`
   }

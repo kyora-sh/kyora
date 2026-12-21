@@ -8,7 +8,7 @@ import { runSync } from "./runtime"
 import { formatMs } from "./units"
 
 /**
- * `kyora vms shell <id>`: a terminal in the sandbox, a tmux session that lives
+ * `kyora vm shell <id>`: a terminal in the sandbox, a tmux session that lives
  * in the guest. The local terminal goes raw and talks to it over a WebSocket (kyora-vmd's terminal
  * framing: binary messages, the first byte 0 for the terminal's bytes and 1 for JSON control), its
  * size follows SIGWINCH, and the session outlives the connection: a dropped one is attached again,
@@ -551,12 +551,12 @@ class Shell {
     const label = this.options.sandboxName ?? this.id
     const session = this.options.name === "main" ? "" : ` --name ${this.options.name}`
     const target = label.startsWith("-") ? `${session} ${sandboxArgument(label)}` : ` ${label}${session}`
-    return `kyora vms ${this.options.sandboxName && this.options.name === "main" ? "attach" : "shell"}${target}`
+    return `kyora vm ${this.options.sandboxName && this.options.name === "main" ? "attach" : "shell"}${target}`
   }
 
   private detachHint(): void {
     this.io.status(this.options.sandboxName && this.options.name === "main"
-      ? `back in: kyora vms attach ${sandboxArgument(this.options.sandboxName!)} · gone: kyora vms rm ${sandboxArgument(this.options.sandboxName!)}`
+      ? `back in: kyora vm attach ${sandboxArgument(this.options.sandboxName!)} · gone: kyora vm rm ${sandboxArgument(this.options.sandboxName!)}`
       : `detached from ${this.options.name}; it keeps running: ${this.again()}`)
   }
 
@@ -568,11 +568,11 @@ class Shell {
   }
 }
 
-/** `kyora vms shell <id> [--name main] [--view] [-- cmd…]` */
+/** `kyora vm shell <id> [--name main] [--view] [-- cmd…]` */
 export async function shell(api: VmsClient, id: string, options: ShellOptions): Promise<number> {
   const io = options.io ?? processIo()
   if (!io.isTTY) {
-    io.status("shell needs a terminal: stdin and stdout aren't one (for a command, use kyora vms exec)")
+    io.status("shell needs a terminal: stdin and stdout aren't one (for a command, use kyora vm exec)")
     return FAILED
   }
   await api.ttySessions(id).catch((error: unknown) => {
@@ -601,7 +601,7 @@ export async function shell(api: VmsClient, id: string, options: ShellOptions): 
   return code
 }
 
-/** `kyora vms shell <id> --list` */
+/** `kyora vm shell <id> --list` */
 export async function listSessions(api: VmsClient, id: string, json: boolean): Promise<number> {
   const sessions = await api.ttySessions(id, undefined, { passive: true }).catch((error: unknown) => {
     if (error instanceof ApiError && error.status === 409 && error.code === "hibernated") return null
@@ -617,7 +617,7 @@ export async function listSessions(api: VmsClient, id: string, json: boolean): P
     return 0
   }
   if (sessions.length === 0) {
-    console.log(`no terminal sessions in ${id}; kyora vms shell ${id} starts one`)
+    console.log(`no terminal sessions in ${id}; kyora vm shell ${id} starts one`)
     return 0
   }
   const rows = sessions.map((session) => [
@@ -633,7 +633,7 @@ export async function listSessions(api: VmsClient, id: string, json: boolean): P
   return 0
 }
 
-/** `kyora vms shell <id> --kill <name>` */
+/** `kyora vm shell <id> --kill <name>` */
 export async function killSession(api: VmsClient, id: string, name: string, json: boolean): Promise<number> {
   await api.ttyKill(id, name)
   if (json) printJson({ killed: name })

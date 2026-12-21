@@ -250,7 +250,7 @@ describe("the rest of kyora cloud", () => {
     cloud.options.nodes = []
     const member = await cli(["nodes"], { cwd: root, env: env() })
     expect(member.code).toBe(0)
-    expect(member.stdout).toBe("no machines listed: only admins see machines; `kyora vms regions` shows the room in each region\n")
+    expect(member.stdout).toBe("no machines listed: only admins see machines; `kyora vm regions` shows the room in each region\n")
   })
 
   test("kyora cloud's own verbs explain themselves against a kyora-vmd", async () => {
@@ -258,12 +258,12 @@ describe("the rest of kyora cloud", () => {
     try {
       const nodes = await cli(["nodes"], { cwd: root, env: baseEnv(vmd.url) })
       expect(nodes.code).toBe(125)
-      expect(nodes.stderr).toContain(`${vmd.url} does not support nodes. Run \`kyora vms health\` to check capacity`)
+      expect(nodes.stderr).toContain(`${vmd.url} does not support nodes. Run \`kyora vm health\` to check capacity`)
       const who = await cli(["whoami"], { cwd: root, env: baseEnv(vmd.url) })
-      expect(who.stderr).toContain("requires an API key. Run `kyora vms health` to check the key")
+      expect(who.stderr).toContain("requires an API key. Run `kyora vm health` to check the key")
       const login = await cli(["login"], { cwd: root, env: baseEnv(vmd.url) })
       expect(login.code).toBe(125)
-      expect(login.stderr).toContain(`${vmd.url} requires an API key (KYORA_VMS_KEY). To sign in to kyora cloud: kyora vms login --url https://api.kyora.sh`)
+      expect(login.stderr).toContain(`${vmd.url} requires an API key (KYORA_VMS_KEY). To sign in to kyora cloud: kyora vm login --url https://api.kyora.sh`)
       // the key says kyora-vmd, so only login (which sends no key) asked the server what it is
       expect(vmd.requests).toEqual(["GET /v1/health"])
     } finally {
@@ -274,7 +274,7 @@ describe("the rest of kyora cloud", () => {
   test("with no token it says to log in", async () => {
     const result = await cli(["ls"], { cwd: root, env: env({ KYORA_TOKEN: undefined }) })
     expect(result.code).toBe(125)
-    expect(result.stderr).toContain(`list sandboxes: not logged in to ${cloud.url}; run \`kyora vms login\`, or set KYORA_TOKEN`)
+    expect(result.stderr).toContain(`list sandboxes: not logged in to ${cloud.url}; run \`kyora vm login\`, or set KYORA_TOKEN`)
   })
 })
 
@@ -398,7 +398,7 @@ describe("waiting in line for room on kyora cloud", () => {
   })
 })
 
-describe("kyora vms login", () => {
+describe("kyora vm login", () => {
   /** a BROWSER that notes the URL it was asked to open */
   async function browser(): Promise<{ command: string; opened: () => string | null }> {
     const file = join(root, "opened.txt")

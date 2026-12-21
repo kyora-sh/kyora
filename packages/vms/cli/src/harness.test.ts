@@ -86,22 +86,24 @@ test("without kyora-harness on PATH, kyora run says how to install it", async ()
   expect(await kyora(["run", "--help"], without)).toEqual(result)
 })
 
-test("kyora --help lists the harness commands, kyora vms and the account commands", async () => {
+test("kyora --help lists the harness commands, kyora vm and the account commands", async () => {
   const { stdout, code } = await kyora(["--help"], without)
   expect(code).toBe(0)
-  for (const line of ["kyora run …", "kyora tui …", "kyora vms …", "kyora login [--url URL]", "kyora-vms is deprecated"]) expect(stdout).toContain(line)
+  for (const line of ["kyora run …", "kyora tui …", "kyora vm …", "kyora login [--url URL]"]) expect(stdout).toContain(line)
+  expect(stdout).toContain("kyora vms is the deprecated spelling of kyora vm.")
+  expect(stdout).toContain("kyora-vms is deprecated: kyora-vms <args> is kyora vm <args>.")
   expect(stdout).not.toMatch(/[\u2013\u2014]/)
 })
 
-test("kyora-vms <args> is kyora vms <args>, with nothing added to its output", async () => {
+test("kyora-vms <args> is kyora vm <args>, with nothing added to its output", async () => {
   const dir = await harness('echo harness\nexit 7\n')
   const help = await kyora(["--help"], dir, alias)
-  expect(help).toEqual(await kyora(["vms", "--help"], dir))
-  expect(help.stdout).toStartWith("kyora vms: run commands in disposable VMs")
+  expect(help).toEqual(await kyora(["vm", "--help"], dir))
+  expect(help.stdout).toStartWith("kyora vm: run commands in disposable VMs")
   expect(help.stderr).toBe("")
   // run is the sandbox run here: no command after -- is a usage error, not the harness
   const run = await kyora(["run"], dir, alias)
-  const direct = await kyora(["vms", "run"], dir)
+  const direct = await kyora(["vm", "run"], dir)
   expect(run).toEqual({ ...direct, stderr: direct.stderr.replaceAll("[kyora] ", "[kyora-vms] ") })
   expect(run.stdout).not.toContain("harness")
   expect(run.stderr).toContain("[kyora-vms] no command: put it after --")
@@ -109,11 +111,11 @@ test("kyora-vms <args> is kyora vms <args>, with nothing added to its output", a
   expect(run.code).toBe(FAILED)
 })
 
-test("kyora login is kyora vms login", async () => {
-  const { stdout, code } = await kyora(["vms", "--help"], without)
+test("kyora login is kyora vm login", async () => {
+  const { stdout, code } = await kyora(["vm", "--help"], without)
   expect(code).toBe(0)
   const top = await kyora(["login", "extra"], without)
-  expect(top).toEqual(await kyora(["vms", "login", "extra"], without))
+  expect(top).toEqual(await kyora(["vm", "login", "extra"], without))
   expect(top.stderr).toContain("login takes no arguments")
-  expect(stdout).toContain("kyora vms login [--url URL]")
+  expect(stdout).toContain("kyora vm login [--url URL]")
 })

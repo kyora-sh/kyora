@@ -153,7 +153,7 @@ function kept({ server, results, notes }: Trial, code = 125) {
   expect(results[0]!.code, notes.join("\n")).toBe(code)
   expect(server.destroyed).toEqual([])
   expect(server.sandboxes.size).toBe(1)
-  expect(notes.some((line) => line.includes(`kept ${id}`) && line.includes(`kyora vms pull ${id} /work/out --to `))).toBe(true)
+  expect(notes.some((line) => line.includes(`kept ${id}`) && line.includes(`kyora vm pull ${id} /work/out --to `))).toBe(true)
 }
 
 const health = "GET /v1/health"
@@ -344,7 +344,7 @@ for (const standalone of [undefined, "push"] as const) {
     if (!standalone) {
       expect(trial.server.execs).toHaveLength(0)
       expect(trial.server.destroyed).toHaveLength(1)
-      expect(trial.notes.join("\n")).not.toContain("kyora vms pull")
+      expect(trial.notes.join("\n")).not.toContain("kyora vm pull")
     }
     expect(probes).toBeGreaterThan(0)
     expect(fresh).toBe(probes)
@@ -469,7 +469,7 @@ test("destroy still warns and preserves the command exit when the network stays 
   expect(trial.server.execs).toHaveLength(1)
   expect(trial.results).toEqual([{ code: 17, complete: true }])
   expect(trial.elapsed).toBe(44_000)
-  expect(trial.notes.join("\n")).toContain(`kyora vms rm ${trial.server.execs[0]!.id}`)
+  expect(trial.notes.join("\n")).toContain(`kyora vm rm ${trial.server.execs[0]!.id}`)
   expect(trial.notes.join("\n")).toContain("WARNING:")
 })
 

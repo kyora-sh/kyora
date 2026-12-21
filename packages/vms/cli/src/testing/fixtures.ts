@@ -5,7 +5,7 @@ import { dirname, join } from "node:path"
 import { KEY, TOKEN } from "./fake-vmd"
 
 export const ENTRY = join(import.meta.dir, "..", "index.ts")
-/** the `kyora` bin; `kyora vms <args…>` is what ENTRY (`kyora-vms`) runs */
+/** the `kyora` bin; `kyora vm <args…>` is what ENTRY (`kyora-vms`) runs */
 export const KYORA_ENTRY = join(import.meta.dir, "..", "kyora.ts")
 
 /**

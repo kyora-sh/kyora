@@ -43,7 +43,7 @@ export async function destroyQuietly(api: VmsClient, id: string, wait: (ms: numb
     return true
   } catch (first) {
     if (finalRefusal(first)) {
-      note(`WARNING: sandbox ${id} may still be running (destroy failed: ${message(first)}). Check \`kyora vms ls\` and stop it with \`kyora vms rm ${id}\``)
+      note(`WARNING: sandbox ${id} may still be running (destroy failed: ${message(first)}). Check \`kyora vm ls\` and stop it with \`kyora vm rm ${id}\``)
       return false
     }
     await wait(DESTROY_RETRY_MS)
@@ -51,7 +51,7 @@ export async function destroyQuietly(api: VmsClient, id: string, wait: (ms: numb
       await destroy()
       return true
     } catch (error) {
-      note(`WARNING: sandbox ${id} is still running (destroy failed twice: ${message(first)}; then ${message(error)}). It keeps running and billing until \`kyora vms rm ${id}\` stops it`)
+      note(`WARNING: sandbox ${id} is still running (destroy failed twice: ${message(first)}; then ${message(error)}). It keeps running and billing until \`kyora vm rm ${id}\` stops it`)
       return false
     }
   }
@@ -101,7 +101,7 @@ const lifetime = (seconds: number) => (seconds % 3600 === 0 ? `${seconds / 3600}
 
 const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
 
-const pullCommand = (id: string, paths: string[], to: string) => `kyora vms pull ${id} ${paths.map(shellWord).join(" ")} --to ${shellWord(to)}`
+const pullCommand = (id: string, paths: string[], to: string) => `kyora vm pull ${id} ${paths.map(shellWord).join(" ")} --to ${shellWord(to)}`
 
 interface Unfetched {
   reason: "download_failed" | "stream_lost" | "exec_refused"
@@ -146,9 +146,9 @@ async function keepUnfetched(api: VmsClient, sandbox: Sandbox, why: Unfetched): 
   const floor = Math.min(had, asked)
   const expiresAt = confirmed ? utc(answered!.expiresAt!) : Number.isFinite(floor) ? utc(floor) : null
   const until = confirmed ? ` until ${expiresAt}${idle}` : `; its expiry could not be confirmed (${failure ?? "the server answered none"}${expiresAt ? `; at the earliest ${expiresAt}${idle}` : ""})`
-  const later = why.paths.length > 0 ? pullCommand(sandbox.id, why.paths, why.to) : `kyora vms exec ${label} -- …`
+  const later = why.paths.length > 0 ? pullCommand(sandbox.id, why.paths, why.to) : `kyora vm exec ${label} -- …`
   const what = why.reason === "download_failed" ? "the outputs were not downloaded" : why.reason === "exec_refused" ? "the command was refused for now and never ran" : "lost the command's stream, and it may still be running"
-  note(`kept ${sandbox.id}${sandbox.name ? ` (${sandbox.name})` : ""}${until}: ${what}, \`${later}\`, \`kyora vms rm ${label}\` when done`)
+  note(`kept ${sandbox.id}${sandbox.name ? ` (${sandbox.name})` : ""}${until}: ${what}, \`${later}\`, \`kyora vm rm ${label}\` when done`)
   if (why.json) await json({ type: "kept", id: sandbox.id, reason: why.reason, expiresAt, idleSeconds: idleSeconds ?? null, confirmed })
   return !why.signal.aborted
 }
@@ -377,8 +377,8 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
         kept = true
         const paths = unfetched.length ? unfetched : lost ? options.outs : []
         const label = paths.length ? sandbox.id : sandboxArgument(sandbox.name ?? sandbox.id)
-        const later = paths.length ? pullCommand(sandbox.id, paths, options.to) : `kyora vms exec ${label} -- …`
-        note(`kept ${sandbox.id}${sandbox.name ? ` (${sandbox.name})` : ""}: \`${later}\`, \`kyora vms rm ${label}\` when done`)
+        const later = paths.length ? pullCommand(sandbox.id, paths, options.to) : `kyora vm exec ${label} -- …`
+        note(`kept ${sandbox.id}${sandbox.name ? ` (${sandbox.name})` : ""}: \`${later}\`, \`kyora vm rm ${label}\` when done`)
       } else if (!interrupt.interrupted && (unfetched.length > 0 || lost || refused)) {
         const reason = unfetched.length > 0 ? "download_failed" : lost ? "stream_lost" : "exec_refused"
         kept = await keepUnfetched(api, sandbox, { reason, paths: reason === "download_failed" ? unfetched : reason === "stream_lost" ? options.outs : [], to: options.to, since: createdBy, idleSeconds: spec.idleSeconds, json: options.json, signal: interrupt.signal })

@@ -14,29 +14,29 @@ Run this from a directory you want to upload. Approve the login code in your bro
 
 ```sh
 kyora login
-kyora vms run -- pwd
+kyora vm run -- pwd
 ```
 
 The CLI uploads the current directory to a fresh VM. After `pwd` prints `/work`, the CLI destroys the VM.
 
 The CLI connects to `https://api.kyora.sh` by default. Existing kyora cloud logins carry over. Set `KYORA_VMS_URL` to choose another server. A `kvms_` key alone still selects `https://vms.kyora.sh`.
 
-After the server has answered, `kyora vms run` waits up to 35 minutes for a local network or DNS outage to clear. If it loses the command's result, it exits 125. If the VM still exists, it keeps it and prints the `kyora vms pull` command for any requested outputs.
+After the server has answered, `kyora vm run` waits up to 35 minutes for a local network or DNS outage to clear. If it loses the command's result, it exits 125. If the VM still exists, it keeps it and prints the `kyora vm pull` command for any requested outputs.
 
-On Node.js, closing the terminal stops `kyora vms run` and destroys the VM even with `nohup`. Use `nohup` on Bun or, on Linux with either runtime, start a detached run with `setsid -f kyora vms run --out result -- ./build.sh </dev/null >run.log 2>&1`.
+On Node.js, closing the terminal stops `kyora vm run` and destroys the VM even with `nohup`. Use `nohup` on Bun or, on Linux with either runtime, start a detached run with `setsid -f kyora vm run --out result -- ./build.sh </dev/null >run.log 2>&1`.
 
 ## Choose the guest OS
 
-`kyora vms create` and `kyora vms run` take `--os macos` or `--os windows`. Linux is the default. Capacity for both is limited. Both guests use open networking and support commands and file transfers.
+`kyora vm create` and `kyora vm run` take `--os macos` or `--os windows`. Linux is the default. Capacity for both is limited. Both guests use open networking and support commands and file transfers.
 
 - macOS uses `macos-15` on arm64 with 6 vCPUs and 16 GB of memory, or 12 vCPUs and 32 GB. A full fleet refuses the create immediately.
 - Windows uses `windows-ci` or `--image windows-desktop` with 4 vCPUs and 12 or 16 GB, or 8 vCPUs and 32 GB. Use paths under `/work` and omit `--git`.
 
-`kyora vms create --arch arm64` starts a Linux desktop on Apple silicon with open networking. Capacity is limited, so a create may find no room. It is billed at the macOS rate per vCPU and GB of memory, disk included.
+`kyora vm create --arch arm64` starts a Linux desktop on Apple silicon with open networking. Capacity is limited, so a create may find no room. It is billed at the macOS rate per vCPU and GB of memory, disk included.
 
-`kyora vms create --stealth` requests a Linux desktop with a dedicated GPU and open networking. Capacity is limited. `kyora vms create --os windows --image windows-desktop` requests the Windows desktop, on the same GPU machines, without `--stealth` (64 GB disk); `--os windows --stealth` still selects it. Add `--open` to open the desktop in your browser.
+`kyora vm create --stealth` requests a Linux desktop with a dedicated GPU and open networking. Capacity is limited. `kyora vm create --os windows --image windows-desktop` requests the Windows desktop, on the same GPU machines, without `--stealth` (64 GB disk); `--os windows --stealth` still selects it. Add `--open` to open the desktop in your browser.
 
-Choose the Windows screen size at creation with `kyora vms create --os windows --image windows-desktop --display 1440p`. Choose `720p`, `1080p` or `1440p`. Other sizes may be refused. The default is 1920x1080.
+Choose the Windows screen size at creation with `kyora vm create --os windows --image windows-desktop --display 1440p`. Choose `720p`, `1080p` or `1440p`. Other sizes may be refused. The default is 1920x1080.
 
 With `--stealth`, `--image desktop` selects the default GPU desktop for that OS. Other explicit image names take precedence. The CLI ignores `KYORA_VMS_IMAGE` and account image locks for stealth guests.
 
@@ -44,12 +44,12 @@ With `--stealth`, `--image desktop` selects the default GPU desktop for that OS.
 
 | Command | Action |
 | --- | --- |
-| `kyora vms new dev` | Start `dev` and enter its shell. Press Enter, then `~.` to detach. |
-| `kyora vms ls` | List your VMs. |
-| `kyora vms push dev` | Upload the current directory to `/work`. |
-| `kyora vms exec dev -- find .` | List the files and directories under `/work`. |
-| `kyora vms attach dev` | Reconnect to the same shell. |
-| `kyora vms rm dev` | Destroy the VM. |
+| `kyora vm new dev` | Start `dev` and enter its shell. Press Enter, then `~.` to detach. |
+| `kyora vm ls` | List your VMs. |
+| `kyora vm push dev` | Upload the current directory to `/work`. |
+| `kyora vm exec dev -- find .` | List the files and directories under `/work`. |
+| `kyora vm attach dev` | Reconnect to the same shell. |
+| `kyora vm rm dev` | Destroy the VM. |
 
 `kyora switch` serializes changes to saved accounts across runtimes. Only Bun can take the native lock for Grok’s login file. `kyora run` and `kyora tui` require Bun 1.3.14 or later or Node.js 22.15 or later. Bun versions before 1.3.3 load a local `.env` even with `--no-env-file`.
 
@@ -60,7 +60,7 @@ kyora publish ./report
 kyora publish ./dist --name my-app --public --spa
 kyora pages ls
 kyora pages show my-app
-kyora vms domain add www.example.com --page my-app
+kyora vm domain add www.example.com --page my-app
 ```
 
 A publish uploads a directory or a single file to a new prefix in the `pages` bucket. Use `--bucket` to choose another bucket. Review your files first. The CLI skips symlinks, Git metadata, environment files and common local credential files. The limit is 2,000 files and 500 MB.
@@ -81,6 +81,6 @@ kyora image build ci-web --from gha-runner --file setup.sh --allow downloads.exa
 
 Repeat `--allow` for up to 32 hostnames or wildcard suffixes such as `'*.example.com'`. These hosts are available to the build alongside the package registries. Changing the list keeps the same image cache key.
 
-`kyora --help` · `kyora vms --help` · [Docs](https://docs.kyora.sh) · [kyora.sh](https://kyora.sh)
+`kyora --help` · `kyora vm --help` · [Docs](https://docs.kyora.sh) · [kyora.sh](https://kyora.sh)
 
 Apache-2.0. The package includes `LICENSE` and `NOTICE`.

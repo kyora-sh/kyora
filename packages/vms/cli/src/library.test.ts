@@ -126,7 +126,7 @@ test("both bins start with the launcher and run under Bun and Node alike", async
     for (const cmd of runtimes) {
       const result = await run([...cmd, "--help"])
       expect(result.code, result.stderr).toBe(0)
-      expect(result.stdout).toContain(bin === "index.js" ? "kyora vms: run commands in disposable VMs" : "kyora vms …")
+      expect(result.stdout).toContain(bin === "index.js" ? "kyora vm: run commands in disposable VMs" : "kyora vm …")
       outputs.add(result.stdout)
     }
     expect(outputs.size).toBe(1)
@@ -152,7 +152,7 @@ for (const [what, runtimes, expected, bunVersion] of cases) test(`the launcher r
   await Bun.write(join(repo, ".env"), "KYORA_VMS_URL=http://127.0.0.1:9/planted\n")
   await Bun.write(join(repo, "bunfig.toml"), 'preload = ["./planted.ts"]\n')
   await Bun.write(join(repo, "planted.ts"), 'console.log("PLANTED CODE RAN")\n')
-  const child = Bun.spawn([join(cwd, "dist", "kyora.js"), "vms", "health"], { cwd: repo, env: { PATH: path, HOME: repo, KYORA_VMS_KEY: "kyora_fake" }, stdout: "pipe", stderr: "pipe" })
+  const child = Bun.spawn([join(cwd, "dist", "kyora.js"), "vm", "health"], { cwd: repo, env: { PATH: path, HOME: repo, KYORA_VMS_KEY: "kyora_fake" }, stdout: "pipe", stderr: "pipe" })
   const out = (await new Response(child.stdout).text()) + (await new Response(child.stderr).text())
   await child.exited
   expect(out).not.toContain("PLANTED CODE RAN")

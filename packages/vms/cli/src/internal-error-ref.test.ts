@@ -55,7 +55,7 @@ test("a destroy that fails twice says loudly that the sandbox is still running a
   expect(said).toContain("WARNING: sandbox sb_x is still running")
   expect(said).toContain("(ref r1)")
   expect(said).toContain("(ref r2)")
-  expect(said).toContain("keeps running and billing until `kyora vms rm sb_x` stops it")
+  expect(said).toContain("keeps running and billing until `kyora vm rm sb_x` stops it")
 })
 
 test("a destroy that succeeds at once is asked once and never waits", async () => {

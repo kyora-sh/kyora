@@ -47,7 +47,7 @@ async function resolveSnapshotRef(list: () => Promise<Snapshot[]>, ref: string, 
 
 async function createSnapshot(api: VmsClient, args: SnapshotCommandArgs, target: string | undefined, usage: (message: string) => never): Promise<number> {
   checkGiven(args, CREATE_GIVEN, "snapshot", usage)
-  if (!target) usage("usage: kyora vms snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]")
+  if (!target) usage("usage: kyora vm snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]")
   let ttlDays: number | undefined
   if (args.ttl !== undefined) {
     let seconds: number
@@ -69,18 +69,18 @@ async function createSnapshot(api: VmsClient, args: SnapshotCommandArgs, target:
     })
     seen = snapshot
     if (interrupt.interrupted) {
-      note(`stopped waiting; snapshot ${snapshot.id} continues server side (kyora vms snapshot show ${snapshot.id})`)
+      note(`stopped waiting; snapshot ${snapshot.id} continues server side (kyora vm snapshot show ${snapshot.id})`)
       return interrupt.code!
     }
     if (args.json) printJson(snapshot)
     else {
       console.log(snapshot.id)
-      note(args.noWait ? `snapshot ${snapshot.id} is being taken (kyora vms snapshot show ${snapshot.id})` : `${snapshot.name ? `${snapshot.name} · ` : ""}${snapshot.id} · ${snapshot.kind} · ${snapshot.bytes === null ? "size unknown" : formatBytes(snapshot.bytes)} · expires ${relativeTime(snapshot.expiresAt)}`)
+      note(args.noWait ? `snapshot ${snapshot.id} is being taken (kyora vm snapshot show ${snapshot.id})` : `${snapshot.name ? `${snapshot.name} · ` : ""}${snapshot.id} · ${snapshot.kind} · ${snapshot.bytes === null ? "size unknown" : formatBytes(snapshot.bytes)} · expires ${relativeTime(snapshot.expiresAt)}`)
     }
     return 0
   } catch (error) {
     if (interrupt.interrupted) {
-      note(seen ? `stopped waiting; snapshot ${seen.id} continues server side (kyora vms snapshot show ${seen.id})` : "stopped before the snapshot was asked for; nothing was taken")
+      note(seen ? `stopped waiting; snapshot ${seen.id} continues server side (kyora vm snapshot show ${seen.id})` : "stopped before the snapshot was asked for; nothing was taken")
       return interrupt.code!
     }
     throw error
@@ -109,7 +109,7 @@ async function listSnapshots(api: VmsClient, args: SnapshotCommandArgs, usage: (
 
 async function showSnapshot(api: VmsClient, args: SnapshotCommandArgs, ref: string | undefined, extra: string | undefined, usage: (message: string) => never): Promise<number> {
   checkGiven(args, new Set(), "snapshot show", usage)
-  if (!ref || extra !== undefined) usage("usage: kyora vms snapshot show <snapshot> [--json]")
+  if (!ref || extra !== undefined) usage("usage: kyora vm snapshot show <snapshot> [--json]")
   const snapshot = await api.getSnapshot(await resolveSnapshotRef(snapshotLister(api), ref, usage))
   if (args.json) {
     printJson(snapshot)
@@ -135,7 +135,7 @@ async function showSnapshot(api: VmsClient, args: SnapshotCommandArgs, ref: stri
 
 async function removeSnapshots(api: VmsClient, args: SnapshotCommandArgs, refs: string[], usage: (message: string) => never): Promise<number> {
   checkGiven(args, new Set(), "snapshot rm", usage)
-  if (refs.length === 0) usage("usage: kyora vms snapshot rm <snapshot>... [--json]")
+  if (refs.length === 0) usage("usage: kyora vm snapshot rm <snapshot>... [--json]")
   // every name resolves before anything is deleted: a bad one fails the command with nothing done
   const list = snapshotLister(api)
   const ids: string[] = []
@@ -166,7 +166,7 @@ async function restoreSnapshot(api: VmsClient, args: SnapshotCommandArgs, refs: 
   if (args.given.includes("image")) usage("restore boots the snapshot's image; --image does not go with restore")
   checkGiven(args, RESTORE_GIVEN, "restore", usage)
   const [ref, extra] = refs
-  if (!ref || extra !== undefined) usage("usage: kyora vms restore <snapshot> [create options] [--no-resume] [--json]")
+  if (!ref || extra !== undefined) usage("usage: kyora vm restore <snapshot> [create options] [--no-resume] [--json]")
   const id = await resolveSnapshotRef(snapshotLister(api), ref, usage)
   const spec: CreateSpec = { ...(args.spec ?? {}), ...(args.noResume ? { resume: false } : {}) }
   const wait = args.wait ?? 0
@@ -200,20 +200,20 @@ export async function snapshotCommand(api: VmsClient, args: SnapshotCommandArgs,
   if (args.verb === "restore") return restoreSnapshot(api, args, args.positionals, usage)
   if (first === undefined) {
     if (args.verb === "snapshots") return listSnapshots(api, args, usage)
-    return usage("usage: kyora vms snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json], or kyora vms snapshot ls | show <snapshot> | rm <snapshot>...")
+    return usage("usage: kyora vm snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json], or kyora vm snapshot ls | show <snapshot> | rm <snapshot>...")
   }
   if (!SUBCOMMANDS.includes(first)) {
-    if (args.verb === "snapshots") usage(`unknown snapshot command "${first}"; run \`kyora vms --help\``)
-    if (rest.length) usage("usage: kyora vms snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]")
+    if (args.verb === "snapshots") usage(`unknown snapshot command "${first}"; run \`kyora vm --help\``)
+    if (rest.length) usage("usage: kyora vm snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]")
     return createSnapshot(api, args, first, usage)
   }
   switch (first) {
     case "create":
-      if (rest.length > 1) usage("usage: kyora vms snapshot create <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]")
+      if (rest.length > 1) usage("usage: kyora vm snapshot create <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]")
       return createSnapshot(api, args, rest[0], usage)
     case "ls":
     case "list":
-      if (rest.length) usage("usage: kyora vms snapshot ls [--json]")
+      if (rest.length) usage("usage: kyora vm snapshot ls [--json]")
       return listSnapshots(api, args, usage)
     case "show":
       return showSnapshot(api, args, rest[0], rest[1], usage)

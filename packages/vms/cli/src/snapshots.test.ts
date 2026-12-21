@@ -127,7 +127,7 @@ test("snapshot --no-wait does not poll and --json prints the snapshot", async ()
   const noWait = await run(["snapshot", SANDBOX_ID, "--no-wait"])
   expect(noWait.code).toBe(0)
   expect(noWait.stdout).toBe("snap_1\n")
-  expect(noWait.stderr).toContain("kyora vms snapshot show snap_1")
+  expect(noWait.stderr).toContain("kyora vm snapshot show snap_1")
   expect(calls.filter((call) => call.method === "GET")).toHaveLength(0)
   const json = await run(["snapshot", SANDBOX_ID, "--json"])
   expect(json.code).toBe(0)
@@ -313,7 +313,7 @@ test("a snapshot quota or refusal points at snapshots, never at sandboxes", asyn
     snapshotError = { status: 429, body: { error: code, message: "you have 3 snapshots" } }
     const result = await run(["snapshot", SANDBOX_ID])
     expect(result.code).not.toBe(0)
-    expect(result.stderr).toContain("kyora vms snapshot rm <snap>")
+    expect(result.stderr).toContain("kyora vm snapshot rm <snap>")
     expect(result.stderr).not.toContain("concurrent sandboxes")
   }
   snapshotError = { status: 403, body: { error: "full_snapshots_not_allowed", message: "no full snapshots" } }

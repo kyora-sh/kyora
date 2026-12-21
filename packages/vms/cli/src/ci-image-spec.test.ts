@@ -5,7 +5,7 @@ import { checkSpec } from "./image-spec"
 
 /**
  * packages/vms/shared/ci-image-spec.ts: the shared vectors and what
- * toImageJson hands `kyora vms image build`.
+ * toImageJson hands `kyora vm image build`.
  */
 
 interface Vector {

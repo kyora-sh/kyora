@@ -43,11 +43,11 @@ const complete = (share: DesktopLink["share"] | null): share is NonNullable<Desk
 export async function controlLink(api: VmsClient, id: string, ttlSeconds = CONTROL_TTL_SECONDS): Promise<ControlLink> {
   try {
     const share = (await api.openDesktop(id, undefined, { share: true, ttlSeconds }) as DesktopLink | null)?.share
-    if (!complete(share)) throw new Error(`the server answered with an incomplete control link. If it made one, kyora vms share ${id} --list shows it`)
+    if (!complete(share)) throw new Error(`the server answered with an incomplete control link. If it made one, kyora vm share ${id} --list shows it`)
     return { url: share.url, id: share.id, expiresAt: share.expiresAt }
   } catch (error) {
     if (!(error instanceof ApiError)) throw error
-    if (error.status === 400 && error.message.includes("{share: true} to share control")) throw new Error("This kyora server is too old for durable control links. Update it, or sign in yourself with kyora vms desktop.")
+    if (error.status === 400 && error.message.includes("{share: true} to share control")) throw new Error("This kyora server is too old for durable control links. Update it, or sign in yourself with kyora vm desktop.")
     if (error.code !== "control_links_not_enabled") throw error
   }
   const link = await api.openDesktop(id, undefined, { share: true })

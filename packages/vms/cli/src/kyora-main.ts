@@ -11,16 +11,16 @@ import { pagesMain, PagesUsage } from "./pages"
 import { usageHint, vmsMain } from "./vms"
 
 /**
- * `kyora`: the sandboxes as `kyora vms …` (vms.ts), with `kyora session …`, `kyora image …` and
+ * `kyora`: the sandboxes as `kyora vm …` (vms.ts), with `kyora session …`, `kyora image …` and
  * `kyora top` also at the top level, `kyora detach` and `kyora back` as the session's short pair,
- * the account commands (`kyora login` is `kyora vms login`), deploys, support, and `kyora switch …`,
+ * the account commands (`kyora login` is `kyora vm login`), deploys, support, and `kyora switch …`,
  * which is kyora-switch. `kyora run …` and `kyora tui …` never get here: kyora.ts hands them to the
- * agent harness (`kyora-harness`) first. `kyora-vms …` is `kyora vms …`.
+ * agent harness (`kyora-harness`) first. `kyora-vms …` is `kyora vm …`.
  */
 const HELP = `kyora: the kyora CLI
 
 usage:
-  kyora vms …         disposable VMs: run, new, ls, shell, exec, push, pull… (kyora vms --help)
+  kyora vm …          disposable VMs: run, new, ls, shell, exec, push, pull… (kyora vm --help)
   kyora run …         run a task with the kyora agent harness (kyora run --help)
   kyora tui …         the harness's terminal UI (kyora tui --help)
   kyora detach        this repo's coding-agent conversation into a kyora VM; it carries on there
@@ -45,15 +45,19 @@ usage:
   kyora image push <file.ext4> --name N [--region R]   store an ext4 you built yourself
 
   kyora login [--url URL] [--org ORG] | logout | whoami | org ls | org use <org>|personal
-                                                       your kyora cloud account (the same as kyora vms login…)
+                                                       your kyora cloud account (the same as kyora vm login…)
 
-kyora-vms is deprecated: kyora-vms <args> is kyora vms <args>.`
+kyora vms is the deprecated spelling of kyora vm.
+kyora-vms is deprecated: kyora-vms <args> is kyora vm <args>.`
 
 const ACCOUNT: ReadonlySet<string> = new Set(["login", "logout", "whoami", "org"])
 
 async function main(argv: string[]): Promise<number> {
   const [group, ...rest] = argv
-  if (group === "vms") return vmsMain(rest)
+  if (group === "vm" || group === "vms") {
+    if (group === "vms" && rest[0] !== "__complete") note("kyora vms is deprecated and will be removed in a later version; use kyora vm")
+    return vmsMain(rest)
+  }
   if (group && ACCOUNT.has(group)) return vmsMain(argv)
   if (group === "projects" || group === "link" || group === "deploy" || group === "deployments") return deployCommand(new VmsClient(await loadConfig()), group, rest)
   if (group === "support") return supportCommand(new VmsClient(await loadConfig()), rest)

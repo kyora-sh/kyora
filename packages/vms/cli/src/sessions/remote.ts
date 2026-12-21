@@ -38,7 +38,7 @@ import { REMOTE_WORK } from "./paths"
  *
  * TODO(feat/vms-shell): once sandboxes have persistent tmux terminals, the supervisor runs in a
  * tmux window instead (the agent then interactive, `claude --resume <id>` with the prompt), and
- * `attach` joins that window through `kyora vms shell`; the file protocol stays as it is.
+ * `attach` joins that window through `kyora vm shell`; the file protocol stays as it is.
  */
 
 export const SESSION_DIR = "/tmp/kyora-session"
