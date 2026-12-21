@@ -1,5 +1,5 @@
 import { inspect } from "node:util"
-import { Kyora, KyoraError, ExecDetachedError, type KyoraOptions } from "../src/index.js"
+import { DEFAULT_TIMEOUTS, Kyora, KyoraError, ExecDetachedError, type KyoraOptions } from "../src/index.js"
 
 const parameters: Record<string, string[]> = {
   health: [], regions: [], me: [], usage: ["month"], setDefaultRegion: ["region"], call: ["operation", "input"],
@@ -94,11 +94,12 @@ function lookup(client: Kyora, method: string) {
 function describe() {
   const client = new Kyora()
   const { baseUrl, timeoutMs, retry } = client.transport.config
-  return { methods: Object.keys(parameters).filter((name) => lookup(client, name)), defaults: { baseUrl, timeoutMs, retry } }
+  return { methods: Object.keys(parameters).filter((name) => lookup(client, name)), defaults: { baseUrl, timeoutMs, retry, timeouts: DEFAULT_TIMEOUTS } }
 }
 
 function bytes(value: unknown) {
   if (typeof value !== "object" || !value) return value
+  if ("fill" in value && "size" in value) return new Uint8Array(Number(value.size)).fill(Number(value.fill))
   if ("base64" in value) return new Uint8Array(Buffer.from(String(value.base64), "base64"))
   if ("chunks" in value && Array.isArray(value.chunks)) {
     const chunks = value.chunks
@@ -147,7 +148,7 @@ function failure(error: unknown, signal: AbortSignal) {
     return { code, class: error.class, status, retryable, retryAfterMs: retryAfterMs ?? null, operation: operation ?? null, message, sandboxId, ...detached }
   }
   const cancelled = signal.aborted && error === signal.reason
-  if (!cancelled && !(error instanceof TypeError)) throw error
+  if (!cancelled && !(error instanceof TypeError || error instanceof RangeError)) throw error
   return {
     code: cancelled ? "cancelled" : "caller_error", class: "invalid", status: 0,
     retryable: false, retryAfterMs: null, operation: null, message: String(error),
@@ -196,6 +197,7 @@ async function call(input: Call) {
 }
 
 for await (const line of console) {
+  if (!line) break
   const input = JSON.parse(line)
   const reply = input.op === "describe" ? describe() : input.op === "shutdown" ? { ok: true } : await call(input)
   console.log(JSON.stringify(reply, (_, value) => value instanceof Uint8Array ? { base64: Buffer.from(value).toString("base64") } : value))

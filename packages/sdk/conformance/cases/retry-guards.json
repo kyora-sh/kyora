@@ -1,0 +1,116 @@
+{
+  "rules": ["R05","R07","R08","R22","R23"],
+  "calls": [
+    {
+      "method": "storage.buckets.create",
+      "args": {"name":"demo"},
+      "options": {"headers":{"idempotency-key":"caller"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets",
+          "json": {"name":"demo"},
+          "headers": {"idempotency-key":"caller"},
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"}}
+        }
+      ],
+      "expect": {
+        "error": {"code":"waking","operation":"createBucket","class":"transient","status":503,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "options": {"timeoutMs":1000,"retry":{"baseDelayMs":3000}},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":503,"json":{"error":"waking","message":"warming up"}}}],
+      "expect": {
+        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "sandboxes.create",
+      "args": {},
+      "options": {"headers":{"idempotency-key":""}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {},
+          "headers": {"idempotency-key":"$key:create"},
+          "reply": {"status":201,"chunks":["{\"id\":"],"break":true}
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {},
+          "headers": {"idempotency-key":"$key:create"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id": "sb_a",
+              "status": "running",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            },
+            "headers": {"idempotent-replayed":"TRUE"}
+          }
+        }
+      ],
+      "expect": {
+        "events": [{"type":"replayed","value":true}],
+        "result": {
+          "id": "sb_a",
+          "status": "running",
+          "shareable": false,
+          "network": "none",
+          "egressAllow": [],
+          "vcpus": 1,
+          "allocatedVcpus": 1,
+          "memoryMb": 512,
+          "diskGb": 2,
+          "image": "base",
+          "labels": {"env":"test"},
+          "ttlSeconds": 3600,
+          "idleSeconds": 60,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "expiresAt": "2026-01-02T00:00:00Z"
+        }
+      }
+    },
+    {
+      "method": "sandboxes.create",
+      "args": {},
+      "options": {"headers":{"idempotency-key":"caller"},"idempotencyKey":"caller"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {},
+          "headers": {"idempotency-key":"caller"},
+          "reply": {"status":404,"json":{"error":"not_found","message":"missing"},"headers":{"idempotent-replayed":"false"}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "not_found",
+          "operation": "createSandbox",
+          "class": "not_found",
+          "status": 404,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    }
+  ]
+}

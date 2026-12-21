@@ -198,5 +198,5 @@ rules:
   R35: A timeout, cancellation or interruption while reading an error body behaves like one while reading a successful body.
   R36: Ignore non-object exec lines. Undecodable base64 breaks the stream. Reject an explicit empty exec key locally.
   R37: Require an upload id and a part etag before continuing multipart uploads. Abort a known upload on invalid receipts.
-  R38: Reject unreadable object lengths as bad_response.
+  R38: Reject unreadable object lengths with bad_response or network_error if the HTTP client rejects the header before returning a response.
   R39: Reject unknown raw operation ids locally. Never retry a one-shot request body.

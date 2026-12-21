@@ -1,0 +1,132 @@
+{
+  "rules": ["R31"],
+  "calls": [
+    {
+      "method": "domains.create",
+      "args": {"hostname":"web.example.org","target":{"label":"web","page":"docs"}},
+      "requests": [],
+      "expect": {
+        "error": {"code":"caller_error","operation":null,"class":"invalid","status":0,"retryable":false,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "domains.create",
+      "args": {"hostname":"web.example.org","target":{"label":"web"}},
+      "options": {"dcv":"txt"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/domains",
+          "json": {"hostname":"web.example.org","label":"web","dcv":"txt"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "hostname": "web.example.org",
+              "label": "web",
+              "status": "active",
+              "attached": true,
+              "url": "https://web.example.org",
+              "records": [],
+              "createdAt": "2026-01-01T00:00:00Z",
+              "checkedAt": null
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "hostname": "web.example.org",
+          "label": "web",
+          "status": "active",
+          "attached": true,
+          "url": "https://web.example.org",
+          "records": [],
+          "createdAt": "2026-01-01T00:00:00Z",
+          "checkedAt": null
+        }
+      }
+    },
+    {
+      "method": "domains.list",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/domains",
+          "reply": {
+            "status": 200,
+            "json": {
+              "domains": [
+                {
+                  "hostname": "web.example.org",
+                  "label": "web",
+                  "status": "active",
+                  "attached": true,
+                  "url": "https://web.example.org",
+                  "records": [],
+                  "createdAt": "2026-01-01T00:00:00Z",
+                  "checkedAt": null
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": [
+          {
+            "hostname": "web.example.org",
+            "label": "web",
+            "status": "active",
+            "attached": true,
+            "url": "https://web.example.org",
+            "records": [],
+            "createdAt": "2026-01-01T00:00:00Z",
+            "checkedAt": null
+          }
+        ]
+      }
+    },
+    {
+      "method": "domains.get",
+      "args": {"hostname":"web.example.org"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/domains/web.example.org",
+          "reply": {
+            "status": 200,
+            "json": {
+              "hostname": "web.example.org",
+              "label": "web",
+              "status": "active",
+              "attached": true,
+              "url": "https://web.example.org",
+              "records": [],
+              "createdAt": "2026-01-01T00:00:00Z",
+              "checkedAt": null
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "hostname": "web.example.org",
+          "label": "web",
+          "status": "active",
+          "attached": true,
+          "url": "https://web.example.org",
+          "records": [],
+          "createdAt": "2026-01-01T00:00:00Z",
+          "checkedAt": null
+        }
+      }
+    },
+    {
+      "method": "domains.delete",
+      "args": {"hostname":"web.example.org"},
+      "requests": [{"method":"DELETE","path":"/v1/domains/web.example.org","reply":{"status":204}}],
+      "expect": {"result":true}
+    }
+  ]
+}

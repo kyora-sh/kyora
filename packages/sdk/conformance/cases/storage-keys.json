@@ -1,0 +1,132 @@
+{
+  "calls": [
+    {
+      "method": "storage.keys.create",
+      "args": {"request":{"bucket":"demo"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/storage/keys",
+          "json": {"bucket":"demo"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id": "key1",
+              "hint": "abc",
+              "bucket": "demo",
+              "prefix": "",
+              "access": "read",
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z",
+              "lastUsedAt": null,
+              "key": "fixture"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "id": "key1",
+          "hint": "abc",
+          "bucket": "demo",
+          "prefix": "",
+          "access": "read",
+          "createdAt": "2026-01-01T00:00:00Z",
+          "expiresAt": "2026-01-02T00:00:00Z",
+          "lastUsedAt": null,
+          "key": "fixture"
+        }
+      }
+    },
+    {
+      "method": "storage.keys.list",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/storage/keys",
+          "reply": {
+            "status": 200,
+            "json": {
+              "keys": [
+                {
+                  "id": "key1",
+                  "hint": "abc",
+                  "bucket": "demo",
+                  "prefix": "",
+                  "access": "read",
+                  "createdAt": "2026-01-01T00:00:00Z",
+                  "expiresAt": "2026-01-02T00:00:00Z",
+                  "lastUsedAt": null
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": [
+          {
+            "id": "key1",
+            "hint": "abc",
+            "bucket": "demo",
+            "prefix": "",
+            "access": "read",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "expiresAt": "2026-01-02T00:00:00Z",
+            "lastUsedAt": null
+          }
+        ]
+      }
+    },
+    {
+      "method": "storage.keys.revoke",
+      "args": {"id":"key1"},
+      "requests": [{"method":"DELETE","path":"/v1/storage/keys/key1","reply":{"status":200,"json":{"id":"key1","revoked":true}}}],
+      "expect": {"result":{"id":"key1","revoked":true}}
+    },
+    {
+      "method": "storage.audit",
+      "args": {},
+      "options": {"limit":1},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/storage/audit",
+          "query": {"limit":"1"},
+          "reply": {
+            "status": 200,
+            "json": {
+              "events": [
+                {
+                  "id": "event",
+                  "userId": "user",
+                  "actorId": "user",
+                  "actor": "sample",
+                  "action": "key.mint",
+                  "bucket": "demo",
+                  "detail": {},
+                  "at": "2026-01-01T00:00:00Z"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": [
+          {
+            "id": "event",
+            "userId": "user",
+            "actorId": "user",
+            "actor": "sample",
+            "action": "key.mint",
+            "bucket": "demo",
+            "detail": {},
+            "at": "2026-01-01T00:00:00Z"
+          }
+        ]
+      }
+    }
+  ]
+}

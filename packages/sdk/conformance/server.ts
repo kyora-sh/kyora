@@ -26,7 +26,8 @@ async function answer(res: ServerResponse, reply: Reply) {
 async function check(req: IncomingMessage, step: Step, keys: Map<string, string>) {
   const url = new URL(req.url!, "http://127.0.0.1")
   compare("method", step.method, req.method)
-  compare("path", step.path, url.pathname)
+  const segments = (path: string) => path.split("/").map(decodeURIComponent)
+  compare("path", segments(step.path), segments(url.pathname))
   const expected = new URLSearchParams()
   for (const [key, values] of Object.entries(step.query ?? {})) {
     for (const value of [values].flat()) expected.append(key, value)
@@ -39,6 +40,9 @@ async function check(req: IncomingMessage, step: Step, keys: Map<string, string>
     const actual = req.headers[name]
     if (value.startsWith("$key:")) {
       if (typeof actual !== "string" || !actual.trim()) throw new Error(`${name}: expected nonempty key, got ${actual}`)
+      if (!/^sdk-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(actual)) {
+        throw new Error(`${name}: expected sdk-UUID, got ${actual}`)
+      }
       if (!keys.has(value)) {
         if ([...keys.values()].includes(actual)) throw new Error(`${name}: expected fresh key, got ${actual}`)
         keys.set(value, actual)
@@ -48,6 +52,17 @@ async function check(req: IncomingMessage, step: Step, keys: Map<string, string>
   }
   for (const name of ["authorization", "idempotency-key"]) {
     if (!headers.has(name)) compare(name, undefined, req.headers[name])
+  }
+  if (step.size !== undefined) {
+    const hash = new Bun.CryptoHasher("sha256")
+    let size = 0
+    for await (const chunk of req) {
+      size += chunk.length
+      hash.update(chunk)
+    }
+    compare("body size", step.size, size)
+    compare("body sha256", step.sha256, hash.digest("hex"))
+    return
   }
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(chunk)

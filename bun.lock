@@ -14,6 +14,7 @@
     "packages/sdk/conformance": {
       "name": "@repo/sdk-conformance",
       "devDependencies": {
+        "@repo/typescript-config": "workspace:*",
         "@types/bun": "1.4.2",
         "ajv": "^8.17.1",
       },

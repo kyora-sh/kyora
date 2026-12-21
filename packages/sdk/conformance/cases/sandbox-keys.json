@@ -1,5 +1,5 @@
 {
-  "rules": ["R05","R08"],
+  "rules": ["R19","R05","R08"],
   "client": {"region":"west","retry":{"baseDelayMs":1}},
   "calls": [
     {

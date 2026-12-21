@@ -1,0 +1,30 @@
+{
+  "rules": ["R39"],
+  "client": {"retry":{"baseDelayMs":1}},
+  "calls": [
+    {
+      "method": "call",
+      "args": {"operation":"unknownOperation","input":{}},
+      "requests": [],
+      "expect": {
+        "error": {"code":"caller_error","operation":null,"class":"invalid","status":0,"retryable":false,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "call",
+      "args": {"operation":"pushFiles","input":{"path":{"id":"sb_a"},"body":{"chunks":["AQI=","Aw=="]}}},
+      "requests": [
+        {
+          "method": "PUT",
+          "path": "/v1/sandboxes/sb_a/files",
+          "headers": {"content-type":"application/x-tar"},
+          "base64": "AQID",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"}}
+        }
+      ],
+      "expect": {
+        "error": {"code":"waking","operation":"pushFiles","class":"transient","status":503,"retryable":true,"retryAfterMs":null}
+      }
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "rules": ["R29","R37"],
+  "calls": [
+    {
+      "method": "files.uploadTar",
+      "args": {"sandbox":"sb_a","archive":{"fill":0,"size":67108865}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/uploads",
+          "json": {"contentType":"application/x-tar"},
+          "reply": {
+            "status": 201,
+            "json": {"uploadId":"u","partSize":67108864,"maxPartBytes":67108864,"expiresAt":"2026-01-02T00:00:00Z"}
+          }
+        },
+        {
+          "method": "PUT",
+          "path": "/v1/sandboxes/sb_a/uploads/u/parts/1",
+          "size": 67108864,
+          "sha256": "3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351",
+          "headers": {"content-type":"application/octet-stream"},
+          "reply": {"status":200,"json":{"n":1,"etag":"a"}}
+        },
+        {
+          "method": "PUT",
+          "path": "/v1/sandboxes/sb_a/uploads/u/parts/2",
+          "size": 1,
+          "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+          "headers": {"content-type":"application/octet-stream"},
+          "reply": {"status":200,"json":{"n":2,"etag":"b"}}
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/uploads/u/complete",
+          "json": {"parts":[{"n":1,"etag":"a"},{"n":2,"etag":"b"}]},
+          "reply": {"status":200,"json":{"bytes":67108865,"entries":1,"durationMs":2}}
+        }
+      ],
+      "expect": {"result":{"bytes":67108865,"entries":1,"durationMs":2}}
+    }
+  ]
+}

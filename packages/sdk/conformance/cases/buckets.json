@@ -1,0 +1,166 @@
+{
+  "rules": ["R18"],
+  "client": {"region":"west"},
+  "calls": [
+    {
+      "method": "storage.buckets.create",
+      "args": {"name":"demo"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets",
+          "json": {"name":"demo","region":"west"},
+          "reply": {"status":201,"json":{"name":"demo","createdAt":"2026-01-01T00:00:00Z","region":"west"}}
+        }
+      ],
+      "expect": {"result":{"name":"demo","createdAt":"2026-01-01T00:00:00Z","region":"west"}}
+    },
+    {
+      "method": "storage.buckets.get",
+      "args": {"name":"demo"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/storage/buckets/demo",
+          "reply": {"status":200,"json":{"name":"demo","createdAt":"2026-01-01T00:00:00Z","region":"west"}}
+        }
+      ],
+      "expect": {"result":{"name":"demo","createdAt":"2026-01-01T00:00:00Z","region":"west"}}
+    },
+    {
+      "method": "storage.buckets.list",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/storage/buckets",
+          "reply": {"status":200,"json":{"buckets":[{"name":"demo","createdAt":"2026-01-01T00:00:00Z","region":"west"}],"limit":3}}
+        }
+      ],
+      "expect": {"result":[{"name":"demo","createdAt":"2026-01-01T00:00:00Z","region":"west"}]}
+    },
+    {
+      "method": "storage.buckets.setCors",
+      "args": {"name":"demo","origins":["https://example.org"]},
+      "requests": [
+        {
+          "method": "PUT",
+          "path": "/v1/storage/buckets/demo/cors",
+          "json": {"origins":["https://example.org"]},
+          "reply": {
+            "status": 200,
+            "json": {
+              "bucket": "demo",
+              "origins": ["https://example.org"],
+              "methods": ["GET"],
+              "allowedHeaders": [],
+              "exposeHeaders": [],
+              "maxAgeSeconds": 3600
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "bucket": "demo",
+          "origins": ["https://example.org"],
+          "methods": ["GET"],
+          "allowedHeaders": [],
+          "exposeHeaders": [],
+          "maxAgeSeconds": 3600
+        }
+      }
+    },
+    {
+      "method": "storage.buckets.cors",
+      "args": {"name":"demo"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/storage/buckets/demo/cors",
+          "reply": {
+            "status": 200,
+            "json": {
+              "bucket": "demo",
+              "origins": ["https://example.org"],
+              "methods": ["GET"],
+              "allowedHeaders": [],
+              "exposeHeaders": [],
+              "maxAgeSeconds": 3600
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "bucket": "demo",
+          "origins": ["https://example.org"],
+          "methods": ["GET"],
+          "allowedHeaders": [],
+          "exposeHeaders": [],
+          "maxAgeSeconds": 3600
+        }
+      }
+    },
+    {
+      "method": "storage.buckets.clearCors",
+      "args": {"name":"demo"},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/storage/buckets/demo/cors",
+          "reply": {
+            "status": 200,
+            "json": {"bucket":"demo","origins":[],"methods":["GET"],"allowedHeaders":[],"exposeHeaders":[],"maxAgeSeconds":3600}
+          }
+        }
+      ],
+      "expect": {
+        "result": {"bucket":"demo","origins":[],"methods":["GET"],"allowedHeaders":[],"exposeHeaders":[],"maxAgeSeconds":3600}
+      }
+    },
+    {
+      "method": "storage.buckets.delete",
+      "args": {"name":"demo"},
+      "options": {"force":true},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/storage/buckets/demo",
+          "query": {"force":"true"},
+          "reply": {"status":202,"json":{"name":"demo","done":false,"deleted":false,"objectsDeleted":4,"message":"more"}}
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/storage/buckets/demo",
+          "query": {"force":"true"},
+          "reply": {"status":200,"json":{"name":"demo","done":true,"deleted":true,"objectsDeleted":2}}
+        }
+      ],
+      "expect": {"result":{"name":"demo","done":true,"deleted":true,"objectsDeleted":6}}
+    },
+    {
+      "method": "storage.buckets.delete",
+      "args": {"name":"demo"},
+      "options": {"force":true},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/storage/buckets/demo",
+          "query": {"force":"true"},
+          "reply": {"status":202,"json":{"name":"demo","done":false,"deleted":true,"objectsDeleted":4,"message":"more"}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "deleteBucket",
+          "class": "unavailable",
+          "status": 202,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    }
+  ]
+}

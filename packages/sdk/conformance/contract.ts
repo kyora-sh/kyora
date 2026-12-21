@@ -20,6 +20,8 @@ export interface Step {
   query?: Record<string, string | string[]>
   json?: unknown
   base64?: string
+  size?: number
+  sha256?: string
   tar?: Record<string, string>
   minDelayMs?: number
   reply: Reply
@@ -32,9 +34,10 @@ export interface Case {
     method: string
     args?: Record<string, unknown>
     options?: Record<string, unknown>
+    ignoreResponseFields?: string[]
     inspect?: boolean
     requests: Step[]
-    expect: { result?: unknown; error?: Record<string, unknown>; events?: unknown[] }
+    expect: { result?: unknown; error?: Record<string, unknown> | Record<string, unknown>[]; events?: unknown[] }
   }[]
 }
 

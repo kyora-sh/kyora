@@ -1,0 +1,99 @@
+{
+  "rules": ["R29","R33","R37"],
+  "calls": [
+    {
+      "method": "files.uploadTar",
+      "args": {"sandbox":"sb_a","archive":{"fill":0,"size":67108865}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/uploads",
+          "json": {"contentType":"application/x-tar"},
+          "reply": {"status":201,"json":{"partSize":67108864,"maxPartBytes":67108864,"expiresAt":"2026-01-02T00:00:00Z"}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "createUpload",
+          "class": "unavailable",
+          "status": 201,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "files.uploadTar",
+      "args": {"sandbox":"sb_a","archive":{"fill":0,"size":67108865}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/uploads",
+          "json": {"contentType":"application/x-tar"},
+          "reply": {"status":201,"json":{"uploadId":"u","partSize":65536,"maxPartBytes":67108864,"expiresAt":"2026-01-02T00:00:00Z"}}
+        },
+        {
+          "method": "PUT",
+          "path": "/v1/sandboxes/sb_a/uploads/u/parts/1",
+          "size": 65536,
+          "sha256": "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31",
+          "headers": {"content-type":"application/octet-stream"},
+          "reply": {"status":200,"json":{"n":1}}
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/sandboxes/sb_a/uploads/u",
+          "reply": {"status":204}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "uploadPart",
+          "class": "unavailable",
+          "status": 200,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "storage.objects.put",
+      "args": {"bucket":"demo","key":"big","data":{"fill":0,"size":67108865}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets/demo/o/big",
+          "query": {"uploads":""},
+          "reply": {"status":201,"json":{"key":"big","uploadId":"u","maxPartBytes":65536,"maxParts":4}}
+        },
+        {
+          "method": "PUT",
+          "path": "/v1/storage/buckets/demo/o/big",
+          "size": 65536,
+          "sha256": "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31",
+          "headers": {"content-type":"application/octet-stream"},
+          "query": {"uploadId":"u","partNumber":"1"},
+          "reply": {"status":200,"json":{"partNumber":1}}
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/storage/buckets/demo/o/big",
+          "query": {"uploadId":"u"},
+          "reply": {"status":204}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "putObject",
+          "class": "unavailable",
+          "status": 200,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    }
+  ]
+}

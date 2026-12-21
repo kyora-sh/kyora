@@ -1,0 +1,96 @@
+{
+  "calls": [
+    {
+      "method": "ports.expose",
+      "args": {"sandbox":"sb_a","port":8080},
+      "options": {"name":"web","public":true,"trusted":false},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/ports",
+          "json": {"port":8080,"name":"web","public":true,"trusted":false},
+          "reply": {"status":201,"json":{"label":"web","port":8080,"private":false,"trusted":false,"url":"https://web.example.org"}}
+        }
+      ],
+      "expect": {"result":{"label":"web","port":8080,"private":false,"trusted":false,"url":"https://web.example.org"}}
+    },
+    {
+      "method": "ports.list",
+      "args": {"sandbox":"sb_a"},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/ports",
+          "reply": {
+            "status": 200,
+            "json": {"ports":[{"label":"web","port":8080,"private":false,"trusted":false,"url":"https://web.example.org"}]}
+          }
+        }
+      ],
+      "expect": {"result":[{"label":"web","port":8080,"private":false,"trusted":false,"url":"https://web.example.org"}]}
+    },
+    {
+      "method": "ports.held",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/ports",
+          "reply": {
+            "status": 200,
+            "json": {
+              "ports": [
+                {
+                  "label": "web",
+                  "port": 8080,
+                  "private": false,
+                  "trusted": false,
+                  "url": "https://web.example.org",
+                  "sandboxId": "sb_a",
+                  "running": true
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": [
+          {
+            "label": "web",
+            "port": 8080,
+            "private": false,
+            "trusted": false,
+            "url": "https://web.example.org",
+            "sandboxId": "sb_a",
+            "running": true
+          }
+        ]
+      }
+    },
+    {
+      "method": "ports.login",
+      "args": {"sandbox":"sb_a","label":"web"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/ports/web/login",
+          "reply": {"status":200,"json":{"loginUrl":"https://example.org/login"}}
+        }
+      ],
+      "expect": {"result":{"loginUrl":"https://example.org/login"}}
+    },
+    {
+      "method": "ports.unexpose",
+      "args": {"sandbox":"sb_a","label":"web"},
+      "requests": [{"method":"DELETE","path":"/v1/sandboxes/sb_a/ports/web","reply":{"status":204}}],
+      "expect": {"result":null}
+    },
+    {
+      "method": "ports.release",
+      "args": {"label":"web"},
+      "requests": [{"method":"DELETE","path":"/v1/ports/web","reply":{"status":204}}],
+      "expect": {"result":null}
+    }
+  ]
+}

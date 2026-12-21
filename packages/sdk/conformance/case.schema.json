@@ -36,6 +36,24 @@
       ]
     },
     "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+    "error": {
+      "type": "object",
+      "required": ["code"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {"type": "string"},
+        "class": {"type": "string"},
+        "status": {"type": "integer"},
+        "retryable": {"type": "boolean"},
+        "retryAfterMs": {"type": ["integer", "null"]},
+        "operation": {"type": ["string", "null"]},
+        "message": {"type": "string"},
+        "sandboxId": {"type": "string"},
+        "execId": {"type": ["string", "null"]},
+        "key": {"type": ["string", "null"]},
+        "offsets": {"type": "object"}
+      }
+    },
     "call": {
       "type": "object",
       "additionalProperties": false,
@@ -44,6 +62,7 @@
         "method": {"type": "string", "minLength": 1},
         "args": {"type": "object"},
         "options": {"type": "object"},
+        "ignoreResponseFields": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "inspect": {"type": "boolean"},
         "requests": {"type": "array", "items": {"$ref": "#/definitions/step"}},
         "expect": {
@@ -53,22 +72,10 @@
           "properties": {
             "result": {},
             "error": {
-              "type": "object",
-              "required": ["code"],
-              "additionalProperties": false,
-              "properties": {
-                "code": {"type": "string"},
-                "class": {"type": "string"},
-                "status": {"type": "integer"},
-                "retryable": {"type": "boolean"},
-                "retryAfterMs": {"type": ["integer", "null"]},
-                "operation": {"type": ["string", "null"]},
-                "message": {"type": "string"},
-                "sandboxId": {"type": "string"},
-                "execId": {"type": ["string", "null"]},
-                "key": {"type": ["string", "null"]},
-                "offsets": {"type": "object"}
-              }
+              "oneOf": [
+                {"$ref": "#/definitions/error"},
+                {"type": "array", "minItems": 2, "items": {"$ref": "#/definitions/error"}}
+              ]
             },
             "events": {"type": "array", "items": {"type": "object"}}
           }
@@ -79,6 +86,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["method", "path", "reply"],
+      "dependencies": {"size": ["sha256"], "sha256": ["size"]},
       "properties": {
         "method": {"enum": ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]},
         "path": {"type": "string", "pattern": "^/[^?#]*$"},
@@ -86,6 +94,8 @@
         "headers": {"$ref": "#/definitions/headers"},
         "json": {},
         "base64": {"type": "string"},
+        "size": {"type": "integer", "minimum": 0},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "tar": {"type": "object", "additionalProperties": {"type": "string"}},
         "minDelayMs": {"$ref": "#/definitions/ms"},
         "reply": {
