@@ -1,7 +1,7 @@
-use kyora_sdk::{Client, ClientOptions};
+use kyora::{Client, ClientOptions};
 
 #[test]
-fn debug_never_includes_the_token() -> kyora_sdk::Result<()> {
+fn debug_never_includes_the_token() -> kyora::Result<()> {
     let token = "test-credential";
     let client = Client::new(ClientOptions {
         token: Some(token.into()),
@@ -31,7 +31,7 @@ fn invalid_tokens_stay_out_of_errors() {
 
 #[test]
 fn sensitive_models_and_headers_hide_values() {
-    use kyora_sdk::{Answer, CallOptions, Input, wire::*};
+    use kyora::{Answer, CallOptions, Input, wire::*};
     let value = "sensitive-test-value";
     let config = ClientOptions {
         token: Some(value.into()),

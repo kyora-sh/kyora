@@ -136,12 +136,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: bun packages/sdk/rust/scripts/generate.ts --check
       - run: bun test packages/sdk/rust/scripts/generate.test.ts
-      - run: cargo fmt -p kyora-sdk --check
-      - run: cargo clippy -p kyora-sdk --all-targets --locked -- -D warnings
-      - run: cargo build -p kyora-sdk --locked
-      - run: cargo test -p kyora-sdk --locked
-      - run: cargo test -p kyora-sdk --locked --example sdk-conformance
-      - run: cargo doc -p kyora-sdk --locked --no-deps
+      - run: cargo fmt -p kyora --check
+      - run: cargo clippy -p kyora --all-targets --locked -- -D warnings
+      - run: cargo build -p kyora --locked
+      - run: cargo test -p kyora --locked
+      - run: cargo test -p kyora --locked --example sdk-conformance
+      - run: cargo doc -p kyora --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -230,7 +230,7 @@ jobs:
       - if: matrix.sdk == 'rust'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: matrix.sdk == 'rust'
-        run: cargo build --locked -p kyora-sdk --example sdk-conformance
+        run: cargo build --locked -p kyora --example sdk-conformance
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: matrix.sdk == 'java'
         with:
