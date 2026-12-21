@@ -5,6 +5,7 @@ import base64
 import inspect
 import json
 import math
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -13,8 +14,18 @@ from typing import Any, Literal
 import httpx
 from typing_extensions import Unpack
 
-from ._errors import KyoraError, final_refusal, make_error
-from ._http import CallOptions, RequestParts, Transport, WaitOptions, end_of, left, random_key
+from ._errors import CLASSES, KyoraError, final_refusal, make_error
+from ._http import (
+    DEFAULT_RETRY,
+    CallOptions,
+    ErrorBodyTimeout,
+    RequestParts,
+    Transport,
+    WaitOptions,
+    end_of,
+    left,
+    random_key,
+)
 from ._models import ExecCancelResponse, ExecRequest
 
 Stream = Literal["stdout", "stderr"]
@@ -68,8 +79,7 @@ class ExecResult:
 
 
 class ExecDetachedError(KyoraError):
-    """The call stopped waiting while the command may still run: its deadline passed (`timeout`), or the
-    stream broke and could not be reattached in time (`stream_lost`). Reattach with
+    """The call ended without an exit frame. If the command is still running, reattach with
     `exec.attach(sandbox, exec_id, from_=offsets)`, or rerun the same request with the same key."""
 
     def __init__(
@@ -81,6 +91,11 @@ class ExecDetachedError(KyoraError):
         self.offsets = offsets
         """bytes of each stream read so far"""
 
+
+# a terminal exec error can be caught by its usual class or by its recovery details
+_DETACHED_ERRORS: dict[str, type[ExecDetachedError]] = {
+    name: type(f"Exec{cls.__name__}", (ExecDetachedError, cls), {}) for name, cls in CLASSES.items()
+}
 
 DEFAULT_MAX_OUTPUT = 16 * 1024 * 1024
 DEFAULT_WINDOW = 120.0
@@ -157,10 +172,12 @@ class Collector:
         setattr(self.truncated, stream, True)
 
     def result(self, exit: Mapping[str, Any]) -> ExecResult:
-        totals = exit.get("bytes") or {}
+        totals = exit.get("bytes")
+        if not isinstance(totals, dict):
+            totals = {}
         for stream in ("stdout", "stderr"):
             total = totals.get(stream)
-            if isinstance(total, int) and total > getattr(self.offsets, stream):
+            if isinstance(total, int) and not isinstance(total, bool) and total > getattr(self.offsets, stream):
                 setattr(self.truncated, stream, True)
         return ExecResult(
             exit_code=exit.get("code"),
@@ -200,7 +217,7 @@ async def read_stream(response: httpx.Response, collector: Collector, idle: floa
             return
         try:
             frame = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if not isinstance(frame, dict):
             return
@@ -213,9 +230,14 @@ async def read_stream(response: httpx.Response, collector: Collector, idle: floa
             machine = time.monotonic()
         if kind in ("stdout", "stderr"):
             if isinstance(frame.get("b64"), str):
-                data = base64.b64decode(frame["b64"])
+                try:
+                    data = base64.b64decode(frame["b64"], validate=True)
+                except ValueError:
+                    ending = Ending("break", message="invalid base64 output", progressed=progressed)
+                    return
             else:
-                data = (frame.get("data") if isinstance(frame.get("data"), str) else "").encode()
+                text = frame.get("data")
+                data = re.sub(r"[\ud800-\udfff]", "\ufffd", text).encode() if isinstance(text, str) else b""
             if data:
                 progressed = True
             await collector.output(kind, data)
@@ -271,7 +293,7 @@ async def read_stream(response: httpx.Response, collector: Collector, idle: floa
     except (httpx.HTTPError, httpx.StreamError, OSError) as error:
         # an exit that arrived stands, whatever stopped the reading after it
         if ending is None:
-            return Ending("break", message=str(error), progressed=progressed)
+            return Ending("break", message=transport.redact(str(error)), progressed=progressed)
     finally:
         await transport.closing(response.aclose())
     return ending or Ending("break", message="the stream ended without an exit status", progressed=progressed)
@@ -280,12 +302,18 @@ async def read_stream(response: httpx.Response, collector: Collector, idle: floa
 def ambiguous(error: KyoraError) -> bool:
     """a failure that leaves open whether kyora started the command: no answer, a gateway, an internal
     error, a restart"""
-    return not final_refusal(error) and (error.status in (0, 500, 502, 504) or error.code == "do_reset")
+    if isinstance(error, ErrorBodyTimeout) or final_refusal(error):
+        return False
+    return (error.status == 0 and error.retryable) or error.status in (500, 502, 504) or error.code == "do_reset"
 
 
 def reattachable(error: KyoraError) -> bool:
     """worth another reattach: no answer, a retryable error, or a key whose start kyora can't tell yet"""
-    return error.retryable or (error.code == "exec_key_unknown" and not final_refusal(error))
+    if final_refusal(error):
+        return False
+    if isinstance(error, ErrorBodyTimeout) or error._body_interrupted:
+        return True
+    return error.retryable or error.code == "exec_key_unknown"
 
 
 def request_body(request: ExecInput) -> dict[str, Any]:
@@ -411,7 +439,13 @@ class Exec:
         answer = await self._transport.json(
             "cancelExec", RequestParts(path={"id": sandbox, "execId": exec_id}), options
         )
-        return ExecCancelResponse.model_validate(answer)
+        if (
+            not isinstance(answer.body, dict)
+            or not isinstance(answer.body.get("cancelled"), bool)
+            or ("running" in answer.body and not isinstance(answer.body["running"], bool))
+        ):
+            raise answer.invalid("invalid cancellation flags")
+        return answer.load(ExecCancelResponse)
 
     def _attach_once(
         self, sandbox: str, collector: Collector, options: CallOptions, headers: float = ATTACH_TIMEOUT
@@ -430,9 +464,10 @@ class Exec:
         until = end_of(options)  # type: ignore[arg-type]
         idle = options.get("idle", DEFAULT_IDLE)
         window = options.get("reattach_window", DEFAULT_WINDOW)
+        max_retry_after = (self._transport.retry or DEFAULT_RETRY).max_retry_after
 
         def detached(code: str, message: str) -> ExecDetachedError:
-            return ExecDetachedError(
+            return _DETACHED_ERRORS["transient"](
                 f"exec in {sandbox}: {message}; the command may still be running",
                 code=code,
                 status=0,
@@ -442,10 +477,9 @@ class Exec:
                 offsets=ByteOffsets(collector.offsets.stdout, collector.offsets.stderr),
             )
 
-        def later(error: KyoraError) -> ExecDetachedError:
-            """kyora asked to wait past the window or the deadline: its error, with what to reattach to"""
-            return ExecDetachedError(
-                f"{error.message}; the command may still be running",
+        def with_offsets(error: KyoraError, *, waiting: bool = False) -> ExecDetachedError:
+            return _DETACHED_ERRORS[error.class_](
+                f"{error.message}; the command may still be running" if waiting else error.message,
                 code=error.code,
                 status=error.status,
                 operation=error.operation or "execCommand",
@@ -494,8 +528,10 @@ class Exec:
                 last = ending.message
                 response: httpx.Response | None = None
                 while response is None:
-                    if asked is not None and time.time() + asked[0] >= min(episode_end, until):
-                        raise later(asked[1])
+                    if asked is not None and (
+                        asked[0] > max_retry_after or time.time() + asked[0] >= min(episode_end, until)
+                    ):
+                        raise with_offsets(asked[1], waiting=True)
                     if time.time() >= episode_end:
                         raise detached(
                             "stream_lost", f"lost the stream ({last}) and could not reattach within {window:g} s"
@@ -514,7 +550,7 @@ class Exec:
                             assert rejoin is not None
                             response = await rejoin(remaining)
                     except KyoraError as failure:
-                        if not reattachable(failure):
+                        if not reattachable(failure) and not (rejoin and collector.untouched and ambiguous(failure)):
                             raise
                         last = str(failure)
                         if failure.retry_after is not None:
@@ -535,10 +571,15 @@ class Exec:
         except asyncio.TimeoutError:
             raise detached("timeout", "the deadline passed") from None
         except KyoraError as error:
-            if not past_deadline() or isinstance(error, ExecDetachedError):
+            if isinstance(error, ExecDetachedError):
+                raise
+            if not past_deadline():
+                local = error.status == 0 and error.code == "invalid_request" and not collector.started
+                if not local and (collector.exec_id or not collector.untouched):
+                    raise with_offsets(error) from error
                 raise
             # a Retry-After past the deadline comes back as its own error: the command never started
-            if error.code != "timeout" and not collector.exec_id and error.status != 0:
+            if not collector.exec_id and error.status != 0:
                 raise
             raise detached("timeout", "the deadline passed") from error
 

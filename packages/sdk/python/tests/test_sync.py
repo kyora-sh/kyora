@@ -254,3 +254,35 @@ def test_pages_and_domains_block_and_pass_their_arguments(sync):
     assert kyora.domains.delete("docs.example.com") is True
     assert kyora.pages.delete("docs-site") is False
     assert requests[1].json == {"hostname": "docs.example.com", "page": "docs-site", "dcv": "txt"}
+
+
+def test_raw_download_break_is_a_network_error(sync):
+    import httpx
+    from fakes import Lines
+
+    kyora, _ = sync(lambda r, i: httpx.Response(200, stream=Lines(["partial"], hang=False, broken=True)))
+    with pytest.raises(KyoraError) as caught:
+        kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+    assert (caught.value.code, caught.value.operation) == ("network_error", "getObject")
+
+
+def test_raw_download_expired_before_read_is_a_timeout(sync, monkeypatch):
+    import asyncio
+
+    import httpx
+    from fakes import Lines
+
+    body = Lines(["a"], hang=True, broken=False)
+    kyora, _ = sync(lambda r, i: httpx.Response(200, stream=body))
+    call = kyora.aio.call
+
+    async def delayed(*args, **kwargs):
+        response = await call(*args, **kwargs)
+        await asyncio.sleep(0.1)
+        assert response.is_closed and body.closed
+        return response
+
+    monkeypatch.setattr(kyora.aio, "call", delayed)
+    with pytest.raises(KyoraError) as caught:
+        kyora.call("getObject", path={"name": "b", "objectKey": "k"}, timeout=0.05)
+    assert (caught.value.code, caught.value.operation) == ("timeout", "getObject")

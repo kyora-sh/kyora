@@ -452,6 +452,14 @@ async def test_a_404_on_a_retry_counts_as_deleted(client):
     assert await kyora.sandboxes.delete("sb_1") is True
 
 
+async def test_call_does_not_replay_a_one_shot_binary_body(client):
+    kyora, requests = client(lambda r, i: error(503, "waking"))
+    with pytest.raises(KyoraError) as caught:
+        await kyora.call("pushFiles", path={"id": "sb_1"}, body=iter([b"one", b"two"]))
+    assert caught.value.code == "waking"
+    assert [request.body for request in requests] == [b"onetwo"]
+
+
 async def test_call_reaches_any_operation(client):
     kyora, requests = client(lambda r, i: json(200, {"domains": []}))
     assert await kyora.call("listDomains") == {"domains": []}

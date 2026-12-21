@@ -195,6 +195,13 @@ async def test_get_get_stream_head_and_delete_reach_the_object(client):
     ]
 
 
+async def test_an_invalid_content_length_returned_by_the_transport_is_a_bad_response(client):
+    kyora, _ = client(lambda r, i: httpx.Response(200, headers={"content-length": "unknown"}))
+    with pytest.raises(KyoraError) as caught:
+        await kyora.storage.objects.head("site", "index.html")
+    assert (caught.value.code, caught.value.status, caught.value.operation) == ("bad_response", 200, "headObject")
+
+
 async def test_a_missing_object_is_a_not_found_error_on_get_and_on_head(client):
     kyora, _ = client(lambda r, i: httpx.Response(404) if r.method == "HEAD" else error(404, "not_found"))
     for read in (kyora.storage.objects.get, kyora.storage.objects.head):
@@ -250,6 +257,15 @@ async def test_an_empty_upload_id_never_triggers_an_unscoped_write_or_delete(cli
         await kyora.storage.objects.put("site", "big", bytes(257 * KiB))
     assert caught.value.code == "bad_response"
     assert [route(r) for r in requests] == ["POST /v1/storage/buckets/site/o/big?uploads="]
+
+
+@pytest.mark.parametrize("content_type", [None, "video/mp4"])
+async def test_multipart_content_type_follows_single_put_precedence(client, small, content_type):
+    kyora, requests = client(multipart())
+    headers = {"Content-Type": "text/plain", "X-Example": "value"}
+    await kyora.storage.objects.put("site", "big", bytes(257 * KiB), headers=headers, content_type=content_type)
+    assert requests[0].headers.get_list("content-type") == [content_type or "application/octet-stream"]
+    assert requests[0].headers["x-example"] == "value"
 
 
 async def test_a_large_object_goes_up_in_parts_and_is_completed(client, small):

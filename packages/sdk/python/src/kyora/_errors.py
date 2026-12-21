@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from ._error_codes import ERROR_CODES, ErrorClass
@@ -15,6 +16,14 @@ CLIENT_CODES: dict[str, tuple[ErrorClass, bool]] = {
     "stream_lost": ("transient", True),
     "exec_error": ("unavailable", False),
 }
+
+
+class ArgumentError(ValueError):
+    """An invalid argument supplied to the SDK."""
+
+
+class ArgumentTypeError(TypeError):
+    """An invalid argument type or combination supplied to the SDK."""
 
 
 class KyoraError(Exception):
@@ -48,7 +57,12 @@ class KyoraError(Exception):
         self.retry_after = retry_after
         self.operation = operation
         self.body = body
+        self._body_interrupted = False
         self.sandbox_id: str | None = None
+
+    @property
+    def _is_timeout(self) -> bool:
+        return self.status == 0 and self.code == "timeout"
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(code={self.code!r}, status={self.status}, message={self.message!r})"
@@ -109,9 +123,9 @@ def status_class(status: int) -> ErrorClass:
     return "invalid"
 
 
-def classify(code: str, status: int) -> tuple[ErrorClass, bool]:
+def classify(code: str, status: int, *, server: bool = False) -> tuple[ErrorClass, bool]:
     """A code's class and retryability at a status; a code newer than this SDK goes by its status."""
-    if code in CLIENT_CODES:
+    if not server and code in CLIENT_CODES:
         return CLIENT_CODES[code]
     entry = ERROR_CODES.get(code)
     if entry is None:
@@ -139,9 +153,9 @@ def retry_after_seconds(header: str | None, now: float) -> float | None:
 
         try:
             return max(0.0, parsedate_to_datetime(header).timestamp() - now)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError, OSError):
             return None
-    return None if seconds < 0 or seconds != seconds else round(seconds, 3)
+    return None if seconds < 0 or not math.isfinite(seconds) else round(seconds, 3)
 
 
 def final_refusal(error: KyoraError) -> bool:
@@ -153,7 +167,7 @@ def from_response(operation: str, status: int, text: str, retry_after_header: st
     """The KyoraError a non-2xx answer stands for (errors.ts errorFromResponse)."""
     try:
         body = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         body = None
     fields = body if isinstance(body, dict) else {}
     code = fields.get("error") if isinstance(fields.get("error"), str) and fields.get("error") else f"http_{status}"
@@ -161,19 +175,24 @@ def from_response(operation: str, status: int, text: str, retry_after_header: st
     if message is None:
         message = text.strip()[:200] if text.strip() and not text.lstrip().startswith("<") else f"HTTP {status}"
     ms = fields.get("retryAfterMs")
-    if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 0 and ms == ms and ms != float("inf"):
-        after: float | None = round(ms) / 1000
-    else:
+    after = None
+    if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 0 and ms != math.inf:
+        try:
+            after = round(ms) / 1000
+        except OverflowError:
+            pass
+    if after is None:
         after = retry_after_seconds(retry_after_header, now)
     retryable = fields.get("retryable") if isinstance(fields.get("retryable"), bool) else None
     # a transient code the answer itself says waiting won't fix (a lifetime no machine allows) is a limit
-    final = retryable is False and classify(code, status)[0] == "transient"
+    cls, default_retryable = classify(code, status, server=True)
+    final = retryable is False and cls == "transient"
     return make_error(
         f"{operation}: {message}",
         code=code,
         status=status,
-        class_="limit" if final else None,
-        retryable=retryable,
+        class_="limit" if final else cls,
+        retryable=default_retryable if retryable is None else retryable,
         retry_after=after,
         operation=operation,
         body=body,
