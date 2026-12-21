@@ -1,5 +1,5 @@
 {
-  "rules": ["R15","R26","R36"],
+  "rules": ["R09","R15","R26","R36"],
   "calls": [
     {
       "method": "exec.run",
@@ -59,7 +59,8 @@
             "headers": {"content-type":"application/x-ndjson"},
             "chunks": [
               "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"example\"}\n",
-              "{\"type\":\"stdout\",\"b64\":\"x\"}\n"
+              "{\"type\":\"stdout\",\"b64\":\"x\"}\n",
+              "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
             ]
           }
         },
@@ -89,6 +90,14 @@
           "stderr": {"base64":""},
           "truncated": {"stdout":false,"stderr":false}
         }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"","request":{"cmd":["echo"],"key":"example"}},
+      "requests": [],
+      "expect": {
+        "error": {"code":"invalid_request","operation":"execCommand","class":"invalid","status":0,"retryable":false,"retryAfterMs":null}
       }
     }
   ]

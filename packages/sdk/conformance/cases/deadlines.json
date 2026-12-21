@@ -14,7 +14,7 @@
       "method": "me",
       "args": {},
       "options": {"timeoutMs":2200,"deadlineMs":10000},
-      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":200,"chunks":["{"],"stall":true}}],
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":200,"chunks":["{","\"id\":\"user\",\"kind\":\"user\",\"login\":\"sample\",\"name\":null,\"avatarUrl\":null,\"role\":\"member\",\"memberships\":[],\"vmsAccess\":true,\"limits\":{\"maxSandboxes\":2,\"snapshots\":{\"maxCount\":4,\"maxBytes\":4096,\"ttlDays\":2,\"fullTtlDays\":null,\"full\":false}},\"token\":{\"id\":\"t1\"}}"],"chunkDelayMs":4500}}],
       "expect": {
         "error": {"code":"timeout","operation":"getMe","class":"transient","status":0,"retryable":true,"retryAfterMs":null}
       }
@@ -23,7 +23,7 @@
       "method": "me",
       "args": {},
       "options": {"timeoutMs":10000,"deadlineMs":2200},
-      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":200,"chunks":["{"],"stall":true}}],
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":200,"chunks":["{","\"id\":\"user\",\"kind\":\"user\",\"login\":\"sample\",\"name\":null,\"avatarUrl\":null,\"role\":\"member\",\"memberships\":[],\"vmsAccess\":true,\"limits\":{\"maxSandboxes\":2,\"snapshots\":{\"maxCount\":4,\"maxBytes\":4096,\"ttlDays\":2,\"fullTtlDays\":null,\"full\":false}},\"token\":{\"id\":\"t1\"}}"],"chunkDelayMs":4500}}],
       "expect": {
         "error": {"code":"timeout","operation":"getMe","class":"transient","status":0,"retryable":true,"retryAfterMs":null}
       }
@@ -34,6 +34,47 @@
       "options": {"cancelAfterMs":2200},
       "requests": [{"method":"GET","path":"/v1/me","reply":{"status":200,"chunks":["{"],"stall":true}}],
       "expect": {"error":{"code":"cancelled","operation":null,"class":"invalid","status":0,"retryable":false,"retryAfterMs":null}}
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {
+            "status": 200,
+            "json": {
+              "id": "user",
+              "kind": "user",
+              "login": "sample",
+              "name": null,
+              "avatarUrl": null,
+              "role": "member",
+              "memberships": [],
+              "vmsAccess": true,
+              "limits": {"maxSandboxes":2,"snapshots":{"maxCount":4,"maxBytes":4096,"ttlDays":2,"fullTtlDays":null,"full":false}},
+              "token": {"id":"t1"}
+            },
+            "delayMs": 600
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "id": "user",
+          "kind": "user",
+          "login": "sample",
+          "name": null,
+          "avatarUrl": null,
+          "role": "member",
+          "memberships": [],
+          "vmsAccess": true,
+          "limits": {"maxSandboxes":2,"snapshots":{"maxCount":4,"maxBytes":4096,"ttlDays":2,"fullTtlDays":null,"full":false}},
+          "token": {"id":"t1"}
+        }
+      },
+      "options": {"timeoutMs":2200,"deadlineMs":10000}
     }
   ]
 }

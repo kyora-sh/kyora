@@ -139,6 +139,42 @@
           "retryAfterMs": null
         }
       }
+    },
+    {
+      "method": "sandboxes.create",
+      "args": {"spec":{"wait":60}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"wait":60},
+          "headers": {"idempotency-key":"$key:blank"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket": " ",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/",
+              "id": "sb_a"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "createSandbox",
+          "status": 202,
+          "class": "unavailable",
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
     }
   ]
 }

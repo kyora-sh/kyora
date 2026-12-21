@@ -1,0 +1,20 @@
+{
+  "rules": ["R04"],
+  "client": {"timeoutMs":1000},
+  "calls": [
+    {
+      "method": "storage.buckets.delete",
+      "args": {"name":"demo"},
+      "options": {"force":true,"timeoutMs":10000},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/storage/buckets/demo",
+          "query": {"force":"true"},
+          "reply": {"status":200,"json":{"name":"demo","done":true,"deleted":true,"objectsDeleted":3},"delayMs":1800}
+        }
+      ],
+      "expect": {"result":{"name":"demo","done":true,"deleted":true,"objectsDeleted":3}}
+    }
+  ]
+}

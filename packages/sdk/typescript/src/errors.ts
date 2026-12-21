@@ -52,7 +52,7 @@ export class KyoraError extends Error {
 
   constructor(init: KyoraErrorInit) {
     super(init.message, init.cause === undefined ? undefined : { cause: init.cause })
-    const known = classify(init.code, init.status)
+    const known = Object.hasOwn(CLIENT_CODES, init.code) ? CLIENT_CODES[init.code as ClientErrorCode] : classify(init.code, init.status)
     this.code = init.code
     this.status = init.status
     this.class = init.class ?? known.class
@@ -90,7 +90,7 @@ const statusRetryable = (status: number) => status === 0 || status === 429 || st
  * the catalog doesn't know (one newer than this SDK) is taken by its status, as the spec asks.
  */
 export function classify(code: string, status: number): { class: ErrorClass; retryable: boolean } {
-  if (Object.hasOwn(CLIENT_CODES, code)) return CLIENT_CODES[code as ClientErrorCode]
+  if (status === 0 && Object.hasOwn(CLIENT_CODES, code)) return CLIENT_CODES[code as ClientErrorCode]
   if (!Object.hasOwn(ERROR_CODES, code)) return { class: statusClass(status), retryable: statusRetryable(status) }
   const entry: ErrorCodeEntry = ERROR_CODES[code as ErrorCode]
   const retryable = typeof entry.retryable === "boolean" ? entry.retryable : entry.retryable.includes(status)
@@ -123,10 +123,10 @@ export async function errorFromResponse(operation: string, response: Response, s
   const code = typeof fields.error === "string" && fields.error ? fields.error : `http_${response.status}`
   const message = typeof fields.message === "string" && fields.message ? fields.message : text.trim() && !text.trimStart().startsWith("<") ? text.trim().slice(0, 200) : `HTTP ${response.status}`
   const after = typeof fields.retryAfterMs === "number" && Number.isFinite(fields.retryAfterMs) && fields.retryAfterMs >= 0 ? Math.round(fields.retryAfterMs) : parseRetryAfter(response.headers.get("retry-after"))
-  const init: KyoraErrorInit = { code, status: response.status, message: `${operation}: ${message}`, operation, body }
+  const init: KyoraErrorInit = { ...classify(code, response.status), code, status: response.status, message: `${operation}: ${message}`, operation, body }
   if (typeof fields.retryable === "boolean") init.retryable = fields.retryable
   // a refusal of a transient code that the answer itself says waiting won't fix (a lifetime no machine allows) is a limit
-  if (fields.retryable === false && classify(code, response.status).class === "transient") init.class = "limit"
+  if (fields.retryable === false && init.class === "transient") init.class = "limit"
   if (after !== undefined) init.retryAfterMs = after
   return content === undefined ? new InterruptedErrorBody(init) : new KyoraError(init)
 }

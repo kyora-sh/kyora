@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util"
-import { compare, files, readCase, spec, stdoutFrames, surface, type Case } from "./contract.js"
+import { compare, files, hasKeyBinding, readCase, spec, stdoutFrames, surface, type Case } from "./contract.js"
 import { fakeServer } from "./server.js"
 
 async function bounded<T>(label: string, work: Promise<T>) {
@@ -108,7 +108,7 @@ function leaksToken(diagnostics: unknown, token: string): boolean {
   return visit(diagnostics)
 }
 
-export function verify(call: Case["calls"][number], reply: Record<string, unknown>, token?: string) {
+export function verify(call: Case["calls"][number], reply: Record<string, unknown>, token?: string, keys = new Map<string, string>()) {
   if (call.inspect && (typeof reply.inspection !== "string" || !reply.inspection)) throw new Error("expected client inspection, got none")
   if (token && leaksToken([reply.inspection, reply.error], token)) {
     throw new Error("expected redaction, got token in diagnostics")
@@ -145,7 +145,13 @@ export function verify(call: Case["calls"][number], reply: Record<string, unknow
       for (const key of keys) parent = (parent as Record<string, unknown>)[key]
       delete (parent as Record<string, unknown>)[field]
     }
-    compare("outcome", normalizeUrls({ result: expandBytes(call.expect.result) }), normalizeUrls(outcome))
+    const result = expandBytes(call.expect.result)
+    if (call.method === "exec.run" && hasKeyBinding(result)) {
+      const key = keys.get(result.key)
+      if (!key) throw new Error(`unbound exec key ${result.key}`)
+      result.key = key
+    }
+    compare("outcome", normalizeUrls({ result }), normalizeUrls(outcome))
   }
 }
 
@@ -155,7 +161,7 @@ async function runCase(name: string, data: Case, client: ReturnType<typeof adapt
   const label = (index: number) => `${name} call ${index + 1} (${data.calls[index]!.method})`
   try {
     for (const [index, call] of data.calls.entries()) {
-      const server = await fakeServer(call.requests, keys)
+      const server = await fakeServer(call.requests, keys, call.method)
       servers.push(server)
       try {
         const reply = await client.send({
@@ -164,7 +170,7 @@ async function runCase(name: string, data: Case, client: ReturnType<typeof adapt
         })
         if (index === data.calls.length - 1) await Bun.sleep(80)
         server.verify()
-        verify(call, reply, data.client?.token ?? data.envToken)
+        verify(call, reply, data.client?.token ?? data.envToken, keys)
       } catch (error) {
         throw new Error(`${label(index)}: ${error}`)
       }

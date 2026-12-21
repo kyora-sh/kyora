@@ -88,6 +88,33 @@
         }
       ],
       "expect": {"result":{"name":"docs","region":"west","createdAt":"2026-01-01T00:00:00Z"}}
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {"method":"GET","path":"/v1/me","reply":{"status":503,"json":{"error":"waking","message":"warming up"}}},
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"}},
+          "minDelayMs": 390
+        },
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"}},
+          "minDelayMs": 390
+        },
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":401,"json":{"error":"unauthorized","message":"denied"}},
+          "minDelayMs": 390
+        }
+      ],
+      "expect": {"error":{"code":"unauthorized","operation":"getMe","class":"auth","status":401,"retryable":false,"retryAfterMs":null}},
+      "options": {"timeoutMs":2200,"retry":{"baseDelayMs":400,"maxDelayMs":400}}
     }
   ]
 }

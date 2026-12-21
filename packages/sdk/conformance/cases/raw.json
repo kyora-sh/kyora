@@ -4,7 +4,7 @@
     {
       "method": "call",
       "args": {"operation":"getImage","input":{"path":{"id":"img/1"},"headers":{"x-example":"raw"}}},
-      "options": {"headers":{"x-example":"option"}},
+      "options": {"headers":{"X-Example":"option"}},
       "requests": [
         {
           "method": "GET",

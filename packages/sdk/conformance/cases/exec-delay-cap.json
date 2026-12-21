@@ -1,0 +1,67 @@
+{
+  "rules": ["R07","R24","R25"],
+  "client": {"retry":{"maxAttempts":1,"maxRetryAfterMs":100}},
+  "calls": [
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"example"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
+          "reply": {"status":500,"headers":{"retry-after":"1"},"json":{"error":"internal","message":"unknown"}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "internal",
+          "operation": "execCommand",
+          "class": "unavailable",
+          "status": 500,
+          "retryable": false,
+          "retryAfterMs": 1000,
+          "execId": null,
+          "key": "example",
+          "offsets": {"stdout":0,"stderr":0}
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"example"}},
+      "options": {"reattachWindowMs":5000},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"example","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": ["{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"example\"}\n"]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/stream",
+          "query": {"from":"0,0"},
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up","retryAfterMs":1000}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "waking",
+          "operation": "attachExec",
+          "class": "transient",
+          "status": 503,
+          "retryable": true,
+          "retryAfterMs": 1000,
+          "execId": "0123456789abcdef0123456789abcdef",
+          "key": "example",
+          "offsets": {"stdout":0,"stderr":0}
+        }
+      }
+    }
+  ]
+}

@@ -89,3 +89,21 @@ test("switching environments reports the old shutdown failure and still runs the
   expect(errors).not.toContain("failed health.json")
   expect(await new Response(proc.stdout).text()).toContain("ok health.json")
 })
+
+test("exec results must carry the key bound by the request", async () => {
+  const call = (await readCase("exec-generated-keys.json")).calls[0]!
+  const keys = new Map([["$key:first", "generated"]])
+  const reply = (key: string) => ({ events: [], result: { ...call.expect.result as object, key } })
+  verify(call, reply("generated"), undefined, keys)
+  expect(() => verify(call, reply("changed"), undefined, keys)).toThrow("outcome")
+})
+
+test("terminal exec errors require recovery details even without an id", async () => {
+  for (const call of (await readCase("exec-detach.json")).calls.slice(-2)) {
+    for (const field of ["execId", "key", "offsets"]) {
+      const error: Record<string, unknown> = { ...call.expect.error, message: "failed" }
+      delete error[field]
+      expect(() => verify(call, { error, events: call.expect.events })).toThrow("error." + field)
+    }
+  }
+})
