@@ -1,6 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { randomBytes } from "node:crypto"
-import { mkdir } from "node:fs/promises"
+import { mkdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { cli, platformEnv, spawnCli, waitFor } from "./support/fixtures"
 import { cloud, describeTree, KiB, MiB, root, sha, tree, useShards } from "./support/sharded"
