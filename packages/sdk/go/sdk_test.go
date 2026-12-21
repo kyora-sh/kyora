@@ -19,6 +19,16 @@ func TestRedaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := client.t.responseError("getMe", &http.Response{StatusCode: 403}, []byte(`{"error":"sample-token","message":"Bearer sample-token"}`))
+	prefix := strings.Repeat("x", 190)
+	long := client.t.responseError("getMe", &http.Response{StatusCode: 403}, []byte(prefix+token))
+	if long.Message != "getMe: "+prefix+"[redacted]" {
+		t.Fatal("token crossing the message limit was not redacted before truncation")
+	}
+	for _, encoded := range []string{`sample\u002dtoken`, `sample\x2Dtoken`, "sample%252Dtoken", "c2FtcGxlLXRva2Vu", "73616d706c652d746f6b656e"} {
+		if strings.Contains(client.t.redact("error: "+encoded), encoded) {
+			t.Error("encoded token in diagnostics")
+		}
+	}
 	for _, v := range []any{options, client, *client, e} {
 		b, err := json.Marshal(v)
 		if err != nil {

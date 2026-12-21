@@ -43,8 +43,8 @@ var placeholder = regexp.MustCompile(`\{([A-Za-z0-9_]+)\}`)
 
 func param(v reflect.Value) reflect.Value {
 	for depth := 0; v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface; depth++ {
-		if v.IsNil() || depth == 16 {
-			return reflect.Value{}
+		if depth == 16 {
+			return v
 		}
 		v = v.Elem()
 	}
@@ -99,10 +99,10 @@ func (in Input) url(op string) (string, *Error) {
 	})
 	q := url.Values{}
 	for name, v := range in.Query {
-		if v == nil {
+		x := param(reflect.ValueOf(v))
+		if !x.IsValid() {
 			continue
 		}
-		x := param(reflect.ValueOf(v))
 		if x.Kind() == reflect.Slice || x.Kind() == reflect.Array {
 			for i := 0; i < x.Len(); i++ {
 				text, ok := scalar(param(x.Index(i)))
@@ -286,7 +286,7 @@ func (t *transport) attempts(ctx context.Context, op string, in Input, o CallOpt
 		if body.stream != nil || spec.method == "POST" {
 			req.GetBody = nil
 		}
-		if spec.method == "POST" && (req.Body == nil || req.Body == http.NoBody) && (h.Get("Idempotency-Key") != "" || h.Get("X-Idempotency-Key") != "") {
+		if spec.method == "POST" && (req.Body == nil || req.Body == http.NoBody) && (h.Values("Idempotency-Key") != nil || h.Values("X-Idempotency-Key") != nil) {
 			// an empty one-shot body prevents net/http replaying a keyed post on a stale connection.
 			req.Body = io.NopCloser(strings.NewReader(""))
 		}
@@ -327,13 +327,18 @@ func (t *transport) once(op string, req *http.Request, in Input, read readRespon
 		defer timer.Stop()
 	}
 	r, err := t.http.Do(req.WithContext(ctx))
+	ok := err == nil && (r.StatusCode >= 200 && r.StatusCode < 300 || in.acceptMissing && r.StatusCode == 404)
+	if (err != nil || ok) && timer != nil && !timer.Stop() {
+		cancel()
+		if err == nil {
+			r.Body.Close()
+		}
+		e := timeout(op)
+		e.startExpired = true
+		return nil, e
+	}
 	if err != nil {
 		cancel()
-		if timer != nil && !timer.Stop() {
-			e := timeout(op)
-			e.startExpired = true
-			return nil, e
-		}
 		e := interrupted(req.Context(), op)
 		if e.Code == "network_error" {
 			if failure, ok := err.(*url.Error); ok {
@@ -344,12 +349,6 @@ func (t *transport) once(op string, req *http.Request, in Input, read readRespon
 		return nil, e
 	}
 	status := r.StatusCode
-	ok := status >= 200 && status < 300 || in.acceptMissing && status == 404
-	if ok && timer != nil && !timer.Stop() {
-		cancel()
-		r.Body.Close()
-		return nil, timeout(op)
-	}
 	if read == nil && ok {
 		r.Request = nil
 		r.Body = &streamBody{ReadCloser: r.Body, ctx: ctx, cancel: cancel, op: op}

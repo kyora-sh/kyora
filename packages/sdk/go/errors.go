@@ -33,6 +33,7 @@ type callerCause struct{ cause error }
 
 func (*callerCause) Error() string          { return "caller operation failed" }
 func (c *callerCause) Is(target error) bool { return errors.Is(c.cause, target) }
+func (c *callerCause) As(target any) bool   { return errors.As(c.cause, target) }
 
 func failure(op, code string, status int, detail string) *Error {
 	e := &Error{Operation: op, Code: code, Status: status, Message: detail}
@@ -129,10 +130,12 @@ func (t *transport) responseError(op string, r *http.Response, data []byte) *Err
 		if detail == "" || strings.HasPrefix(detail, "<") {
 			detail = fmt.Sprintf("HTTP %d", r.StatusCode)
 		}
-		runes := []rune(detail)
+		runes := []rune(t.redact(detail))
 		detail = string(runes[:min(200, len(runes))])
+	} else {
+		detail = t.redact(detail)
 	}
-	e := failure(op, t.redact(code), r.StatusCode, t.redact(detail))
+	e := failure(op, t.redact(code), r.StatusCode, detail)
 	if retry, ok := fields["retryable"].(bool); ok {
 		e.Retryable = retry
 		e.refused = !retry

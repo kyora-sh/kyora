@@ -27,6 +27,7 @@ const names: Record<string, string> = {
   ObjectListObjectsItem: "StoredObject", StorageAuditEventsItem: "StorageEvent",
   CompleteUploadRequestPartsItem: "UploadPart", CompleteMultipartObjectRequestPartsItem: "ObjectPart",
   CreateDomainRequestDCV: "DCVMethod", CreateSandboxRequestNetwork: "NetworkMode",
+  SandboxRestoredFromKind: "SnapshotKind", CreateSnapshotRequestKind: "SnapshotKind",
   ExecFrameStream: "OutputStream", SecretBindingMethodsItem: "HTTPMethod", PresignRequestMethod: "PresignMethod",
   CreateSandboxRequestSecretsItem: "SandboxSecret", SandboxStatsSandboxesItem: "SandboxSample",
   MeMembershipsItem: "Membership", FleetImageRegionsItem: "FleetImageRegion", DomainMissingItem: "MissingRecord",

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,11 @@ type roundTrip func(*http.Request) (*http.Response, error)
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestGeneratedModels(t *testing.T) {
+	var kind SnapshotKind = SnapshotKindFull
+	request := CreateSnapshotRequest{Kind: &kind}
+	if *request.Kind != "full" || SnapshotKindFs != "fs" {
+		t.Fatal("unexpected snapshot kinds")
+	}
 	var stats SandboxStats
 	if err := json.Unmarshal([]byte(`{"at":1766300000000}`), &stats); err != nil || stats.At != 1766300000000 {
 		t.Fatal("timestamp", err)
@@ -53,6 +59,8 @@ func TestGeneratedModels(t *testing.T) {
 func TestRawParams(t *testing.T) {
 	type labels []string
 	in := Input{Path: Params{"id": Ptr("a/b")}, Query: Params{"v": labels{"x", "y"}, "i": []int{1, 2}, "n": float64(2000000), "q": Ptr("month")}}
+	var month *string
+	in.Query["month"] = month
 	path, e := in.url("getSandbox")
 	if e != nil || path != "/v1/sandboxes/a%2Fb?i=1&i=2&n=2000000&q=month&v=x&v=y" {
 		t.Fatalf("path %q %v", path, e)
@@ -60,11 +68,66 @@ func TestRawParams(t *testing.T) {
 	if _, e := (Input{Query: Params{"x": map[string]string{}}}).url("getMe"); e == nil {
 		t.Fatal("unexpected object query accepted")
 	}
+	var cycle any
+	cycle = &cycle
+	if _, e := (Input{Query: Params{"x": cycle}}).url("getMe"); e == nil || e.Code != "caller_error" {
+		t.Fatal("cyclic query accepted")
+	}
+}
+
+func TestBlankQueueTicket(t *testing.T) {
+	c, err := New(Options{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader(`{"status":"queued","ticket":"  "}`))}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Sandboxes.Ticket(t.Context(), "t1", nil, CallOptions{})
+	var e *Error
+	if !errors.As(err, &e) || e.Code != "bad_response" || e.Status != 202 {
+		t.Fatalf("blank ticket: %v", err)
+	}
+}
+
+func TestMultipartLimits(t *testing.T) {
+	for _, test := range []struct {
+		archive bool
+		limit   string
+		want    int
+	}{
+		{false, `"maxPartBytes":5368709120,"maxParts":10000`, singleUpload},
+		{true, `"maxPartBytes":8388608,"partSize":5368709120`, 8388608},
+		{true, `"maxPartBytes":5368709120,"partSize":5368709120`, 0},
+	} {
+		c, err := New(Options{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+			if req.Body != nil {
+				defer req.Body.Close()
+			}
+			body := strings.NewReader(`{"uploadId":"upload",` + test.limit + `}`)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(body)}, nil
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := upload{t: c.t, path: object("bucket", "key").Path}
+		if test.archive {
+			u.path = byID("box").Path
+		}
+		m, err := u.start(t.Context(), test.archive)
+		if test.want == 0 {
+			var e *Error
+			if !errors.As(err, &e) || e.Code != "bad_response" || m.id != "upload" {
+				t.Fatalf("oversized part: %v", err)
+			}
+		} else if err != nil || m.size != test.want {
+			t.Fatalf("limits %s: got %d, want %d, err %v", test.limit, m.size, test.want, err)
+		}
+	}
 }
 
 func TestSourceAndTransportDiagnostics(t *testing.T) {
 	const token = "sample-token"
-	errDisk := errors.New("source " + token)
+	errDisk := &os.PathError{Op: "read", Path: token, Err: io.ErrUnexpectedEOF}
 	c, err := New(Options{Token: Ptr(token), Retry: RetryOptions{Disabled: true}, Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("transport " + token)
 	})})
@@ -73,7 +136,8 @@ func TestSourceAndTransportDiagnostics(t *testing.T) {
 	}
 	_, err = c.Storage.Objects.Put(t.Context(), "bucket", "key", iotest.ErrReader(errDisk), PutOptions{})
 	var e *Error
-	if !errors.As(err, &e) || !errors.Is(err, errDisk) || e.Retryable || strings.Contains(fmt.Sprintf("%v %#v", err, err), token) {
+	var pathErr *os.PathError
+	if !errors.As(err, &e) || !errors.As(err, &pathErr) || pathErr != errDisk || !errors.Is(err, errDisk) || e.Retryable || strings.Contains(fmt.Sprintf("%v %#v", err, err), token) {
 		t.Fatalf("unexpected source error %v", err)
 	}
 	_, err = c.Me(t.Context(), CallOptions{})
@@ -83,13 +147,19 @@ func TestSourceAndTransportDiagnostics(t *testing.T) {
 }
 
 func TestPostOnStaleConnection(t *testing.T) {
+	t.Run("key", func(t *testing.T) { testPostOnStaleConnection(t, "Idempotency-Key", "sample") })
+	t.Run("empty", func(t *testing.T) { testPostOnStaleConnection(t, "Idempotency-Key", "") })
+	t.Run("empty alternate", func(t *testing.T) { testPostOnStaleConnection(t, "X-Idempotency-Key", "") })
+}
+
+func testPostOnStaleConnection(t *testing.T, header, key string) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			io.WriteString(w, "{}")
 			return
 		}
-		if r.Header.Get("Idempotency-Key") != "sample" {
+		if values := r.Header.Values(header); len(values) != 1 || values[0] != key {
 			t.Error("missing key")
 		}
 		calls.Add(1)
@@ -108,7 +178,7 @@ func TestPostOnStaleConnection(t *testing.T) {
 	if _, err := c.Me(t.Context(), CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Ports.Login(t.Context(), "box", "label", CallOptions{Headers: map[string]string{"Idempotency-Key": "sample"}})
+	_, err = c.Ports.Login(t.Context(), "box", "label", CallOptions{Headers: map[string]string{header: key}})
 	if err == nil || calls.Load() != 1 {
 		t.Fatalf("requests %d, err %v", calls.Load(), err)
 	}

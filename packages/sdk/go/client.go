@@ -2,9 +2,13 @@ package kyora
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -140,11 +144,38 @@ func New(o Options) (*Client, error) {
 	}, nil
 }
 
+var diagnosticEscape = regexp.MustCompile(`(?:%|\\x|\\u00)[[:xdigit:]]{2}|\\["'\\/]`)
+
+func unescapeDiagnostic(s string) string {
+	if len(s) == 2 {
+		return s[1:]
+	}
+	b, _ := strconv.ParseUint(s[len(s)-2:], 16, 8)
+	return string(byte(b))
+}
+
 func (t *transport) redact(s string) string {
 	if t.token == "" {
 		return s
 	}
-	return strings.ReplaceAll(s, t.token, "[redacted]")
+	token := []byte(t.token)
+	variants := []string{t.token, base64.RawStdEncoding.EncodeToString(token), base64.RawURLEncoding.EncodeToString(token), hex.EncodeToString(token)}
+	for _, v := range variants {
+		s = strings.ReplaceAll(s, v, "[redacted]")
+	}
+	decoded := s
+	for range 2 {
+		if !strings.ContainsAny(decoded, "%\\") {
+			break
+		}
+		decoded = diagnosticEscape.ReplaceAllStringFunc(decoded, unescapeDiagnostic)
+		for _, v := range variants {
+			if strings.Contains(decoded, v) {
+				return "[redacted]"
+			}
+		}
+	}
+	return s
 }
 
 func (c *Client) Health(ctx context.Context, o CallOptions) (Health, error) {

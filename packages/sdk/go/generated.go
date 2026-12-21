@@ -61,12 +61,12 @@ type SandboxMemory struct {
 	ReclaimedMb float64 `json:"reclaimedMb"`
 }
 
-type SandboxRestoredFromKind string
+type SnapshotKind string
 
 type SandboxRestoredFrom struct {
-	Snapshot string                  `json:"snapshot"`
-	Kind     SandboxRestoredFromKind `json:"kind"`
-	Resume   bool                    `json:"resume"`
+	Snapshot string       `json:"snapshot"`
+	Kind     SnapshotKind `json:"kind"`
+	Resume   bool         `json:"resume"`
 }
 
 type SandboxHealthClockSource string
@@ -536,7 +536,7 @@ type ExecCancelResponse struct {
 
 type Snapshot struct {
 	ID           string                   `json:"id"`
-	Kind         SandboxRestoredFromKind  `json:"kind"`
+	Kind         SnapshotKind             `json:"kind"`
 	Status       string                   `json:"status"`
 	Name         *string                  `json:"name"`
 	Sandbox      string                   `json:"sandbox"`
@@ -559,10 +559,10 @@ type SnapshotList struct {
 }
 
 type CreateSnapshotRequest struct {
-	Kind    *SandboxRestoredFromKind `json:"kind,omitzero"`
-	Name    *string                  `json:"name,omitzero"`
-	Stop    *bool                    `json:"stop,omitzero"`
-	TTLDays *int                     `json:"ttlDays,omitzero"`
+	Kind    *SnapshotKind `json:"kind,omitzero"`
+	Name    *string       `json:"name,omitzero"`
+	Stop    *bool         `json:"stop,omitzero"`
+	TTLDays *int          `json:"ttlDays,omitzero"`
 }
 
 type Port struct {
@@ -1276,8 +1276,8 @@ const (
 )
 
 const (
-	SandboxRestoredFromKindFs   SandboxRestoredFromKind = "fs"
-	SandboxRestoredFromKindFull SandboxRestoredFromKind = "full"
+	SnapshotKindFs   SnapshotKind = "fs"
+	SnapshotKindFull SnapshotKind = "full"
 )
 
 const (

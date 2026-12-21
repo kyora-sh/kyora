@@ -176,6 +176,8 @@ func TestExecReattachErrors(t *testing.T) {
 	}{
 		{"cut 500", "", 2},
 		{"stalled 503", "", 2},
+		{"stalled headers", "", 2},
+		{"late success", "", 2},
 		{"refusal", "denied", 1},
 		{"window", "stream_lost", 1},
 		{"deadline", "timeout", 1},
@@ -222,6 +224,12 @@ func TestExecReattachErrors(t *testing.T) {
 						switch {
 						case attempts > 1:
 							body = strings.NewReader(`{"type":"exit","code":0}`)
+						case test.name == "stalled headers":
+							<-req.Context().Done()
+							return nil, req.Context().Err()
+						case test.name == "late success":
+							<-req.Context().Done()
+							return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 						case test.name == "cut 500":
 							status = 500
 							body = io.MultiReader(strings.NewReader(`{"error":`), iotest.ErrReader(io.ErrUnexpectedEOF))

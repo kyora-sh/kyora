@@ -163,8 +163,9 @@ func (u upload) start(ctx context.Context, archive bool) (*multipart, error) {
 	}
 	_, e := u.t.request(ctx, op, in, u.call, func(r *http.Response, b []byte, _ int) *Error {
 		var a struct {
-			UploadID                         string
-			MaxParts, MaxPartBytes, PartSize int
+			UploadID               string
+			MaxParts               int
+			MaxPartBytes, PartSize int64
 		}
 		decodeErr := decode(op, r.StatusCode, b, &a)
 		if strings.TrimSpace(a.UploadID) == "" {
@@ -174,14 +175,15 @@ func (u upload) start(ctx context.Context, archive bool) (*multipart, error) {
 		if decodeErr != nil {
 			return decodeErr
 		}
-		m.size = min(singleUpload, a.MaxPartBytes)
+		size := min(singleUpload, a.MaxPartBytes)
 		m.maxParts = a.MaxParts
 		if archive {
-			m.size = min(a.PartSize, a.MaxPartBytes)
+			size = min(a.PartSize, a.MaxPartBytes)
 		}
-		if m.size < 64<<10 || m.size > 256<<20 || !archive && m.maxParts < 1 {
+		if size < 64<<10 || size > 256<<20 || !archive && m.maxParts < 1 {
 			return bad(op, r.StatusCode, "invalid upload limits")
 		}
+		m.size = int(size)
 		return nil
 	})
 	if e != nil {

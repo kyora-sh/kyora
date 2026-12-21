@@ -161,7 +161,10 @@ func (s Sandboxes) placement(ctx context.Context, op string, in Input, o CallOpt
 			replayed = Ptr(false)
 		}
 		var ticket QueueTicket
-		if r.StatusCode == 202 && json.Unmarshal(b, &ticket) == nil && ticket.Status == "queued" && ticket.Ticket != "" {
+		if r.StatusCode == 202 && json.Unmarshal(b, &ticket) == nil && ticket.Status == "queued" {
+			if strings.TrimSpace(ticket.Ticket) == "" {
+				return bad(op, r.StatusCode, "missing queue ticket")
+			}
 			p.QueueTicket = &ticket
 			return nil
 		}
@@ -245,7 +248,7 @@ func (s Sandboxes) queue(ctx context.Context, ticket QueueTicket, o CreateOption
 		call := CallOptions{Timeout: Ptr(time.Duration(wait+30) * time.Second), Retry: RetryOptions{Disabled: true}}
 		p, _, e := s.placement(ctx, "getQueueTicket", in, call)
 		if e != nil {
-			lost := e.Status == 0 || e.Status == 502 || e.Status == 504 || e.Code == "do_reset" || strings.HasPrefix(e.Code, "http_")
+			lost := e.Status == 0 || e.Status == 502 || e.Status == 504 || e.Code == "do_reset" || e.Retryable && strings.HasPrefix(e.Code, "http_")
 			failures++
 			if ctx.Err() != nil || e.refused || e.Code == "timeout" || !lost || failures > 8 {
 				return Sandbox{}, e

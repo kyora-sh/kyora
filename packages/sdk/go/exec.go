@@ -324,15 +324,15 @@ func (x Exec) drive(ctx context.Context, sandbox string, request *ExecRequest, i
 			if ctx.Err() != nil {
 				break
 			}
-			damaged := recovery && op == "attachExec" && e.damagedBody
-			if e.Code == "timeout" && !damaged && !(e.startExpired && op == "execCommand") {
+			failedAttach := recovery && op == "attachExec" && (e.startExpired || e.damagedBody)
+			if e.Code == "timeout" && !failedAttach && !(e.startExpired && op == "execCommand") {
 				if recovery && !time.Now().Before(until) {
 					return ExecResult{}, lost()
 				}
 				return ExecResult{}, c.detached(x.t, e)
 			}
 			ambiguous := e.startExpired || e.Code == "network_error" || e.Status == 500 || e.Status == 502 || e.Status == 504 || e.Code == "do_reset"
-			retry := damaged || recovery && (e.Retryable || e.Code == "exec_key_unknown") || op == "execCommand" && ambiguous
+			retry := failedAttach || recovery && (e.Retryable || e.Code == "exec_key_unknown") || op == "execCommand" && ambiguous
 			if !retry || e.refused {
 				return ExecResult{}, e
 			}
