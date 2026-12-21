@@ -77,19 +77,21 @@ export function loginOrigins(url: string): string[] {
   return [origin, origin === DEFAULT_URL ? LEGACY_CLOUD_URL : DEFAULT_URL]
 }
 
-export const samePerson = (a: string | undefined, b: string | undefined) => !!a && !!b && a !== "?" && a.toLowerCase() === b.toLowerCase()
-
-/** both kyora cloud hosts' entries as one when they are one person's; `origin` is the key to save it back under */
+/** the login for this server, `origin` its key: on kyora cloud the other host's when this one has none */
 export async function readLogin(path: string, url: string): Promise<{ origin: string; stored: StoredLogin | undefined }> {
   const logins = await readCredentials(path)
-  const [own, other] = loginOrigins(url).filter((candidate) => logins[candidate])
+  const origin = loginOrigins(url).find((candidate) => logins[candidate])
   // a new kyora cloud login goes where every version of the CLI looks for it
-  if (!own) return { origin: isCloudOrigin(originOf(url)) ? LEGACY_CLOUD_URL : originOf(url), stored: undefined }
-  const stored = logins[own]!
-  const rest = other ? logins[other]! : undefined
-  if (!rest || !samePerson(stored.login, rest.login)) return { origin: own, stored }
-  const personal = stored.token ? stored : rest
-  return { origin: own, stored: { ...stored, token: personal.token, expiresAt: personal.expiresAt, orgs: { ...rest.orgs, ...stored.orgs } } }
+  return { origin: origin ?? (isCloudOrigin(originOf(url)) ? LEGACY_CLOUD_URL : originOf(url)), stored: origin ? logins[origin] : undefined }
+}
+
+/** `login` without the tokens known to be another person's */
+export function tokensOf(login: StoredLogin | undefined, person: string | undefined): StoredLogin | undefined {
+  const known = (name: unknown) => (typeof name === "string" && name !== "?" ? name.toLowerCase() : "")
+  const other = (name: unknown) => !!known(name) && !!known(person) && known(name) !== known(person)
+  if (!login) return undefined
+  const orgs = Object.fromEntries(Object.entries(login.orgs ?? {}).filter(([, org]) => !other(org.actor)))
+  return other(login.login) ? { ...login, token: "", expiresAt: null, login: person!, orgs } : { ...login, orgs }
 }
 
 /**
@@ -119,14 +121,9 @@ async function writeRaw(path: string, content: Record<string, unknown>): Promise
   }
 }
 
-/** the other kyora cloud host's entry goes when it is the same person's (readLogin merged it); another account's stays */
 export async function saveLogin(path: string, origin: string, login: StoredLogin): Promise<void> {
   const content = await readRaw(path)
   content[origin] = login
-  for (const alias of loginOrigins(origin)) {
-    const entry = content[alias]
-    if (alias !== origin && isLogin(entry) && samePerson(entry.login, login.login)) delete content[alias]
-  }
   await writeRaw(path, content)
 }
 

@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import type { DevicePoll, VmsClient } from "./api"
+import { VmsClient, type DevicePoll } from "./api"
 import { DEFAULT_URL, LEGACY_CLOUD_URL } from "./client-config"
 import { loadConfig } from "./config"
 import { readCredentials, removeLogin, type StoredLogin } from "./credentials"
@@ -60,15 +60,6 @@ for (const [from, to] of [[LEGACY_CLOUD_URL, DEFAULT_URL], [DEFAULT_URL, LEGACY_
   })
 }
 
-test("one person's two entries are read as one and saved without losing a token", async () => {
-  await seed({ [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL), [DEFAULT_URL]: personal("alice", DEFAULT_URL, { token: "", use: "acme", orgs: org("acme", "alice") }) })
-  await orgUse(await configFor(), "personal", true)
-  expect(await keyAt()).toBe("kyora_alice")
-  await orgUse(await configFor(), "acme", true)
-  expect(await keyAt(LEGACY_CLOUD_URL)).toBe("kyora_alice_acme")
-  expect(Object.keys(await readCredentials(path()))).toHaveLength(1)
-})
-
 test("two people's entries stay apart, and logout removes both", async () => {
   const both = { [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL), [DEFAULT_URL]: personal("bob", DEFAULT_URL) }
   await seed(both)
@@ -85,4 +76,54 @@ test("a new login is stored where older versions of the CLI read it", async () =
   await signIn(DEFAULT_URL, "alice")
   expect(Object.keys(await readCredentials(path()))).toEqual([LEGACY_CLOUD_URL])
   expect(await keyAt()).toBe("kyora_alice")
+})
+
+describe("files with an entry for each host", () => {
+  const [api, cloud] = [DEFAULT_URL, LEGACY_CLOUD_URL]
+
+  for (const [here, there] of [[api, cloud], [cloud, api]] as const) {
+    test.each([["alice", "alice"], ["alice", "bob"], ["bob", "bob"], ["?", "?"]])(`${here}: login and org use leave the other host's entry of %s, its org token by %s, alone`, async (name, actor) => {
+      const other = personal(name, there, { expiresAt: "2020-01-01T00:00:00.000Z", use: "acme", orgs: org("acme", actor) })
+      await seed({ [here]: personal("carol", here, { orgs: org("zed", "alice") }), [there]: other })
+      await signIn(here, "alice", "bravo")
+      await orgUse(await configFor(here), "zed", true)
+      expect(await keyAt(here)).toBe("kyora_alice_zed")
+      await expect(orgUse(await configFor(here), "personal", true)).rejects.toThrow("no personal login")
+      await signIn(here, "alice")
+      await orgUse(await configFor(here), "bravo", true)
+      await orgUse(await configFor(here), "personal", true)
+      expect(await keyAt(here)).toBe("kyora_alice")
+      expect((await readCredentials(path()))[there]).toEqual(other)
+    })
+  }
+
+  test("malformed names count as unknown", async () => {
+    await write(home, ".config/kyora/credentials.json", JSON.stringify({ [api]: { ...personal("alice", api), orgs: { acme: { ...org("acme", "alice").acme, actor: 42 } } }, [cloud]: { ...personal("alice", cloud), login: 42 } }))
+    await signIn(api, "alice", "bravo")
+    expect(await keyAt()).toBe("kyora_alice_bravo")
+  })
+})
+
+test("a login to another server keeps its org tokens as before", async () => {
+  const url = "https://kyora.example.test"
+  await seed({ [url]: personal("alice", url, { orgs: org("acme", "?") }) })
+  await signIn(url, "alice")
+  await orgUse(await configFor(url), "acme", true)
+  expect(await keyAt(url)).toBe("kyora_?_acme")
+})
+
+test.each([[true, "both hosts"], [false, "one host, by an older version"]])("a logout while org use mints a token stands (%p: %s)", async (both) => {
+  const left: Record<string, StoredLogin> = both ? {} : { [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL, { orgs: {} }) }
+  await seed({ [DEFAULT_URL]: personal("alice", DEFAULT_URL), [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL) })
+  const mint = spyOn(VmsClient.prototype, "orgToken").mockImplementation(async () => {
+    if (both) await removeLogin(path(), DEFAULT_URL)
+    else await seed(left)
+    return { token: "kyora_late", org: { id: "acme", login: "acme" }, actor: "alice", expiresAt: null } as unknown as Awaited<ReturnType<VmsClient["orgToken"]>>
+  })
+  try {
+    await expect(orgUse(await configFor(), "acme", true)).rejects.toThrow("changed meanwhile")
+    expect(await readCredentials(path())).toEqual(left)
+  } finally {
+    mint.mockRestore()
+  }
 })
