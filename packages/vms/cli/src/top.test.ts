@@ -1,5 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test"
-import { VmsClient } from "./api"
+import { describe, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 import type { SandboxSample, SandboxStats, SandboxStatsResponse } from "./stats-types"
@@ -121,19 +120,6 @@ function terminal(tty: boolean) {
 }
 
 describe("top command", () => {
-  test("the client authenticates its stats read and rejects older servers", async () => {
-    const fetch = spyOn(globalThis, "fetch").mockResolvedValue(Response.json(response([nextVm()])))
-    try {
-      const api = new VmsClient({ url: "https://fixture.invalid", key: "kyora_fixture" })
-      expect((await api.stats()).sandboxes[0]?.name).toBe("builder")
-      const [url, options] = fetch.mock.calls[0]!
-      expect(String(url)).toBe("https://fixture.invalid/v1/sandboxes?stats=1")
-      expect(options?.method).toBe("GET")
-      expect(new Headers(options?.headers).get("authorization")).toBe("Bearer kyora_fixture")
-      fetch.mockResolvedValue(Response.json({ sandboxes: [] }))
-      await expect(api.stats()).rejects.toThrow("does not support top")
-    } finally { fetch.mockRestore() }
-  })
   test("validates intervals and supports help without config", () => {
     expect(parseTopOptions([])?.interval).toBe(2)
     expect(parseTopOptions(["--help"])).toBeNull()
@@ -141,63 +127,6 @@ describe("top command", () => {
     for (const interval of ["NaN", "", "0", "-1", "3601"]) expect(() => parseTopOptions(["--interval", interval])).toThrow()
     for (const interval of ["0.1", "1.99"]) expect(() => parseTopOptions(["--interval", interval])).toThrow()
     expect(() => parseTopOptions(["extra"])).toThrow()
-  })
-  test("--once keeps sampling until the node has reported again, then computes rates", async () => {
-    const tty = terminal(false)
-    let count = 0
-    await top({ stats: async () => response([count++ < 3 ? vm() : nextVm()]) }, { interval: 0.001, json: true }, tty.io)
-    expect(count).toBe(4)
-    expect(JSON.parse(tty.text())[0]).toMatchObject({ name: "builder", cpuPercent: 50 })
-  })
-  test("--once counts only a newer report as fresh, and stops at its deadline", async () => {
-    const backwards = terminal(false)
-    let count = 0
-    const older = () => vm({ sample: sample({ sampledAt: 500, receivedAt: 500 }) })
-    await top({ stats: async () => response([count++ === 0 ? vm() : count < 4 ? older() : nextVm()]) }, { interval: 0.001, json: true }, backwards.io)
-    expect(count).toBe(4)
-    expect(JSON.parse(backwards.text())[0]).toMatchObject({ cpuPercent: 50 })
-    const stuck = terminal(false)
-    let polls = 0
-    const started = Date.now()
-    await top({ stats: async () => { polls++; return response([vm()]) } }, { interval: 0.001, json: true, onceWaitSeconds: 0.05 }, stuck.io)
-    expect(Date.now() - started).toBeLessThan(1000)
-    expect(polls).toBeGreaterThan(1)
-    expect(JSON.parse(stuck.text())[0]).toMatchObject({ name: "builder", cpuPercent: null })
-    const hanging = terminal(false)
-    let calls = 0
-    const signals: AbortSignal[] = []
-    await top({ stats: (signal) => { if (signal) signals.push(signal); return calls++ === 0 ? Promise.resolve(response([vm()])) : new Promise<never>(() => {}) } }, { interval: 0.001, json: true, onceWaitSeconds: 0.05 }, hanging.io)
-    expect(JSON.parse(hanging.text())[0]).toMatchObject({ name: "builder" })
-    expect(signals.length).toBeGreaterThan(0)
-    expect(signals.at(-1)!.aborted).toBe(true)
-  })
-  test("non-TTY and JSON output take two samples when the second is fresh and compute rates", async () => {
-    for (const json of [false, true]) {
-      const tty = terminal(false)
-      let count = 0
-      await top({ stats: async () => response([count++ ? nextVm() : vm()]) }, { interval: 0.001, json }, tty.io)
-      expect(count).toBe(2)
-      expect(tty.text()).not.toContain("\x1b")
-      if (json) expect(JSON.parse(tty.text())[0]).toMatchObject({ name: "builder", cpuPercent: 50 })
-      else expect(tty.text()).toContain("50.0%")
-    }
-  })
-  test("q, Ctrl-C, SIGTERM and errors restore raw mode, cursor, screen and listeners", async () => {
-    for (const event of ["q", "ctrl-c", "SIGTERM", "error"]) {
-      const tty = terminal(true)
-      const client = { stats: async () => {
-        if (event === "error") throw new Error("fixture error")
-        queueMicrotask(() => event === "SIGTERM" ? tty.signals.emit(event) : tty.input.emit("keypress", event === "q" ? "q" : "\x03", { name: event === "q" ? "q" : "c", ctrl: event === "ctrl-c" }))
-        return response([vm()])
-      } }
-      if (event === "error") await expect(top(client, { interval: 2 }, tty.io)).rejects.toThrow("fixture error")
-      else await top(client, { interval: 2 }, tty.io)
-      expect(tty.input.isRaw).toBe(false)
-      expect(tty.text()).toStartWith("\x1b[?1049h\x1b[?25l")
-      expect(tty.text()).toEndWith("\x1b[0m\x1b[?25h\x1b[?1049l")
-      expect(tty.signals.eventNames()).toEqual([])
-      expect(tty.input.listenerCount("keypress")).toBe(0)
-    }
   })
   for (const stream of ["input", "output"] as const) for (const event of ["error", "close"] as const) {
     test(`${stream} ${event} stops a pending poll and restores the terminal`, async () => {
@@ -226,12 +155,6 @@ describe("top command", () => {
       } finally { clearTimeout(timeout!); tty.signals.emit("SIGTERM") }
     })
   }
-  test("NO_COLOR rendering retains selection without styling escapes", () => {
-    const plain = renderTop(fixture(), 160, 24, true, false)
-    expect(plain).toContain("> builder")
-    expect(plain).not.toContain("\x1b")
-    expect(renderTop(fixture(), 160, 24, true, true)).toContain("\x1b[7m")
-  })
 })
 
 test("the sample's counter names match the meter's", async () => {

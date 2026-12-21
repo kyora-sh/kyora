@@ -34,13 +34,11 @@ jobs:
       - run: bunx turbo run test --concurrency=1 --continue=dependencies-successful
       - run: bun test ./.github/scripts/
 
-  # the published kyora bins (built for Node) under Node at its floor and under Deno: the CLI-level tests drive
-  # them against the fake kyora cloud, streams, reattaches, transfers and the pty included
   cli-runtimes:
     strategy:
       fail-fast: false
       matrix:
-        runtime: [node, deno]
+        runtime: [bun, node, deno]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -57,16 +55,16 @@ jobs:
           deno-version: v2.x
       - run: bun install --frozen-lockfile
       - run: bun run build
+        if: matrix.runtime != 'bun'
         working-directory: packages/vms/cli
-      - name: CLI tests against the built bins
+      - name: CLI tests
         working-directory: packages/vms/cli
-        env:
-          KYORA_TEST_RUNTIME: ${{ matrix.runtime == 'node' && '["node"]' || '["deno","run","-A"]' }}
-        run: >-
-          bun test src/account-images.test.ts src/burst.test.ts src/computer.test.ts src/ergonomics.test.ts src/cli.test.ts
-          src/deploys.test.ts src/domains.test.ts src/history.test.ts src/networks.test.ts src/ports.test.ts src/shell.test.ts
-          src/image-cli.test.ts src/resume.test.ts src/kyora-vms.test.ts src/platform.test.ts src/snapshots.test.ts
-          src/tokens.test.ts src/regions.test.ts src/shares.test.ts src/sharded.test.ts
+        run: |
+          case "${{ matrix.runtime }}" in
+            node) export KYORA_TEST_RUNTIME='["node"]' ;;
+            deno) export KYORA_TEST_RUNTIME='["deno","run","-A"]' ;;
+          esac
+          bun test test/
 
   python:
     strategy:

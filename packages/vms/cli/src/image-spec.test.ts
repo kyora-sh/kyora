@@ -3,7 +3,7 @@ import { mkdir, realpath, rm, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { FLEET_IMAGE_NAMES } from "../../shared/image-chunks"
 import { canonicalJson, checkSpec, contentKey, filePathProblem, loadSpec, pnpmStep, SpecError, type ImageSpec } from "./image-spec"
-import { tempDir, write } from "./testing/fixtures"
+import { tempDir, write } from "../test/support/fixtures"
 
 /**
  * kyora.image.json (image-spec.ts): every mistake said by field before a sandbox starts, the compile

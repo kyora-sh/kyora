@@ -7,7 +7,7 @@ import { loadConfig } from "./config"
 import { readCredentials, removeLogin, type StoredLogin } from "./credentials"
 import { login } from "./login"
 import { orgUse } from "./orgs"
-import { tempDir, write } from "./testing/fixtures"
+import { tempDir, write } from "../test/support/fixtures"
 
 let home: string
 let printed: ReturnType<typeof spyOn>[]
@@ -104,20 +104,11 @@ describe("files with an entry for each host", () => {
   })
 })
 
-test("a login to another server keeps its org tokens as before", async () => {
-  const url = "https://kyora.example.test"
-  await seed({ [url]: personal("alice", url, { orgs: org("acme", "?") }) })
-  await signIn(url, "alice")
-  await orgUse(await configFor(url), "acme", true)
-  expect(await keyAt(url)).toBe("kyora_?_acme")
-})
-
-test.each([[true, "both hosts"], [false, "one host, by an older version"]])("a logout while org use mints a token stands (%p: %s)", async (both) => {
-  const left: Record<string, StoredLogin> = both ? {} : { [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL, { orgs: {} }) }
+test("logout at one cloud host while org use mints cannot fall back to the same token at the other host", async () => {
+  const left = { [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL, { orgs: {} }) }
   await seed({ [DEFAULT_URL]: personal("alice", DEFAULT_URL), [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL) })
   const mint = spyOn(VmsClient.prototype, "orgToken").mockImplementation(async () => {
-    if (both) await removeLogin(path(), DEFAULT_URL)
-    else await seed(left)
+    await seed(left)
     return { token: "kyora_late", org: { id: "acme", login: "acme" }, actor: "alice", expiresAt: null } as unknown as Awaited<ReturnType<VmsClient["orgToken"]>>
   })
   try {

@@ -18,9 +18,9 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { MAX_PARTS_IN_FLIGHT, partsInFlight } from "../multipart"
 import { formatBytes, formatMs } from "../units"
-import { startFakePlatform, TOKEN, type FakeVmd } from "./fake-vmd"
-import { platformEnv, rssOf, spawnCli } from "./fixtures"
-import { ThrottleProxy } from "./throttle-proxy"
+import { startFakePlatform, TOKEN, type FakeVmd } from "../../test/support/fake-vmd"
+import { platformEnv, rssOf, spawnCli } from "../../test/support/fixtures"
+import { ThrottleProxy } from "../../test/support/throttle-proxy"
 
 const MiB = 1024 * 1024
 const { values } = parseArgs({
