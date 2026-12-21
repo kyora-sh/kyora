@@ -160,11 +160,12 @@ for (const [what, runtimes, expected, bunVersion] of cases) test(`the launcher r
   expect((await Bun.file(ran).text()).trim()).toBe(expected)
 })
 
-test("the launcher checks each runtime against the requested command", async () => {
+test("the launcher selects a supported runtime regardless of the command", async () => {
   for (const [command, bun, node, expected] of [
     ["--help", "1.3.2", "v20.19.0", "bun"],
     ["--help", "1.2.18", "v22.14.0", "none"],
-    ["run", "1.3.13", "v22.15.0", "node"],
+    ["run", "1.3.13", "v22.15.0", "bun"],
+    ["tui", "1.3.13", "v22.15.0", "bun"],
     ["tui", "1.3.14", "v22.15.0", "bun"],
   ] as const) {
     const dir = await tempDir("launcher-versions")
@@ -183,5 +184,5 @@ test("the launcher says what it needs when neither runtime is on PATH", async ()
   const { path } = await onlyOnPath({})
   const child = Bun.spawn([join(cwd, "dist", "kyora.js"), "--version"], { env: { PATH: path }, stdout: "pipe", stderr: "pipe" })
   expect(await child.exited).toBe(127)
-  expect(await new Response(child.stderr).text()).toContain("needs Bun 1.2.19 or later, or Node.js 22.15 or later")
+  expect(await new Response(child.stderr).text()).toBe("kyora: needs Bun 1.2.19 or later, or Node.js 22.15 or later, on PATH\n")
 })
