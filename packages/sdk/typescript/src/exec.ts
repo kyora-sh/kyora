@@ -1,6 +1,6 @@
 import { finalRefusal, KyoraError, type KyoraErrorInit } from "./errors.js"
 import type { ExecCancelResponse, ExecExitFrame, ExecRequest as WireExecRequest } from "./generated/schemas.js"
-import { endOf, pause, randomKey, timeoutError, unref, type CallOptions, type Transport, type WaitOptions } from "./http.js"
+import { DEFAULT_TIMEOUTS, endOf, pause, randomKey, timeoutError, unref, type CallOptions, type Transport, type WaitOptions } from "./http.js"
 
 export type Stream = "stdout" | "stderr"
 
@@ -64,14 +64,14 @@ export class ExecDetachedError extends KyoraError {
 }
 
 const DEFAULT_MAX_OUTPUT = 16 * 1024 * 1024
-const DEFAULT_WINDOW_MS = 2 * 60_000
-const DEFAULT_IDLE_MS = 60_000
+const DEFAULT_WINDOW_MS = DEFAULT_TIMEOUTS.reattachWindowMs
+const DEFAULT_IDLE_MS = DEFAULT_TIMEOUTS.execIdleMs
 const BASE_DELAY_MS = 250
 const MAX_DELAY_MS = 10_000
 /** how long the first line of an exec may take: the machine gets 60 s to start the command */
-const START_TIMEOUT_MS = 120_000
+const START_TIMEOUT_MS = DEFAULT_TIMEOUTS.execStartMs
 /** how long a reattach's first line may take */
-const ATTACH_TIMEOUT_MS = 30_000
+const ATTACH_TIMEOUT_MS = DEFAULT_TIMEOUTS.execAttachMs
 /** a server that sends this header sends a line at least that often */
 const KEEPALIVE_HEADER = "x-kyora-keepalive-ms"
 
@@ -196,6 +196,7 @@ async function readStream(response: Response, collector: Collector, idleMs: numb
     } catch {
       return
     }
+    if (!frame || typeof frame !== "object" || Array.isArray(frame)) return
     const type = frame.type
     if (type === "ping" || type === "started" || type === "attached") armed = true
     if (type === "ping" && frame.from === "cloud") cloudMarks = true
@@ -293,6 +294,7 @@ export class Exec {
    * is continuous. At the deadline it stops waiting (ExecDetachedError) and the command keeps running.
    */
   async run(sandbox: string, request: ExecRequest, options: ExecOptions = {}): Promise<ExecResult> {
+    if (request.key === "") throw new TypeError("execCommand: key must not be empty")
     const key = request.key ?? randomKey("sdk-")
     const body: WireExecRequest = { ...request, resumable: true, key }
     const collector = new Collector(options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT, options.onOutput, key)
@@ -314,11 +316,15 @@ export class Exec {
   }
 
   /** stops a resumable command */
-  cancel(sandbox: string, execId: string, options: CallOptions = {}): Promise<ExecCancelResponse> {
-    return this.transport.json<ExecCancelResponse>("cancelExec", { path: { id: sandbox, execId } }, options)
+  async cancel(sandbox: string, execId: string, options: CallOptions = {}): Promise<ExecCancelResponse> {
+    const { status, body } = await this.transport.jsonWithStatus<ExecCancelResponse>("cancelExec", { path: { id: sandbox, execId } }, options)
+    if (typeof body?.cancelled !== "boolean") {
+      throw new KyoraError({ code: "bad_response", status, message: "cancelExec: invalid cancellation response", operation: "cancelExec" })
+    }
+    return body
   }
 
-  private attachOnce(sandbox: string, collector: Collector, signal: AbortSignal, options: CallOptions = {}, headersMs = ATTACH_TIMEOUT_MS): Promise<Response> {
+  private attachOnce(sandbox: string, collector: Collector, signal: AbortSignal, options: CallOptions = {}, headersMs: number = ATTACH_TIMEOUT_MS): Promise<Response> {
     const from = `${collector.offsets.stdout},${collector.offsets.stderr}`
     return this.transport.send("attachExec", { path: { id: sandbox, execId: collector.execId! }, query: { from }, headersTimeoutMs: Math.min(ATTACH_TIMEOUT_MS, headersMs) }, { ...options, signal })
   }

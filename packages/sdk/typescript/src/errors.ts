@@ -105,7 +105,7 @@ export function parseRetryAfter(header: string | null, now = Date.now()): number
 
 /** the KyoraError a non-2xx answer stands for; reads (and so consumes) its body */
 export async function errorFromResponse(operation: string, response: Response): Promise<KyoraError> {
-  const text = await response.text().catch(() => "")
+  const text = await response.text()
   let body: unknown
   try {
     body = JSON.parse(text)

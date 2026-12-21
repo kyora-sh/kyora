@@ -63,6 +63,18 @@ export interface TransportConfig {
 
 export const DEFAULT_RETRY: Required<RetryOptions> = { maxAttempts: 4, baseDelayMs: 250, maxDelayMs: 5_000, maxRetryAfterMs: 30_000 }
 
+export const DEFAULT_TIMEOUTS = Object.freeze({
+  createMs: 120_000,
+  queueGraceMs: 60_000,
+  pollMs: 3_600_000,
+  transferMs: 600_000,
+  streamMs: null,
+  execStartMs: 120_000,
+  execAttachMs: 30_000,
+  execIdleMs: 60_000,
+  reattachWindowMs: 120_000,
+})
+
 const REPEATABLE_METHODS = new Set(["GET", "HEAD", "PUT", "DELETE", "PATCH"])
 
 /** the epoch ms a call must end by, or Infinity */
@@ -177,6 +189,10 @@ export class Transport {
     return this.request(operation, parts, options, (response) => readJson<T>(operation, response))
   }
 
+  async jsonWithStatus<T>(operation: OperationId, parts: RequestParts, options: CallOptions): Promise<{ status: number; body: T }> {
+    return this.read(operation, parts, options, async (response) => ({ status: response.status, body: await readJson<T>(operation, response) }))
+  }
+
   /** a call whose response `read` reads, inside the call's retries and deadline */
   read<T>(operation: OperationId, parts: RequestParts, options: CallOptions, read: Reader<T>): Promise<T> {
     return this.request(operation, parts, options, read)
@@ -190,7 +206,7 @@ export class Transport {
   private async request<T>(operation: OperationId, parts: RequestParts, options: CallOptions, read: Reader<T> | null): Promise<T> {
     const spec = OPERATIONS[operation]
     const streamed = spec.response === "ndjson" || spec.response === "binary"
-    const until = endOf(options, streamed ? undefined : this.config.timeoutMs)
+    const until = endOf(options, streamed ? DEFAULT_TIMEOUTS.streamMs ?? undefined : this.config.timeoutMs)
     const retry = options.retry === false || this.config.retry === false ? null : { ...this.config.retry, ...options.retry }
     let headers: Record<string, string> = { ...options.headers }
     let keyed = parts.keyed === true
@@ -285,6 +301,12 @@ export class Transport {
       if (signal?.aborted) return signal.reason ?? error
       if (deadline?.signal.aborted || start?.signal.aborted) return timeoutError(operation, this.sanitize(error))
       if (error instanceof KyoraError) return error
+      if (operation === "headObject" && error instanceof Error) {
+        const code = (error as { code?: string }).code ?? (error.cause as { code?: string } | undefined)?.code
+        if (code === "InvalidContentLength" || code === "HPE_INVALID_CONTENT_LENGTH") {
+          return new KyoraError({ code: "bad_response", status: 0, message: "headObject: invalid content length", operation })
+        }
+      }
       return this.wrap(operation, what, error)
     }
     let response: Response
