@@ -1,0 +1,13 @@
+{
+  "name": "@repo/sdk-conformance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "conformance": "bun driver.ts",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "ajv": "^8.17.1"
+  }
+}

@@ -1,0 +1,153 @@
+version: 1
+spec: ../typescript/openapi.yaml
+wire: "#/components/schemas/"
+defaults:
+  baseUrl: "#/servers/0/url"
+  timeoutMs: 30000
+  retry: {maxAttempts: 4, baseDelayMs: 250, maxDelayMs: 5000, maxRetryAfterMs: 30000}
+
+types:
+  Client: {baseUrl: string, token: "string?", region: "string?", userAgent: "string?", timeoutMs: "int?", retry: "Retry|false?"}
+  Retry: {maxAttempts: "int?", baseDelayMs: "int?", maxDelayMs: "int?", maxRetryAfterMs: "int?"}
+  Wait: {timeoutMs: "int?", deadlineMs: "int?", cancelAfterMs: "int?"}
+  Call: {extends: Wait, headers: "stringMap?", retry: "Retry|false?"}
+  Create: {extends: Call, idempotencyKey: "string?"}
+  Poll: {extends: Wait, intervalMs: "int?"}
+  Snapshot: {extends: Call, intervalMs: "int?", wait: "boolean?"}
+  Restore: {extends: Snapshot, idempotencyKey: "string?"}
+  List: {extends: Wait, labels: "stringMap?", limit: "int?", cursor: "string?"}
+  ObjectList: {extends: Call, prefix: "string?", limit: "int?", cursor: "string?"}
+  ObjectIteration: {extends: Call, prefix: "string?", limit: "int?"}
+  Scope: {extends: Call, org: "string?"}
+  Exec: {extends: Wait, maxOutputBytes: "int?", reattachWindowMs: "int?", idleMs: "int?", cancelOnAbort: "boolean?"}
+  Attach: {extends: Exec, from: "Offsets?"}
+  Offsets: {stdout: int, stderr: int}
+  Truncated: {stdout: boolean, stderr: boolean}
+  ExecResult: {exitCode: int|null, signal: string|int|null, timedOut: boolean, durationMs: number, stdout: bytes, stderr: bytes, truncated: Truncated, execId: string|null, key: string|null}
+  File: {path: string, data: "string|bytes", mode: "int?"}
+  Entry: {name: string, type: string, mode: int, size: int, mtime: int, linkname: string, data: bytes}
+  ObjectInfo: {size: int, etag: string|null, contentType: string|null, lastModified: string|null}
+  ObjectPage: {items: wire.ObjectList.objects, nextCursor: string|null, prefixes: wire.ObjectList.prefixes}
+  RawInput: {path: "pathMap?", query: "queryMap?", headers: "stringMap?", contentType: "string?", body: "operation.requestBody?"}
+
+methods:
+  health: {operations: [getHealth], args: {}, result: wire.Health}
+  regions: {operations: [listRegions], args: {}, result: wire.RegionList}
+  me: {operations: [getMe], args: {}, result: wire.Me}
+  usage: {operations: [getUsage], args: {month: "string?"}, result: wire.Usage}
+  setDefaultRegion: {operations: [setDefaultRegion], args: {region: string|null}, result: string|null}
+  call: {operations: ["*"], args: {operation: operationId, input: RawInput}, result: operation.response, streams: operation, idempotencyKey: operation}
+
+  sandboxes.create: {operations: [createSandbox, getQueueTicket, cancelQueueTicket, deleteSandbox], args: {spec: "wire.CreateSandboxRequest?"}, options: Create, result: wire.Sandbox, waits: true, idempotencyKey: header}
+  sandboxes.ticket: {operations: [getQueueTicket], args: {ticket: string, wait: "int?"}, result: wire.QueueTicket|wire.Sandbox, waits: true}
+  sandboxes.cancelTicket: {operations: [cancelQueueTicket], args: {ticket: string}, result: void}
+  sandboxes.get: {operations: [getSandbox], args: {id: string}, result: wire.Sandbox}
+  sandboxes.list: {operations: [listSandboxes], args: {}, options: List, result: Page<wire.Sandbox>, pages: single}
+  sandboxes.iterate: {operations: [listSandboxes], args: {}, options: List, result: "wire.Sandbox[]", pages: all}
+  sandboxes.stats: {operations: [listSandboxes], args: {}, result: wire.SandboxStats}
+  sandboxes.update: {operations: [updateSandbox], args: {id: string, change: wire.UpdateSandboxRequest}, result: wire.Sandbox}
+  sandboxes.resolve: {operations: [resolveSandbox], args: {id: string}, result: wire.ResolveResponse}
+  sandboxes.setNetwork: {operations: [setSandboxNetwork], args: {id: string, change: wire.NetworkUpdateRequest}, result: wire.NetworkUpdateResponse}
+  sandboxes.delete: {operations: [deleteSandbox], args: {id: string}, result: boolean}
+  sandboxes.waitUntilRunning: {operations: [getSandbox], args: {sandbox: string|wire.Sandbox}, options: Poll, result: wire.Sandbox, waits: true}
+
+  snapshots.create: {operations: [createSnapshot, getSnapshot], args: {sandbox: string, request: "wire.CreateSnapshotRequest?"}, options: Snapshot, result: wire.Snapshot, waits: true}
+  snapshots.get: {operations: [getSnapshot], args: {id: string}, result: wire.Snapshot}
+  snapshots.list: {operations: [listSnapshots], args: {}, options: List, result: Page<wire.Snapshot>, pages: single}
+  snapshots.iterate: {operations: [listSnapshots], args: {}, options: List, result: "wire.Snapshot[]", pages: all}
+  snapshots.delete: {operations: [deleteSnapshot], args: {id: string}, result: boolean}
+  snapshots.restore: {operations: [createSandbox, getQueueTicket, cancelQueueTicket, getSandbox, deleteSandbox], args: {snapshot: string, spec: "wire.CreateSandboxRequest-image-fromSnapshot?"}, options: Restore, result: wire.Sandbox, waits: true, idempotencyKey: header}
+
+  exec.run: {operations: [execCommand, attachExec, cancelExec], args: {sandbox: string, request: wire.ExecRequest-resumable}, options: Exec, result: ExecResult, streams: output, waits: true, idempotencyKey: request.key}
+  exec.attach: {operations: [attachExec, cancelExec], args: {sandbox: string, execId: string}, options: Attach, result: ExecResult, streams: output, waits: true}
+  exec.cancel: {operations: [cancelExec], args: {sandbox: string, execId: string}, result: wire.ExecCancelResponse}
+
+  files.upload: {operations: [pushFiles, createUpload, uploadPart, completeUpload, abortUpload], args: {sandbox: string, files: "File[]|fileMap"}, options: {extends: Call, dest: "string?"}, result: wire.PushFilesResponse}
+  files.uploadTar: {operations: [pushFiles, createUpload, uploadPart, completeUpload, abortUpload], args: {sandbox: string, archive: bytes|byteStream}, options: {extends: Call, dest: "string?", contentType: "application/x-tar|application/zstd?"}, result: wire.PushFilesResponse, streams: input}
+  files.downloadTar: {operations: [pullFiles], args: {sandbox: string, paths: "string[]"}, result: bytes, streams: bytes}
+  files.download: {operations: [pullFiles], args: {sandbox: string, paths: "string[]"}, result: "Entry[]"}
+  files.read: {operations: [pullFiles], args: {sandbox: string, path: string}, result: bytes}
+
+  ports.expose: {operations: [exposePort], args: {sandbox: string, port: int}, options: {extends: Call, name: "string?", public: "boolean?", trusted: "boolean?"}, result: wire.Port}
+  ports.list: {operations: [listSandboxPorts], args: {sandbox: string}, result: "wire.Port[]"}
+  ports.held: {operations: [listPorts], args: {}, result: "wire.PortWithSandbox[]"}
+  ports.unexpose: {operations: [unexposePort], args: {sandbox: string, label: string}, result: void}
+  ports.release: {operations: [deletePort], args: {label: string}, result: void}
+  ports.login: {operations: [createPortLogin], args: {sandbox: string, label: string}, result: wire.LoginResponse}
+
+  storage.audit: {operations: [getStorageAudit], args: {}, options: {extends: Call, limit: "int?"}, result: wire.StorageAudit.events}
+  storage.buckets.list: {operations: [listBuckets], args: {}, result: "wire.Bucket[]"}
+  storage.buckets.create: {operations: [createBucket], args: {name: string}, options: {extends: Call, region: "string?"}, result: wire.Bucket}
+  storage.buckets.get: {operations: [getBucket], args: {name: string}, result: wire.Bucket}
+  storage.buckets.delete: {operations: [deleteBucket], args: {name: string}, options: {extends: Call, force: "boolean?"}, result: wire.DeleteBucketResponse, waits: true}
+  storage.buckets.cors: {operations: [getBucketCors], args: {name: string}, result: wire.BucketCors}
+  storage.buckets.setCors: {operations: [setBucketCors], args: {name: string, origins: "string[]"}, result: wire.BucketCors}
+  storage.buckets.clearCors: {operations: [deleteBucketCors], args: {name: string}, result: wire.BucketCors}
+  storage.objects.list: {operations: [listObjects], args: {bucket: string}, options: ObjectList, result: ObjectPage, pages: single}
+  storage.objects.iterate: {operations: [listObjects], args: {bucket: string}, options: ObjectIteration, result: wire.ObjectList.objects, pages: all}
+  storage.objects.get: {operations: [getObject], args: {bucket: string, key: string}, result: bytes}
+  storage.objects.getStream: {operations: [getObject], args: {bucket: string, key: string}, result: bytes, streams: bytes}
+  storage.objects.head: {operations: [headObject], args: {bucket: string, key: string}, result: ObjectInfo}
+  storage.objects.put: {operations: [putObject, multipartObject, deleteObject], args: {bucket: string, key: string, data: string|bytes|byteStream}, options: {extends: Call, contentType: "string?"}, result: wire.PutObjectResponse, streams: input}
+  storage.objects.delete: {operations: [deleteObject], args: {bucket: string, key: string}, result: void}
+  storage.objects.presign: {operations: [presignObject], args: {bucket: string, request: wire.PresignRequest}, result: wire.PresignResponse}
+  storage.keys.list: {operations: [listStorageKeys], args: {}, result: "wire.StorageKey[]"}
+  storage.keys.create: {operations: [createStorageKey], args: {request: wire.CreateStorageKeyRequest}, result: wire.CreateStorageKeyResponse}
+  storage.keys.revoke: {operations: [deleteStorageKey], args: {id: string}, result: wire.RevokeStorageKeyResponse}
+
+  domains.create: {operations: [createDomain], args: {hostname: string, target: wire.CreateDomainRequest-hostname-dcv}, options: {extends: Call, dcv: "http|txt?"}, result: wire.Domain}
+  domains.list: {operations: [listDomains], args: {}, result: "wire.Domain[]"}
+  domains.get: {operations: [getDomain], args: {hostname: string}, result: wire.Domain}
+  domains.delete: {operations: [deleteDomain], args: {hostname: string}, result: boolean}
+  pages.publish: {operations: [publishPage], args: {request: wire.PublishPageRequest}, result: wire.Page}
+  pages.list: {operations: [listPages], args: {}, result: "wire.Page[]"}
+  pages.get: {operations: [getPage], args: {name: string}, result: wire.Page}
+  pages.delete: {operations: [deletePage], args: {name: string}, result: boolean}
+  pages.login: {operations: [createPageLogin], args: {name: string}, result: wire.LoginResponse}
+
+  tokens.list: {operations: [listTokens, listOrgTokens], args: {}, options: Scope, result: "wire.Token[]"}
+  tokens.create: {operations: [createToken, createOrgToken], args: {request: wire.CreateTokenRequest}, options: Scope, result: wire.CreateTokenResponse}
+  tokens.delete: {operations: [deleteToken, deleteOrgToken], args: {id: string}, options: Scope, result: void}
+  networks.list: {operations: [listNetworks], args: {}, result: "wire.Network[]"}
+  networks.create: {operations: [createNetwork], args: {request: wire.CreateNetworkRequest}, result: wire.Network}
+  networks.get: {operations: [getNetwork], args: {id: string}, result: wire.Network}
+  networks.delete: {operations: [deleteNetwork], args: {id: string}, result: void}
+  secrets.list: {operations: [listSecrets], args: {}, result: "wire.Secret[]"}
+  secrets.get: {operations: [getSecret], args: {id: string}, result: wire.Secret}
+  secrets.create: {operations: [createSecret], args: {request: wire.CreateSecretRequest}, result: wire.Secret}
+  secrets.rotate: {operations: [rotateSecret], args: {id: string, request: wire.RotateSecretRequest}, result: wire.Secret}
+  secrets.delete: {operations: [deleteSecret], args: {id: string}, result: void}
+  secrets.createBinding: {operations: [createSecretBinding], args: {id: string, request: wire.CreateSecretBindingRequest}, result: wire.SecretBinding}
+  secrets.updateBinding: {operations: [updateSecretBinding], args: {id: string, binding: string, change: wire.UpdateSecretGrantRequest}, result: wire.SecretBinding}
+  secrets.deleteBinding: {operations: [deleteSecretBinding], args: {id: string, binding: string}, result: void}
+  secrets.createDelivery: {operations: [createSecretDelivery], args: {id: string, request: wire.CreateSecretDeliveryRequest}, result: wire.SecretDelivery}
+  secrets.updateDelivery: {operations: [updateSecretDelivery], args: {id: string, delivery: string, change: wire.UpdateSecretGrantRequest}, result: wire.SecretDelivery}
+  secrets.deleteDelivery: {operations: [deleteSecretDelivery], args: {id: string, delivery: string}, result: void}
+
+notYet:
+  - reason: Computer use and live views need dedicated helpers.
+    operations: [computerAction, streamComputer, createShare, listShares, deleteShare, getShare, getShareFrame]
+  - reason: Interactive terminals need a WebSocket client.
+    operations: [openTerminal, listTerminalSessions, createTerminalSession, deleteTerminalSession]
+  - reason: Account images are built with the CLI.
+    operations: [listImages, createImage, getImageUsage, getImage, deleteImage, uploadImageChunk, commitImage]
+
+rules:
+  R01: Send a supplied visible ASCII token as Bearer authorization. Reject spaces, controls and non-ASCII before sending.
+  R02: Keep the token out of client diagnostics and transport error messages.
+  R03: Never follow redirects. Report bad_response.
+  R04: Bound a call including reads and retries by the earlier timeout or deadline. Expiry is timeout, never retried.
+  R05: Retry retryable failures of GET, HEAD, PUT, PATCH, DELETE and keyed writes with replayable bodies. Retry unkeyed POST only on retryable 429.
+  R06: Count the initial attempt. Double the base delay up to maxDelayMs. Disabling retries at either level stops transport retries.
+  R07: Prefer nonnegative retryAfterMs to Retry-After seconds or HTTP date. Wait at least that long or return the original error if over budget or cap.
+  R08: Generate a fresh Idempotency-Key per create, stable through retries. Honor explicit keys and case-insensitive headers. Reject conflicts locally.
+  R09: Encode path segments separately, preserving object key separators. Reject empty parameters and dot segments locally. Repeat array query parameters.
+  R10: Accept unknown response fields. Classify known errors by catalog, unknown codes by status. A boolean retryable overrides the catalog and false changes transient to limit.
+  R11: Follow cursors to exhaustion. Reject repeated next cursors. Match all requested sandbox labels even when the server ignores them.
+  R12: Poll queue tickets to placement. On failure cancel only owned tickets. A caller key needs a negative replay indication to prove ownership.
+  R13: Poll for running or ready unless wait is false. Fail on terminal failures. Clean up a failed restore only if owned.
+  R14: Run resumably under a stable key. After a break attach by id from per-stream byte offsets. Reissue by key only before any start or output.
+  R15: Deliver output in frame order even past capture limits. Mark truncation per stream for gaps, excess or missing bytes.
+  R16: Exec deadline or lost stream detaches with offsets and never cancels. Caller cancellation cancels a known command unless disabled.
+  R17: A boolean delete returns false on initial 404 and true on 404 after retry.
+  R18: Forced bucket deletion sums progress until done and rejects invalid progress.
