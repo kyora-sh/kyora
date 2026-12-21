@@ -90,6 +90,33 @@ def narrowed(text: str) -> str:
     return text
 
 
+def response_fields(text: str) -> str:
+    """allow additive fields in answers while keeping shared request scopes strict"""
+    for name in ("SecretInjection1", "SecretInjection2", "SecretInjection3"):
+        start = text.index(f"class {name}(BaseModel):")
+        end = text.index("    )", text.index("    model_config", start))
+        text = text[:start] + text[start:end].replace("        extra='forbid',\n", "") + text[end:]
+    for owner, scope in (("SecretBinding", "SecretScope"), ("SecretDelivery", "SecretDeliveryScope")):
+        start = text.index(f"class {owner}(BaseModel):")
+        end = text.index(f"    scope: {scope}\n", start) + len(f"    scope: {scope}")
+        subclass = f"class {scope}Response({scope}):\n    model_config = ConfigDict(extra='ignore')\n\n\n"
+        text = text[:start] + subclass + text[start:end] + "Response" + text[end:]
+    start = text.index("class SecretBinding(BaseModel):")
+    end = text.index("\n\n\n", text.index("    scope: SecretScopeResponse", start))
+    validator = """
+
+    @field_validator('injection', mode='before')
+    @classmethod
+    def injection_variant(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            variants = {'header': SecretInjection1, 'basic': SecretInjection2, 'query': SecretInjection3}
+            kind = value.get('type')
+            if isinstance(kind, str) and kind in variants:
+                return variants[kind].model_validate(value)
+        return value"""
+    return text[:end] + validator + text[end:]
+
+
 def models(spec: Path) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "models.py"
@@ -110,11 +137,11 @@ def models(spec: Path) -> str:
         text = out.read_text()
     # /v1 adds enum values without notice: an unknown one must still parse
     text = STRING_LITERAL.sub(r"Literal[\1] | str", text)
-    text = narrowed(text)
+    text = response_fields(narrowed(text))
     # pydantic's regex engine has no look-around: the client checks the rest, the API the whole pattern
     text = PATTERN.sub(without_look_around, text)
     text = renamed(text)
-    text = text.replace("from pydantic import ", "from pydantic import model_validator, ", 1)
+    text = text.replace("from pydantic import ", "from pydantic import field_validator, model_validator, ", 1)
     start = text.index("class CreateDomainRequest(BaseModel):")
     end = text.index("\n\n\n", text.index("    hostname: ", start))
     validator = """

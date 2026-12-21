@@ -10,6 +10,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from ._errors import ArgumentError
+
 BLOCK = 512
 GUEST_UID = 1000
 """the uid of the guest's `sandbox` user, so the files are its own"""
@@ -49,10 +51,10 @@ def relative(path: str) -> str:
         if part in ("", "."):
             continue
         if part == "..":
-            raise ValueError(f"{path}: a path may not leave the destination")
+            raise ArgumentError(f"{path}: a path may not leave the destination")
         parts.append(part)
     if not parts:
-        raise ValueError(f"{path!r} names no file")
+        raise ArgumentError(f"{path!r} names no file")
     return "/".join(parts)
 
 
@@ -126,7 +128,7 @@ def unpack(archive: bytes) -> list[TarEntry]:
                     )
                 )
             end = reader.offset
-    except tarfile.TarError as error:
+    except (tarfile.TarError, OverflowError) as error:
         raise ValueError(f"not a tar archive ({error})") from None
     if len(archive) < end + BLOCK or any(archive[end : end + BLOCK]):
         raise ValueError("the archive is truncated: it ends without its end-of-archive marker")
