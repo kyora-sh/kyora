@@ -422,6 +422,7 @@ class Transport:
                     return response
                 return await self.within(reader(response, attempt), until, operation)
             until = min(headers_until, time.time() + ERROR_BODY_TIMEOUT) if until == INF else headers_until
+            interrupted = False
             try:
                 text = (await self.race(response.aread(), left(until))).decode("utf-8", "replace")
             except (asyncio.TimeoutError, httpx.TimeoutException):
@@ -430,7 +431,12 @@ class Transport:
                 ) from None
             except (httpx.HTTPError, httpx.StreamError, OSError):
                 text = ""
-            raise from_response(operation, response.status_code, text, response.headers.get("retry-after"), time.time())
+                interrupted = True
+            error = from_response(
+                operation, response.status_code, text, response.headers.get("retry-after"), time.time()
+            )
+            error._body_interrupted = interrupted
+            raise error
         except (httpx.HTTPError, httpx.StreamError, OSError) as caught:
             raise self._wrap(operation, "the answer broke off", caught) from None
         finally:

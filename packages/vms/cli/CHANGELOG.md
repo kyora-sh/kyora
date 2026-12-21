@@ -1,5 +1,15 @@
 # kyora
 
+## 0.7.0
+
+### Minor Changes
+
+- b7e4299: The CLI and SDKs now default to `https://api.kyora.sh`, and existing CLI logins carry over. Set `KYORA_VMS_URL` to override the default API host.
+
+### Patch Changes
+
+- 61d6982: `kyora vms create --os windows --image windows-desktop` gets the Windows GPU desktop without `--stealth`, and `--display` on Windows needs only `--image windows-desktop`. `--stealth` is the Linux GPU desktop; `--os windows --stealth` still selects the Windows one.
+
 ## 0.6.4
 
 ### Patch Changes

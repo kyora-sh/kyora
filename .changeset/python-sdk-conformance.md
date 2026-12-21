@@ -13,6 +13,8 @@ Python SDK
 - Ignore new fields in secret scopes and injections on responses.
 - Treat invalid base64 exec output as a stream break and resume from the last valid offsets.
 - Recover repeated ambiguous exec starts using the original key.
+- Retry interrupted exec reattachments within the recovery window and keep the command ID, key and offsets on failure.
+- Ignore malformed byte totals in exec exit frames.
 - Close pending async generators when the blocking client shuts down.
 - Honor Retry-After during queue recovery and ignore nonfinite delays.
 - Keep client retry settings for fields omitted by a per-call override. Passing `retry=Retry()` inherits all client settings. Set each field explicitly to restore its default.

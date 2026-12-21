@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fakes import BASE, ID, Fake, Lines, error, json, ndjson, sandbox
 
-from kyora import DEFAULT_TIMEOUTS, AsyncKyora, Kyora, KyoraError, Retry
+from kyora import DEFAULT_TIMEOUTS, AsyncKyora, ByteOffsets, ExecDetachedError, Kyora, KyoraError, Retry
 from kyora._http import Transport
 
 pytestmark = pytest.mark.anyio
@@ -261,3 +261,89 @@ async def test_non_boolean_force_is_a_caller_error(sdk):
     with pytest.raises(TypeError, match="force must be a boolean"):
         await result(client.storage.buckets.delete("site", force="false"))
     assert not requests
+
+
+def interrupted_exec():
+    return ndjson(
+        [
+            {"type": "started", "resumable": True, "id": ID},
+            {"type": "stdout", "data": "hi"},
+            {"type": "stderr", "data": "!"},
+        ],
+        broken=True,
+    )
+
+
+@pytest.mark.parametrize("stalled", [True, False], ids=["stalled", "cut"])
+async def test_damaged_reattach_error_resumes_at_same_offsets(sdk, monkeypatch, stalled):
+    from kyora import _exec, _http
+
+    client, answers, requests = sdk
+    monkeypatch.setattr(_exec, "BASE_DELAY", 0.001)
+    monkeypatch.setattr(_http, "ERROR_BODY_TIMEOUT", 0.03)
+    body = Lines(["{"], hang=stalled, broken=not stalled)
+    answers.extend(
+        [
+            interrupted_exec(),
+            httpx.Response(503 if stalled else 404, stream=body),
+            ndjson([{"type": "attached", "id": ID}, {"type": "stdout", "data": "!"}, {"type": "exit", "code": 0}]),
+        ]
+    )
+    run = await result(client.exec.run("sb_a", {"cmd": ["true"]}))
+    assert (run.exit_code, run.stdout, run.stderr) == (0, b"hi!", b"!")
+    assert run.key == requests[0].json["key"]
+    assert [r.method for r in requests] == ["POST", "GET", "GET"]
+    assert [r.url.params["from"] for r in requests[1:]] == ["2,1", "2,1"]
+    assert body.closed
+
+
+@pytest.mark.parametrize("bound, code", [("reattach_window", "stream_lost"), ("timeout", "timeout")])
+async def test_reattach_stall_preserves_position_at_expiry(sdk, monkeypatch, bound, code):
+    from kyora import _exec
+
+    client, answers, requests = sdk
+    monkeypatch.setattr(_exec, "BASE_DELAY", 0.001)
+    answers.extend([interrupted_exec(), httpx.Response(503, stream=Lines(["{"], hang=True, broken=False))])
+    with pytest.raises(ExecDetachedError) as caught:
+        await result(client.exec.run("sb_a", {"cmd": ["true"]}, **{bound: 0.15}))
+    failure = caught.value
+    assert (failure.code, failure.exec_id, failure.key) == (code, ID, requests[0].json["key"])
+    assert failure.offsets == ByteOffsets(2, 1)
+    assert [r.method for r in requests] == ["POST", "GET"]
+
+
+@pytest.mark.parametrize("code", ["exec_not_found", "exec_error"])
+async def test_terminal_exec_error_keeps_position(sdk, monkeypatch, code):
+    from kyora import _exec
+
+    client, answers, requests = sdk
+    monkeypatch.setattr(_exec, "BASE_DELAY", 0.001)
+    answers.append(interrupted_exec())
+    if code == "exec_not_found":
+        answers.append(error(404, code))
+    else:
+        answers.append(ndjson([{"type": "error", "message": "failed"}]))
+    with pytest.raises(ExecDetachedError) as caught:
+        await result(client.exec.run("sb_a", {"cmd": ["true"]}))
+    failure = caught.value
+    assert (failure.code, failure.exec_id, failure.key) == (code, ID, requests[0].json["key"])
+    assert failure.status == (404 if code == "exec_not_found" else 0)
+    assert failure.offsets == ByteOffsets(2, 1)
+    assert len(requests) == 2
+
+
+async def test_exec_error_after_output_keeps_offsets_without_id(sdk):
+    client, answers, requests = sdk
+    answers.append(ndjson([{"type": "stdout", "data": "hi"}, {"type": "error", "message": "failed"}]))
+    with pytest.raises(ExecDetachedError) as caught:
+        await result(client.exec.run("sb_a", {"cmd": ["true"]}))
+    failure = caught.value
+    assert (failure.code, failure.exec_id, failure.key) == ("exec_error", None, requests[0].json["key"])
+    assert failure.offsets == ByteOffsets(2, 0)
+
+
+async def test_exit_ignores_non_object_byte_totals(sdk):
+    client, answers, _ = sdk
+    answers.append(ndjson([{"type": "stdout", "data": "ok"}, {"type": "exit", "code": 0, "bytes": [1]}]))
+    run = await result(client.exec.run("sb_a", {"cmd": ["true"]}))
+    assert (run.exit_code, run.stdout, run.truncated.stdout) == (0, b"ok", False)

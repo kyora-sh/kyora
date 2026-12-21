@@ -57,6 +57,7 @@ class KyoraError(Exception):
         self.retry_after = retry_after
         self.operation = operation
         self.body = body
+        self._body_interrupted = False
         self.sandbox_id: str | None = None
 
     def __repr__(self) -> str:

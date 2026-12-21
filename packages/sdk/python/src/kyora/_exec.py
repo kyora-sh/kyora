@@ -69,8 +69,7 @@ class ExecResult:
 
 
 class ExecDetachedError(KyoraError):
-    """The call stopped waiting while the command may still run: its deadline passed (`timeout`), or the
-    stream broke and could not be reattached in time (`stream_lost`). Reattach with
+    """The call ended without an exit frame. If the command is still running, reattach with
     `exec.attach(sandbox, exec_id, from_=offsets)`, or rerun the same request with the same key."""
 
     def __init__(
@@ -158,7 +157,9 @@ class Collector:
         setattr(self.truncated, stream, True)
 
     def result(self, exit: Mapping[str, Any]) -> ExecResult:
-        totals = exit.get("bytes") or {}
+        totals = exit.get("bytes")
+        if not isinstance(totals, dict):
+            totals = {}
         for stream in ("stdout", "stderr"):
             total = totals.get(stream)
             if isinstance(total, int) and total > getattr(self.offsets, stream):
@@ -291,10 +292,14 @@ def ambiguous(error: KyoraError) -> bool:
     return error.status in (0, 500, 502, 504) or error.code == "do_reset"
 
 
-def reattachable(error: KyoraError) -> bool:
+def reattachable(error: KyoraError, exec_id: str | None) -> bool:
     """worth another reattach: no answer, a retryable error, or a key whose start kyora can't tell yet"""
-    if isinstance(error, ErrorBodyTimeout) or final_refusal(error):
+    if final_refusal(error):
         return False
+    if isinstance(error, ErrorBodyTimeout):
+        return exec_id is not None
+    if exec_id and error._body_interrupted:
+        return True
     return error.retryable or error.code == "exec_key_unknown"
 
 
@@ -452,10 +457,9 @@ class Exec:
                 offsets=ByteOffsets(collector.offsets.stdout, collector.offsets.stderr),
             )
 
-        def later(error: KyoraError) -> ExecDetachedError:
-            """kyora asked to wait past the window or the deadline: its error, with what to reattach to"""
+        def with_offsets(error: KyoraError, *, waiting: bool = False) -> ExecDetachedError:
             return ExecDetachedError(
-                f"{error.message}; the command may still be running",
+                f"{error.message}; the command may still be running" if waiting else error.message,
                 code=error.code,
                 status=error.status,
                 operation=error.operation or "execCommand",
@@ -505,7 +509,7 @@ class Exec:
                 response: httpx.Response | None = None
                 while response is None:
                     if asked is not None and time.time() + asked[0] >= min(episode_end, until):
-                        raise later(asked[1])
+                        raise with_offsets(asked[1], waiting=True)
                     if time.time() >= episode_end:
                         raise detached(
                             "stream_lost", f"lost the stream ({last}) and could not reattach within {window:g} s"
@@ -524,7 +528,9 @@ class Exec:
                             assert rejoin is not None
                             response = await rejoin(remaining)
                     except KyoraError as failure:
-                        if not reattachable(failure) and not (rejoin and collector.untouched and ambiguous(failure)):
+                        if not reattachable(failure, collector.exec_id) and not (
+                            rejoin and collector.untouched and ambiguous(failure)
+                        ):
                             raise
                         last = str(failure)
                         if failure.retry_after is not None:
@@ -545,7 +551,11 @@ class Exec:
         except asyncio.TimeoutError:
             raise detached("timeout", "the deadline passed") from None
         except KyoraError as error:
-            if not past_deadline() or isinstance(error, ExecDetachedError):
+            if isinstance(error, ExecDetachedError):
+                raise
+            if not past_deadline():
+                if collector.exec_id or not collector.untouched:
+                    raise with_offsets(error) from error
                 raise
             # a Retry-After past the deadline comes back as its own error: the command never started
             if error.code != "timeout" and not collector.exec_id and error.status != 0:
