@@ -228,6 +228,29 @@ describe("what the break leaves", () => {
     await vmd.stop()
   })
 
+  test("output the sandbox no longer holds is a gap: said on stderr, and the rest carries on", async () => {
+    vmd.options.cutAfter = [3]
+    vmd.options.keepBytes = 1_000
+    vmd.options.attach = async () => {
+      await waitFor(() => [...vmd.commands.values()][0]?.exit, 15_000, "the command to finish")
+      return null
+    }
+    const script = "echo head; sleep 0.3; i=0; while [ $i -lt 300 ]; do printf 'line %04d of the build\\n' $i; i=$((i+1)); done"
+    const repo = await makeRepo(root)
+    const result = await spawnRaw(["run", "--", "sh", "-c", script], env(), repo).done
+    const want = expected(script).stdout
+
+    expect(result.code).toBe(0)
+    const head = result.stdout.subarray(0, result.stdout.length - 1_000)
+    expect(want.subarray(0, head.length).equals(head)).toBe(true)
+    expect(result.stdout.subarray(-1_000).equals(want.subarray(-1_000))).toBe(true)
+    const lost = want.length - result.stdout.length
+    expect(lost).toBe(5900)
+    expect(result.stdout.subarray(0, 5).toString()).toBe("head\n")
+    expect(result.stderr).toContain(`[kyora-vms] 5.8 KB of the command's stdout were dropped while nobody was attached`)
+    expect(result.stderr).not.toContain("never arrived")
+  })
+
   test("a stream that goes quiet past the idle limit (a half-open connection) is reattached", async () => {
     const repo = await makeRepo(root)
     const result = await spawnRaw(["run", "--", "sh", "-c", "echo before; sleep 2; echo after"], env({ KYORA_VMS_STREAM_IDLE_MS: "500", KYORA_VMS_REATTACH_BASE_MS: "250" }), repo).done
