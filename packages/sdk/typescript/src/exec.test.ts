@@ -12,10 +12,18 @@ describe("exec stream", () => {
     await expect(kyora.exec.run("", { cmd: ["echo"] }, { reattachWindowMs: 0 })).rejects.toMatchObject({
       code: "invalid_request", operation: "execCommand", status: 0,
     })
-    const attached = await kyora.exec.attach("", "0123456789abcdef0123456789abcdef").catch((error: unknown) => error)
+    const attached = await kyora.exec.attach("", ID, { from: { stdout: 1, stderr: 0 } }).catch((error: unknown) => error)
     expect(attached).toMatchObject({ code: "invalid_request", status: 0 })
     expect(attached).not.toBeInstanceOf(ExecDetachedError)
     expect(requests).toHaveLength(0)
+  })
+
+  test("an invalid id from a started frame keeps recovery details", async () => {
+    const { kyora, requests } = client(() => ndjson([{ type: "started", id: "..", resumable: true }, { type: "stdout", data: "hi" }]))
+    const failure = await kyora.exec.run("sb_1", { cmd: ["x"], key: "k" }).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(ExecDetachedError)
+    expect(failure).toMatchObject({ code: "invalid_request", status: 0, execId: "..", key: "k", offsets: { stdout: 2, stderr: 0 } })
+    expect(requests).toHaveLength(1)
   })
 
   for (const [status, code] of [[500, "internal"], [404, "exec_key_unknown"]] as const) {

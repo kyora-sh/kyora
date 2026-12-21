@@ -12,7 +12,7 @@
 - Report an invalid upload path through the promise `files.upload` returns.
 - Expose `KyoraTypeError` and `KyoraRangeError` for local argument errors.
 - Retry interrupted error responses during exec recovery by id or key and include the command id, key and offsets on terminal SDK errors.
-- Apply `maxRetryAfterMs` to exec recovery and return local exec validation errors without entering recovery.
+- Apply `maxRetryAfterMs` to exec recovery and return local exec validation errors without entering recovery. Preserve recovery details if a started frame contains an invalid command id.
 - Accept custom headers on typed raw calls and give input headers precedence regardless of casing.
 - Reject empty or blank queue tickets and require a valid ticket on HTTP 202 queue polls. Stop polling on nonretryable HTTP errors without an API code, including plain-text 4xx responses.
 - Honor retry delays on queue polls and keep recovering ambiguous exec starts under the same key.

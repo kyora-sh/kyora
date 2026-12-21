@@ -574,7 +574,7 @@ class Exec:
             if isinstance(error, ExecDetachedError):
                 raise
             if not past_deadline():
-                local = error.status == 0 and error.code == "invalid_request" and collector.untouched
+                local = error.status == 0 and error.code == "invalid_request" and not collector.started
                 if not local and (collector.exec_id or not collector.untouched):
                     raise with_offsets(error) from error
                 raise

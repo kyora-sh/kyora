@@ -352,6 +352,26 @@ async fn queued_sandbox_cannot_replace_a_missing_ticket() {
 }
 
 #[tokio::test]
+async fn only_create_accepts_a_sandbox_on_202() {
+    let server = Server::new().await;
+    let sandboxes = server.client.sandboxes();
+    let body = json!(sandbox("running"));
+    let (created, _) = tokio::join!(
+        sandboxes.create(Default::default(), Default::default()),
+        server.reply(202, body.clone())
+    );
+    assert_eq!(created.unwrap().id, "s");
+
+    let (ticket, _) = tokio::join!(
+        sandboxes.ticket("t", Default::default()),
+        server.reply(202, body)
+    );
+    let err = ticket.unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("bad_response", 202));
+    assert_eq!(err.operation, Some("getQueueTicket"));
+}
+
+#[tokio::test]
 async fn queue_rejects_empty_sandbox_ids() {
     let server = Server::new().await;
     let sandboxes = server.client.sandboxes();
@@ -1073,6 +1093,34 @@ fn assert_resume_info(err: Error, code: &str) {
     assert_eq!(err.code, code);
     let detached = err.detached.unwrap();
     assert_eq!(detached.exec_id.as_deref(), Some("e"));
+    assert_eq!(detached.key.as_deref(), Some("k"));
+    assert_eq!((detached.offsets.stdout, detached.offsets.stderr), (2, 1));
+}
+
+#[tokio::test]
+async fn invalid_exec_paths_keep_resume_info_only_after_start() {
+    let server = Server::new().await;
+    let exec = server.client.exec();
+    let options = ExecOptions {
+        from: Some(Offsets {
+            stdout: 1,
+            stderr: 0,
+        }),
+        ..Default::default()
+    };
+    let err = exec.attach("..", "e", options).await.unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("invalid_request", 0));
+    assert!(err.detached.is_none());
+
+    let body = STARTED.replace(r#""e""#, r#""..""#);
+    let (result, _) = tokio::join!(
+        exec.run("s", Default::default(), Default::default()),
+        async { server.request().await.send(200, &body, body.len()).await }
+    );
+    let err = result.unwrap_err();
+    assert_eq!((err.code.as_str(), err.status), ("invalid_request", 0));
+    let detached = err.detached.unwrap();
+    assert_eq!(detached.exec_id.as_deref(), Some(".."));
     assert_eq!(detached.key.as_deref(), Some("k"));
     assert_eq!((detached.offsets.stdout, detached.offsets.stderr), (2, 1));
 }
