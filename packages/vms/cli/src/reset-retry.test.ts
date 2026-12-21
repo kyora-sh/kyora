@@ -40,3 +40,12 @@ test("a reply Node's fetch cut off with a clean close is a reset, so the upload 
   expect(errorCode(error)).toBe("ECONNRESET")
   expect(transient(error)).toBe(true)
 })
+
+test("a reply Deno's fetch could not finish reading is a reset too", async () => {
+  const cut = new TypeError("error reading a body from connection")
+  serve([() => new Response(new ReadableStream({ start(controller) { controller.error(cut) } }))])
+  const error = await client().completeUpload("sb_a", "upload", []).catch((caught: unknown) => caught)
+  expect(error).toBeInstanceOf(UploadReplyError)
+  expect(errorCode(error)).toBe("ECONNRESET")
+  expect(transient(error)).toBe(true)
+})
