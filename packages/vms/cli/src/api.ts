@@ -1,4 +1,4 @@
-import { isQualityState, type DesktopQuality, type QualityState } from "../../shared/desktop-quality.js"
+import { isQualityState } from "../../shared/desktop-quality.js"
 import { friendlyName, resolveDestructiveTarget, validName } from "./names.js"
 import { version } from "../package.json"
 import { isCloudOrigin, originOf, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, type Config } from "./client-config.js"
@@ -80,6 +80,18 @@ export interface EgressPolicy {
 export interface EgressChange {
   network?: "none" | "registries"
   egressAllow?: string[]
+}
+
+/**
+ * A desktop's stream quality setting, kept here rather than imported as a type from
+ * ../../shared/desktop-quality so the library's declarations stand alone
+ * (library.test.ts checks both stay the same shape).
+ */
+export type DesktopQuality = { preset: "low" | "mid" | "high" } | { preset: "custom"; maxFps: number; maxMbps: number }
+export interface QualityState {
+  requested: DesktopQuality
+  applied: DesktopQuality | null
+  revision: string
 }
 
 /** what answers at the URL: kyora cloud (many machines, a login) or one kyora-vmd (an API key) */

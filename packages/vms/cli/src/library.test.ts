@@ -4,7 +4,8 @@ import { chmod, mkdir, rm, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import type { EgressChange as SharedChange, EgressPolicy as SharedPolicy } from "@kyora-sh/hostnames"
 import { LAUNCHER } from "../scripts/launcher"
-import type { EgressChange, EgressPolicy } from "./library"
+import type { DesktopQuality as SharedDesktopQuality, QualityState as SharedQualityState } from "../../shared/desktop-quality"
+import type { DesktopQuality, EgressChange, EgressPolicy, QualityState } from "./library"
 import { tempDir } from "./testing/fixtures"
 
 setDefaultTimeout(60_000)
@@ -47,6 +48,7 @@ for (const adapter of ["./runtime.ts", "../../../switch/cli/src/runtime.ts"]) {
 /** the copies of the egress types the library declares keep the shape of the shared ones (check-types fails otherwise) */
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
 const egressShapes: [Same<EgressPolicy, SharedPolicy>, Same<EgressChange, SharedChange>] = [true, true]
+const desktopQualityShapes: [Same<DesktopQuality, SharedDesktopQuality>, Same<QualityState, SharedQualityState>] = [true, true]
 
 for (const runtime of ["bun", "node"]) test(`library import and share requests work under ${runtime} ESM`, async () => {
   const script = `
@@ -80,6 +82,7 @@ for (const runtime of ["bun", "node"]) test(`library import and share requests w
 
 test("the declarations stand alone: no Bun types, no unpublished workspace packages", async () => {
   expect(egressShapes).toEqual([true, true])
+  expect(desktopQualityShapes).toEqual([true, true])
   await Bun.write(join(consumer, "tsconfig.json"), JSON.stringify({
     compilerOptions: { strict: true, module: "NodeNext", moduleResolution: "NodeNext", target: "ES2022", lib: ["es2022", "DOM", "DOM.Iterable"], types: [], noEmit: true, skipLibCheck: false },
     include: ["main.ts"],
