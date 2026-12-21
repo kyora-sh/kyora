@@ -1,6 +1,6 @@
 use crate::{
     CallOptions, Client, Detached, Error, Input, Result, RetryOptions,
-    http::{ResponseMode, fresh_key},
+    http::{Cleanup, ResponseMode, fresh_key},
     wire::{ExecCancelResponse, ExecRequest},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -257,7 +257,14 @@ impl Command {
                 retry: Some(RetryOptions::DISABLED),
                 ..CallOptions::cleanup()
             };
-            let _ = self.client.exec().cancel(&self.sandbox, id, cleanup).await;
+            let client = self.client.clone();
+            let sandbox = self.sandbox.clone();
+            let id = id.clone();
+            Cleanup::new(
+                async move { client.exec().cancel(&sandbox, &id, cleanup).await.map(drop) },
+            )
+            .finish(true, self.options.call.deadline)
+            .await;
         }
         match err.code.as_str() {
             "timeout" if err.status == 0 => self.detached(Error::timeout(EXEC)),

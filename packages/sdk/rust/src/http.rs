@@ -301,13 +301,23 @@ impl Cleanup {
         Self(Some(Box::pin(action)))
     }
 
-    pub(crate) async fn finish(mut self, failed: bool) -> Result<()> {
-        let outcome = match &mut self.0 {
-            Some(action) if failed => action.await,
-            _ => Ok(()),
+    pub(crate) async fn finish(mut self, failed: bool, deadline: Option<Instant>) -> bool {
+        let confirmed = match (failed, &mut self.0, deadline) {
+            (true, Some(action), Some(end)) => {
+                if end <= Instant::now() {
+                    return false;
+                }
+                tokio::select! {
+                    biased;
+                    _ = sleep_until(end) => return false,
+                    result = action => result.is_ok(),
+                }
+            }
+            (true, Some(action), None) => action.await.is_ok(),
+            _ => false,
         };
         self.0 = None;
-        outcome
+        confirmed
     }
 }
 
@@ -840,7 +850,7 @@ mod tests {
             done.send(()).unwrap();
             Ok(())
         });
-        let mut action = Box::pin(cleanup.finish(true));
+        let mut action = Box::pin(cleanup.finish(true, None));
         assert!(futures::poll!(&mut action).is_pending());
         drop(action);
         resume.send(()).unwrap();

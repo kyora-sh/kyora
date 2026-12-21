@@ -36,7 +36,7 @@ async fn main() -> Result<()> {
 
 Set `ClientOptions::retry` to `None` to disable retries. Retry delays use `Duration`. On an iterator, `CallOptions::timeout` applies to each page request and `deadline` bounds the whole iteration.
 
-Dropping a sandbox create, snapshot restore, file upload or object put starts best-effort cleanup on the current Tokio runtime for owned tickets, owned restores and started multipart uploads. To wait for cleanup, use `CallOptions::cancel` or `timeout` and await the call. If a failed restore leaves a sandbox behind, check `Error::sandbox_id`.
+Failed calls wait up to five seconds for best-effort cleanup of owned queue tickets, owned restores and multipart uploads, with cleanup continuing on the current Tokio runtime if you drop the call or its deadline expires. A failed restore includes `Error::sandbox_id` when deletion is unconfirmed.
 
 ## Streaming
 
@@ -58,6 +58,6 @@ async fn stream(client: &Client, id: &str, request: ExecRequest) -> Result<()> {
 }
 ```
 
-Use `Upload::stream` or `Body::stream` for fallible input streams. An exec frame over 32 MiB breaks the stream and triggers the usual recovery rules. Chunks can split a UTF-8 character. The final result captures up to 16 MiB per stream by default. A deadline leaves a running command attached to its key. Use `Error::detached` for the ID, key and offsets to resume with `attach` or `attach_stream`. Dropping the stream stops the HTTP request. To cancel a known command too, signal `CallOptions::cancel` and keep polling until the cancellation completes.
+Use `Upload::stream` or `Body::stream` for fallible input streams. An exec frame over 32 MiB breaks the stream and triggers the usual recovery rules. Chunks can split a UTF-8 character. The final result captures up to 16 MiB per stream by default. A deadline leaves a running command attached to its key. Use `Error::detached` for the ID, key and offsets to resume with `attach` or `attach_stream`. Dropping the stream stops the HTTP request. To cancel a known command too, signal `CallOptions::cancel` and keep polling until the stream returns the cancellation error.
 
 Use `Client::call` with an operation ID and `Input` for raw API requests. The generated models are in `kyora_sdk::wire`.
