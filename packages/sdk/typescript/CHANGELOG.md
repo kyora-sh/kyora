@@ -1,5 +1,11 @@
 # @kyora-sh/sdk
 
+## 0.4.0
+
+### Minor Changes
+
+- b7e4299: The CLI and SDKs now default to `https://api.kyora.sh`, and existing CLI logins carry over. Set `KYORA_VMS_URL` to override the default API host.
+
 ## 0.3.0
 
 ### Minor Changes
