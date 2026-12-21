@@ -60,15 +60,6 @@ for (const [from, to] of [[LEGACY_CLOUD_URL, DEFAULT_URL], [DEFAULT_URL, LEGACY_
   })
 }
 
-test("one person's two entries are read as one and saved without losing a token", async () => {
-  await seed({ [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL), [DEFAULT_URL]: personal("alice", DEFAULT_URL, { token: "", use: "acme", orgs: org("acme", "alice") }) })
-  await orgUse(await configFor(), "personal", true)
-  expect(await keyAt()).toBe("kyora_alice")
-  await orgUse(await configFor(), "acme", true)
-  expect(await keyAt(LEGACY_CLOUD_URL)).toBe("kyora_alice_acme")
-  expect(Object.keys(await readCredentials(path()))).toHaveLength(1)
-})
-
 test("two people's entries stay apart, and logout removes both", async () => {
   const both = { [LEGACY_CLOUD_URL]: personal("alice", LEGACY_CLOUD_URL), [DEFAULT_URL]: personal("bob", DEFAULT_URL) }
   await seed(both)
@@ -89,42 +80,22 @@ test("a new login is stored where older versions of the CLI read it", async () =
 
 describe("files with an entry for each host", () => {
   const [api, cloud] = [DEFAULT_URL, LEGACY_CLOUD_URL]
-  const past = "2020-01-01T00:00:00.000Z"
-  const text = () => Bun.file(path()).text()
 
-  test("a login through the other person's host keeps the signer's saved tokens", async () => {
-    await seed({ [api]: personal("bob", api), [cloud]: personal("alice", cloud, { orgs: org("acme", "alice") }) })
-    await signIn(api, "alice", "bravo")
-    expect(await keyAt()).toBe("kyora_alice_bravo")
-    await orgUse(await configFor(), "acme", true)
-    expect(await keyAt()).toBe("kyora_alice_acme")
-    await orgUse(await configFor(), "personal", true)
-    expect([await keyAt(), await keyAt(cloud)]).toEqual(["kyora_alice", "kyora_alice"])
-    expect(await text()).not.toContain("bob")
-  })
-
-  test("an org token minted by someone else is not taken from the other host, nor deleted", async () => {
-    for (const actor of ["bob", "?"]) {
-      await seed({ [api]: personal("alice", api, { token: "", orgs: org("bravo", "alice") }), [cloud]: personal("alice", cloud, { token: "", orgs: org("acme", actor) }) })
-      await expect(orgUse(await configFor(), "acme", true)).rejects.toThrow("no token for the org acme")
-      await orgUse(await configFor(), "bravo", true)
-      expect(await text()).toContain(`kyora_${actor}_acme`)
-    }
-  })
-
-  test("a live token wins over an expired one", async () => {
-    const acme = org("acme", "alice")
-    await seed({ [api]: personal("alice", api, { token: "kyora_old", expiresAt: past, orgs: { acme: { ...acme.acme!, token: "kyora_old_acme", expiresAt: past } } }), [cloud]: personal("alice", cloud, { orgs: acme }) })
-    await orgUse(await configFor(), "personal", true)
-    expect(await keyAt()).toBe("kyora_alice")
-    await orgUse(await configFor(), "acme", true)
-    expect(await keyAt()).toBe("kyora_alice_acme")
-  })
-
-  test("the org in use may be stored under the other host", async () => {
-    await seed({ [api]: personal("alice", api, { use: "acme", orgs: org("bravo", "alice") }), [cloud]: personal("alice", cloud, { orgs: org("acme", "alice") }) })
-    expect(await keyAt()).toBe("kyora_alice_acme")
-  })
+  for (const [here, there] of [[api, cloud], [cloud, api]] as const) {
+    test.each([["alice", "alice"], ["alice", "bob"], ["bob", "bob"], ["?", "?"]])(`${here}: login and org use leave the other host's entry of %s, its org token by %s, alone`, async (name, actor) => {
+      const other = personal(name, there, { expiresAt: "2020-01-01T00:00:00.000Z", use: "acme", orgs: org("acme", actor) })
+      await seed({ [here]: personal("carol", here, { orgs: org("zed", "alice") }), [there]: other })
+      await signIn(here, "alice", "bravo")
+      await orgUse(await configFor(here), "zed", true)
+      expect(await keyAt(here)).toBe("kyora_alice_zed")
+      await expect(orgUse(await configFor(here), "personal", true)).rejects.toThrow("no personal login")
+      await signIn(here, "alice")
+      await orgUse(await configFor(here), "bravo", true)
+      await orgUse(await configFor(here), "personal", true)
+      expect(await keyAt(here)).toBe("kyora_alice")
+      expect((await readCredentials(path()))[there]).toEqual(other)
+    })
+  }
 
   test("malformed names count as unknown", async () => {
     await write(home, ".config/kyora/credentials.json", JSON.stringify({ [api]: { ...personal("alice", api), orgs: { acme: { ...org("acme", "alice").acme, actor: 42 } } }, [cloud]: { ...personal("alice", cloud), login: 42 } }))

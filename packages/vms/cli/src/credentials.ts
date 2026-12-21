@@ -60,9 +60,9 @@ async function readRaw(path: string): Promise<Record<string, unknown>> {
   return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
 }
 
-function loginsIn(raw: Record<string, unknown>): Credentials {
+export async function readCredentials(path: string): Promise<Credentials> {
   const logins: Credentials = {}
-  for (const [origin, value] of Object.entries(raw)) {
+  for (const [origin, value] of Object.entries(await readRaw(path))) {
     if (!isLogin(value)) continue
     const orgs = Object.fromEntries(Object.entries(value.orgs ?? {}).filter(([, org]) => isOrgLogin(org)))
     logins[origin] = { ...value, login: typeof value.login === "string" ? value.login : "?", orgs, ...(typeof value.use === "string" && orgs[value.use] ? { use: value.use } : { use: undefined }) }
@@ -71,60 +71,27 @@ function loginsIn(raw: Record<string, unknown>): Credentials {
   return logins
 }
 
-export const readCredentials = async (path: string): Promise<Credentials> => loginsIn(await readRaw(path))
-
 export function loginOrigins(url: string): string[] {
   const origin = originOf(url)
   if (!isCloudOrigin(origin)) return [origin]
   return [origin, origin === DEFAULT_URL ? LEGACY_CLOUD_URL : DEFAULT_URL]
 }
 
-const samePerson = (a: unknown, b: unknown) => typeof a === "string" && typeof b === "string" && a !== "" && a !== "?" && a.toLowerCase() === b.toLowerCase()
-
-/** the first of one person's two tokens, unless it expired and the second is still good */
-function better<T extends { token: string; expiresAt?: string | null }>(first: T, second: T | undefined): T {
-  const live = (login: T) => !!login.token && (!login.expiresAt || !(Date.parse(login.expiresAt) <= Date.now()))
-  return second?.token && (!first.token || (!live(first) && live(second))) ? second : first
-}
-
-/** a login as commands see it: `origin` is the key to save it back under, `merged` the other host's key once its tokens are all in here */
-export interface FoundLogin {
-  origin: string
-  stored: StoredLogin | undefined
-  merged?: string
-}
-
-/** both kyora cloud hosts' entries as one when they are one person's */
-export async function readLogin(path: string, url: string): Promise<FoundLogin> {
-  const raw = await readRaw(path)
-  const logins = loginsIn(raw)
-  const [origin, other] = loginOrigins(url).filter((candidate) => logins[candidate])
+/** the login for this server, `origin` its key: on kyora cloud the other host's when this one has none */
+export async function readLogin(path: string, url: string): Promise<{ origin: string; stored: StoredLogin | undefined }> {
+  const logins = await readCredentials(path)
+  const origin = loginOrigins(url).find((candidate) => logins[candidate])
   // a new kyora cloud login goes where every version of the CLI looks for it
-  if (!origin) return { origin: isCloudOrigin(originOf(url)) ? LEGACY_CLOUD_URL : originOf(url), stored: undefined }
-  const stored = logins[origin]!
-  const rest = other ? logins[other]! : undefined
-  if (!rest || !samePerson(stored.login, rest.login)) return { origin, stored }
-  const theirs = Object.entries(rest.orgs ?? {})
-  const own = theirs.filter(([, org]) => samePerson(org.actor, stored.login))
-  const orgs = { ...stored.orgs }
-  for (const [name, org] of own) orgs[name] = orgs[name] && samePerson(orgs[name].actor, stored.login) ? better(orgs[name], org) : (orgs[name] ?? org)
-  const { token, expiresAt } = better(stored, rest)
-  const use = (raw[origin] as StoredLogin).use
-  const all = own.length === theirs.length && own.every(([name, org]) => samePerson(orgs[name]!.actor, org.actor))
-  return { origin, stored: { ...stored, token, expiresAt, orgs, ...(use && orgs[use] ? { use } : {}) }, ...(all ? { merged: other } : {}) }
+  return { origin: origin ?? (isCloudOrigin(originOf(url)) ? LEGACY_CLOUD_URL : originOf(url)), stored: origin ? logins[origin] : undefined }
 }
 
-/** what a new login as `person` keeps: on kyora cloud only that person's tokens, from either host; elsewhere all of them */
-export async function readLoginOf(path: string, url: string, person: string | undefined): Promise<FoundLogin> {
-  const found = await readLogin(path, url)
-  if (!isCloudOrigin(originOf(url)) || !found.stored) return found
-  const orgsOf = (login: StoredLogin) => Object.fromEntries(Object.entries(login.orgs ?? {}).filter(([, org]) => samePerson(org.actor, person)))
-  if (samePerson(found.stored.login, person)) return { ...found, stored: { ...found.stored, orgs: orgsOf(found.stored) } }
-  const other = loginOrigins(url).find((origin) => origin !== found.origin)!
-  const theirs = (await readCredentials(path))[other]
-  if (!theirs || !samePerson(theirs.login, person)) return { origin: found.origin, stored: undefined }
-  const orgs = orgsOf(theirs)
-  return { origin: found.origin, stored: { ...theirs, orgs }, ...(Object.keys(orgs).length === Object.keys(theirs.orgs ?? {}).length ? { merged: other } : {}) }
+/** `login` without the tokens known to be another person's */
+export function tokensOf(login: StoredLogin | undefined, person: string | undefined): StoredLogin | undefined {
+  const known = (name: unknown) => (typeof name === "string" && name !== "?" ? name.toLowerCase() : "")
+  const other = (name: unknown) => !!known(name) && !!known(person) && known(name) !== known(person)
+  if (!login) return undefined
+  const orgs = Object.fromEntries(Object.entries(login.orgs ?? {}).filter(([, org]) => !other(org.actor)))
+  return other(login.login) ? { ...login, token: "", expiresAt: null, login: person!, orgs } : { ...login, orgs }
 }
 
 /**
@@ -154,10 +121,9 @@ async function writeRaw(path: string, content: Record<string, unknown>): Promise
   }
 }
 
-export async function saveLogin(path: string, origin: string, login: StoredLogin, merged?: string): Promise<void> {
+export async function saveLogin(path: string, origin: string, login: StoredLogin): Promise<void> {
   const content = await readRaw(path)
   content[origin] = login
-  if (merged) delete content[merged]
   await writeRaw(path, content)
 }
 
