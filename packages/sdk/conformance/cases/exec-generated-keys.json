@@ -1,0 +1,82 @@
+{
+  "rules": ["R14","R24","R25"],
+  "client": {"retry":false},
+  "calls": [
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"]}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"$key:first","resumable":true},
+          "reply": {"status":200,"headers":{"content-type":"application/x-ndjson"},"chunks":[]}
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"$key:first","resumable":true},
+          "reply": {"status":401,"chunks":["{"],"break":true}
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"$key:first","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\"}\n",
+              "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "exitCode": 0,
+          "signal": null,
+          "durationMs": 3,
+          "timedOut": false,
+          "execId": "0123456789abcdef0123456789abcdef",
+          "key": "$key:first",
+          "stdout": {"base64":""},
+          "stderr": {"base64":""},
+          "truncated": {"stdout":false,"stderr":false}
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"]}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"$key:second","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\"}\n",
+              "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "exitCode": 0,
+          "signal": null,
+          "durationMs": 3,
+          "timedOut": false,
+          "execId": "0123456789abcdef0123456789abcdef",
+          "key": "$key:second",
+          "stdout": {"base64":""},
+          "stderr": {"base64":""},
+          "truncated": {"stdout":false,"stderr":false}
+        }
+      }
+    }
+  ]
+}

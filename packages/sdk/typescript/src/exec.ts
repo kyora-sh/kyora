@@ -1,6 +1,6 @@
 import { InterruptedErrorBody, KyoraTypeError, finalRefusal, KyoraError, type KyoraErrorInit } from "./errors.js"
 import type { ExecCancelResponse, ExecExitFrame, ExecRequest as WireExecRequest } from "./generated/schemas.js"
-import { DEFAULT_TIMEOUTS, ErrorBodyTimeout, endOf, pause, randomKey, timeoutError, unref, type CallOptions, type Transport, type WaitOptions } from "./http.js"
+import { DEFAULT_RETRY, DEFAULT_TIMEOUTS, ErrorBodyTimeout, endOf, pause, randomKey, timeoutError, unref, type CallOptions, type Transport, type WaitOptions } from "./http.js"
 
 export type Stream = "stdout" | "stderr"
 
@@ -270,14 +270,14 @@ async function readStream(response: Response, collector: Collector, idleMs: numb
 /** a failure that leaves open whether kyora started the command: no answer, a gateway, an internal error, a restart */
 function ambiguous(error: unknown): boolean {
   if (!(error instanceof KyoraError) || error instanceof ErrorBodyTimeout || finalRefusal(error)) return false
-  return error.status === 0 || error.status === 500 || error.status === 502 || error.status === 504 || error.code === "do_reset"
+  if (error.status === 0) return error.code === "network_error" || error.code === "timeout"
+  return error.status === 500 || error.status === 502 || error.status === 504 || error.code === "do_reset"
 }
 
 /** worth another reattach: no answer, a retryable error, or a key whose start kyora can't tell yet */
-function reattachable(error: unknown, execId: string | null): boolean {
+function reattachable(error: unknown): boolean {
   if (!(error instanceof KyoraError) || finalRefusal(error)) return false
-  if (error instanceof ErrorBodyTimeout) return execId !== null
-  if (execId && error instanceof InterruptedErrorBody) return true
+  if (error instanceof ErrorBodyTimeout || error instanceof InterruptedErrorBody) return true
   return error.retryable || error.code === "exec_key_unknown"
 }
 
@@ -320,7 +320,7 @@ export class Exec {
   /** stops a resumable command */
   async cancel(sandbox: string, execId: string, options: CallOptions = {}): Promise<ExecCancelResponse> {
     const { status, body } = await this.transport.jsonWithStatus<ExecCancelResponse>("cancelExec", { path: { id: sandbox, execId } }, options)
-    if (typeof body?.cancelled !== "boolean") {
+    if (typeof body?.cancelled !== "boolean" || (body.running !== undefined && typeof body.running !== "boolean")) {
       throw new KyoraError({ code: "bad_response", status, message: "cancelExec: invalid cancellation response", operation: "cancelExec" })
     }
     return body
@@ -345,6 +345,7 @@ export class Exec {
     const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal
     const idleMs = options.idleMs ?? DEFAULT_IDLE_MS
     const windowMs = options.reattachWindowMs ?? DEFAULT_WINDOW_MS
+    const cap = (this.transport.config.retry || DEFAULT_RETRY).maxRetryAfterMs
     const detached = (code: "timeout" | "stream_lost", message: string, cause?: unknown) =>
       new ExecDetachedError({ code, status: 0, message: `exec in ${sandbox}: ${message}; the command may still be running`, operation: "execCommand", cause }, collector.execId, collector.key, { ...collector.offsets })
     const withRecovery = (error: KyoraError) =>
@@ -375,7 +376,7 @@ export class Exec {
         let last = ending.reason
         let response: Response | null = null
         while (!response) {
-          if (asked && Date.now() + asked.ms >= Math.min(episode.end, until)) throw withRecovery(asked.error)
+          if (asked && (asked.ms > cap || Date.now() + asked.ms >= Math.min(episode.end, until))) throw withRecovery(asked.error)
           if (Date.now() >= episode.end) throw detached("stream_lost", `lost the stream (${last}) and could not reattach within ${windowMs} ms`)
           await pause(Math.min(asked?.ms ?? episode.delay, episode.end - Date.now()), signal)
           asked = null
@@ -394,7 +395,7 @@ export class Exec {
           }
           if (failure === null) continue
           if (signal.aborted) throw signal.reason ?? failure
-          if (!reattachable(failure, collector.execId) && !(rejoin && collector.untouched && ambiguous(failure))) throw failure
+          if (!reattachable(failure) && !(rejoin && collector.untouched && ambiguous(failure))) throw failure
           last = describe(failure)
           const after = (failure as KyoraError).retryAfterMs
           if (after !== undefined) asked = { ms: after, error: failure as KyoraError }
@@ -412,7 +413,7 @@ export class Exec {
       if (pastDeadline()) {
         if (error instanceof ExecDetachedError) throw error
         // a Retry-After past the deadline comes back as its own error: the command never started
-        if (error instanceof KyoraError && error.code !== "timeout" && !collector.execId && error.status !== 0) throw error
+        if (error instanceof KyoraError && !collector.execId && error.status !== 0) throw error
         throw detached("timeout", "the deadline passed", error)
       }
       if ((collector.execId || !collector.untouched) && error instanceof KyoraError && !(error instanceof ExecDetachedError)) throw withRecovery(error)

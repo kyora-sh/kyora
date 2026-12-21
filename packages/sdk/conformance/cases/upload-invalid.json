@@ -101,7 +101,7 @@
           "method": "POST",
           "path": "/v1/storage/buckets/demo/o/big",
           "query": {"uploads":""},
-          "reply": {"status":201,"json":{"key":"big","uploadId":"u","maxPartBytes":65536,"maxParts":4}}
+          "reply": {"status":201,"json":{"key":"big","uploadId":"u","maxPartBytes":65536,"maxParts":1025}}
         },
         {
           "method": "PUT",
@@ -125,6 +125,29 @@
           "operation": "putObject",
           "class": "unavailable",
           "status": 200,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "storage.objects.put",
+      "args": {"bucket":"demo","key":"big","data":{"fill":0,"size":67108865}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets/demo/o/big",
+          "query": {"uploads":""},
+          "reply": {"status":201,"json":{"key":"big","uploadId":"u","maxPartBytes":65536,"maxParts":0}}
+        },
+        {"method":"DELETE","path":"/v1/storage/buckets/demo/o/big","query":{"uploadId":"u"},"reply":{"status":204}}
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "multipartObject",
+          "class": "unavailable",
+          "status": 201,
           "retryable": false,
           "retryAfterMs": null
         }

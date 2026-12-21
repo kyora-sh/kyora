@@ -7,6 +7,14 @@ const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 const exit = (code: number | null, extra: Record<string, unknown> = {}) => ({ type: "exit", code, signal: null, durationMs: 12, timedOut: false, ...extra })
 
 describe("exec stream", () => {
+  test("local path validation never enters start recovery", async () => {
+    const { kyora, requests } = client(() => ndjson([]))
+    await expect(kyora.exec.run("", { cmd: ["echo"] }, { reattachWindowMs: 0 })).rejects.toMatchObject({
+      code: "invalid_request", operation: "execCommand", status: 0,
+    })
+    expect(requests).toHaveLength(0)
+  })
+
   for (const [status, code] of [[500, "internal"], [404, "exec_key_unknown"]] as const) {
     test(`a final ${code} stops exec even when following the key`, async () => {
       const { kyora, requests } = client((_, index) => {

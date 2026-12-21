@@ -161,6 +161,52 @@
           "retryAfterMs": null
         }
       }
+    },
+    {
+      "method": "storage.buckets.delete",
+      "args": {"name":"demo"},
+      "options": {"force":true},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/storage/buckets/demo",
+          "query": {"force":"true"},
+          "reply": {"status":202,"json":{"name":"demo","done":true,"deleted":true,"objectsDeleted":2}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "deleteBucket",
+          "class": "unavailable",
+          "status": 202,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    },
+    {
+      "method": "storage.buckets.delete",
+      "args": {"name":"demo"},
+      "options": {"force":true},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/storage/buckets/demo",
+          "query": {"force":"true"},
+          "reply": {"status":200,"json":{"name":"demo","done":false,"deleted":false,"objectsDeleted":4,"message":"more"}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "deleteBucket",
+          "class": "unavailable",
+          "status": 200,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
     }
   ]
 }
