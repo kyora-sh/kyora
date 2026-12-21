@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util"
 import { ACCOUNT_IMAGE_NAME } from "../../shared/image-chunks"
 import { NETWORKS, VmsClient, type ApiTokenConstraints, type Network } from "./api"
-import { originOf, loadConfig } from "./config"
+import { loadConfig } from "./config"
 import { readLogin } from "./credentials"
 import { printJson } from "./output"
 import { printTable } from "./session"
@@ -66,7 +66,7 @@ export async function tokensMain(args: string[]): Promise<number> {
   if (verb !== "create" && Object.keys(values).some((flag) => !["org", "json"].includes(flag))) return usage(`${verb} takes only --org and --json`)
   const config = await loadConfig()
   if (values.org && config.keySource === config.credentials) {
-    const personal = (await readLogin(config.credentials, originOf(config.url)))?.token
+    const personal = (await readLogin(config.credentials, config.url)).stored?.token
     if (!personal) throw new Error(`there is no personal login for ${config.url} here; run kyora vms login`)
     config.key = personal
   }

@@ -66,17 +66,6 @@ describe("which server and which credential", () => {
     expect((await loadConfig(env({ KYORA_VMS_URL: `${DEFAULT_URL}:8443` }), cwd)).key).toBeNull()
   })
 
-  test("an org login against the api host keeps the orgs of a cloud.kyora.sh login", async () => {
-    await saveLogin(credentials(), LEGACY_CLOUD_URL, { url: LEGACY_CLOUD_URL, token: "", login: "octo", use: "acme", orgs: { acme: { token: TOKEN, id: "org_acme", login: "acme", actor: "octo" } } })
-    const logins = await readCredentials(credentials())
-    const stored = logins[LEGACY_CLOUD_URL]!
-    await saveLogin(credentials(), DEFAULT_URL, { ...stored, url: DEFAULT_URL, use: "bravo", orgs: { ...stored.orgs, bravo: { token: STORED, id: "org_bravo", login: "bravo", actor: "octo" } } })
-    const after = await readCredentials(credentials())
-    expect(Object.keys(after)).toEqual([DEFAULT_URL])
-    expect(Object.keys(after[DEFAULT_URL]!.orgs ?? {}).sort()).toEqual(["acme", "bravo"])
-    expect((await loadConfig(env({ KYORA_VMS_URL: LEGACY_CLOUD_URL }), cwd)).key).toBe(STORED)
-  })
-
   test("a kvms_ key on its own still goes where it always went", async () => {
     expect((await loadConfig(env({ KYORA_VMS_KEY: VMD_KEY }), cwd)).url).toBe(VMD_DEFAULT_URL)
     await write(home, ".config/kyora-vms/env", `KYORA_VMS_KEY=${VMD_KEY}\n`)

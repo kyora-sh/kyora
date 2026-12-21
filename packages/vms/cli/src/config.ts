@@ -101,7 +101,7 @@ export async function loadConfig(env: Env = process.env, cwd = process.cwd()): P
   let chosen = key
   let org: string | null = null
   if (!chosen) {
-    const saved = await readLogin(credentials, originOf(url))
+    const { stored: saved } = await readLogin(credentials, url)
     // `kyora vms org use`: the org's token when one is in use, else the personal one
     const active = saved ? activeLogin(saved) : null
     if (active) {

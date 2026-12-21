@@ -2,7 +2,7 @@ import { hostname } from "node:os"
 import { ApiError, finalRefusal, type DevicePoll, type VmsClient } from "./api"
 import { DEFAULT_URL, originOf, type Config } from "./config"
 import { dashboardOrigin } from "./client-config"
-import { loginOrigin, loginOrigins, readCredentials, removeLogin, saveLogin } from "./credentials"
+import { activeLogin, loginOrigins, readLogin, removeLogin, samePerson, saveLogin } from "./credentials"
 import { note, printJson } from "./output"
 import { detach, sleep, which } from "./runtime"
 
@@ -83,23 +83,25 @@ export async function login(api: VmsClient, config: Config, asJson: boolean, org
     }
   }
 
-  const origin = originOf(api.url)
-  const logins = await readCredentials(config.credentials)
-  const stored = logins[loginOrigin(logins, origin)]
+  const { origin, stored } = await readLogin(config.credentials, api.url)
+  const person = approved.org ? approved.actor : approved.login
+  // another person's tokens don't stay beside this login
+  const personal = stored && samePerson(stored.login, person) ? stored : undefined
+  const orgs = Object.fromEntries(Object.entries(stored?.orgs ?? {}).filter(([, org]) => samePerson(org.actor, person)))
   if (approved.org) {
     // an org's token goes beside the personal one (if any) and is put in use
-    const orgs = { ...stored?.orgs, [approved.org.login]: { token: approved.token, id: approved.org.id, login: approved.org.login, actor: approved.actor ?? "?", expiresAt: approved.expiresAt } }
-    await saveLogin(config.credentials, origin, { token: stored?.token ?? "", login: stored?.login ?? approved.actor ?? "?", url: api.url, expiresAt: stored?.expiresAt ?? null, orgs, use: approved.org.login })
+    orgs[approved.org.login] = { token: approved.token, id: approved.org.id, login: approved.org.login, actor: approved.actor ?? "?", expiresAt: approved.expiresAt }
+    await saveLogin(config.credentials, origin, { token: personal?.token ?? "", login: person ?? "?", url: api.url, expiresAt: personal?.expiresAt ?? null, orgs, use: approved.org.login })
   } else {
     // a personal login keeps the org tokens, and acts as the person again
-    await saveLogin(config.credentials, origin, { token: approved.token, login: approved.login, url: api.url, expiresAt: approved.expiresAt, ...(stored?.orgs && Object.keys(stored.orgs).length ? { orgs: stored.orgs } : {}) })
+    await saveLogin(config.credentials, origin, { token: approved.token, login: approved.login, url: api.url, expiresAt: approved.expiresAt, ...(Object.keys(orgs).length ? { orgs } : {}) })
   }
   if (asJson) printJson({ url: api.url, login: approved.login, expiresAt: approved.expiresAt, credentials: config.credentials, ...(approved.org ? { org: approved.org, actor: approved.actor } : {}) })
   else console.log(approved.org ? `logged in to ${api.url} as ${approved.actor ?? "you"}, acting as the org ${approved.org.login}` : `logged in to ${api.url} as ${approved.login}`)
 
   // a login is only the last resort, so say when something else still decides
-  const configured = originOf(config.url)
-  if (!loginOrigins(origin).includes(configured)) {
+  const { stored: next } = await readLogin(config.credentials, config.url)
+  if ((next && activeLogin(next)?.token) !== approved.token) {
     note(`commands go to ${config.url} (KYORA_VMS_URL from ${config.urlSource}), not here; set KYORA_VMS_URL=${api.url} to use this login`)
   } else if (config.key && config.keySource !== config.credentials) {
     note(`the key from ${config.keySource} still comes first; unset it to use this login`)
