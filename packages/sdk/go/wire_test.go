@@ -90,6 +90,23 @@ func TestBlankQueueTicket(t *testing.T) {
 	}
 }
 
+func TestInvalidQueueTicketPath(t *testing.T) {
+	requests := 0
+	c, err := New(Options{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		requests++
+		return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader(`{"status":"queued","ticket":".."}`))}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = c.Sandboxes.Create(t.Context(), CreateSandboxRequest{}, CreateOptions{})
+	var e *Error
+	if !errors.As(err, &e) || !e.isLocal("invalid_request") || time.Since(start) > 400*time.Millisecond || requests != 1 {
+		t.Fatalf("got %v after %v and %d requests", err, time.Since(start), requests)
+	}
+}
+
 func TestMultipartLimits(t *testing.T) {
 	for _, test := range []struct {
 		archive bool

@@ -248,9 +248,9 @@ func (s Sandboxes) queue(ctx context.Context, ticket QueueTicket, o CreateOption
 		call := CallOptions{Timeout: Ptr(time.Duration(wait+30) * time.Second), Retry: RetryOptions{Disabled: true}}
 		p, _, e := s.placement(ctx, "getQueueTicket", in, call)
 		if e != nil {
-			lost := e.Status == 0 || e.Status == 502 || e.Status == 504 || e.Code == "do_reset" || e.Retryable && strings.HasPrefix(e.Code, "http_")
+			lost := e.isLocal("network_error") || e.Status == 502 || e.Status == 504 || e.Code == "do_reset" || e.Retryable && strings.HasPrefix(e.Code, "http_")
 			failures++
-			if ctx.Err() != nil || e.refused || e.isLocal("timeout") || !lost || failures > 8 {
+			if ctx.Err() != nil || e.refused || !lost || failures > 8 {
 				return Sandbox{}, e
 			}
 			delay := min(5*time.Second, 250*time.Millisecond<<failures)
