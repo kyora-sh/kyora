@@ -1,0 +1,13 @@
+{
+  "rules": ["R04"],
+  "client": {"timeoutMs":2200},
+  "calls": [
+    {
+      "method": "me",
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":200,"chunks":["{","}"],"chunkDelayMs":4800}}],
+      "expect": {
+        "error": {"code":"timeout","operation":"getMe","status":0,"class":"transient","retryable":true,"retryAfterMs":null}
+      }
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 [The interface](../packages/sdk/conformance/interface.yaml) names the public methods and their behavior.
 Wire types refer to [OpenAPI](../packages/sdk/typescript/openapi.yaml).
-The driver starts an HTTP server on loopback for each case. Only the driver sees the expected requests, results and errors.
+The driver starts an HTTP server on loopback for each call. Only the driver sees the expected requests, results and errors.
 
 From the repository root, install with `bun install --frozen-lockfile`. Run one case from the suite directory.
 
@@ -25,4 +25,6 @@ Quote globs such as `'exec-*'`. Omit `--case` for all cases. Run `bun test` here
 Generate the wire types, operations and error catalog from the same OpenAPI file. Check the generated output for drift in CI.
 Write a small program using only the public SDK and [the JSON lines protocol](../packages/sdk/conformance/PROTOCOL.md).
 Report the SDK's own methods and defaults. Map calls and values without adding retries, polling or assertions.
+Cases exercise client and call timeouts. The suite compares fixed defaults without waiting for them to expire. This leaves exec recovery by key after the start limit unproven by the suite.
+Use a fake clock or injected timers in each SDK to test that it applies the timeout policy. Test rejection of non-boolean force in SDKs that allow such inputs.
 Run all cases with its adapter command. Add the SDK, setup steps and command to the `conformance` matrix in `.github/workflows/ci.yml`. Every method and rule applies to every SDK.

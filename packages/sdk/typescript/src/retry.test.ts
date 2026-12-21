@@ -266,3 +266,15 @@ describe("queue polls", () => {
     }
   })
 })
+
+test("a queue retry delay over the caller's cap preserves the poll error", async () => {
+  const { kyora, requests } = client((request) => {
+    if (request.method === "DELETE") return json(204, null)
+    if (request.method === "POST") return json(202, { ticket: "q_1", status: "queued" })
+    return error(503, "do_reset", { retryAfterMs: 2000 })
+  })
+  await expect(kyora.sandboxes.create({ wait: 60 }, { retry: { maxRetryAfterMs: 100 } })).rejects.toMatchObject({
+    operation: "getQueueTicket", code: "do_reset", status: 503, retryAfterMs: 2000,
+  })
+  expect(requests.map(request => request.method)).toEqual(["POST", "GET", "DELETE"])
+})

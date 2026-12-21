@@ -27,12 +27,18 @@ timeoutPolicy:
   uploadRequest: transferMs
   uploadOverall: streamMs
   binaryResponse: streamMs
+  unboundedErrorBodyMs: 30000
   exec.run: streamMs
   exec.attach: streamMs
   exec.startHeaders: "execStartMs + ceil(stdinBytes / 16)"
   exec.attachHeaders: execAttachMs
   exec.idle: execIdleMs
   exec.reattachWindow: reattachWindowMs
+
+protocol:
+  envToken: "Optional case string supplied to the adapter process as KYORA_TOKEN."
+  failOutput: "Optional call boolean. Record the first output event then raise a callback error."
+  stdoutBytes: "Case shorthand for stdout frames of x bytes, split every 32768 bytes."
 
 types:
   Client: {baseUrl: string, token: "string?", region: "string?", userAgent: "string?", timeoutMs: "int?", retry: "Retry|false?"}
@@ -161,19 +167,19 @@ notYet:
     operations: [listImages, createImage, getImageUsage, getImage, deleteImage, uploadImageChunk, commitImage]
 
 rules:
-  R01: Use explicit token then nonempty KYORA_TOKEN for Bearer authorization, otherwise omit it. Reject empty or non-visible-ASCII tokens locally.
+  R01: Use explicit token then nonempty KYORA_TOKEN for Bearer authorization, otherwise omit it. Reject empty or non-visible-ASCII tokens locally without trimming.
   R02: Keep the token out of client diagnostics and transport error messages.
   R03: Never follow redirects. Report bad_response.
-  R04: Bound a call including reads and retries by the earlier timeout or deadline. Expiry is timeout, never retried.
+  R04: Bound a call including reads and retries by the earlier timeout or deadline. Expiry is timeout, never retried. A headers timeout also bounds error body reads. If there is no overall bound, allow at most 30 seconds to read an error body. In iterators timeoutMs bounds each page and deadline bounds the whole iteration.
   R05: Retry retryable failures of GET, HEAD, PUT, PATCH, DELETE and keyed writes with replayable bodies. Retry unkeyed POST only on retryable 429.
   R06: Count the initial attempt. Double the base delay up to maxDelayMs. Disabling retries at either level stops transport retries.
-  R07: Prefer nonnegative retryAfterMs to Retry-After seconds or HTTP date. Wait at least that long or return the original error if over budget or cap.
+  R07: Prefer nonnegative retryAfterMs to Retry-After seconds or HTTP date. Wait at least that long or return the original error if over budget or cap, including queue polls.
   R08: Generate a fresh Idempotency-Key per create, stable through retries. Honor explicit keys and case-insensitive headers. Ignore empty keys and reject conflicting keys locally. Generated keys use sdk- followed by a UUID.
   R09: Encode path segments separately, preserving object key separators. Reject empty parameters and dot segments locally. Repeat array query parameters.
   R10: Accept unknown response fields. Classify known errors by catalog, unknown codes by status. A boolean retryable overrides the catalog and false changes transient to limit.
-  R11: Follow cursors to exhaustion. Reject repeated next cursors. Repeat label=k=v and match all sandbox labels locally. Empty next cursors mean the end.
+  R11: Follow cursors to exhaustion. Reject repeated next cursors with bad_response regardless of status. Counting the caller's initial cursor is optional. Repeat label=k=v and match all sandbox labels locally. Empty next cursors mean the end.
   R12: Poll queue tickets to placement. On failure cancel only owned tickets. A caller key needs a negative replay indication to prove ownership. Long-poll at most 25 seconds and retry lost polls up to eight times in a row.
-  R13: Poll for running or ready unless wait is false. Report initial and subsequent states. Double intervals from 1 second up to 5 seconds. Fail on failed, lost or destroyed sandboxes and failed or deleted snapshots. Clean up a failed restore only if owned.
+  R13: Poll for running or ready unless wait is false. Report initial and subsequent states. Double intervals from intervalMs (default 1 second) up to 5 seconds. Fail on failed, lost or destroyed sandboxes and failed or deleted snapshots. Clean up a failed restore only if owned under R12. Otherwise include sandboxId in the error.
   R14: Run resumably under a stable key. After a break attach by id from per-stream byte offsets. Reissue by key only before any start or output.
   R15: Deliver output in frame order even past capture limits. Mark truncation per stream for gaps, excess or missing bytes.
   R16: Exec deadline or lost stream detaches with offsets and never cancels. Caller cancellation cancels a known command unless disabled.
@@ -181,22 +187,24 @@ rules:
   R18: Require boolean force. Omit false. Sum progress under one deadline and reject inconsistent progress or a partial delete without force.
   R19: Use the client region when a sandbox, restore or bucket request omits it.
   R20: Classify unknown codes as auth at 401/403, limit at 402/413, not_found at 404/410, conflict at 409, transient and retryable at 0/429/502/503/504, unavailable at other 5xx, invalid otherwise.
-  R21: Without an error code use http_<status>. For non-JSON errors report HTTP <status> on HTML or empty bodies, otherwise up to 200 trimmed characters.
+  R21: >-
+    Without an error code use http_<status>. For non-JSON errors report "<operation>: HTTP <status>" on HTML or empty bodies, otherwise "<operation>: <text>" with up to 200 trimmed characters.
   R22: A caller header alone never makes a non-keyed POST repeatable. Retry interrupted buffered reads like network failures.
   R23: Report replay once after a successful create. Parse true or false without regard to case, otherwise report null. Never report replay for errors.
-  R24: Recover an untouched exec by key on ambiguous failures including 500/502/504. Retry exec_key_unknown during recovery. Explicit retryable false stops recovery.
+  R24: Recover an untouched exec by key on ambiguous failures including repeated ambiguous answers, an unanswered start at its headers limit and HTTP 500/502/504. Retry exec_key_unknown during recovery. Explicit retryable false stops recovery.
   R25: Treat EOF before exit, detached and armed idle expiry as breaks. Bound recovery by a window reset on progress. Preserve Retry-After errors beyond it with offsets.
   R26: Decode text output as UTF-8 and b64 as bytes. Capture at most 16 MiB per stream by default. Callback errors end the call.
   R27: Normalize file separators, strip leading slashes and dot segments, reject parent segments and empty names. Pack parent directories as 0755 and files as 0644 by default with uid and gid 1000.
   R28: Retry broken buffered archives. Read the first regular file or fail with not_found.
   R29: Send archives and objects in one PUT through 64 MiB. Above that use multipart, validate part sizes and object receipts, and abort failed uploads. Default object type is application/octet-stream.
   R30: A missing object on HEAD is not_found. Return size and nullable metadata on success. Object deletion returns void.
-  R31: Require exactly one domain target locally. Select organization token routes only for an organization scope.
+  R31: Require exactly one domain target locally. Select organization token routes only for an organization scope. An explicitly empty org is a caller error before any request.
   R32: Raw call returns decoded JSON or void, and the HTTP response for HEAD, binary and NDJSON operations.
-  R33: Preserve HTTP status on bad_response for malformed server answers. Malformed exec cancellation answers are SDK errors.
+  R33: Preserve HTTP status on bad_response for malformed server answers. Reject malformed exec cancellations and sandbox placements without a nonempty id, including queue polls. Preserve integer and string exit signals as received.
   R34: Ignore invalid, negative or nonfinite retry delays. Merge per-call retry fields over client settings.
-  R35: A timeout, cancellation or interruption while reading an error body behaves like one while reading a successful body.
+  R35: On an interrupted error body treat it as empty, preserving http_<status>, classification and retry policy. Caller cancellation and timeout or deadline expiry take precedence.
   R36: Ignore non-object exec lines. Undecodable base64 breaks the stream. Reject an explicit empty exec key locally.
-  R37: Require an upload id and a part etag before continuing multipart uploads. Abort a known upload on invalid receipts.
+  R37: Require an upload id, matching part number and part etag before continuing multipart uploads. Abort a known upload on invalid receipts.
   R38: Reject unreadable object lengths with bad_response or network_error if the HTTP client rejects the header before returning a response.
   R39: Reject unknown raw operation ids locally. Never retry a one-shot request body.
+  R40: If a returned files.downloadTar or storage.objects.getStream stream breaks, fail with the SDK network_error. Cancellation and expiry retain their codes. Never return partial success.

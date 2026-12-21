@@ -16,6 +16,9 @@ const CLIENT_CODES: Record<ClientErrorCode, { class: ErrorClass; retryable: bool
   exec_error: { class: "unavailable", retryable: false },
 }
 
+export class KyoraTypeError extends TypeError {}
+export class KyoraRangeError extends RangeError {}
+
 export interface KyoraErrorInit {
   code: string
   status: number
@@ -104,8 +107,9 @@ export function parseRetryAfter(header: string | null, now = Date.now()): number
 }
 
 /** the KyoraError a non-2xx answer stands for; reads (and so consumes) its body */
-export async function errorFromResponse(operation: string, response: Response): Promise<KyoraError> {
-  const text = await response.text()
+export async function errorFromResponse(operation: string, response: Response, signal?: AbortSignal | null): Promise<KyoraError> {
+  const text = await response.text().catch(() => "")
+  signal?.throwIfAborted()
   let body: unknown
   try {
     body = JSON.parse(text)

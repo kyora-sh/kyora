@@ -13,7 +13,7 @@
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
             "chunks": [
-              "{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n",
               "{\"type\":\"stdout\",\"b64\":\"w6k=\"}\n",
               "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n",
               "{\"type\":\"detached\",\"reason\":\"shutdown\"}\n"
@@ -22,13 +22,13 @@
         },
         {
           "method": "GET",
-          "path": "/v1/sandboxes/sb_a/execs/ex_a/stream",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/stream",
           "query": {"from":"2,1"},
           "reply": {
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
             "chunks": [
-              "{\"type\":\"attached\",\"id\":\"ex_a\",\"running\":true}\n",
+              "{\"type\":\"attached\",\"id\":\"0123456789abcdef0123456789abcdef\",\"running\":true}\n",
               "{\"type\":\"gap\",\"stream\":\"stdout\",\"from\":2,\"to\":5}\n",
               "{\"type\":\"stdout\",\"b64\":\"Yg==\"}\n",
               "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
@@ -47,7 +47,7 @@
           "signal": null,
           "durationMs": 3,
           "timedOut": false,
-          "execId": "ex_a",
+          "execId": "0123456789abcdef0123456789abcdef",
           "key": "rejoin",
           "stdout": {"base64":"w6li"},
           "stderr": {"base64":"YQ=="},
@@ -73,7 +73,7 @@
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
             "chunks": [
-              "{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"key\":\"rejoin\"}\n",
               "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
             ]
           }
@@ -85,7 +85,7 @@
           "signal": null,
           "durationMs": 3,
           "timedOut": false,
-          "execId": "ex_a",
+          "execId": "0123456789abcdef0123456789abcdef",
           "key": "rejoin",
           "stdout": {"base64":""},
           "stderr": {"base64":""},
@@ -95,18 +95,18 @@
     },
     {
       "method": "exec.attach",
-      "args": {"sandbox":"sb_a","execId":"ex_a"},
+      "args": {"sandbox":"sb_a","execId":"0123456789abcdef0123456789abcdef"},
       "options": {"from":{"stdout":4,"stderr":2}},
       "requests": [
         {
           "method": "GET",
-          "path": "/v1/sandboxes/sb_a/execs/ex_a/stream",
+          "path": "/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/stream",
           "query": {"from":"4,2"},
           "reply": {
             "status": 200,
             "headers": {"content-type":"application/x-ndjson"},
             "chunks": [
-              "{\"type\":\"attached\",\"id\":\"ex_a\",\"running\":true}\n",
+              "{\"type\":\"attached\",\"id\":\"0123456789abcdef0123456789abcdef\",\"running\":true}\n",
               "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n",
               "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false,\"bytes\":{\"stdout\":4,\"stderr\":9}}\n"
             ]
@@ -120,7 +120,7 @@
           "signal": null,
           "durationMs": 3,
           "timedOut": false,
-          "execId": "ex_a",
+          "execId": "0123456789abcdef0123456789abcdef",
           "key": null,
           "stdout": {"base64":""},
           "stderr": {"base64":"YQ=="},
@@ -130,8 +130,8 @@
     },
     {
       "method": "exec.cancel",
-      "args": {"sandbox":"sb_a","execId":"ex_a"},
-      "requests": [{"method":"POST","path":"/v1/sandboxes/sb_a/execs/ex_a/cancel","reply":{"status":200,"json":{"cancelled":true}}}],
+      "args": {"sandbox":"sb_a","execId":"0123456789abcdef0123456789abcdef"},
+      "requests": [{"method":"POST","path":"/v1/sandboxes/sb_a/execs/0123456789abcdef0123456789abcdef/cancel","reply":{"status":200,"json":{"cancelled":true}}}],
       "expect": {"result":{"cancelled":true}}
     }
   ]

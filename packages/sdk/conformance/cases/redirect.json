@@ -1,5 +1,5 @@
 {
-  "rules": ["R03"],
+  "rules": ["R02","R03"],
   "client": {"token":"sample-token"},
   "calls": [
     {
@@ -10,7 +10,7 @@
           "method": "GET",
           "path": "/v1/me",
           "headers": {"authorization":"Bearer sample-token"},
-          "reply": {"status":307,"headers":{"location":"/v1/health"}}
+          "reply": {"status":307,"headers":{"location":"/v1/health?token=sample-token"}}
         }
       ],
       "expect": {

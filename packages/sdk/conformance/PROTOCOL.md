@@ -6,7 +6,9 @@ to stderr. There is only one outstanding request. No greeting, request ids,
 network setup, test data or assertions in the adapter. Finish each operation
 before reading the next line, including callbacks, stream reads and cleanup.
 Use the public SDK. Resolve futures or block, and handle returned errors just
-like exceptions. Each call gets a fresh client. The driver clears KYORA_TOKEN.
+like exceptions. Each call gets a fresh client. The driver clears KYORA_TOKEN
+unless a case sets envToken. It starts a separate adapter process with that
+KYORA_TOKEN. Leave token lookup and explicit token precedence to the SDK.
 
 ## Describe
 
@@ -17,6 +19,7 @@ First request and example reply (method list abbreviated).
 {"methods":["health","sandboxes.create"],"defaults":{"baseUrl":"https://example.org","timeoutMs":30000,"retry":{"maxAttempts":4,"baseDelayMs":250,"maxDelayMs":5000,"maxRetryAfterMs":30000},"timeouts":{"createMs":120000,"queueGraceMs":60000,"pollMs":3600000,"transferMs":600000,"streamMs":null,"execStartMs":120000,"execAttachMs":30000,"execIdleMs":60000,"reattachWindowMs":120000}}}
 ```
 
+If description requires a client, pass a valid explicit token since the environment token may be invalid.
 Report every implemented method using the exact names in interface.yaml,
 once each in any order. Report the SDK's own defaults, in milliseconds,
 including its real base URL. The driver resolves the expected URL from the
@@ -68,7 +71,9 @@ results and absent nullable fields. Use a single object {"base64":"AP8="}
 for bytes anywhere, standard padded base64. Input byteStream is
 {"chunks":["AA==","/w=="]} with base64 chunks. Anywhere an input accepts bytes or byteStream, also
 accept {"fill":0,"size":67108865}. Supply exactly size copies of the byte
-fill (0 to 255) as bytes or a stream. No such shorthand in replies.
+fill (0 to 255) as bytes or a stream. The driver also expands fill and size
+in expectations and stdoutBytes in scripted chunks and expected events
+(stdout frames of x bytes, split every 32768 bytes). Replies always carry actual base64, including captures of 16 MiB.
 Drain binary result streams
 to a single bytes object, ignoring transport chunk boundaries. For raw
 binary, HEAD or NDJSON responses return {"status":200,"body":{"base64":""}}
@@ -82,6 +87,10 @@ Always collect these events where supported by the method, in observed order.
 - exec.run and exec.attach emit {"type":"stdout","data":{"base64":"YQ=="}} or
   the stderr equivalent per output callback. The result is ExecResult,
   including both captured byte fields. No event for control frames.
+  With top-level "failOutput":true, record the first output event and fail
+  that callback with a distinct error. For an event iterator, fail the consumer
+  and stop reading at that event. Report the propagated error as callback_error
+  with the other caller_error fields. Never synthesize it after a successful call.
 - sandboxes.create and snapshots.restore emit {"type":"replayed","value":true}
   (or false or null) and {"type":"queued","value":<ticket>} for each ticket.
 - sandboxes.waitUntilRunning, snapshots.create and snapshots.restore emit
@@ -92,7 +101,7 @@ SDK errors carry all seven fields above. Use status 0 without HTTP status,
 operationId or null, and retryAfterMs null when absent. Preserve the SDK's
 message and unknown codes. Include sandboxId on failed restores when given,
 and execId, key (each nullable) and offsets on detached exec errors.
-Normalize a local argument error with no SDK code to code "caller_error",
+Normalize only an SDK argument error with no SDK code to code "caller_error",
 class "invalid", status 0, retryable false, operation and retryAfterMs null.
 A caller cancellation has the same shape with code "cancelled". Use a
 nonempty diagnostic message for both. Preserve coded SDK validation errors.
