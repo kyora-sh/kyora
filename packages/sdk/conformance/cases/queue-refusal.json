@@ -1,0 +1,110 @@
+{
+  "rules": ["R07","R12","R21"],
+  "calls": [
+    {
+      "method": "sandboxes.create",
+      "args": {"spec":{"wait":60}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"wait":60},
+          "headers": {"idempotency-key":"$key:denied"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket": "t1",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/t1"
+            }
+          }
+        },
+        {"method":"GET","path":"/v1/queue/t1","query":{"wait":"25"},"reply":{"status":403,"chunks":["denied"]}},
+        {"method":"DELETE","path":"/v1/queue/t1","reply":{"status":204}}
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":null},
+          {
+            "type": "queued",
+            "value": {
+              "ticket": "t1",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/t1"
+            }
+          }
+        ],
+        "error": {"code":"http_403","operation":"getQueueTicket","status":403,"class":"auth","retryable":false,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "sandboxes.create",
+      "args": {"spec":{"wait":60}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"wait":60},
+          "headers": {"idempotency-key":"$key:cap"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "ticket": "t1",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/t1"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/queue/t1",
+          "query": {"wait":"25"},
+          "reply": {"status":503,"json":{"error":"do_reset","message":"reset","retryAfterMs":2000}}
+        },
+        {"method":"DELETE","path":"/v1/queue/t1","reply":{"status":204}}
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":null},
+          {
+            "type": "queued",
+            "value": {
+              "ticket": "t1",
+              "status": "queued",
+              "position": 1,
+              "ahead": 0,
+              "depth": 1,
+              "enqueuedAt": "2026-01-01T00:00:00Z",
+              "waitUntil": "2026-01-02T00:00:00Z",
+              "poll": "/v1/queue/t1"
+            }
+          }
+        ],
+        "error": {
+          "code": "do_reset",
+          "operation": "getQueueTicket",
+          "status": 503,
+          "class": "transient",
+          "retryable": true,
+          "retryAfterMs": 2000
+        }
+      },
+      "options": {"retry":{"maxRetryAfterMs":100}}
+    }
+  ]
+}

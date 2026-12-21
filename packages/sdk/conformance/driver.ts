@@ -38,9 +38,12 @@ export function normalizeUrls(value: unknown): unknown {
 }
 
 function adapter(command: string, envToken = "") {
+  const env = { ...process.env }
+  delete env.KYORA_VMS_URL
+  env.KYORA_TOKEN = envToken
   const child = Bun.spawn(["sh", "-c", command], {
     detached: true, stdin: "pipe", stdout: "pipe", stderr: "inherit",
-    env: { ...process.env, KYORA_TOKEN: envToken, KYORA_VMS_URL: "" },
+    env,
   })
   const lines = readLines(child.stdout)
   async function send(input: { op: string; [key: string]: unknown }) {
@@ -82,9 +85,32 @@ function expandBytes(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, expandBytes(item)]))
 }
 
-function verify(call: Case["calls"][number], reply: Record<string, unknown>, token?: string) {
+function leaksToken(diagnostics: unknown, token: string): boolean {
+  const bytes = Buffer.from(token)
+  const variants = [token, bytes.toString("base64").replace(/=+$/, ""), bytes.toString("base64url"), bytes.toString("hex")]
+  const escapes: Record<string, string> = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f" }
+  function contains(text: string) {
+    for (let depth = 0; depth <= 2; depth++) {
+      if (variants.some(value => text.includes(value)) || text.replace(/\+/g, " ").includes(token)) return true
+      const decoded = text
+        .replace(/(?:%[0-9a-f]{2})+/gi, value => Buffer.from(value.replaceAll("%", ""), "hex").toString())
+        .replace(/\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([ntrbf"'\\/]))/g,
+          (_, unicode, hex, char) => char ? escapes[char] ?? char : String.fromCharCode(parseInt(unicode ?? hex, 16)))
+      if (text === decoded) break
+      text = decoded
+    }
+    return false
+  }
+  function visit(value: unknown): boolean {
+    if (typeof value === "string") return contains(value)
+    return !!value && typeof value === "object" && Object.entries(value).some(([key, item]) => contains(key) || visit(item))
+  }
+  return visit(diagnostics)
+}
+
+export function verify(call: Case["calls"][number], reply: Record<string, unknown>, token?: string) {
   if (call.inspect && (typeof reply.inspection !== "string" || !reply.inspection)) throw new Error("expected client inspection, got none")
-  if (token && JSON.stringify([reply.inspection, reply.error]).includes(JSON.stringify(token).slice(1, -1))) {
+  if (token && leaksToken([reply.inspection, reply.error], token)) {
     throw new Error("expected redaction, got token in diagnostics")
   }
   const expectedEvents = (call.expect.events ?? []).flatMap(event =>
@@ -107,6 +133,9 @@ function verify(call: Case["calls"][number], reply: Record<string, unknown>, tok
     const variants = [call.expect.error].flat()
     const expected = variants.find((variant) => variant.code === error.code)
     if (!expected) compare("error.code", variants.map((variant) => variant.code), error.code)
+    if (call.method === "snapshots.restore" && !("sandboxId" in expected!) && error.sandboxId != null) {
+      throw new Error("unexpected sandboxId after restore cleanup")
+    }
     for (const [key, value] of Object.entries(expected!)) compare(`error.${key}`, value, error[key])
   } else {
     for (const path of call.ignoreResponseFields ?? []) {
@@ -158,33 +187,37 @@ export async function run(command: string, glob = "*") {
   if (!selected.length) throw new Error(`no cases match ${glob}`)
   let client: ReturnType<typeof adapter> | undefined
   const failures: string[] = []
-  try {
-    for (const name of selected) {
-      try {
-        const data = await readCase(name)
-        if (!client || client.envToken !== (data.envToken ?? "")) {
-          if (client) await client.shutdown()
-          client = adapter(command, data.envToken)
-          await client.describe()
-        }
-        await runCase(name, data, client)
-        console.log(`ok ${name}`)
-      } catch (error) {
-        failures.push(`failed ${name}: ${error}`)
-        client?.stop()
-        client = undefined
-      }
+  let previous: string | undefined
+  async function shutdown() {
+    if (!client) return
+    const current = client
+    client = undefined
+    try {
+      await current.shutdown()
+    } catch (error) {
+      failures.push(`shutdown after ${previous}: ${error}`)
+    } finally {
+      current.stop()
     }
-    if (client) {
-      try {
-        await client.shutdown()
-      } catch (error) {
-        failures.push(`shutdown: ${error}`)
-      }
-    }
-  } finally {
-    client?.stop()
   }
+  for (const name of selected) {
+    try {
+      const data = await readCase(name)
+      if (client && client.envToken !== (data.envToken ?? "")) await shutdown()
+      if (!client) {
+        client = adapter(command, data.envToken)
+        await client.describe()
+      }
+      await runCase(name, data, client)
+      previous = name
+      console.log(`ok ${name}`)
+    } catch (error) {
+      failures.push(`failed ${name}: ${error}`)
+      client?.stop()
+      client = undefined
+    }
+  }
+  await shutdown()
   if (failures.length) throw new Error(failures.join("\n"))
 }
 
