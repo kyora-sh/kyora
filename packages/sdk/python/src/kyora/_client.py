@@ -212,7 +212,8 @@ async def deleted(transport: Transport, operation: str, path: dict[str, str], op
 
 
 class AsyncKyora:
-    """The kyora API, async. `token` defaults to KYORA_TOKEN, `base_url` to https://cloud.kyora.sh;
+    """The kyora API, async. `token` defaults to KYORA_TOKEN.
+    `base_url` defaults to KYORA_VMS_URL, then https://api.kyora.sh.
     `region` is where creates and restores go when they name none (unset, kyora picks)."""
 
     def __init__(
@@ -231,7 +232,7 @@ class AsyncKyora:
         not closed with this client."""
         self._owned = http_client is None
         self.transport = Transport(
-            base_url=(base_url or DEFAULT_BASE_URL).rstrip("/"),
+            base_url=(base_url or os.environ.get("KYORA_VMS_URL", "").strip() or DEFAULT_BASE_URL).rstrip("/"),
             token=token if token is not None else os.environ.get("KYORA_TOKEN") or None,
             client=http_client or httpx.AsyncClient(timeout=None, follow_redirects=False),
             timeout=timeout,

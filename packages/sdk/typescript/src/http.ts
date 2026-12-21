@@ -2,7 +2,7 @@ import { errorFromResponse, KyoraError } from "./errors.js"
 import { OPERATIONS, type OperationId } from "./generated/operations.js"
 import { SPEC_VERSION } from "./generated/errors.js"
 
-export const DEFAULT_BASE_URL = "https://cloud.kyora.sh"
+export const DEFAULT_BASE_URL = "https://api.kyora.sh"
 
 /** How a call repeats a request that failed in a way that can succeed later. */
 export interface RetryOptions {

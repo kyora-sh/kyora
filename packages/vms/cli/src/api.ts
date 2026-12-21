@@ -1,6 +1,6 @@
 import { friendlyName, resolveDestructiveTarget, validName } from "./names.js"
 import { version } from "../package.json"
-import { DEFAULT_URL, originOf, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, type Config } from "./client-config.js"
+import { isCloudOrigin, originOf, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, type Config } from "./client-config.js"
 import { formatMs } from "./units.js"
 import { notePrefix } from "./note-name.js"
 import type { SandboxStatsResponse } from "./stats-types.js"
@@ -834,7 +834,7 @@ export class VmsClient {
     const key = this.config.key
     if (key?.startsWith(PLATFORM_TOKEN_PREFIX)) return "platform"
     if (key?.startsWith(VMD_KEY_PREFIX)) return "vmd"
-    if (!key && originOf(this.config.url) === originOf(DEFAULT_URL)) return "platform"
+    if (!key && isCloudOrigin(originOf(this.config.url))) return "platform"
     return null
   }
 

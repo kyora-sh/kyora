@@ -18,7 +18,7 @@ from kyora import Kyora
 kyora = Kyora(token="kyora_...", region="eu")
 ```
 
-`token` defaults to `KYORA_TOKEN`. `base_url` defaults to `https://cloud.kyora.sh`. `region` is where creates and restores go when they name none; without it kyora picks. A scoped token (see `tokens.create`) is the usual choice for a service: it can be limited to labels, regions, sizes and a number of sandboxes. Close a client with `close()` (`aclose()` for `AsyncKyora`) or use it as a context manager.
+`token` defaults to `KYORA_TOKEN`. `base_url` defaults to `KYORA_VMS_URL` when set, then `https://api.kyora.sh`. `region` is where creates and restores go when they name none; without it kyora picks. A scoped token (see `tokens.create`) is the usual choice for a service: it can be limited to labels, regions, sizes and a number of sandboxes. Close a client with `close()` (`aclose()` for `AsyncKyora`) or use it as a context manager.
 
 ## Example: a document agent sandbox
 

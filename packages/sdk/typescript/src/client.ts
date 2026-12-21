@@ -75,7 +75,7 @@ import { packFiles, unpack, type FileInput, type TarEntry } from "./tar.js"
 export interface KyoraOptions {
   /** a kyora token (kyora_...); defaults to the KYORA_TOKEN environment variable */
   token?: string
-  /** default https://cloud.kyora.sh */
+  /** defaults to KYORA_VMS_URL when available, then https://api.kyora.sh */
   baseUrl?: string
   /** the region creates and restores go to when they name none; unset, kyora picks */
   region?: string
@@ -268,9 +268,9 @@ function replayedOf(response: Response): boolean | null {
 
 const isTicket = (body: unknown): body is QueueTicket => typeof body === "object" && body !== null && (body as { status?: unknown }).status === "queued" && typeof (body as { ticket?: unknown }).ticket === "string"
 
-function environmentToken(): string | undefined {
+function environment(name: string): string | undefined {
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
-  return env?.KYORA_TOKEN || undefined
+  return env?.[name] || undefined
 }
 
 const pageOf = <T>(items: T[] | undefined, next: string | undefined): ListPage<T> => ({ items: items ?? [], nextCursor: next || null })
@@ -295,13 +295,13 @@ export class Kyora {
     if (typeof fetcher !== "function") throw new TypeError("no fetch: pass one as options.fetch")
     this.transport = new Transport(
       {
-        baseUrl: (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, ""),
+        baseUrl: (options.baseUrl ?? (environment("KYORA_VMS_URL")?.trim() || DEFAULT_BASE_URL)).replace(/\/+$/, ""),
         fetch: fetcher,
         timeoutMs: options.timeoutMs ?? 30_000,
         retry: options.retry === false ? false : { ...DEFAULT_RETRY, ...options.retry },
         userAgent: options.userAgent ?? USER_AGENT,
       },
-      options.token ?? environmentToken(),
+      options.token ?? environment("KYORA_TOKEN"),
     )
     this.region = options.region
     this.sandboxes = new Sandboxes(this)
