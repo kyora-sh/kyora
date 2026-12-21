@@ -20,6 +20,7 @@ from ._http import (
     DEFAULT_BASE_URL,
     DEFAULT_RETRY,
     USER_AGENT,
+    Bounded,
     CallOptions,
     JsonResponse,
     RequestParts,
@@ -765,7 +766,9 @@ class ByteStream:
         if self._pending is None:
             return await self._read()
         chunk = await self._pending
-        if time.time() >= self._until:
+        stream = self._response.stream
+        if time.time() >= self._until or (isinstance(stream, Bounded) and stream.expired):
+            await self._transport.closing(self._response.aclose(), self._until)
             raise timeout_error(self._operation)
         self._pending = self._prefetch()
         return chunk

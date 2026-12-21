@@ -314,12 +314,15 @@ async def test_download_decoding_failure_is_a_network_error(sdk):
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize("pause", ["before", "between", "disconnect"])
-async def test_paused_download_keeps_first_failure(sdk, pause):
+@pytest.mark.parametrize("pause", ["before", "between", "disconnect", "slow clock"])
+async def test_paused_download_keeps_first_failure(sdk, pause, monkeypatch):
     client, answers, requests = sdk
     body = Lines(["a"] if pause == "disconnect" else ["a", "b"], hang=False, broken=pause == "disconnect")
     answers.append(httpx.Response(200, stream=body))
-    if pause == "before":
+    if pause == "slow clock":
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now)
+    if pause in ("before", "slow clock"):
         stream = await result(client.storage.objects.get_stream("b", "k", timeout=0.1))
     else:
         stream = await result(client.files.download_tar("sb_a", ["a"], deadline=time.time() + 0.1))
@@ -332,7 +335,7 @@ async def test_paused_download_keeps_first_failure(sdk, pause):
         else:
             await anext(stream)
     assert caught.value.code == ("network_error" if pause == "disconnect" else "timeout")
-    assert caught.value.operation == ("getObject" if pause == "before" else "pullFiles")
+    assert caught.value.operation == ("getObject" if pause in ("before", "slow clock") else "pullFiles")
     assert len(requests) == 1
 
 
