@@ -5,19 +5,21 @@
 //   crates-publish   the same crates: cargo publish, then tag
 //   go-preflight     the Go SDK when its module tag is missing: check the module path and major version, build and vet
 //   go-publish       tag HEAD and request the version from the Go module proxy
-//   sdk-version-sync sets the Python and Rust SDK versions and lockfiles from @kyora-sh/sdk, run by version-packages
+//   sdk-version-sync sets the Python, Rust and Java SDK versions from @kyora-sh/sdk, run by version-packages
 //   pypi-preflight   the Python SDK, when PyPI lacks its version's wheel or sdist: uv build, twine check
 //   pypi-build       the same: the missing files into packages/sdk/python/dist for the publish action, built from the
 //                    commit an interrupted upload came from
 //   pypi-finish      once PyPI shows both files: tag and create a GitHub release
+//   maven-preflight  the Java SDK when its pom is missing: package the jars, pom and checksums for upload
+//   maven-publish    upload the staged files, update maven-metadata.xml and tag
 // Preflights write the pending count to $GITHUB_OUTPUT. Publish steps check every package before publishing any.
 // A version published by an earlier run but left without its tag or GitHub release is finished on the next run:
 // its tag goes on the commit the registry says it was built from (npm's gitHead, crates' .cargo_vcs_info.json,
-// the Python SDK's Source project URL).
+// the Python SDK's Source project URL, the Java SDK's pom scm tag).
 import { $ } from "bun"
 import { appendFile, mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 
 const root = join(import.meta.dir, "../..")
 $.cwd(root)
@@ -325,6 +327,8 @@ const RUST_NAME = "kyora"
 const GO_PATH = "packages/sdk/go"
 const GO_MODULE = `github.com/kyora-sh/kyora/${GO_PATH}`
 const PYTHON_DIR = join(root, "packages/sdk/python")
+const JAVA_DIR = join(root, "packages/sdk/java")
+const POM = join(JAVA_DIR, "pom.xml")
 const TS_SDK_DIR = join(root, "packages/sdk/typescript")
 const PYPI_NAME = "kyora"
 const SOURCE_URL = "https://github.com/kyora-sh/kyora/tree/"
@@ -366,6 +370,23 @@ export const withPyprojectVersion = (text: string, version: string) => project(t
 const cargoPackage = (text: string) => tomlVersion(text, "[package]", "Cargo.toml")
 export const cargoVersion = (text: string) => cargoPackage(text).version
 export const withCargoVersion = (text: string, version: string) => cargoPackage(text).withVersion(version)
+
+const javaCoordinate = /(<groupId>sh\.kyora<\/groupId>\s*<artifactId>kyora-sdk<\/artifactId>\s*<version>)([^<]+)<\/version>/
+
+export function pomVersion(text: string): string {
+  const version = javaCoordinate.exec(text)?.[2]
+  if (!version) throw new Error("pom.xml has no sh.kyora:kyora-sdk version")
+  return version
+}
+
+export function withPomVersion(text: string, version: string) {
+  pomVersion(text)
+  return text.replace(javaCoordinate, `$1${version}</version>`)
+}
+
+export function withJavaReadmeVersion(text: string, version: string) {
+  return withPomVersion(text, version).replace(/(sh\.kyora:kyora-sdk:)[^"]+"/, `$1${version}"`)
+}
 
 function cargoLockEntry(text: string, name: string) {
   const entries = text.split(/(?=^\[\[package\]\]$)/m)
@@ -430,14 +451,17 @@ async function sdkVersionSync() {
   const uvLock = join(PYTHON_DIR, "uv.lock")
   const manifest = join(root, "packages/sdk/rust/Cargo.toml")
   const cargoLock = join(root, "Cargo.lock")
+  const javaReadme = join(JAVA_DIR, "README.md")
   await Bun.write(pyproject, withPyprojectVersion(await Bun.file(pyproject).text(), python))
   await Bun.write(uvLock, withLockVersion(await Bun.file(uvLock).text(), PYPI_NAME, python))
   await Bun.write(manifest, withCargoVersion(await Bun.file(manifest).text(), ts))
   await Bun.write(cargoLock, withCargoLockVersion(await Bun.file(cargoLock).text(), RUST_NAME, ts))
-  console.log(`${PYPI_NAME}: ${python}, ${RUST_NAME}: ${ts} (@kyora-sh/sdk ${ts})`)
+  await Bun.write(POM, withPomVersion(await Bun.file(POM).text(), ts))
+  await Bun.write(javaReadme, withJavaReadmeVersion(await Bun.file(javaReadme).text(), ts))
+  console.log(`${PYPI_NAME}: ${python}, ${RUST_NAME}: ${ts}, kyora-sdk: ${ts} (@kyora-sh/sdk ${ts})`)
 }
 
-export function checkSdkVersion(sdk: "python" | "rust", version: string, ts: string) {
+export function checkSdkVersion(sdk: "python" | "rust" | "java", version: string, ts: string) {
   if (version !== (sdk === "python" ? pep440(ts) : ts)) throw new Error(`packages/sdk/${sdk} is ${version} but @kyora-sh/sdk is ${ts}: run bun .github/scripts/release.ts sdk-version-sync`)
 }
 
@@ -599,6 +623,131 @@ async function pypiFinish() {
   await summary(`- pypi: published ${PYPI_NAME}==${state.version}`)
 }
 
+const MAVEN_PATH = "sh/kyora/kyora-sdk"
+const MAVEN_METADATA = `${MAVEN_PATH}/maven-metadata.xml`
+const MAVEN_REPOSITORY = join(JAVA_DIR, "target/repository")
+const MAVEN_HASHES = ["md5", "sha1", "sha256", "sha512"] as const
+
+export const mavenTag = (version: string) => `maven/kyora-sdk@${version}`
+
+export function pomCommit(text: string) {
+  const { project } = Bun.XML.parse(text) as { project: { scm?: { tag?: string } } }
+  return project.scm?.tag?.trim()
+}
+
+export function withPomCommit(text: string, commit: string) {
+  const stamped = text.replace(/<scm>[\s\S]*?<\/scm>/, scm => scm.replace(/<tag>[^<]*<\/tag>/, `<tag>${commit}</tag>`))
+  if (pomCommit(stamped) !== commit) throw new Error("pom.xml has no scm tag")
+  return stamped
+}
+
+export function mavenChecksums(data: Uint8Array) {
+  return Object.fromEntries(MAVEN_HASHES.map(hash => [hash, new Bun.CryptoHasher(hash).update(data).digest("hex")]))
+}
+
+const mavenBase = (version: string) => `${MAVEN_PATH}/${version}/kyora-sdk-${version}`
+const mavenArtifacts = (version: string) => [".jar", "-sources.jar", "-javadoc.jar", ".pom"].map(suffix => mavenBase(version) + suffix)
+const withChecksums = (key: string) => [...MAVEN_HASHES.map(hash => `${key}.${hash}`), key]
+
+/** upload order: the pom makes the version visible */
+export const mavenFiles = (version: string) => mavenArtifacts(version).flatMap(withChecksums)
+
+export function mavenVersions(xml: string): string[] {
+  const { metadata } = Bun.XML.parse(xml) as { metadata: { versioning: { versions: { version: string | string[] } } } }
+  const versions = metadata.versioning.versions.version
+  return Array.isArray(versions) ? versions : [versions]
+}
+
+export function mavenMetadata(current: string | undefined, version: string, now: Date) {
+  const versions = current === undefined ? [] : mavenVersions(current)
+  if (versions.includes(version)) return undefined
+  versions.push(version)
+  versions.sort(Bun.semver.order)
+  const versioning = {
+    latest: versions.at(-1),
+    release: versions.findLast(v => !prerelease(v)),
+    versions: { version: versions },
+    lastUpdated: now.toISOString().replace(/\D/g, "").slice(0, 14),
+  }
+  const metadata = { groupId: "sh.kyora", artifactId: "kyora-sdk", versioning }
+  return `<?xml version="1.0" encoding="UTF-8"?>\n${Bun.XML.stringify({ metadata }, null, 2)}\n`
+}
+
+async function mavenRead(key: string) {
+  return retry(`maven ${key}`, async () => {
+    const response = await fetch(`https://maven.kyora.sh/${key}`, { headers: { "cache-control": "no-cache" } })
+    if (response.status === 200) return response.text()
+    if (response.status === 404) return undefined
+    throw new Error(`maven.kyora.sh answered ${response.status}`)
+  })
+}
+
+async function mavenState() {
+  const version = pomVersion(await Bun.file(POM).text())
+  checkSdkVersion("java", version, await sdkVersion())
+  const name = mavenTag(version)
+  const pom = await mavenRead(`${mavenBase(version)}.pom`)
+  const published = pom !== undefined
+  const pending = needsRelease({ published, tagged: await tagged(name), released: true })
+  const commit = published && pending ? publishedCommit(name, pomCommit(pom), "the pom's scm tag") : undefined
+  return { version, name, pending, published, commit }
+}
+
+async function stageMavenFile(key: string, data: Uint8Array) {
+  const file = join(MAVEN_REPOSITORY, key)
+  await Bun.write(file, data)
+  for (const [hash, digest] of Object.entries(mavenChecksums(data))) await Bun.write(`${file}.${hash}`, digest)
+}
+
+async function mavenBuild(version: string) {
+  const original = await Bun.file(POM).text()
+  await Bun.write(POM, withPomCommit(original, await head()))
+  try {
+    await $`./mvnw -B -ntp package`.cwd(JAVA_DIR)
+    await rm(MAVEN_REPOSITORY, { recursive: true, force: true })
+    for (const key of mavenArtifacts(version)) {
+      const file = key.endsWith(".pom") ? POM : join(JAVA_DIR, "target", basename(key))
+      await stageMavenFile(key, await Bun.file(file).bytes())
+    }
+  } finally {
+    await Bun.write(POM, original)
+  }
+}
+
+async function mavenPreflight() {
+  const state = await mavenState()
+  if (!state.published) await mavenBuild(state.version)
+  if (!state.pending) await summary("- maven: nothing to publish")
+  else await summary(`- maven: ${state.name} ${state.published ? "is published but not tagged yet" : "ready"}`)
+  await output("maven", state.pending ? "1" : "0")
+  await output("publish", state.published ? "0" : "1")
+}
+
+async function mavenUpload(key: string) {
+  const endpoint = Bun.env.MAVEN_R2_ENDPOINT
+  if (!endpoint) throw new Error("MAVEN_R2_ENDPOINT is unset")
+  const type = key.endsWith(".jar") ? "application/java-archive" : key.endsWith(".pom") || key.endsWith(".xml") ? "application/xml" : "text/plain"
+  const cache = key.startsWith(MAVEN_METADATA) ? "no-cache" : "public, max-age=31536000, immutable"
+  const condition = key.endsWith(".pom") ? ["--if-none-match", "*"] : []
+  const file = join(MAVEN_REPOSITORY, key)
+  await $`AWS_REQUEST_CHECKSUM_CALCULATION=when_required aws s3api put-object --endpoint-url ${endpoint} --region auto --bucket kyora-maven --key ${key} --body ${file} --content-type ${type} --cache-control ${cache} ${condition}`
+}
+
+async function mavenPublish() {
+  const state = await mavenState()
+  if (!state.pending) return summary("- maven: nothing to publish")
+  if (!state.published) {
+    for (const key of mavenFiles(state.version)) await mavenUpload(key)
+  }
+  const metadata = mavenMetadata(await mavenRead(MAVEN_METADATA), state.version, new Date())
+  if (metadata !== undefined) {
+    await stageMavenFile(MAVEN_METADATA, new TextEncoder().encode(metadata))
+    for (const key of withChecksums(MAVEN_METADATA)) await mavenUpload(key)
+  }
+  await tag(state.name, async () => state.commit ?? head(), state.version)
+  await summary(`- maven: published ${state.name}`)
+}
+
 const steps: Record<string, () => Promise<unknown>> = {
   "npm-preflight": npmPreflight,
   "npm-publish": npmPublish,
@@ -610,6 +759,8 @@ const steps: Record<string, () => Promise<unknown>> = {
   "pypi-preflight": pypiPreflight,
   "pypi-build": pypiBuildStep,
   "pypi-finish": pypiFinish,
+  "maven-preflight": mavenPreflight,
+  "maven-publish": mavenPublish,
 }
 
 if (import.meta.main) {
