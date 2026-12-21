@@ -1,0 +1,61 @@
+#![doc = include_str!("../README.md")]
+
+use serde::{Deserialize, Deserializer};
+use std::time::Duration;
+
+macro_rules! redacted_debug {
+    ($($name:ty),+ $(,)?) => {$(
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+    )+};
+}
+
+mod error;
+mod exec;
+mod files;
+mod http;
+mod resources;
+mod sandbox;
+mod storage;
+mod transfer;
+
+#[rustfmt::skip]
+pub mod wire;
+
+pub use error::{Class, Detached, Error};
+pub use exec::{Exec, ExecEvent, ExecOptions, ExecResult, ExecStream, Offsets, Truncated};
+pub use files::{Entry, File, Files};
+pub use http::{
+    Answer, Body, ByteStream, CallOptions, CancellationToken, Client, ClientOptions, Headers,
+    Input, Retry, RetryOptions, UsageOptions,
+};
+pub use resources::{Domains, Networks, Pages, Ports, Scope, Secrets, Tokens};
+pub use sandbox::{
+    ListOptions, ListPage, Placement, Progress, ProgressCallback, SandboxRef, Sandboxes, Snapshots,
+    TicketOptions, WaitOptions,
+};
+pub use storage::{
+    AuditOptions, Buckets, CreateBucketOptions, DeleteBucketOptions, ObjectInfo, ObjectListOptions,
+    ObjectPage, Objects, Storage, StorageKeys,
+};
+pub use transfer::{Upload, UploadOptions};
+pub use wire::{DEFAULT_BASE_URL, SPEC_VERSION};
+
+pub const CREATE_TIMEOUT: Duration = Duration::from_secs(120);
+pub const QUEUE_GRACE: Duration = Duration::from_secs(60);
+pub const POLL_TIMEOUT: Duration = Duration::from_secs(3600);
+pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
+pub const STREAM_TIMEOUT: Option<Duration> = None;
+pub const EXEC_START_TIMEOUT: Duration = Duration::from_secs(120);
+pub const EXEC_ATTACH_TIMEOUT: Duration = Duration::from_secs(30);
+pub const EXEC_IDLE: Duration = Duration::from_secs(60);
+pub const REATTACH_WINDOW: Duration = Duration::from_secs(120);
+
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;

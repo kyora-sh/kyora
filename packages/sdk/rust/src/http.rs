@@ -1,0 +1,887 @@
+use crate::{Error, Result, wire::*};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+};
+use bytes::Bytes;
+use futures::{Stream, TryStreamExt};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use reqwest::{
+    Response, Url,
+    header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT},
+};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    fmt::{self, Write},
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::time::{Instant, sleep, sleep_until};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyKind {
+    None,
+    Json,
+    Binary,
+    Ndjson,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ResponseMode {
+    Standard,
+    Accept404,
+    Exec { until: Instant, recover: bool },
+}
+
+pub(crate) struct Operation {
+    pub id: &'static str,
+    pub method: &'static str,
+    pub path: &'static str,
+    pub keyed: bool,
+    pub input: BodyKind,
+    pub content_types: &'static [&'static str],
+    pub output: BodyKind,
+}
+
+fn operation(id: &str) -> Result<&'static Operation> {
+    OPERATIONS
+        .iter()
+        .find(|op| op.id == id)
+        .ok_or_else(|| Error::caller("unknown operation"))
+}
+
+pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
+pub type Headers = BTreeMap<String, String>;
+
+#[non_exhaustive]
+pub enum Body {
+    Json(Value),
+    Bytes(Bytes),
+    Stream(ByteStream),
+}
+
+fn input_error() -> Error {
+    Error::caller("failed to read input stream")
+}
+
+pub(crate) fn byte_stream<E>(
+    stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+) -> ByteStream {
+    Box::pin(stream.map_err(|_| input_error()))
+}
+
+impl Body {
+    pub fn stream<E>(source: impl Stream<Item = Result<Bytes, E>> + Send + 'static) -> Self {
+        Self::Stream(byte_stream(source))
+    }
+}
+
+redacted_debug!(Body, Answer, Input, ClientOptions, CallOptions);
+
+#[derive(Default)]
+pub struct Input {
+    pub path: BTreeMap<String, Value>,
+    pub query: BTreeMap<String, Value>,
+    pub headers: Headers,
+    pub content_type: Option<String>,
+    pub body: Option<Body>,
+}
+
+impl Input {
+    pub fn path(mut self, name: &str, value: impl Into<Value>) -> Self {
+        self.path.insert(name.into(), value.into());
+        self
+    }
+    pub fn query(mut self, name: &str, value: impl Into<Value>) -> Self {
+        self.query.insert(name.into(), value.into());
+        self
+    }
+    pub fn json(mut self, value: impl Serialize) -> Result<Self> {
+        self.body = Some(Body::Json(
+            serde_json::to_value(value).map_err(|_| Error::caller("invalid request body"))?,
+        ));
+        Ok(self)
+    }
+    pub fn bytes(mut self, bytes: Bytes, content_type: &str) -> Self {
+        self.content_type = Some(content_type.into());
+        self.body = Some(Body::Bytes(bytes));
+        self
+    }
+    pub(crate) fn id(id: &str) -> Self {
+        Self::default().path("id", id)
+    }
+}
+
+#[non_exhaustive]
+pub enum Answer {
+    Json(Value),
+    Stream {
+        status: u16,
+        headers: HeaderMap,
+        body: ByteStream,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Retry {
+    pub max_attempts: u32,
+    pub base_delay: Duration,
+    pub max_delay: Duration,
+    pub max_retry_after: Duration,
+}
+impl Default for Retry {
+    fn default() -> Self {
+        Self {
+            max_attempts: 4,
+            base_delay: Duration::from_millis(250),
+            max_delay: Duration::from_secs(5),
+            max_retry_after: Duration::from_secs(30),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RetryOptions {
+    pub max_attempts: Option<u32>,
+    pub base_delay: Option<Duration>,
+    pub max_delay: Option<Duration>,
+    pub max_retry_after: Option<Duration>,
+}
+impl RetryOptions {
+    pub const DISABLED: Self = Self {
+        max_attempts: Some(1),
+        base_delay: None,
+        max_delay: None,
+        max_retry_after: None,
+    };
+    pub fn apply(self, base: Retry) -> Retry {
+        Retry {
+            max_attempts: self.max_attempts.unwrap_or(base.max_attempts),
+            base_delay: self.base_delay.unwrap_or(base.base_delay),
+            max_delay: self.max_delay.unwrap_or(base.max_delay),
+            max_retry_after: self.max_retry_after.unwrap_or(base.max_retry_after),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ClientOptions {
+    pub base_url: String,
+    pub token: Option<String>,
+    pub region: Option<String>,
+    pub user_agent: String,
+    pub timeout: Duration,
+    pub retry: Option<Retry>,
+}
+impl Default for ClientOptions {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_BASE_URL.into(),
+            token: std::env::var("KYORA_TOKEN").ok().filter(|s| !s.is_empty()),
+            region: None,
+            user_agent: format!("kyora-sdk-rust (api {SPEC_VERSION})"),
+            timeout: Duration::from_secs(30),
+            retry: Some(Retry::default()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CancellationToken(tokio_util::sync::CancellationToken);
+
+impl CancellationToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn cancel(&self) {
+        self.0.cancel()
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+    pub async fn cancelled(&self) {
+        self.0.cancelled().await
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UsageOptions {
+    pub month: Option<String>,
+    pub call: CallOptions,
+}
+
+#[derive(Clone, Default)]
+pub struct CallOptions {
+    pub timeout: Option<Duration>,
+    pub deadline: Option<Instant>,
+    pub cancel: CancellationToken,
+    pub retry: Option<RetryOptions>,
+    pub headers: Headers,
+}
+
+impl CallOptions {
+    pub(crate) fn bounded(mut self, fallback: Option<Duration>) -> Self {
+        if let Some(end) = self
+            .timeout
+            .take()
+            .or(fallback)
+            .and_then(|d| Instant::now().checked_add(d))
+        {
+            self.deadline = Some(self.deadline.map_or(end, |d| d.min(end)));
+        }
+        self
+    }
+    pub(crate) fn remaining(&self) -> Duration {
+        self.deadline.map_or(Duration::MAX, |d| {
+            d.saturating_duration_since(Instant::now())
+        })
+    }
+    pub(crate) async fn guard<T>(
+        &self,
+        op: &'static str,
+        f: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        if self.cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        if self.remaining().is_zero() {
+            return Err(Error::timeout(op));
+        }
+        let timer = async {
+            if let Some(d) = self.deadline {
+                sleep_until(d).await
+            } else {
+                std::future::pending::<()>().await
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(Error::cancelled()),
+            _ = timer => Err(Error::timeout(op)),
+            result = f => result,
+        }
+    }
+    pub(crate) async fn pause(&self, op: &'static str, d: Duration) -> Result<()> {
+        self.guard(op, async {
+            sleep(d).await;
+            Ok(())
+        })
+        .await
+    }
+    pub(crate) fn cleanup() -> Self {
+        Self {
+            timeout: Some(Duration::from_secs(5)),
+            ..Self::default()
+        }
+    }
+    pub(crate) fn key(&self, explicit: Option<&str>, input: &Headers) -> Result<Option<String>> {
+        let key = header_key(input)?.or(header_key(&self.headers)?);
+        let explicit = explicit.filter(|s| !s.is_empty());
+        if key.zip(explicit).is_some_and(|(a, b)| a != b) {
+            return Err(Error::caller("conflicting idempotency keys"));
+        }
+        Ok(key.or(explicit).map(str::to_owned))
+    }
+}
+
+fn header_key(headers: &Headers) -> Result<Option<&str>> {
+    let mut key = None;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("idempotency-key") && !value.is_empty() {
+            if key.is_some_and(|k| k != value) {
+                return Err(Error::caller("conflicting idempotency keys"));
+            }
+            key = Some(value.as_str());
+        }
+    }
+    Ok(key)
+}
+
+pub(crate) struct Cleanup(Option<futures::future::BoxFuture<'static, Result<()>>>);
+
+impl Cleanup {
+    pub(crate) fn new(action: impl Future<Output = Result<()>> + Send + 'static) -> Self {
+        Self(Some(Box::pin(action)))
+    }
+
+    pub(crate) async fn finish(mut self, failed: bool, deadline: Option<Instant>) -> bool {
+        let confirmed = match (failed, &mut self.0, deadline) {
+            (true, Some(action), Some(end)) => {
+                if end <= Instant::now() {
+                    return false;
+                }
+                tokio::select! {
+                    biased;
+                    _ = sleep_until(end) => return false,
+                    result = action => result.is_ok(),
+                }
+            }
+            (true, Some(action), None) => action.await.is_ok(),
+            _ => false,
+        };
+        self.0 = None;
+        confirmed
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(action) = self.0.take()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(action);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Client {
+    http: reqwest::Client,
+    pub(crate) config: ClientOptions,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client").finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn fresh_key() -> String {
+    format!("sdk-{}", uuid::Uuid::now_v7())
+}
+
+const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~')
+    .remove(b'!')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')')
+    .remove(b'*');
+
+fn url(base: &str, op: &Operation, input: &Input) -> Result<Url> {
+    let invalid = || Error::invalid(op.id, "invalid path parameter");
+    let mut path = op.path.to_owned();
+    for tail in op.path.split('{').skip(1) {
+        let (name, _) = tail.split_once('}').ok_or_else(invalid)?;
+        let value = match input.path.get(name) {
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => return Err(invalid()),
+        };
+        let encode = |s: &str| {
+            if matches!(s, "." | "..") {
+                return Err(invalid());
+            }
+            Ok(utf8_percent_encode(s, SEGMENT).to_string())
+        };
+        let encoded = if name == "objectKey" {
+            value
+                .split('/')
+                .map(encode)
+                .collect::<Result<Vec<_>>>()?
+                .join("/")
+        } else {
+            encode(&value)?
+        };
+        path = path.replace(&format!("{{{name}}}"), &encoded);
+    }
+    let mut url =
+        Url::parse(&format!("{base}{path}")).map_err(|_| Error::caller("invalid base URL"))?;
+    for (name, value) in &input.query {
+        let values = value
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+        for item in values {
+            if !item.is_null() {
+                url.query_pairs_mut().append_pair(
+                    name,
+                    &item
+                        .as_str()
+                        .map_or_else(|| item.to_string(), str::to_owned),
+                );
+            }
+        }
+    }
+    Ok(url)
+}
+
+pub(crate) fn decode<T: DeserializeOwned>(
+    op: &'static str,
+    status: u16,
+    bytes: &[u8],
+) -> Result<T> {
+    serde_json::from_slice(if bytes.is_empty() { b"null" } else { bytes })
+        .map_err(|_| Error::bad(op, status))
+}
+
+pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> {
+    response.bytes().await.map_err(|_| Error::network(op))
+}
+
+// observe failures during a reader pause while keeping read-ahead bounded
+fn response_stream(id: &'static str, mut response: Response, call: CallOptions) -> ByteStream {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let consumer = call.clone();
+    let reader = tokio::spawn(async move {
+        let pump = async {
+            while let Some(chunk) = response.chunk().await.map_err(|_| Error::network(id))? {
+                if tx.send(chunk).await.is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        };
+        tokio::select! {
+            _ = tx.closed() => Ok(()),
+            result = call.guard(id, pump) => result,
+        }
+    });
+    Box::pin(async_stream::try_stream! {
+        let mut reader = Some(reader);
+        loop {
+            if let Some(ended) = reader.take_if(|r| r.is_finished()) {
+                ended.await.map_err(|_| Error::network(id))??;
+            }
+            let Some(chunk) = consumer.guard(id, async { Ok(rx.recv().await) }).await? else {
+                break;
+            };
+            yield chunk;
+        }
+        if let Some(reader) = reader {
+            reader.await.map_err(|_| Error::network(id))??;
+        }
+    })
+}
+
+fn contains_encoded_token(value: &str, token: &str) -> bool {
+    if value.len() < token.len() {
+        return false;
+    }
+    let mut hex = String::with_capacity(token.len() * 2);
+    for byte in token.bytes() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    let variants = [
+        STANDARD_NO_PAD.encode(token),
+        URL_SAFE_NO_PAD.encode(token),
+        hex,
+    ];
+    let mut text = Cow::Borrowed(value);
+    for depth in 0..=2 {
+        if variants.iter().any(|s| text.contains(s.as_str())) || (depth > 0 && text.contains(token))
+        {
+            return true;
+        }
+        if depth == 2 || !text.contains(['%', '\\']) {
+            break;
+        }
+        let escaped = text
+            .replace("\\u00", "%")
+            .replace("\\x", "%")
+            .replace("\\/", "/")
+            .replace("\\\"", "\"")
+            .replace("\\'", "'")
+            .replace("\\\\", "\\");
+        let decoded = percent_decode_str(&escaped).decode_utf8_lossy();
+        if decoded == text {
+            break;
+        }
+        text = Cow::Owned(decoded.into_owned());
+    }
+    false
+}
+
+impl Client {
+    pub fn accepts_binary(id: &str) -> Result<bool> {
+        Ok(operation(id)?.input == BodyKind::Binary)
+    }
+
+    pub fn new(mut config: ClientOptions) -> Result<Self> {
+        if config
+            .token
+            .as_ref()
+            .is_some_and(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err(Error::caller("token must contain only visible ASCII"));
+        }
+        config.base_url = config.base_url.trim_end_matches('/').into();
+        let base = Url::parse(&config.base_url).map_err(|_| Error::caller("invalid base URL"))?;
+        if !matches!(base.scheme(), "http" | "https")
+            || !base.username().is_empty()
+            || base.password().is_some()
+            || base.query().is_some()
+            || base.fragment().is_some()
+        {
+            return Err(Error::caller("invalid base URL"));
+        }
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()
+            .map_err(|_| Error::caller("cannot initialize HTTP client"))?;
+        Ok(Self { http, config })
+    }
+    pub(crate) fn redact(&self, value: &str) -> String {
+        match &self.config.token {
+            Some(t) if contains_encoded_token(value, t) => "[redacted]".into(),
+            Some(t) => value.replace(t, "[redacted]"),
+            None => value.into(),
+        }
+    }
+    pub(crate) fn retry_after_cap(&self, call: &CallOptions) -> Duration {
+        call.retry
+            .unwrap_or_default()
+            .apply(self.config.retry.unwrap_or_default())
+            .max_retry_after
+    }
+    pub(crate) async fn request<T, F, Fut>(
+        &self,
+        id: &str,
+        input: Input,
+        options: &CallOptions,
+        mode: ResponseMode,
+        reader: F,
+    ) -> Result<T>
+    where
+        F: Fn(Response, u32) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let op = operation(id)?;
+        let id = op.id;
+        let url = url(&self.config.base_url, op, &input)?;
+        let mut headers = HeaderMap::new();
+        let header =
+            |s: &str| HeaderValue::from_str(s).map_err(|_| Error::caller("invalid header value"));
+        headers.insert(USER_AGENT, header(&self.config.user_agent)?);
+        for (name, value) in options.headers.iter().chain(&input.headers) {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| Error::caller("invalid header name"))?;
+            headers.insert(name, header(value)?);
+        }
+        if let Some(token) = &self.config.token {
+            let mut auth = header(&format!("Bearer {token}"))?;
+            auth.set_sensitive(true);
+            headers.insert(AUTHORIZATION, auth);
+        }
+        if op.keyed {
+            let key = options.key(None, &input.headers)?.unwrap_or_else(fresh_key);
+            headers.insert("idempotency-key", header(&key)?);
+        }
+        let method = op
+            .method
+            .parse()
+            .map_err(|_| Error::caller("invalid method"))?;
+        let mut builder = self.http.request(method, url);
+        let mut keyed = op.keyed;
+        let mut input_failed = None;
+        if let Some(body) = input.body {
+            let content_type = input
+                .content_type
+                .as_deref()
+                .or(op.content_types.first().copied())
+                .unwrap_or("application/octet-stream");
+            headers.insert(CONTENT_TYPE, header(content_type)?);
+            builder = match body {
+                Body::Json(value) => {
+                    keyed |=
+                        id == "execCommand" && value["key"].as_str().is_some_and(|k| !k.is_empty());
+                    builder.json(&value)
+                }
+                Body::Bytes(data) => builder.body(data),
+                Body::Stream(stream) => {
+                    let failed = Arc::new(AtomicBool::new(false));
+                    input_failed = Some(failed.clone());
+                    let stream = stream.inspect_err(move |_| failed.store(true, Ordering::Relaxed));
+                    builder.body(reqwest::Body::wrap_stream(stream))
+                }
+            };
+        }
+        let mut request = builder
+            .headers(headers)
+            .build()
+            .map_err(|_| Error::caller("invalid request"))?;
+        let policy = self.config.retry.map_or_else(
+            || RetryOptions::DISABLED.apply(Retry::default()),
+            |base| options.retry.unwrap_or_default().apply(base),
+        );
+        let mut delay = policy.base_delay.min(policy.max_delay);
+        let mut attempt = 1;
+        loop {
+            let next = request.try_clone();
+            let result = options
+                .guard(id, async {
+                    let send = self.http.execute(request);
+                    let response = match mode {
+                        ResponseMode::Exec { until, recover } => {
+                            tokio::time::timeout_at(until, send).await.map_err(|_| {
+                                if recover && !options.remaining().is_zero() {
+                                    Error::network(id)
+                                } else {
+                                    Error::timeout(id)
+                                }
+                            })?
+                        }
+                        _ => send.await,
+                    }
+                    .map_err(|_| {
+                        if input_failed
+                            .as_ref()
+                            .is_some_and(|failed| failed.load(Ordering::Relaxed))
+                        {
+                            input_error()
+                        } else {
+                            Error::network(id)
+                        }
+                    })?;
+                    let status = response.status();
+                    if status.is_success()
+                        || (matches!(mode, ResponseMode::Accept404) && status.as_u16() == 404)
+                    {
+                        return reader(response, attempt).await;
+                    }
+                    if status.is_redirection() {
+                        return Err(Error::bad(id, status.as_u16()));
+                    }
+                    let after = response
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let mut end = options
+                        .deadline
+                        .unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
+                    if let ResponseMode::Exec { until, .. } = mode {
+                        end = end.min(until);
+                    }
+                    let body = tokio::time::timeout_at(end, response.bytes())
+                        .await
+                        .map_err(|_| Error {
+                            incomplete_body: true,
+                            ..Error::timeout(id)
+                        })?;
+                    let mut error = Error::response(
+                        self,
+                        id,
+                        status.as_u16(),
+                        after.as_deref(),
+                        body.as_deref().unwrap_or_default(),
+                    );
+                    error.incomplete_body = body.is_err();
+                    Err(error)
+                })
+                .await;
+            let err = match result {
+                Ok(v) => return Ok(v),
+                Err(e) => e,
+            };
+            let Some(replay) = next else { return Err(err) };
+            let wait = err
+                .retry_after_ms
+                .map(Duration::from_millis)
+                .unwrap_or(delay);
+            if attempt >= policy.max_attempts
+                || !err.retryable
+                || (err.status == 0 && err.code == "timeout")
+                || (!keyed && op.method == "POST" && err.status != 429)
+                || err
+                    .retry_after_ms
+                    .is_some_and(|ms| Duration::from_millis(ms) > policy.max_retry_after)
+                || wait >= options.remaining()
+                || matches!(mode, ResponseMode::Exec {until, ..} if wait >= until.saturating_duration_since(Instant::now()))
+            {
+                return Err(err);
+            }
+            options.pause(id, wait).await?;
+            request = replay;
+            delay = delay.saturating_mul(2).min(policy.max_delay);
+            attempt += 1;
+        }
+    }
+
+    pub(crate) async fn json<T: DeserializeOwned>(
+        &self,
+        id: &str,
+        input: Input,
+        options: CallOptions,
+    ) -> Result<T> {
+        let id = operation(id)?.id;
+        let call = options.bounded(Some(self.config.timeout));
+        self.request(
+            id,
+            input,
+            &call,
+            ResponseMode::Standard,
+            |r, _| async move {
+                let status = r.status().as_u16();
+                decode(id, status, &read(id, r).await?)
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn json_status(
+        &self,
+        id: &'static str,
+        input: Input,
+        options: CallOptions,
+    ) -> Result<(u16, Value)> {
+        let call = options.bounded(None);
+        self.request(
+            id,
+            input,
+            &call,
+            ResponseMode::Standard,
+            |r, _| async move {
+                let status = r.status().as_u16();
+                Ok((status, decode(id, status, &read(id, r).await?)?))
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn void(&self, id: &str, input: Input, options: CallOptions) -> Result<()> {
+        self.json::<Value>(id, input, options).await.map(drop)
+    }
+
+    pub(crate) async fn deleted(
+        &self,
+        id: &str,
+        input: Input,
+        options: CallOptions,
+    ) -> Result<bool> {
+        self.request(
+            id,
+            input,
+            &options.bounded(Some(self.config.timeout)),
+            ResponseMode::Accept404,
+            |r, n| async move { Ok(r.status().as_u16() != 404 || n > 1) },
+        )
+        .await
+    }
+
+    pub(crate) async fn stream(
+        &self,
+        id: &'static str,
+        input: Input,
+        options: CallOptions,
+    ) -> Result<(u16, HeaderMap, ByteStream)> {
+        let fallback = if operation(id)?.method == "HEAD" {
+            Some(self.config.timeout)
+        } else {
+            crate::STREAM_TIMEOUT
+        };
+        let call = options.bounded(fallback);
+        let response = self
+            .request(
+                id,
+                input,
+                &call,
+                ResponseMode::Standard,
+                |r, _| async move { Ok(r) },
+            )
+            .await?;
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        Ok((status, headers, response_stream(id, response, call)))
+    }
+
+    pub async fn call(&self, id: &str, input: Input, options: CallOptions) -> Result<Answer> {
+        let op = operation(id)?;
+        if op.method == "HEAD" || matches!(op.output, BodyKind::Binary | BodyKind::Ndjson) {
+            let (status, headers, body) = self.stream(op.id, input, options).await?;
+            Ok(Answer::Stream {
+                status,
+                headers,
+                body,
+            })
+        } else {
+            self.json(id, input, options).await.map(Answer::Json)
+        }
+    }
+    pub async fn health(&self, options: CallOptions) -> Result<Health> {
+        self.json("getHealth", Input::default(), options).await
+    }
+    pub async fn regions(&self, options: CallOptions) -> Result<RegionList> {
+        self.json("listRegions", Input::default(), options).await
+    }
+    pub async fn me(&self, options: CallOptions) -> Result<Me> {
+        self.json("getMe", Input::default(), options).await
+    }
+    pub async fn usage(&self, options: UsageOptions) -> Result<Usage> {
+        self.json(
+            "getUsage",
+            Input::default().query("month", options.month),
+            options.call,
+        )
+        .await
+    }
+    pub async fn set_default_region(
+        &self,
+        region: Option<&str>,
+        options: CallOptions,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .json::<SetRegionResponse>(
+                "setDefaultRegion",
+                Input::default().json(json!({"region":region}))?,
+                options,
+            )
+            .await?
+            .region)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[test]
+    fn input_key_overrides_call_headers_without_hiding_conflicts() {
+        let mut call = CallOptions::default();
+        call.headers.insert("Idempotency-Key".into(), "call".into());
+        let input = Headers::from([("idempotency-KEY".into(), "input".into())]);
+        assert_eq!(call.key(None, &input).unwrap().as_deref(), Some("input"));
+        let empty = Headers::from([("Idempotency-Key".into(), String::new())]);
+        assert_eq!(call.key(None, &empty).unwrap().as_deref(), Some("call"));
+        assert_eq!(
+            call.key(Some("other"), &Headers::new()).unwrap_err().code,
+            "caller_error"
+        );
+        let mut conflict = input.clone();
+        conflict.insert("Idempotency-Key".into(), "other".into());
+        assert_eq!(call.key(None, &conflict).unwrap_err().code, "caller_error");
+        call.headers = conflict;
+        assert_eq!(call.key(None, &input).unwrap_err().code, "caller_error");
+    }
+
+    #[test]
+    fn dropping_cleanup_without_a_runtime_is_safe() {
+        drop(Cleanup::new(async { panic!("no runtime") }));
+    }
+
+    #[tokio::test]
+    async fn drop_during_cleanup_continues_the_same_operation() {
+        let (resume, wait) = oneshot::channel();
+        let (done, finished) = oneshot::channel();
+        let cleanup = Cleanup::new(async move {
+            wait.await.unwrap();
+            done.send(()).unwrap();
+            Ok(())
+        });
+        let mut action = Box::pin(cleanup.finish(true, None));
+        assert!(futures::poll!(&mut action).is_pending());
+        drop(action);
+        resume.send(()).unwrap();
+        finished.await.unwrap();
+    }
+}

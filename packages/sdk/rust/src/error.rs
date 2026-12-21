@@ -1,0 +1,201 @@
+use crate::{Client, Offsets, wire::ERROR_CODES};
+use serde::Serialize;
+use serde_json::Value;
+use std::{fmt, time::SystemTime};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Class {
+    Transient,
+    Limit,
+    Conflict,
+    NotFound,
+    Auth,
+    Invalid,
+    Unavailable,
+}
+
+#[non_exhaustive]
+pub(crate) enum Retryable {
+    Always(bool),
+    Statuses(&'static [u16]),
+}
+
+pub(crate) struct ErrorCode {
+    pub code: &'static str,
+    #[allow(dead_code)]
+    pub statuses: &'static [u16],
+    pub class: Class,
+    pub retryable: Retryable,
+}
+
+fn classify(code: &str, status: u16) -> (Class, bool) {
+    use Class::*;
+    if let Some(entry) = ERROR_CODES.iter().find(|e| e.code == code) {
+        return (
+            entry.class,
+            match entry.retryable {
+                Retryable::Always(flag) => flag,
+                Retryable::Statuses(statuses) => statuses.contains(&status),
+            },
+        );
+    }
+    match status {
+        0 if code == "exec_error" => (Unavailable, false),
+        0 if code == "caller_error" => (Invalid, false),
+        401 | 403 => (Auth, false),
+        402 | 413 => (Limit, false),
+        404 | 410 => (NotFound, false),
+        409 => (Conflict, false),
+        0 | 429 | 502..=504 => (Transient, true),
+        500..=599 => (Unavailable, false),
+        _ => (Invalid, false),
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Detached {
+    pub exec_id: Option<String>,
+    pub key: Option<String>,
+    pub offsets: Offsets,
+}
+
+#[derive(Debug, Serialize)]
+#[non_exhaustive]
+#[serde(rename_all = "camelCase")]
+pub struct Error {
+    pub code: String,
+    pub class: Class,
+    pub status: u16,
+    pub retryable: bool,
+    pub retry_after_ms: Option<u64>,
+    pub operation: Option<&'static str>,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox_id: Option<String>,
+    #[serde(flatten)]
+    pub detached: Option<Box<Detached>>,
+    #[serde(skip)]
+    pub(crate) refused: bool,
+    #[serde(skip)]
+    pub(crate) incomplete_body: bool,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl Error {
+    pub(crate) fn new(op: &'static str, code: &str, status: u16, detail: &str) -> Self {
+        let (class, retryable) = classify(code, status);
+        Self {
+            code: code.into(),
+            status,
+            class,
+            retryable,
+            message: if op.is_empty() {
+                detail.into()
+            } else {
+                format!("{op}: {detail}")
+            },
+            operation: (!op.is_empty()).then_some(op),
+            sandbox_id: None,
+            detached: None,
+            retry_after_ms: None,
+            refused: false,
+            incomplete_body: false,
+        }
+    }
+
+    pub(crate) fn caller(message: &str) -> Self {
+        Self::new("", "caller_error", 0, message)
+    }
+    pub(crate) fn invalid(op: &'static str, detail: &str) -> Self {
+        Self {
+            class: Class::Invalid,
+            retryable: false,
+            ..Self::new(op, "invalid_request", 0, detail)
+        }
+    }
+    pub(crate) fn bad(op: &'static str, status: u16) -> Self {
+        Self {
+            class: Class::Unavailable,
+            retryable: false,
+            ..Self::new(op, "bad_response", status, "invalid response")
+        }
+    }
+    pub(crate) fn timeout(op: &'static str) -> Self {
+        Self::new(op, "timeout", 0, "the deadline passed")
+    }
+    pub(crate) fn cancelled() -> Self {
+        Self {
+            class: Class::Invalid,
+            ..Self::new("", "cancelled", 0, "call cancelled")
+        }
+    }
+    pub(crate) fn network(op: &'static str) -> Self {
+        Self::new(op, "network_error", 0, "request or response interrupted")
+    }
+
+    pub(crate) fn response(
+        client: &Client,
+        op: &'static str,
+        status: u16,
+        header: Option<&str>,
+        bytes: &[u8],
+    ) -> Self {
+        let fields = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
+        let fallback = format!("http_{status}");
+        let code = fields["error"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&fallback);
+        let text = String::from_utf8_lossy(bytes);
+        let text = text.trim();
+        let detail = fields["message"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| client.redact(s))
+            .unwrap_or_else(|| {
+                if text.is_empty() || text.starts_with('<') {
+                    format!("HTTP {status}")
+                } else {
+                    client.redact(text).chars().take(200).collect()
+                }
+            });
+        let mut err = Self::new(op, code, status, &detail);
+        err.code = client.redact(code);
+        if let Some(flag) = fields["retryable"].as_bool() {
+            err.retryable = flag;
+            err.refused = !flag;
+            if !flag && err.class == Class::Transient {
+                err.class = Class::Limit;
+            }
+        }
+        err.retry_after_ms = fields["retryAfterMs"]
+            .as_f64()
+            .filter(|n| *n >= 0.0)
+            .map(|ms| ms.round() as u64)
+            .or_else(|| retry_after(header?.trim()));
+        err
+    }
+}
+
+fn retry_after(value: &str) -> Option<u64> {
+    if let Ok(seconds) = value.parse::<f64>() {
+        return (seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1000.0).round() as u64);
+    }
+    let time = httpdate::parse_http_date(value).ok()?;
+    Some(
+        time.duration_since(SystemTime::now())
+            .unwrap_or_default()
+            .as_millis() as u64,
+    )
+}
