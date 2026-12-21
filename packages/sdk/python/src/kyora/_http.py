@@ -6,25 +6,30 @@ import math
 import re
 import time
 import uuid
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, TypedDict, TypeVar
 from urllib.parse import quote, urlencode
 
 import httpx
+from pydantic import BaseModel, ValidationError
 
 from ._error_codes import SPEC_VERSION
-from ._errors import KyoraError, from_response, make_error
+from ._errors import ArgumentError, KyoraError, TransientError, from_response, make_error
 from ._operations import OPERATIONS
 
 DEFAULT_BASE_URL = "https://api.kyora.sh"
 USER_AGENT = f"kyora-sdk-python (api {SPEC_VERSION})"
 
+STREAM_TIMEOUT: float | None = None
+ERROR_BODY_TIMEOUT = 30.0
+
 T = TypeVar("T")
+M = TypeVar("M", bound=BaseModel)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Retry:
     """How a call repeats a request that failed in a way that can succeed later."""
 
@@ -36,6 +41,26 @@ class Retry:
     """seconds: the longest backoff"""
     max_retry_after: float = 30.0
     """seconds: a Retry-After longer than this is never waited out; the error is raised instead"""
+
+    def __init__(
+        self,
+        max_attempts: int | None = None,
+        base_delay: float | None = None,
+        max_delay: float | None = None,
+        max_retry_after: float | None = None,
+    ) -> None:
+        if max_attempts is not None:
+            object.__setattr__(self, "max_attempts", max_attempts)
+        if base_delay is not None:
+            object.__setattr__(self, "base_delay", base_delay)
+        if max_delay is not None:
+            object.__setattr__(self, "max_delay", max_delay)
+        if max_retry_after is not None:
+            object.__setattr__(self, "max_retry_after", max_retry_after)
+
+    def _over(self, client: Retry) -> Retry:
+        """only explicitly set fields live on the instance, the defaults live on the class"""
+        return replace(client, **vars(self))
 
 
 DEFAULT_RETRY = Retry()
@@ -85,7 +110,7 @@ SEGMENT = re.compile(r"\{([A-Za-z0-9_]+)\}")
 INF = math.inf
 
 
-def end_of(options: WaitOptions, fallback: float | None = None) -> float:
+def end_of(options: WaitOptions, fallback: float | None = STREAM_TIMEOUT) -> float:
     """the epoch seconds a call must end by, or inf"""
     now = time.time()
     timeout = options.get("timeout", fallback)
@@ -93,6 +118,10 @@ def end_of(options: WaitOptions, fallback: float | None = None) -> float:
     deadline = options.get("deadline")
     by_deadline = INF if deadline is None else deadline.timestamp() if isinstance(deadline, datetime) else deadline
     return min(by_timeout, by_deadline)
+
+
+class ErrorBodyTimeout(TransientError):
+    """The server answered, but its error body did not finish in time."""
 
 
 def timeout_error(operation: str) -> KyoraError:
@@ -110,7 +139,8 @@ def caller_key(operation: str, idempotency_key: str | None, headers: Mapping[str
     if idempotency_key:
         keys.append(idempotency_key)
     if len(set(keys)) > 1:
-        raise ValueError(f"{operation}: two different idempotency keys, {' and '.join(map(repr, dict.fromkeys(keys)))}")
+        values = " and ".join(map(repr, dict.fromkeys(keys)))
+        raise ArgumentError(f"{operation}: two different idempotency keys, {values}")
     return keys[0] if keys else None
 
 
@@ -171,8 +201,8 @@ class Transport:
         retry: Retry | Literal[False],
         user_agent: str,
     ) -> None:
-        if token is not None and not TOKEN.match(token):
-            raise ValueError(
+        if token is not None and not TOKEN.fullmatch(token):
+            raise ArgumentError(
                 "the kyora token has characters an HTTP header can't carry (spaces, line breaks or non-ASCII)"
             )
         self.base_url = base_url
@@ -312,10 +342,12 @@ class Transport:
         """a call whose open response the caller reads (a stream) and closes"""
         return await self._request(operation, parts or RequestParts(), options or {}, None)
 
-    async def json(self, operation: str, parts: RequestParts | None = None, options: CallOptions | None = None) -> Any:
+    async def json(
+        self, operation: str, parts: RequestParts | None = None, options: CallOptions | None = None
+    ) -> JsonResponse:
         """a call whose answer is JSON (or None, on a 204)"""
 
-        async def read(response: httpx.Response, _: int) -> Any:
+        async def read(response: httpx.Response, _: int) -> JsonResponse:
             return read_json(operation, response.status_code, await response.aread())
 
         return await self._request(operation, parts or RequestParts(), options or {}, read)
@@ -330,9 +362,11 @@ class Transport:
         the call's deadline."""
         spec = OPERATIONS[operation]
         streamed = spec["response"] in ("ndjson", "binary")
-        until = end_of(options, None if streamed else self.timeout)
+        until = end_of(options, STREAM_TIMEOUT if streamed else self.timeout)
         override = options.get("retry")
-        retry = None if override is False or self.retry is False else override or self.retry
+        retry = None if override is False or self.retry is False else self.retry
+        if retry and override:
+            retry = override._over(retry)
         headers = dict(options.get("headers") or {})
         keyed = parts.keyed
         if spec["idempotency_key"]:
@@ -340,7 +374,7 @@ class Transport:
             key = caller_key(operation, parts.idempotency_key, options.get("headers"))
             headers["Idempotency-Key"] = key or random_key("sdk-")
             keyed = True
-        replayable = not isinstance(parts.body, AsyncIterable)
+        replayable = spec["body"] != "binary" or isinstance(parts.body, (bytes, str, type(None)))
 
         def repeatable(error: KyoraError) -> bool:
             if not replayable or not error.retryable:
@@ -375,7 +409,8 @@ class Transport:
         attempt: int,
     ):
         """one try: the response read by `reader`, the open response without one, or a KyoraError"""
-        response = await self._once(operation, parts, headers, until)
+        headers_until = until if parts.headers_timeout is None else min(until, time.time() + parts.headers_timeout)
+        response = await self._once(operation, parts, headers, headers_until)
         keep = False
         try:
             if response.is_success or response.status_code in parts.accept:
@@ -386,13 +421,33 @@ class Transport:
                     keep = True
                     return response
                 return await self.within(reader(response, attempt), until, operation)
-            text = (await self.within(response.aread(), until, operation)).decode("utf-8", "replace")
-            raise from_response(operation, response.status_code, text, response.headers.get("retry-after"), time.time())
-        except (httpx.HTTPError, OSError) as caught:
+            until = min(headers_until, time.time() + ERROR_BODY_TIMEOUT) if until == INF else headers_until
+            interrupted = False
+            try:
+                text = (await self.race(response.aread(), left(until))).decode("utf-8", "replace")
+            except (asyncio.TimeoutError, httpx.TimeoutException):
+                raise ErrorBodyTimeout(
+                    f"{operation}: error body timed out", code="timeout", operation=operation
+                ) from None
+            except (httpx.HTTPError, httpx.StreamError, OSError):
+                text = ""
+                interrupted = True
+            error = from_response(
+                operation, response.status_code, text, response.headers.get("retry-after"), time.time()
+            )
+            error._body_interrupted = interrupted
+            raise error
+        except (httpx.HTTPError, httpx.StreamError, OSError) as caught:
             raise self._wrap(operation, "the answer broke off", caught) from None
         finally:
             if not keep:
                 await self.closing(response.aclose(), until)
+
+    async def read_stream(self, operation: str, read: Awaitable[bytes], until: float = INF) -> bytes:
+        try:
+            return await self.within(read, until, operation)
+        except (httpx.HTTPError, httpx.StreamError, OSError) as error:
+            raise self._wrap(operation, "the answer broke off", error) from None
 
     def _wrap(self, operation: str, what: str, error: BaseException) -> KyoraError:
         detail = self.redact(str(error) or type(error).__name__)
@@ -411,7 +466,9 @@ class Transport:
 
     async def _attempt(self, operation: str, parts: RequestParts, extra: Mapping[str, str], until: float):
         spec = OPERATIONS[operation]
-        headers = {"user-agent": self.user_agent, **extra}
+        headers = httpx.Headers({"user-agent": self.user_agent})
+        for name, value in extra.items():
+            headers[name] = value
         if self._token:
             headers["authorization"] = f"Bearer {self._token}"
         content: Any = None
@@ -427,18 +484,18 @@ class Transport:
         remaining = left(until)
         if remaining is not None and remaining <= 0:
             raise timeout_error(operation)
-        bound = min(x for x in (remaining, parts.headers_timeout, INF) if x is not None)
         request = self.client.build_request(spec["method"], url, headers=headers, content=content)
         try:
             sending = self.client.send(request, stream=True, follow_redirects=False)
-            response = await self.race(sending, None if bound == INF else bound, lambda late: late.aclose())
+            response = await self.race(sending, remaining, lambda late: late.aclose())
         except asyncio.TimeoutError:
             raise timeout_error(operation) from None
         if 300 <= response.status_code < 400:
             await self.closing(response.aclose(), until)
             # a redirect would carry the token to wherever it points
+            location = response.headers.get("location", "?")
             raise make_error(
-                f"{operation}: {self.base_url} redirected to {response.headers.get('location', '?')}; check base_url",
+                self.redact(f"{operation}: {self.base_url} redirected to {location}; check base_url"),
                 code="bad_response",
                 status=response.status_code,
                 operation=operation,
@@ -446,12 +503,32 @@ class Transport:
         return response
 
 
-def read_json(operation: str, status: int, data: bytes) -> Any:
-    if status == 204 or not data:
-        return None
+@dataclass
+class JsonResponse:
+    operation: str
+    status: int
+    body: Any
+
+    def invalid(self, reason: str) -> KyoraError:
+        return make_error(
+            f"{self.operation}: {reason}",
+            code="bad_response",
+            status=self.status,
+            operation=self.operation,
+            body=self.body,
+        )
+
+    def load(self, model: type[M]) -> M:
+        try:
+            return model.model_validate(self.body)
+        except ValidationError as error:
+            raise self.invalid(f"the answer does not match the API's schema ({error.error_count()} errors)") from error
+
+
+def read_json(operation: str, status: int, data: bytes) -> JsonResponse:
     try:
-        return json.loads(data)
-    except ValueError:
+        return JsonResponse(operation, status, json.loads(data) if status != 204 and data else None)
+    except (ValueError, RecursionError):
         raise make_error(
             f"{operation}: the answer is not JSON", code="bad_response", status=status, operation=operation
         ) from None

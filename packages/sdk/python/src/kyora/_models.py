@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import model_validator, AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, constr
+from pydantic import field_validator, model_validator, AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, constr
 from typing_extensions import TypeAliasType
 
 
@@ -1475,7 +1475,6 @@ class SecretInjection1(BaseModel):
     """
 
     model_config = ConfigDict(
-        extra='forbid',
         populate_by_name=True,
     )
     type: Literal['header'] | str
@@ -1495,7 +1494,6 @@ class SecretInjection2(BaseModel):
     """
 
     model_config = ConfigDict(
-        extra='forbid',
         populate_by_name=True,
     )
     type: Literal['basic'] | str
@@ -1508,7 +1506,6 @@ class SecretInjection3(BaseModel):
     """
 
     model_config = ConfigDict(
-        extra='forbid',
         populate_by_name=True,
     )
     type: Literal['query'] | str
@@ -2191,6 +2188,10 @@ class SecretDeliveryScope(BaseModel):
     ] = None
 
 
+class SecretScopeResponse(SecretScope):
+    model_config = ConfigDict(extra='ignore')
+
+
 class SecretBinding(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -2206,7 +2207,7 @@ class SecretBinding(BaseModel):
             description='How the egress broker puts the secret into a request, as stored.'
         ),
     ]
-    scope: SecretScope
+    scope: SecretScopeResponse
     enabled: bool
     expires_at: Annotated[
         int | None,
@@ -2226,6 +2227,20 @@ class SecretBinding(BaseModel):
         ),
     ]
 
+    @field_validator('injection', mode='before')
+    @classmethod
+    def injection_variant(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            variants = {'header': SecretInjection1, 'basic': SecretInjection2, 'query': SecretInjection3}
+            kind = value.get('type')
+            if isinstance(kind, str) and kind in variants:
+                return variants[kind].model_validate(value)
+        return value
+
+
+class SecretDeliveryScopeResponse(SecretDeliveryScope):
+    model_config = ConfigDict(extra='ignore')
+
 
 class SecretDelivery(BaseModel):
     model_config = ConfigDict(
@@ -2241,7 +2256,7 @@ class SecretDelivery(BaseModel):
         int | None,
         Field(description="A file's mode (256 for 0400, 288 for 0440); null for env."),
     ]
-    scope: SecretDeliveryScope
+    scope: SecretDeliveryScopeResponse
     enabled: bool
     expires_at: Annotated[
         int | None,
