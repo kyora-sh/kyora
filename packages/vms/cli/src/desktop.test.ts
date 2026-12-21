@@ -338,11 +338,11 @@ test("create --os windows --stealth --open selects windows-desktop and returns i
   expect(desktopCalls()).toHaveLength(1)
 })
 
-test("a Windows display size needs the stealth desktop and is sent with the create", async () => {
+test("a Windows display size needs the desktop image and is sent with the create", async () => {
   const env = platformEnv(server.url.href, { HOME: root })
-  for (const flags of [[], ["--image", "windows-desktop"], ["--stealth", "--image", "windows-ci"]]) {
+  for (const flags of [[], ["--image", "windows-ci"], ["--stealth", "--image", "windows-ci"]]) {
     const result = await cli(["create", "--os", "windows", "--display", "1440p", ...flags], { cwd: root, env })
-    expect(result.stderr).toContain("To set a Windows display size, use --stealth --image windows-desktop.")
+    expect(result.stderr).toContain("To set a Windows display size, use --image windows-desktop.")
     expect(result.code).not.toBe(0)
   }
   expect(calls).toHaveLength(0)
@@ -350,6 +350,9 @@ test("a Windows display size needs the stealth desktop and is sent with the crea
     expect((await cli(["create", "--os", "windows", "--stealth", "--display", size], { cwd: root, env })).code).toBe(0)
     expect(calls.at(-1)?.body).toMatchObject({ os: "windows", stealth: true, image: "windows-desktop", display: { width, height } })
   }
+  expect((await cli(["create", "--os", "windows", "--image", "windows-desktop", "--display", "1440p"], { cwd: root, env })).code).toBe(0)
+  expect(calls.at(-1)?.body).toMatchObject({ os: "windows", image: "windows-desktop", display: { width: 2560, height: 1440 } })
+  expect(calls.at(-1)?.body).not.toHaveProperty("stealth")
 })
 
 test("Windows creates choose the stealth desktop independently of --open and honor --image", async () => {
