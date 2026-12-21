@@ -10,7 +10,7 @@ pip install kyora
 uv add kyora
 ```
 
-Python 3.10 or later. Depends on `httpx` and `pydantic` 2.12 or later.
+Python 3.10 or later. Depends on `httpx` and `pydantic`.
 
 ```python
 from kyora import Kyora

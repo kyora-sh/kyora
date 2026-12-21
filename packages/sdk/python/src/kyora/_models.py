@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import model_validator, AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, constr
+from pydantic import field_validator, model_validator, AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, constr
 from typing_extensions import TypeAliasType
 
 
@@ -955,7 +955,6 @@ class CreateSnapshotRequest(BaseModel):
 
 class Port(BaseModel):
     model_config = ConfigDict(
-        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     label: str
@@ -1000,7 +999,6 @@ class ExposePortRequest(BaseModel):
 
 class LoginResponse(BaseModel):
     model_config = ConfigDict(
-        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     login_url: Annotated[AnyUrl, Field(alias='loginUrl')]
@@ -1051,7 +1049,6 @@ class MissingItem(BaseModel):
 
 class Domain(BaseModel):
     model_config = ConfigDict(
-        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     hostname: str
@@ -1108,7 +1105,6 @@ class CreateDomainRequest(BaseModel):
 
 class Page(BaseModel):
     model_config = ConfigDict(
-        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     name: str
@@ -1358,7 +1354,6 @@ class PresignRequest(BaseModel):
 
 class PresignResponse(BaseModel):
     model_config = ConfigDict(
-        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     url: AnyUrl
@@ -1743,7 +1738,6 @@ class StorageAudit(BaseModel):
 
 class Share(BaseModel):
     model_config = ConfigDict(
-        url_preserve_empty_path=True,
         populate_by_name=True,
     )
     id: str
@@ -2232,6 +2226,16 @@ class SecretBinding(BaseModel):
             description='When the broker last injected it, in epoch milliseconds; null before then.',
         ),
     ]
+
+    @field_validator('injection', mode='before')
+    @classmethod
+    def injection_variant(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            variants = {'header': SecretInjection1, 'basic': SecretInjection2, 'query': SecretInjection3}
+            kind = value.get('type')
+            if isinstance(kind, str) and kind in variants:
+                return variants[kind].model_validate(value)
+        return value
 
 
 class SecretDeliveryScopeResponse(SecretDeliveryScope):

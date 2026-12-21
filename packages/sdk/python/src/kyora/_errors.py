@@ -18,6 +18,14 @@ CLIENT_CODES: dict[str, tuple[ErrorClass, bool]] = {
 }
 
 
+class ArgumentError(ValueError):
+    """An invalid argument supplied to the SDK."""
+
+
+class ArgumentTypeError(TypeError):
+    """An invalid argument type or combination supplied to the SDK."""
+
+
 class KyoraError(Exception):
     """Every failure of a call, as the TypeScript SDK's KyoraError.
 
@@ -154,7 +162,7 @@ def from_response(operation: str, status: int, text: str, retry_after_header: st
     """The KyoraError a non-2xx answer stands for (errors.ts errorFromResponse)."""
     try:
         body = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         body = None
     fields = body if isinstance(body, dict) else {}
     code = fields.get("error") if isinstance(fields.get("error"), str) and fields.get("error") else f"http_{status}"
@@ -162,9 +170,13 @@ def from_response(operation: str, status: int, text: str, retry_after_header: st
     if message is None:
         message = text.strip()[:200] if text.strip() and not text.lstrip().startswith("<") else f"HTTP {status}"
     ms = fields.get("retryAfterMs")
-    if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 0 and ms == ms and ms != float("inf"):
-        after: float | None = round(ms) / 1000
-    else:
+    after = None
+    if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 0 and ms != math.inf:
+        try:
+            after = round(ms) / 1000
+        except OverflowError:
+            pass
+    if after is None:
         after = retry_after_seconds(retry_after_header, now)
     retryable = fields.get("retryable") if isinstance(fields.get("retryable"), bool) else None
     # a transient code the answer itself says waiting won't fix (a lifetime no machine allows) is a limit

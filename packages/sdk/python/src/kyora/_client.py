@@ -13,7 +13,7 @@ import httpx
 from pydantic import BaseModel, TypeAdapter
 from typing_extensions import Unpack
 
-from ._errors import KyoraError, final_refusal, make_error
+from ._errors import ArgumentError, ArgumentTypeError, KyoraError, final_refusal, make_error
 from ._exec import Exec
 from ._http import (
     CLEANUP_TIMEOUT,
@@ -291,7 +291,7 @@ class AsyncKyora:
         retries and idempotency keys work as for every other call. JSON operations answer their parsed
         body; streamed, binary and HEAD ones the open httpx.Response, to read and `aclose`."""
         if operation not in OPERATIONS:
-            raise ValueError(f"{operation}: no such operation")
+            raise ArgumentError(f"{operation}: no such operation")
         spec = OPERATIONS[operation]
         if spec["body"] == "binary" and body is not None and not isinstance(body, (bytes, str, AsyncIterable)):
             if isinstance(body, (bytearray, memoryview)):
@@ -377,7 +377,10 @@ class Sandboxes:
             elif sandbox is not None and isinstance(error, KyoraError):
                 error.sandbox_id = sandbox.id
             raise
-        return await self._wait_in_line(ticket, until, on_queued, owned=not key or replayed is False)
+        retry = (options.get("retry") or DEFAULT_RETRY)._over(self._transport.retry or DEFAULT_RETRY)
+        return await self._wait_in_line(
+            ticket, until, on_queued, owned=not key or replayed is False, max_retry_after=retry.max_retry_after
+        )
 
     async def _leave_line(self, ticket: str) -> None:
         """out of line, so kyora never places a sandbox nobody waits for"""
@@ -387,7 +390,13 @@ class Sandboxes:
             pass
 
     async def _wait_in_line(
-        self, ticket: QueueTicket, until: float, on_queued: Callable[[QueueTicket], Any] | None, *, owned: bool
+        self,
+        ticket: QueueTicket,
+        until: float,
+        on_queued: Callable[[QueueTicket], Any] | None,
+        *,
+        owned: bool,
+        max_retry_after: float,
     ) -> Sandbox:
         failures = 0
 
@@ -408,7 +417,12 @@ class Sandboxes:
                     failures += 1
                     if not lost_on_the_way(error) or failures > QUEUE_RETRIES:
                         raise
-                    await asyncio.sleep(min(5.0, 0.25 * 2**failures, max(0.0, until - time.time())))
+                    delay = error.retry_after
+                    if delay is None:
+                        delay = min(5.0, 0.25 * 2**failures, max(0.0, until - time.time()))
+                    elif delay > max_retry_after or time.time() + delay >= until:
+                        raise
+                    await asyncio.sleep(delay)
                     continue
                 failures = 0
                 if answer.status != 202 or not is_ticket(answer.body):
@@ -723,7 +737,7 @@ class ByteStream:
 
     async def __anext__(self) -> bytes:
         try:
-            return await self._transport.within(self._chunks.__anext__(), self._until, self._operation)
+            return await self._transport.read_stream(self._operation, self._chunks.__anext__(), self._until)
         except BaseException:
             await self._transport.closing(self._response.aclose(), self._until)
             raise
@@ -958,7 +972,7 @@ class Buckets:
         answer reports, so a call retried after its answer was lost leaves that batch uncounted: take it as a
         lower bound. `timeout` and `deadline` bound the whole delete."""
         if not isinstance(force, bool):
-            raise TypeError("deleteBucket: force must be a boolean")
+            raise ArgumentTypeError("deleteBucket: force must be a boolean")
         until = end_of(options, self._transport.timeout)
         call: CallOptions = without(options, "timeout", "deadline")  # type: ignore[assignment]
         if until != math.inf:
@@ -1195,7 +1209,7 @@ class Domains:
         again answers it, pointed at the new target. `dcv`: how the certificate is validated, over HTTP once
         the CNAME is in place (kyora's default) or by a TXT record"""
         if (label is None) == (page is None):
-            raise TypeError("createDomain: give exactly one of label and page")
+            raise ArgumentTypeError("createDomain: give exactly one of label and page")
         fields = {"hostname": hostname, "label": label, "page": page, "dcv": dcv}
         body = {key: value for key, value in fields.items() if value is not None}
         return (await self._transport.json("createDomain", RequestParts(body=body), options)).load(Domain)
@@ -1249,7 +1263,9 @@ class Tokens:
         self._transport = transport
 
     async def list(self, *, org: str | None = None, **options: Unpack[CallOptions]) -> list[Token]:
-        if org:
+        if org == "":
+            raise ArgumentError("org must not be empty")
+        if org is not None:
             answer = await self._transport.json("listOrgTokens", RequestParts(path={"org": org}), options)
         else:
             answer = await self._transport.json("listTokens", None, options)
@@ -1260,7 +1276,9 @@ class Tokens:
     ) -> CreateTokenResponse:
         """a new token; its secret is in the answer only"""
         body = dump(CreateTokenRequest, request)
-        if org:
+        if org == "":
+            raise ArgumentError("org must not be empty")
+        if org is not None:
             answer = await self._transport.json("createOrgToken", RequestParts(path={"org": org}, body=body), options)
         else:
             answer = await self._transport.json("createToken", RequestParts(body=body), options)
@@ -1268,7 +1286,9 @@ class Tokens:
 
     async def delete(self, id: str, *, org: str | None = None, **options: Unpack[CallOptions]) -> None:
         """revokes a token"""
-        if org:
+        if org == "":
+            raise ArgumentError("org must not be empty")
+        if org is not None:
             await self._transport.json("deleteOrgToken", RequestParts(path={"org": org, "id": id}), options)
         else:
             await self._transport.json("deleteToken", RequestParts(path={"id": id}), options)

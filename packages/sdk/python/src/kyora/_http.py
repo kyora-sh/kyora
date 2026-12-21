@@ -16,13 +16,14 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from ._error_codes import SPEC_VERSION
-from ._errors import KyoraError, from_response, make_error
+from ._errors import ArgumentError, KyoraError, TransientError, from_response, make_error
 from ._operations import OPERATIONS
 
 DEFAULT_BASE_URL = "https://api.kyora.sh"
 USER_AGENT = f"kyora-sdk-python (api {SPEC_VERSION})"
 
 STREAM_TIMEOUT: float | None = None
+ERROR_BODY_TIMEOUT = 30.0
 
 T = TypeVar("T")
 M = TypeVar("M", bound=BaseModel)
@@ -119,6 +120,10 @@ def end_of(options: WaitOptions, fallback: float | None = STREAM_TIMEOUT) -> flo
     return min(by_timeout, by_deadline)
 
 
+class ErrorBodyTimeout(TransientError):
+    """The server answered, but its error body did not finish in time."""
+
+
 def timeout_error(operation: str) -> KyoraError:
     return make_error(f"{operation}: the deadline passed", code="timeout", status=0, operation=operation)
 
@@ -134,7 +139,8 @@ def caller_key(operation: str, idempotency_key: str | None, headers: Mapping[str
     if idempotency_key:
         keys.append(idempotency_key)
     if len(set(keys)) > 1:
-        raise ValueError(f"{operation}: two different idempotency keys, {' and '.join(map(repr, dict.fromkeys(keys)))}")
+        values = " and ".join(map(repr, dict.fromkeys(keys)))
+        raise ArgumentError(f"{operation}: two different idempotency keys, {values}")
     return keys[0] if keys else None
 
 
@@ -196,7 +202,7 @@ class Transport:
         user_agent: str,
     ) -> None:
         if token is not None and not TOKEN.fullmatch(token):
-            raise ValueError(
+            raise ArgumentError(
                 "the kyora token has characters an HTTP header can't carry (spaces, line breaks or non-ASCII)"
             )
         self.base_url = base_url
@@ -403,7 +409,8 @@ class Transport:
         attempt: int,
     ):
         """one try: the response read by `reader`, the open response without one, or a KyoraError"""
-        response = await self._once(operation, parts, headers, until)
+        headers_until = until if parts.headers_timeout is None else min(until, time.time() + parts.headers_timeout)
+        response = await self._once(operation, parts, headers, headers_until)
         keep = False
         try:
             if response.is_success or response.status_code in parts.accept:
@@ -414,13 +421,27 @@ class Transport:
                     keep = True
                     return response
                 return await self.within(reader(response, attempt), until, operation)
-            text = (await self.within(response.aread(), until, operation)).decode("utf-8", "replace")
+            until = min(headers_until, time.time() + ERROR_BODY_TIMEOUT) if until == INF else headers_until
+            try:
+                text = (await self.race(response.aread(), left(until))).decode("utf-8", "replace")
+            except (asyncio.TimeoutError, httpx.TimeoutException):
+                raise ErrorBodyTimeout(
+                    f"{operation}: error body timed out", code="timeout", operation=operation
+                ) from None
+            except (httpx.HTTPError, httpx.StreamError, OSError):
+                text = ""
             raise from_response(operation, response.status_code, text, response.headers.get("retry-after"), time.time())
-        except (httpx.HTTPError, OSError) as caught:
+        except (httpx.HTTPError, httpx.StreamError, OSError) as caught:
             raise self._wrap(operation, "the answer broke off", caught) from None
         finally:
             if not keep:
                 await self.closing(response.aclose(), until)
+
+    async def read_stream(self, operation: str, read: Awaitable[bytes], until: float = INF) -> bytes:
+        try:
+            return await self.within(read, until, operation)
+        except (httpx.HTTPError, httpx.StreamError, OSError) as error:
+            raise self._wrap(operation, "the answer broke off", error) from None
 
     def _wrap(self, operation: str, what: str, error: BaseException) -> KyoraError:
         detail = self.redact(str(error) or type(error).__name__)
@@ -439,7 +460,9 @@ class Transport:
 
     async def _attempt(self, operation: str, parts: RequestParts, extra: Mapping[str, str], until: float):
         spec = OPERATIONS[operation]
-        headers = {"user-agent": self.user_agent, **extra}
+        headers = httpx.Headers({"user-agent": self.user_agent})
+        for name, value in extra.items():
+            headers[name] = value
         if self._token:
             headers["authorization"] = f"Bearer {self._token}"
         content: Any = None
@@ -455,18 +478,18 @@ class Transport:
         remaining = left(until)
         if remaining is not None and remaining <= 0:
             raise timeout_error(operation)
-        bound = min(x for x in (remaining, parts.headers_timeout, INF) if x is not None)
         request = self.client.build_request(spec["method"], url, headers=headers, content=content)
         try:
             sending = self.client.send(request, stream=True, follow_redirects=False)
-            response = await self.race(sending, None if bound == INF else bound, lambda late: late.aclose())
+            response = await self.race(sending, remaining, lambda late: late.aclose())
         except asyncio.TimeoutError:
             raise timeout_error(operation) from None
         if 300 <= response.status_code < 400:
             await self.closing(response.aclose(), until)
             # a redirect would carry the token to wherever it points
+            location = response.headers.get("location", "?")
             raise make_error(
-                f"{operation}: {self.base_url} redirected to {response.headers.get('location', '?')}; check base_url",
+                self.redact(f"{operation}: {self.base_url} redirected to {location}; check base_url"),
                 code="bad_response",
                 status=response.status_code,
                 operation=operation,
@@ -499,7 +522,7 @@ class JsonResponse:
 def read_json(operation: str, status: int, data: bytes) -> JsonResponse:
     try:
         return JsonResponse(operation, status, json.loads(data) if status != 204 and data else None)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise make_error(
             f"{operation}: the answer is not JSON", code="bad_response", status=status, operation=operation
         ) from None
