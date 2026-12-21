@@ -197,7 +197,7 @@ class Models {
       return this.type(flat, name, nested, indent, path)
     }
     const flat = this.flatten(schema, path)
-    if (flat.const !== undefined) return this.type({ type: typeof flat.const }, name, nested, indent, path)
+    if (flat.type === undefined && flat.const !== undefined) return this.type({ type: typeof flat.const }, name, nested, indent, path)
     if (isEnum(flat)) {
       nested.set(name, this.enumClass(name, { ...flat, description: undefined }, indent))
       return { name, decoder: `enumOf(${name}::of)` }

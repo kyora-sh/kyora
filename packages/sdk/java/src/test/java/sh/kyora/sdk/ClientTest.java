@@ -142,6 +142,25 @@ class ClientTest {
     }
 
     @Test
+    void cancelFalseLeavesARunningCallAlone() throws Exception {
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        CompletableFuture<Boolean> interrupted = new CompletableFuture<>();
+        CompletableFuture<Void> future = kyora.async(k -> {
+            requests.add("running");
+            release.join();
+            interrupted.complete(Thread.currentThread().isInterrupted());
+            return null;
+        });
+        try {
+            assertEquals("running", requests.poll(5, TimeUnit.SECONDS));
+            assertTrue(future.cancel(false));
+        } finally {
+            release.complete(null);
+        }
+        assertFalse(interrupted.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
     void aFutureFailsWithTheCallsOwnError() {
         Throwable error = kyora.async(Kyora::me).handle((me, failure) -> failure).join();
         assertEquals("bad_request", assertInstanceOf(KyoraException.class, error).code());

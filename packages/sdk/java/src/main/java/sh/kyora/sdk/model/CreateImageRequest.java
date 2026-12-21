@@ -44,8 +44,8 @@ public final class CreateImageRequest extends KyoraModel {
         return require("bytes", read("bytes", LONG));
     }
 
-    public double chunkSize() {
-        return require("chunkSize", read("chunkSize", DOUBLE));
+    public long chunkSize() {
+        return require("chunkSize", read("chunkSize", LONG));
     }
 
     /** The image's non-empty chunks as `[index, sha256, key, storedBytes]`, indexes strictly increasing; a chunk not listed is zeros. `sha256` names the plaintext chunk, `key` the sha256 of its stored (zstd) bytes. */
@@ -82,7 +82,7 @@ public final class CreateImageRequest extends KyoraModel {
             return put("bytes", value, false);
         }
 
-        public Builder chunkSize(double value) {
+        public Builder chunkSize(long value) {
             return put("chunkSize", value, false);
         }
 

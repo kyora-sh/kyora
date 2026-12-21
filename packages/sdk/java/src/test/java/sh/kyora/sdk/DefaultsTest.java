@@ -125,6 +125,17 @@ class DefaultsTest {
     }
 
     @Test
+    void anExpiredReattachWindowBreaksTheStreamBeforeReadingBufferedFrames() throws Exception {
+        Transport transport = new Transport("http://localhost", null, "test", Defaults.TIMEOUT, RetryOptions.NONE, waits);
+        waits.answers.add(new Answer(200, Map.of(), "{\"type\":\"ping\",\"from\":\"cloud\"}\n{\"type\":\"exit\",\"code\":0}\n", true));
+        Transport.Answer answer = transport.send(Operation.ATTACH_EXEC, Transport.Parts.path("id", "sb_a").and("execId", "ex_a"), Transport.Call.until(Bound.NONE));
+        ExecCollector collector = new ExecCollector(10, "ex_a", null, ByteOffsets.START);
+        try (ExecReader reader = new ExecReader(transport, answer, collector, Defaults.EXEC_IDLE.toNanos(), Bound.after(0))) {
+            assertInstanceOf(ExecReader.Broken.class, reader.next());
+        }
+    }
+
+    @Test
     void stalledErrorBodiesCostOneTryByKeyOrId() {
         Exec exec = new Exec(new Transport("http://localhost", null, "test", Defaults.TIMEOUT, RetryOptions.NONE, waits, Duration.ofMillis(40)));
         for (String first : List.of("", "{\"type\":\"started\",\"id\":\"ex_a\",\"resumable\":true}\n")) {

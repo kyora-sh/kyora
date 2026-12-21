@@ -9,6 +9,7 @@
 - Classify unknown server error codes by HTTP status even when they match SDK error names.
 - Reject queue placements without a sandbox id and malformed queued tickets even when an id is present.
 - Reject empty organization scopes on token calls through the returned promise, including token creation.
+- Report an invalid upload path through the promise `files.upload` returns.
 - Expose `KyoraTypeError` and `KyoraRangeError` for local argument errors.
 - Retry interrupted error responses during exec recovery by id or key and include the command id, key and offsets on terminal SDK errors.
 - Apply `maxRetryAfterMs` to exec recovery and return local exec validation errors without entering recovery.

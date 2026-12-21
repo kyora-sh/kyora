@@ -191,7 +191,8 @@ public final class Kyora {
 
     /**
      * Runs calls on a thread of their own: {@code kyora.async(k -> k.sandboxes().create())}.
-     * Cancelling the future interrupts them, which stops the request and cleans up.
+     * Calling {@code cancel(true)} interrupts the running call, which stops the request and cleans up.
+     * Calling {@code cancel(false)} lets a running call finish.
      */
     public <T> CompletableFuture<T> async(Function<Kyora, T> calls) {
         return Background.future(() -> calls.apply(this));

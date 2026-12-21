@@ -22,6 +22,18 @@ test("required, optional and nullable fields differ", () => {
   expect(text).toContain("public Builder c(Long value)")
 })
 
+test("integer constants and enums keep their declared type", () => {
+  const text = generate(spec({ Thing: object({
+    size: { type: "integer", const: 42 },
+    limit: { type: ["integer", "null"], const: 10 },
+    mode: { type: "integer", enum: [256, 288] },
+  }, ["size"]) }))["model/Thing.java"]
+  expect(text).toContain("public long size()")
+  expect(text).toContain("public Builder size(long value)")
+  expect(text).toContain("public Builder limit(Long value)")
+  expect(text).toContain("public Builder mode(long value)")
+})
+
 test("a union of objects is one model that requires only what every variant requires", () => {
   const text = generate(spec({
     Thing: { oneOf: [object({ type: { const: "x" }, name: { type: "string" } }, ["type", "name"]), object({ type: { const: "y" } }, ["type"])] },
