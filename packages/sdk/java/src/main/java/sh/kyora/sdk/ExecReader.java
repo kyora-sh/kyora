@@ -1,0 +1,175 @@
+package sh.kyora.sdk;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.Map;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * Reads the frames of one exec stream to its end or its break. A stream counts as broken when it
+ * ends without an exit, says `detached`, or goes silent once the server has shown it sends
+ * keepalives; and when for as long nothing but the cloud's own keepalives came.
+ */
+final class ExecReader implements AutoCloseable {
+    /** an answer with this header carries a line at least that often */
+    private static final String KEEPALIVE = "x-kyora-keepalive-ms";
+
+    /** how a stream ended */
+    sealed interface Ending permits Exit, Failed, Broken {}
+
+    record Exit(Map<String, Object> frame) implements Ending {}
+
+    record Failed(String message) implements Ending {}
+
+    record Broken(String reason) implements Ending {}
+
+    private final Transport transport;
+    private final Transport.Answer answer;
+    private final ExecCollector collector;
+    private final long idleNanos;
+    private final ByteArrayOutputStream line = new ByteArrayOutputStream();
+    private byte[] chunk = new byte[0];
+    private int position;
+    private boolean armed;
+    private boolean cloudMarks;
+    private long heard = System.nanoTime();
+    private long machine = heard;
+    /** the machine said something new, which gives a later break a fresh reattach window */
+    boolean progressed;
+
+    ExecReader(Transport transport, Transport.Answer answer, ExecCollector collector, long idleNanos) {
+        this.transport = transport;
+        this.answer = answer;
+        this.collector = collector;
+        this.idleNanos = idleNanos;
+        armed = answer.header(KEEPALIVE) != null || collector.execId != null;
+    }
+
+    /** the next ExecOutput, or the Ending; a TimeoutException only at the call's own deadline */
+    Object next() throws InterruptedException, TimeoutException {
+        while (true) {
+            byte[] text = takeLine();
+            if (text != null) {
+                Object event = handle(text);
+                if (event != null) return event;
+                continue;
+            }
+            if (chunk == null) return new Broken("the stream ended without an exit status");
+            if (answer.until().expired()) throw new TimeoutException();
+            long idle = idleLeft();
+            try {
+                chunk = answer.body().next(Math.min(idle, answer.until().left()));
+                position = 0;
+                heard = System.nanoTime();
+            } catch (TimeoutException silent) {
+                if (answer.until().expired()) throw silent;
+                return new Broken("nothing from the sandbox for " + idleNanos / 1_000_000 + " ms");
+            } catch (IOException broken) {
+                return new Broken(transport.describe(broken));
+            }
+        }
+    }
+
+    private long idleLeft() {
+        long now = System.nanoTime();
+        long left = Long.MAX_VALUE;
+        if (armed) left = Math.min(left, heard + idleNanos - now);
+        if (cloudMarks) left = Math.min(left, machine + idleNanos - now);
+        return Math.max(0, left);
+    }
+
+    /** the next whole line, or at the end what is left; null when more has to be read */
+    private byte[] takeLine() {
+        if (chunk == null) {
+            if (line.size() == 0) return null;
+        } else {
+            int end = position;
+            while (end < chunk.length && chunk[end] != '\n') end++;
+            line.write(chunk, position, end - position);
+            position = Math.min(chunk.length, end + 1);
+            if (end == chunk.length) return null;
+        }
+        byte[] out = line.toByteArray();
+        line.reset();
+        return out;
+    }
+
+    private Object handle(byte[] text) {
+        Map<?, ?> frame;
+        try {
+            if (!(Json.parse(text) instanceof Map<?, ?> map)) return null;
+            frame = map;
+        } catch (IOException notJson) {
+            return null;
+        }
+        String type = frame.get("type") instanceof String value ? value : "";
+        if (type.equals("ping") && "cloud".equals(frame.get("from"))) cloudMarks = true;
+        else machine = System.nanoTime();
+        switch (type) {
+            case "stdout", "stderr" -> {
+                return output(type, frame);
+            }
+            case "started" -> {
+                armed = true;
+                collector.started = true;
+                if (Boolean.TRUE.equals(frame.get("resumable")) && frame.get("id") instanceof String id) collector.execId = id;
+                if (frame.get("key") instanceof String key) collector.key = key;
+            }
+            case "attached" -> {
+                armed = true;
+                collector.started = true;
+                if (frame.get("id") instanceof String id) collector.execId = id;
+            }
+            case "gap" -> {
+                if (frame.get("to") instanceof Number to) {
+                    if ("stdout".equals(frame.get("stream"))) collector.gap(ExecOutput.Stream.STDOUT, to.longValue());
+                    if ("stderr".equals(frame.get("stream"))) collector.gap(ExecOutput.Stream.STDERR, to.longValue());
+                }
+                progressed = true;
+            }
+            case "ping" -> {
+                armed = true;
+                if (!"cloud".equals(frame.get("from")) && collector.execId != null) progressed = true;
+            }
+            case "exit" -> {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> exit = (Map<String, Object>) frame;
+                return new Exit(exit);
+            }
+            case "error" -> {
+                return new Failed(frame.get("message") instanceof String message ? message : "unknown");
+            }
+            case "detached" -> {
+                return new Broken(frame.get("reason") instanceof String reason ? reason : "the server let go of the stream");
+            }
+            default -> {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private Object output(String type, Map<?, ?> frame) {
+        byte[] data;
+        if (frame.get("b64") instanceof String text) {
+            try {
+                data = Base64.getDecoder().decode(text);
+            } catch (IllegalArgumentException undecodable) {
+                return new Broken("output that is not base64");
+            }
+        } else {
+            data = frame.get("data") instanceof String text ? text.getBytes(StandardCharsets.UTF_8) : new byte[0];
+        }
+        if (data.length > 0) progressed = true;
+        ExecOutput output = new ExecOutput(type.equals("stdout") ? ExecOutput.Stream.STDOUT : ExecOutput.Stream.STDERR, data);
+        collector.add(output);
+        return output;
+    }
+
+    @Override
+    public void close() {
+        answer.body().close();
+    }
+}
