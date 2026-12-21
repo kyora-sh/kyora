@@ -290,6 +290,21 @@ class FailureTest {
     }
 
     @Test
+    void aQueuePollGivesUpOnADelayPastTheCap() {
+        replies.add(json(202, "{\"status\":\"queued\",\"ticket\":\"t1\"}"));
+        replies.add(json(503, "{\"error\":\"do_reset\",\"retryAfterMs\":31000}"));
+        KyoraException error = assertThrows(KyoraException.class, () -> client().sandboxes().create(CreateSandboxRequest.builder().waitSeconds(100).build()));
+        assertEquals("do_reset", error.code());
+        assertEquals(List.of("POST /v1/sandboxes", "GET /v1/queue/t1", "DELETE /v1/queue/t1"), List.copyOf(requests));
+    }
+
+    @Test
+    void aCreatedAnswerIsNeverATicket() {
+        replies.add(json(201, "{\"status\":\"queued\",\"ticket\":\"t1\"}"));
+        assertMalformed(201, "getQueueTicket", assertThrows(KyoraException.class, () -> client().sandboxes().ticket("t1")));
+    }
+
+    @Test
     void takesTheEnvironmentsTokenAsItIs() {
         for (String token : List.of(" ", TOKEN + "\n", " " + TOKEN)) {
             Kyora.Builder builder = Kyora.builder();

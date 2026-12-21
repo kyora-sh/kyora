@@ -4,10 +4,10 @@ import java.time.Duration;
 
 /** How a call repeats a request that failed in a way that can succeed later. What is left out comes from the client, then the defaults. */
 public final class RetryOptions {
-    /** one try only */
-    public static final RetryOptions NONE = builder().maxAttempts(1).build();
     /** 4 tries, from 250 ms to 5 s apart, waiting out a Retry-After of up to 30 s */
     public static final RetryOptions DEFAULT = builder().maxAttempts(4).baseDelay(Duration.ofMillis(250)).maxDelay(Duration.ofSeconds(5)).maxRetryAfter(Duration.ofSeconds(30)).build();
+    /** one try only; waiting in line for a sandbox still waits out a Retry-After of up to 30 s */
+    public static final RetryOptions NONE = new RetryOptions(1, DEFAULT.baseDelay, DEFAULT.maxDelay, DEFAULT.maxRetryAfter);
 
     private final Integer maxAttempts;
     private final Duration baseDelay;
