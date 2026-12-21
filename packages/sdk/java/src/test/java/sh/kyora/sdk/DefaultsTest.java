@@ -148,7 +148,7 @@ class DefaultsTest {
     @Test
     void pausedDownloadsKeepTheFirstFailure() throws IOException, InterruptedException {
         Kyora kyora = client(Defaults.TIMEOUT);
-        for (String first : List.of("network_error", "cancelled", "timeout")) {
+        for (String first : List.of("network_error", "cancelled", "interrupted", "timeout")) {
             waits.answers.add(new Answer(200, Map.of(), "ab", false));
             CallOptions options = CallOptions.builder().timeout(Duration.ofMillis(200)).build();
             InputStream stream = kyora.storage().objects().getStream("b", "k", options);
@@ -156,9 +156,11 @@ class DefaultsTest {
             if (first.equals("network_error")) waits.subscriber.onError(new IOException("disconnected"));
             if (first.equals("cancelled")) stream.close();
             Thread.sleep(250);
+            if (first.equals("interrupted")) Thread.currentThread().interrupt();
             if (first.equals("timeout")) waits.subscriber.onError(new IOException("late disconnect"));
             RuntimeException failure = assertThrows(RuntimeException.class, stream::read);
-            if (first.equals("cancelled")) assertInstanceOf(CancellationException.class, failure);
+            assertEquals(first.equals("interrupted"), Thread.interrupted());
+            if (first.equals("cancelled") || first.equals("interrupted")) assertInstanceOf(CancellationException.class, failure);
             else assertEquals(first, assertInstanceOf(KyoraException.class, failure).code());
             stream.close();
             assertSame(failure, assertThrows(RuntimeException.class, stream::read));

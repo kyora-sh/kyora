@@ -23,17 +23,19 @@ final class BodyStream extends InputStream {
 
     private boolean fill() {
         while (chunk != null) {
-            if (failure != null || answer.body().earlyBreak() != null) throw stop();
+            if (failure != null) throw failure;
+            if (Thread.currentThread().isInterrupted()) throw stop(true);
+            if (answer.body().earlyBreak() != null) throw stop(false);
             try {
                 answer.until().check();
                 if (position < chunk.length) return true;
                 chunk = answer.body().next(answer.until());
                 position = 0;
             } catch (TimeoutException | IOException ended) {
-                throw stop();
+                throw stop(false);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                throw stop();
+                throw stop(true);
             }
         }
         return false;
@@ -63,13 +65,14 @@ final class BodyStream extends InputStream {
     @Override
     public void close() {
         if (chunk == null) answer.body().close();
-        else stop();
+        else stop(false);
     }
 
-    private synchronized RuntimeException stop() {
+    private synchronized RuntimeException stop(boolean interrupted) {
         if (failure != null) return failure;
         Throwable broken = answer.body().earlyBreak();
-        if (broken != null) failure = transport.network(operation, "the answer broke off", broken);
+        if (interrupted) failure = Transport.cancelled(operation.id());
+        else if (broken != null) failure = transport.network(operation, "the answer broke off", broken);
         else if (answer.until().expired()) failure = KyoraException.timeout(operation.id());
         else failure = new CancellationException(operation.id() + ": the download was cancelled");
         answer.body().close();
