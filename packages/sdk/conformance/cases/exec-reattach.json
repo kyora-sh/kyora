@@ -1,0 +1,138 @@
+{
+  "rules": ["R14","R15"],
+  "calls": [
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"stdout\",\"b64\":\"w6k=\"}\n",
+              "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n",
+              "{\"type\":\"detached\",\"reason\":\"shutdown\"}\n"
+            ]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/execs/ex_a/stream",
+          "query": {"from":"2,1"},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"attached\",\"id\":\"ex_a\",\"running\":true}\n",
+              "{\"type\":\"gap\",\"stream\":\"stdout\",\"from\":2,\"to\":5}\n",
+              "{\"type\":\"stdout\",\"b64\":\"Yg==\"}\n",
+              "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "events": [
+          {"type":"stdout","data":{"base64":"w6k="}},
+          {"type":"stderr","data":{"base64":"YQ=="}},
+          {"type":"stdout","data":{"base64":"Yg=="}}
+        ],
+        "result": {
+          "exitCode": 0,
+          "signal": null,
+          "durationMs": 3,
+          "timedOut": false,
+          "execId": "ex_a",
+          "key": "rejoin",
+          "stdout": {"base64":"w6li"},
+          "stderr": {"base64":"YQ=="},
+          "truncated": {"stdout":true,"stderr":false}
+        }
+      }
+    },
+    {
+      "method": "exec.run",
+      "args": {"sandbox":"sb_a","request":{"cmd":["echo","hi"],"key":"rejoin"}},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {"status":200,"headers":{"content-type":"application/x-ndjson"},"chunks":[]}
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/exec",
+          "json": {"cmd":["echo","hi"],"key":"rejoin","resumable":true},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"started\",\"resumable\":true,\"id\":\"ex_a\",\"key\":\"rejoin\"}\n",
+              "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "exitCode": 0,
+          "signal": null,
+          "durationMs": 3,
+          "timedOut": false,
+          "execId": "ex_a",
+          "key": "rejoin",
+          "stdout": {"base64":""},
+          "stderr": {"base64":""},
+          "truncated": {"stdout":false,"stderr":false}
+        }
+      }
+    },
+    {
+      "method": "exec.attach",
+      "args": {"sandbox":"sb_a","execId":"ex_a"},
+      "options": {"from":{"stdout":4,"stderr":2}},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a/execs/ex_a/stream",
+          "query": {"from":"4,2"},
+          "reply": {
+            "status": 200,
+            "headers": {"content-type":"application/x-ndjson"},
+            "chunks": [
+              "{\"type\":\"attached\",\"id\":\"ex_a\",\"running\":true}\n",
+              "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n",
+              "{\"type\":\"exit\",\"code\":0,\"signal\":null,\"durationMs\":3,\"timedOut\":false,\"bytes\":{\"stdout\":4,\"stderr\":9}}\n"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "events": [{"type":"stderr","data":{"base64":"YQ=="}}],
+        "result": {
+          "exitCode": 0,
+          "signal": null,
+          "durationMs": 3,
+          "timedOut": false,
+          "execId": "ex_a",
+          "key": null,
+          "stdout": {"base64":""},
+          "stderr": {"base64":"YQ=="},
+          "truncated": {"stdout":false,"stderr":true}
+        }
+      }
+    },
+    {
+      "method": "exec.cancel",
+      "args": {"sandbox":"sb_a","execId":"ex_a"},
+      "requests": [{"method":"POST","path":"/v1/sandboxes/sb_a/execs/ex_a/cancel","reply":{"status":200,"json":{"cancelled":true}}}],
+      "expect": {"result":{"cancelled":true}}
+    }
+  ]
+}

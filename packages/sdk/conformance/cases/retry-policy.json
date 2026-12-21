@@ -1,0 +1,93 @@
+{
+  "rules": ["R05","R06","R10"],
+  "client": {"retry":{"maxAttempts":4,"baseDelayMs":80,"maxDelayMs":200}},
+  "calls": [
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"}}
+        },
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"}},
+          "minDelayMs": 70
+        },
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"}},
+          "minDelayMs": 150
+        },
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"}},
+          "minDelayMs": 190
+        }
+      ],
+      "expect": {
+        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "options": {"retry":false},
+      "requests": [{"method":"GET","path":"/v1/me","reply":{"status":503,"json":{"error":"waking","message":"warming up"}}}],
+      "expect": {
+        "error": {"code":"waking","operation":"getMe","class":"transient","status":503,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "me",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/me",
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up","retryable":false}}
+        }
+      ],
+      "expect": {"error":{"code":"waking","operation":"getMe","class":"limit","status":503,"retryable":false,"retryAfterMs":null}}
+    },
+    {
+      "method": "storage.buckets.create",
+      "args": {"name":"docs"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets",
+          "json": {"name":"docs"},
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"}}
+        }
+      ],
+      "expect": {
+        "error": {"code":"waking","operation":"createBucket","class":"transient","status":503,"retryable":true,"retryAfterMs":null}
+      }
+    },
+    {
+      "method": "storage.buckets.create",
+      "args": {"name":"docs"},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets",
+          "json": {"name":"docs"},
+          "reply": {"status":429,"json":{"error":"rate_limited","message":"later"}}
+        },
+        {
+          "method": "POST",
+          "path": "/v1/storage/buckets",
+          "json": {"name":"docs"},
+          "reply": {"status":201,"json":{"name":"docs","region":"west","createdAt":"2026-01-01T00:00:00Z"}}
+        }
+      ],
+      "expect": {"result":{"name":"docs","region":"west","createdAt":"2026-01-01T00:00:00Z"}}
+    }
+  ]
+}

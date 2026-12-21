@@ -1,0 +1,171 @@
+{
+  "rules": ["R11"],
+  "calls": [
+    {
+      "method": "sandboxes.list",
+      "args": {},
+      "options": {"labels":{"env":"test"},"cursor":"x/y","limit":2},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes",
+          "query": {"limit":"2","label":"env=test","cursor":"x/y"},
+          "reply": {
+            "status": 200,
+            "json": {
+              "sandboxes": [
+                {
+                  "id": "sb_a",
+                  "status": "running",
+                  "shareable": false,
+                  "network": "none",
+                  "egressAllow": [],
+                  "vcpus": 1,
+                  "allocatedVcpus": 1,
+                  "memoryMb": 512,
+                  "diskGb": 2,
+                  "image": "base",
+                  "labels": {"env":"test"},
+                  "ttlSeconds": 3600,
+                  "idleSeconds": 60,
+                  "createdAt": "2026-01-01T00:00:00Z",
+                  "expiresAt": "2026-01-02T00:00:00Z"
+                },
+                {
+                  "id": "sb_b",
+                  "status": "running",
+                  "shareable": false,
+                  "network": "none",
+                  "egressAllow": [],
+                  "vcpus": 1,
+                  "allocatedVcpus": 1,
+                  "memoryMb": 512,
+                  "diskGb": 2,
+                  "image": "base",
+                  "labels": {"env":"prod"},
+                  "ttlSeconds": 3600,
+                  "idleSeconds": 60,
+                  "createdAt": "2026-01-01T00:00:00Z",
+                  "expiresAt": "2026-01-02T00:00:00Z"
+                }
+              ],
+              "next_cursor": "more"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": {
+          "items": [
+            {
+              "id": "sb_a",
+              "status": "running",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          ],
+          "nextCursor": "more"
+        }
+      }
+    },
+    {
+      "method": "sandboxes.iterate",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes",
+          "reply": {"status":200,"json":{"sandboxes":[],"next_cursor":"two"}}
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes",
+          "query": {"cursor":"two"},
+          "reply": {
+            "status": 200,
+            "json": {
+              "sandboxes": [
+                {
+                  "id": "sb_a",
+                  "status": "running",
+                  "shareable": false,
+                  "network": "none",
+                  "egressAllow": [],
+                  "vcpus": 1,
+                  "allocatedVcpus": 1,
+                  "memoryMb": 512,
+                  "diskGb": 2,
+                  "image": "base",
+                  "labels": {"env":"test"},
+                  "ttlSeconds": 3600,
+                  "idleSeconds": 60,
+                  "createdAt": "2026-01-01T00:00:00Z",
+                  "expiresAt": "2026-01-02T00:00:00Z"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expect": {
+        "result": [
+          {
+            "id": "sb_a",
+            "status": "running",
+            "shareable": false,
+            "network": "none",
+            "egressAllow": [],
+            "vcpus": 1,
+            "allocatedVcpus": 1,
+            "memoryMb": 512,
+            "diskGb": 2,
+            "image": "base",
+            "labels": {"env":"test"},
+            "ttlSeconds": 3600,
+            "idleSeconds": 60,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "expiresAt": "2026-01-02T00:00:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "method": "sandboxes.iterate",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes",
+          "reply": {"status":200,"json":{"sandboxes":[],"next_cursor":"two"}}
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes",
+          "query": {"cursor":"two"},
+          "reply": {"status":200,"json":{"sandboxes":[],"next_cursor":"two"}}
+        }
+      ],
+      "expect": {
+        "error": {
+          "code": "bad_response",
+          "operation": "listSandboxes",
+          "class": "unavailable",
+          "status": 0,
+          "retryable": false,
+          "retryAfterMs": null
+        }
+      }
+    }
+  ]
+}

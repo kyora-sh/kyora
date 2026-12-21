@@ -1,0 +1,14 @@
+{
+  "rules": ["R01","R02"],
+  "client": {"token":"invalid token"},
+  "calls": [
+    {
+      "method": "me",
+      "args": {},
+      "requests": [],
+      "expect": {
+        "error": {"code":"caller_error","operation":null,"class":"invalid","status":0,"retryable":false,"retryAfterMs":null}
+      }
+    }
+  ]
+}

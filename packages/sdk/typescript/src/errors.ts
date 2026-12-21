@@ -87,10 +87,9 @@ const statusRetryable = (status: number) => status === 0 || status === 429 || st
  * the catalog doesn't know (one newer than this SDK) is taken by its status, as the spec asks.
  */
 export function classify(code: string, status: number): { class: ErrorClass; retryable: boolean } {
-  const client = CLIENT_CODES[code as ClientErrorCode]
-  if (client) return client
-  const entry = (ERROR_CODES as Record<string, ErrorCodeEntry>)[code]
-  if (!entry) return { class: statusClass(status), retryable: statusRetryable(status) }
+  if (Object.hasOwn(CLIENT_CODES, code)) return CLIENT_CODES[code as ClientErrorCode]
+  if (!Object.hasOwn(ERROR_CODES, code)) return { class: statusClass(status), retryable: statusRetryable(status) }
+  const entry: ErrorCodeEntry = ERROR_CODES[code as ErrorCode]
   const retryable = typeof entry.retryable === "boolean" ? entry.retryable : entry.retryable.includes(status)
   return { class: entry.class, retryable }
 }
