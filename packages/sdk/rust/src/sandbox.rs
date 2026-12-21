@@ -43,7 +43,9 @@ impl Placement {
         let placement = decode(op, status, &read(op, response).await?)?;
         let valid = match &placement {
             Self::Queued(t) => status == 202 && t.status == "queued" && !t.ticket.trim().is_empty(),
-            Self::Placed(s) => s.status != "queued" && !s.id.is_empty(),
+            Self::Placed(s) => {
+                (status != 202 || op == "createSandbox") && s.status != "queued" && !s.id.is_empty()
+            }
         };
         if !valid {
             return Err(Error::bad(op, status));
@@ -236,9 +238,10 @@ impl<'a> Sandboxes<'a> {
                     })
                 });
                 options.report(Progress::Queued(&t));
+                let deadline = call.deadline;
                 let result = self.wait_in_line(&t.ticket, call, options).await;
                 if let Some(cleanup) = cleanup {
-                    let _ = cleanup.finish(result.is_err()).await;
+                    cleanup.finish(result.is_err(), deadline).await;
                 }
                 result.map(|s| (s, owned))
             }
@@ -524,9 +527,10 @@ impl<'a> Snapshots<'a> {
         options.call.headers.clear();
         options.idempotency_key = None;
         options.wait = None;
+        let deadline = options.call.deadline;
         let mut result = sandboxes.wait_until_running(sandbox, options).await;
         let deleted = match cleanup {
-            Some(cleanup) => cleanup.finish(result.is_err()).await.is_ok(),
+            Some(cleanup) => cleanup.finish(result.is_err(), deadline).await,
             None => false,
         };
         if !deleted && let Err(error) = &mut result {

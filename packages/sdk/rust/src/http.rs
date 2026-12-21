@@ -280,18 +280,27 @@ impl CallOptions {
             ..Self::default()
         }
     }
-    pub(crate) fn key(&self, other: Option<&str>, extra: &Headers) -> Result<Option<String>> {
-        let mut key = other.filter(|s| !s.is_empty());
-        for (name, value) in self.headers.iter().chain(extra) {
-            if name.eq_ignore_ascii_case("idempotency-key") && !value.is_empty() {
-                if key.is_some_and(|k| k != value) {
-                    return Err(Error::caller("conflicting idempotency keys"));
-                }
-                key = Some(value);
-            }
+    pub(crate) fn key(&self, explicit: Option<&str>, input: &Headers) -> Result<Option<String>> {
+        let key = header_key(input)?.or(header_key(&self.headers)?);
+        let explicit = explicit.filter(|s| !s.is_empty());
+        if key.zip(explicit).is_some_and(|(a, b)| a != b) {
+            return Err(Error::caller("conflicting idempotency keys"));
         }
-        Ok(key.map(str::to_owned))
+        Ok(key.or(explicit).map(str::to_owned))
     }
+}
+
+fn header_key(headers: &Headers) -> Result<Option<&str>> {
+    let mut key = None;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("idempotency-key") && !value.is_empty() {
+            if key.is_some_and(|k| k != value) {
+                return Err(Error::caller("conflicting idempotency keys"));
+            }
+            key = Some(value.as_str());
+        }
+    }
+    Ok(key)
 }
 
 pub(crate) struct Cleanup(Option<futures::future::BoxFuture<'static, Result<()>>>);
@@ -301,13 +310,23 @@ impl Cleanup {
         Self(Some(Box::pin(action)))
     }
 
-    pub(crate) async fn finish(mut self, failed: bool) -> Result<()> {
-        let outcome = match &mut self.0 {
-            Some(action) if failed => action.await,
-            _ => Ok(()),
+    pub(crate) async fn finish(mut self, failed: bool, deadline: Option<Instant>) -> bool {
+        let confirmed = match (failed, &mut self.0, deadline) {
+            (true, Some(action), Some(end)) => {
+                if end <= Instant::now() {
+                    return false;
+                }
+                tokio::select! {
+                    biased;
+                    _ = sleep_until(end) => return false,
+                    result = action => result.is_ok(),
+                }
+            }
+            (true, Some(action), None) => action.await.is_ok(),
+            _ => false,
         };
         self.0 = None;
-        outcome
+        confirmed
     }
 }
 
@@ -827,6 +846,25 @@ mod tests {
     use tokio::sync::oneshot;
 
     #[test]
+    fn input_key_overrides_call_headers_without_hiding_conflicts() {
+        let mut call = CallOptions::default();
+        call.headers.insert("Idempotency-Key".into(), "call".into());
+        let input = Headers::from([("idempotency-KEY".into(), "input".into())]);
+        assert_eq!(call.key(None, &input).unwrap().as_deref(), Some("input"));
+        let empty = Headers::from([("Idempotency-Key".into(), String::new())]);
+        assert_eq!(call.key(None, &empty).unwrap().as_deref(), Some("call"));
+        assert_eq!(
+            call.key(Some("other"), &Headers::new()).unwrap_err().code,
+            "caller_error"
+        );
+        let mut conflict = input.clone();
+        conflict.insert("Idempotency-Key".into(), "other".into());
+        assert_eq!(call.key(None, &conflict).unwrap_err().code, "caller_error");
+        call.headers = conflict;
+        assert_eq!(call.key(None, &input).unwrap_err().code, "caller_error");
+    }
+
+    #[test]
     fn dropping_cleanup_without_a_runtime_is_safe() {
         drop(Cleanup::new(async { panic!("no runtime") }));
     }
@@ -840,7 +878,7 @@ mod tests {
             done.send(()).unwrap();
             Ok(())
         });
-        let mut action = Box::pin(cleanup.finish(true));
+        let mut action = Box::pin(cleanup.finish(true, None));
         assert!(futures::poll!(&mut action).is_pending());
         drop(action);
         resume.send(()).unwrap();
