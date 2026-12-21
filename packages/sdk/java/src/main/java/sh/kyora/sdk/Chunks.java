@@ -17,9 +17,20 @@ final class Chunks implements HttpResponse.BodySubscriber<Chunks>, AutoCloseable
     private static final Object END = new Object();
 
     private final LinkedBlockingQueue<Object> queue = new LinkedBlockingQueue<>();
+    private final Bound until;
+    private volatile Throwable earlyBreak;
     private Flow.Subscription subscription;
     private boolean closed;
     private Object last;
+
+    Chunks(Bound until) {
+        this.until = until;
+    }
+
+    /** a disconnect observed before the deadline, even while a download reader was paused */
+    Throwable earlyBreak() {
+        return earlyBreak;
+    }
 
     @Override
     public CompletionStage<Chunks> getBody() {
@@ -48,6 +59,7 @@ final class Chunks implements HttpResponse.BodySubscriber<Chunks>, AutoCloseable
 
     @Override
     public void onError(Throwable error) {
+        if (!until.expired()) earlyBreak = error;
         queue.add(error);
     }
 

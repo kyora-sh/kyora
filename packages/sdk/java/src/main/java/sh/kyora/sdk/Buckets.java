@@ -59,14 +59,19 @@ public final class Buckets {
         Transport.Call call = Transport.Call.of(options).within(Bound.FOREVER, Bound.of(options, transport.timeout()));
         long deleted = 0;
         while (true) {
-            DeleteBucketResponse answer = transport.json(Operation.DELETE_BUCKET, Transport.Parts.path("name", name).query("force", force ? "true" : null), call, fields -> progress(DeleteBucketResponse.fromMap(fields), force));
+            Transport.Parts parts = Transport.Parts.path("name", name).query("force", force ? "true" : null);
+            DeleteBucketResponse answer = transport.request(Operation.DELETE_BUCKET, parts, call, (response, attempt) ->
+                    Transport.model(Operation.DELETE_BUCKET, response, fields -> progress(DeleteBucketResponse.fromMap(fields), response.status(), force)));
             deleted += answer.objectsDeleted();
             if (answer.done()) return answer.toBuilder().objectsDeleted(deleted).build();
         }
     }
 
-    private static DeleteBucketResponse progress(DeleteBucketResponse answer, boolean force) {
-        if (answer.deleted() != answer.done() || answer.objectsDeleted() < 0 || (!force && !answer.done())) throw new KyoraException("bad_response", 0, "invalid deletion progress");
+    private static DeleteBucketResponse progress(DeleteBucketResponse answer, int status, boolean force) {
+        boolean done = status == 200;
+        if ((!done && (status != 202 || !force)) || answer.done() != done || answer.deleted() != done || answer.objectsDeleted() < 0) {
+            throw new KyoraException("bad_response", 0, "invalid deletion progress");
+        }
         // the sum of all answers is rebuilt from the last one, which needs its name
         answer.name();
         return answer;

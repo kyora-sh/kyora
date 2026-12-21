@@ -1,11 +1,14 @@
 package sh.kyora.sdk;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.Authenticator;
 import java.net.CookieHandler;
 import java.net.ProxySelector;
@@ -114,10 +117,52 @@ class DefaultsTest {
     /** a stream has no timeout of its own, but an error answer that stalls still ends */
     @Test
     void ofErrorAnswers() {
-        assertSeconds(30, Transport.errorBound(null, System.nanoTime(), Bound.NONE).left());
-        assertSeconds(30, Transport.errorBound(Duration.ofMinutes(2), System.nanoTime(), Bound.NONE).left());
-        assertSeconds(10, Transport.errorBound(Duration.ofSeconds(10), System.nanoTime(), Bound.NONE).left());
-        assertSeconds(90, Transport.errorBound(null, System.nanoTime(), Bound.after(Duration.ofSeconds(90))).left());
+        Transport transport = new Transport("http://localhost", null, "test", Defaults.TIMEOUT, RetryOptions.NONE, waits);
+        assertSeconds(30, transport.errorBound(null, System.nanoTime(), Bound.NONE).left());
+        assertSeconds(30, transport.errorBound(Duration.ofMinutes(2), System.nanoTime(), Bound.NONE).left());
+        assertSeconds(10, transport.errorBound(Duration.ofSeconds(10), System.nanoTime(), Bound.NONE).left());
+        assertSeconds(90, transport.errorBound(null, System.nanoTime(), Bound.after(Duration.ofSeconds(90))).left());
+    }
+
+    @Test
+    void stalledErrorBodiesCostOneTryByKeyOrId() {
+        Exec exec = new Exec(new Transport("http://localhost", null, "test", Defaults.TIMEOUT, RetryOptions.NONE, waits, Duration.ofMillis(40)));
+        for (String first : List.of("", "{\"type\":\"started\",\"id\":\"ex_a\",\"resumable\":true}\n")) {
+            waits.answers.add(new Answer(200, Map.of(), first, true));
+            waits.answers.add(new Answer(401, Map.of(), "{", false));
+            waits.answers.add(new Answer(200, Map.of(), "{\"type\":\"exit\",\"code\":0}\n", true));
+            assertTrue(exec.run("sb_a", COMMAND).succeeded());
+        }
+        assertEquals(6, waits.asked.size());
+    }
+
+    @Test
+    void aRedirectDiscardsTheDestinationAndClosesTheBody() {
+        waits.answers.add(new Answer(307, Map.of("location", List.of("/private?key=other")), "", false));
+        KyoraException error = assertThrows(KyoraException.class, client(Defaults.TIMEOUT)::me);
+        assertEquals("bad_response", error.code());
+        assertFalse(error.getMessage().contains("private"));
+        assertTrue(waits.cancelled);
+    }
+
+    @Test
+    void pausedDownloadsKeepTheFirstFailure() throws IOException, InterruptedException {
+        Kyora kyora = client(Defaults.TIMEOUT);
+        for (String first : List.of("network_error", "cancelled", "timeout")) {
+            waits.answers.add(new Answer(200, Map.of(), "ab", false));
+            CallOptions options = CallOptions.builder().timeout(Duration.ofMillis(200)).build();
+            InputStream stream = kyora.storage().objects().getStream("b", "k", options);
+            assertEquals('a', stream.read());
+            if (first.equals("network_error")) waits.subscriber.onError(new IOException("disconnected"));
+            if (first.equals("cancelled")) stream.close();
+            Thread.sleep(250);
+            if (first.equals("timeout")) waits.subscriber.onError(new IOException("late disconnect"));
+            RuntimeException failure = assertThrows(RuntimeException.class, stream::read);
+            if (first.equals("cancelled")) assertInstanceOf(CancellationException.class, failure);
+            else assertEquals(first, assertInstanceOf(KyoraException.class, failure).code());
+            stream.close();
+            assertSame(failure, assertThrows(RuntimeException.class, stream::read));
+        }
     }
 
     @Test
@@ -141,6 +186,8 @@ class DefaultsTest {
         final Deque<Answer> answers = new ArrayDeque<>();
         final List<Long> asked = new ArrayList<>();
         final Semaphore demand = new Semaphore(0);
+        HttpResponse.BodySubscriber<?> subscriber;
+        boolean cancelled;
 
         @Override
         public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
@@ -174,6 +221,7 @@ class DefaultsTest {
                     return Version.HTTP_1_1;
                 }
             });
+            this.subscriber = subscriber;
             subscriber.onSubscribe(new Flow.Subscription() {
                 @Override
                 public void request(long count) {
@@ -181,7 +229,9 @@ class DefaultsTest {
                 }
 
                 @Override
-                public void cancel() {}
+                public void cancel() {
+                    cancelled = true;
+                }
             });
             if (!answer.body().isEmpty()) subscriber.onNext(List.of(ByteBuffer.wrap(answer.body().getBytes(StandardCharsets.UTF_8))));
             if (answer.ends()) subscriber.onComplete();

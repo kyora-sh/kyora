@@ -53,10 +53,15 @@ final class Transport {
     private final List<String> tokenForms;
     private final String userAgent;
     private final Duration timeout;
+    private final Duration errorBodyTimeout;
     private final RetryOptions retry;
     private final HttpClient http;
 
     Transport(String baseUrl, String token, String userAgent, Duration timeout, RetryOptions retry, HttpClient http) {
+        this(baseUrl, token, userAgent, timeout, retry, http, Defaults.ERROR_BODY_TIMEOUT);
+    }
+
+    Transport(String baseUrl, String token, String userAgent, Duration timeout, RetryOptions retry, HttpClient http, Duration errorBodyTimeout) {
         if (token != null && !TOKEN.matcher(token).matches()) {
             throw new IllegalArgumentException("the kyora token has characters an HTTP header can't carry (spaces, line breaks or non-ASCII)");
         }
@@ -65,6 +70,7 @@ final class Transport {
         tokenForms = token == null ? List.of() : tokenForms(token);
         this.userAgent = userAgent;
         this.timeout = timeout;
+        this.errorBodyTimeout = errorBodyTimeout;
         this.retry = retry;
         this.http = http;
     }
@@ -364,9 +370,9 @@ final class Transport {
     }
 
     /** until when an error body may be read: within the time of its headers, and never without a limit */
-    static Bound errorBound(Duration headersTimeout, long sent, Bound until) {
+    Bound errorBound(Duration headersTimeout, long sent, Bound until) {
         Bound headers = headersTimeout == null ? Bound.NONE : new Bound(sent + headersTimeout.toNanos(), true);
-        return headers.and(until.limited() ? until : Bound.after(Defaults.ERROR_BODY_TIMEOUT));
+        return headers.and(until.limited() ? until : Bound.after(errorBodyTimeout));
     }
 
     static void pause(long ms) throws InterruptedException {
@@ -390,7 +396,7 @@ final class Transport {
         request.method(operation.method(), publisher(operation, parts, all));
         all.forEach(request::setHeader);
         until.check();
-        Chunks body = new Chunks();
+        Chunks body = new Chunks(until);
         CompletableFuture<HttpResponse<Chunks>> pending = stop.send(body, () -> http.sendAsync(request.build(), info -> body));
         HttpResponse<Chunks> response;
         try {
@@ -406,8 +412,7 @@ final class Transport {
         int status = response.statusCode();
         if (status >= 300 && status < 400) {
             response.body().close();
-            String location = response.headers().firstValue("location").orElse("?");
-            throw KyoraException.of(operation, "bad_response", status, redact(baseUrl + " redirected to " + location + "; check baseUrl"));
+            throw KyoraException.of(operation, "bad_response", status, "unexpected redirect, check baseUrl");
         }
         return new Answer(status, response.headers(), response.body(), until);
     }
@@ -471,9 +476,11 @@ final class Transport {
         String message = "HTTP " + status;
         if (said.get("message") instanceof String text && !text.isEmpty()) message = redact(text);
         else if (!raw.isEmpty() && !raw.startsWith("<")) message = raw.substring(0, Math.min(200, raw.length()));
-        ErrorClass family = KyoraException.classify(code, status);
+        ErrorCodes.Entry entry = ErrorCodes.find(code);
+        ErrorClass family = entry == null ? ErrorClass.ofStatus(status) : entry.errorClass();
+        boolean canRetry = entry == null ? family == ErrorClass.TRANSIENT : entry.retryable(status);
         KyoraException.Details details = new KyoraException.Details(code, status, operation.id() + ": " + message).displayCode(redact(code))
-                .operation(operation.id()).errorClass(family).retryable(KyoraException.retryable(code, status)).damaged(damaged).body((Map<String, Object>) redactAll(said));
+                .operation(operation.id()).errorClass(family).retryable(canRetry).damaged(damaged).body((Map<String, Object>) redactAll(said));
         if (said.get("retryAfterMs") instanceof Number after && after.doubleValue() >= 0 && Double.isFinite(after.doubleValue())) details.retryAfterMs(Math.round(after.doubleValue()));
         else details.retryAfterMs(parseRetryAfter(answer.header("retry-after"), Instant.now()));
         if (said.get("retryable") instanceof Boolean retryable) {

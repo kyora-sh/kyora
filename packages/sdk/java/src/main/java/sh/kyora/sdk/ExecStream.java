@@ -225,8 +225,7 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
     }
 
     private boolean worthAnotherTry(KyoraException error) {
-        // the command runs, whatever an answer that never arrived whole would have said
-        if (collector.execId != null && error.damaged()) return true;
+        if (error.damaged()) return true;
         if (error.finalRefusal()) return false;
         return error.retryable() || error.retryCode == KyoraException.RetryCode.UNKNOWN_KEY || (collector.execId == null && ambiguous(error));
     }

@@ -3,6 +3,7 @@ package sh.kyora.sdk;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeoutException;
 
 /** A response body as an InputStream that fails with the SDK's own errors. */
@@ -12,6 +13,7 @@ final class BodyStream extends InputStream {
     private final Transport.Answer answer;
     private byte[] chunk = new byte[0];
     private int position;
+    private volatile RuntimeException failure;
 
     BodyStream(Transport transport, Operation operation, Transport.Answer answer) {
         this.transport = transport;
@@ -21,20 +23,17 @@ final class BodyStream extends InputStream {
 
     private boolean fill() {
         while (chunk != null) {
+            if (failure != null || answer.body().earlyBreak() != null) throw stop();
             try {
                 answer.until().check();
                 if (position < chunk.length) return true;
                 chunk = answer.body().next(answer.until());
                 position = 0;
-            } catch (TimeoutException expired) {
-                close();
-                throw KyoraException.timeout(operation.id());
+            } catch (TimeoutException | IOException ended) {
+                throw stop();
             } catch (InterruptedException interrupted) {
-                close();
-                throw Transport.cancelled(operation.id());
-            } catch (IOException broken) {
-                close();
-                throw transport.network(operation, "the answer broke off", broken);
+                Thread.currentThread().interrupt();
+                throw stop();
             }
         }
         return false;
@@ -58,12 +57,22 @@ final class BodyStream extends InputStream {
 
     @Override
     public int available() {
-        return chunk == null ? 0 : chunk.length - position;
+        return chunk == null || failure != null ? 0 : chunk.length - position;
     }
 
     @Override
     public void close() {
-        if (chunk != null) position = chunk.length;
+        if (chunk == null) answer.body().close();
+        else stop();
+    }
+
+    private synchronized RuntimeException stop() {
+        if (failure != null) return failure;
+        Throwable broken = answer.body().earlyBreak();
+        if (broken != null) failure = transport.network(operation, "the answer broke off", broken);
+        else if (answer.until().expired()) failure = KyoraException.timeout(operation.id());
+        else failure = new CancellationException(operation.id() + ": the download was cancelled");
         answer.body().close();
+        return failure;
     }
 }

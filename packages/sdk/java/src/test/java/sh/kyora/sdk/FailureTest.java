@@ -155,10 +155,10 @@ class FailureTest {
     }
 
     @Test
-    void aStalledErrorAnswerEndsARecovery() {
+    void aStalledErrorAnswerByKeyLastsNoLongerThanTheWindow() {
         replies.add(json(200, ""));
         replies.add(open(500, "{"));
-        assertEquals("timeout", assertThrows(KyoraException.class, () -> client().exec().run("sb_a", COMMAND, window(800))).code());
+        assertEquals("stream_lost", assertThrows(ExecDetachedException.class, () -> client().exec().run("sb_a", COMMAND, window(800))).code());
         assertEquals(2, requests.size());
     }
 
@@ -386,6 +386,17 @@ class FailureTest {
     }
 
     @Test
+    void runningOutOfPartsAbortsBeforeTheNextPut() {
+        replies.add(json(201, "{\"uploadId\":\"up_a\",\"maxPartBytes\":65536,\"maxParts\":1}"));
+        replies.add(json(200, "{\"partNumber\":1,\"etag\":\"e1\"}"));
+        replies.add(json(200, "{}"));
+        KyoraException error = assertThrows(KyoraException.class, () -> client().storage().objects().put("b", "k", new byte[Upload.SINGLE_BYTES + 1]));
+        assertEquals("invalid_request", error.code());
+        String path = " /v1/storage/buckets/b/o/k";
+        assertEquals(List.of("POST" + path, "PUT" + path, "DELETE" + path), List.copyOf(requests));
+    }
+
+    @Test
     void pollsWithTheRetriesOfTheCall() {
         Kyora kyora = client(TOKEN, RetryOptions.DEFAULT);
         Duration soon = Duration.ZERO;
@@ -439,6 +450,43 @@ class FailureTest {
     void anOverflowingCancellationAnswerIsNotAnArgumentError() {
         replies.add(json(200, "{\"cancelled\":1e309}"));
         assertMalformed(200, "cancelExec", assertThrows(KyoraException.class, () -> client().exec().cancel("sb_a", "ex_a")));
+    }
+
+    @Test
+    void runningCanBeAbsentButNotNull() {
+        replies.add(json(200, "{\"cancelled\":true,\"running\":null}"));
+        assertMalformed(200, "cancelExec", assertThrows(KyoraException.class, () -> client().exec().cancel("sb_a", "ex_a")));
+    }
+
+    @Test
+    void rawInputOverridesADefaultKeyWithoutHidingConflicts() {
+        Kyora kyora = client();
+        CallOptions options = CallOptions.builder().header("Idempotency-Key", "default").build();
+        CallInput.Builder input = CallInput.builder().body(Map.of()).header("idempotency-key", "chosen");
+        replies.add(exchange -> json(201, "{\"key\":\"" + exchange.getRequestHeaders().getFirst("Idempotency-Key") + "\"}").to(exchange));
+        try (RawResponse response = kyora.call(Operation.CREATE_SANDBOX, input.build(), options)) {
+            assertEquals(Map.of("key", "chosen"), response.json());
+        }
+        CallInput conflict = input.header("IDEMPOTENCY-KEY", "other").build();
+        assertThrows(IllegalArgumentException.class, () -> kyora.call(Operation.CREATE_SANDBOX, conflict, options));
+        assertEquals(1, requests.size());
+    }
+
+    @Test
+    void serverCodesThatMatchSdkNamesUseTheHttpStatus() {
+        Kyora kyora = client(TOKEN, RetryOptions.builder().maxAttempts(2).baseDelay(Duration.ZERO).build());
+        for (String code : List.of("timeout", "network_error", "bad_response", "stream_lost", "exec_error")) {
+            String body = "{\"error\":\"" + code + "\"}";
+            replies.add(json(401, body));
+            KyoraException error = assertThrows(KyoraException.class, kyora::me);
+            assertEquals(code, error.code());
+            assertEquals(ErrorClass.AUTH, error.errorClass());
+            assertFalse(error.retryable());
+            replies.add(json(503, body));
+            replies.add(json(200, "{\"ok\":true}"));
+            assertTrue(kyora.health().ok());
+        }
+        assertEquals(15, requests.size());
     }
 
     @Test
