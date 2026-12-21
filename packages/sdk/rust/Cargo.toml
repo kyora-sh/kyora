@@ -1,13 +1,17 @@
 [package]
 name = "kyora-sdk"
 description = "Async Rust client for the kyora API"
-version.workspace = true
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
-include = ["src/**", "README.md"]
+homepage = "https://kyora.sh"
+readme = "README.md"
+keywords = ["kyora", "sandbox", "microvm", "agents", "sdk"]
+categories = ["api-bindings", "asynchronous"]
+publish = true
+include = ["src/**", "README.md", "LICENSE", "NOTICE"]
 
 [dependencies]
 async-stream.workspace = true

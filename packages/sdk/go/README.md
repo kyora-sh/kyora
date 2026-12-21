@@ -2,12 +2,9 @@
 
 Create sandboxes, run commands, transfer files and manage kyora resources. Requires Go 1.24 or newer and uses only the standard library.
 
-## Install from a checkout
-
-From your application's Go module, point the replacement at this directory.
+## Install
 
 ```sh
-go mod edit -replace github.com/kyora-sh/kyora/packages/sdk/go=../kyora/packages/sdk/go
 go get github.com/kyora-sh/kyora/packages/sdk/go
 ```
 

@@ -1,12 +1,11 @@
 # kyora-sdk
 
-An async Rust client for the kyora API. It uses Tokio and reqwest with rustls. The crate is unpublished. With Rust 1.89 or later, add a path dependency from the workspace root or adjust the path for your project.
+An async Rust client for the kyora API. It uses Tokio and reqwest with rustls. Requires Rust 1.89 or later.
 
-```toml
-[dependencies]
-kyora-sdk = { path = "packages/sdk/rust" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-futures = "0.3"
+```sh
+cargo add kyora-sdk
+cargo add tokio --features macros,rt-multi-thread
+cargo add futures
 ```
 
 ## First command
