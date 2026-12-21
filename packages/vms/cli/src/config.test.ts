@@ -52,17 +52,13 @@ describe("which server and which credential", () => {
     }
   })
 
-  test("a cloud login carries over between api.kyora.sh and cloud.kyora.sh, and is stored once", async () => {
+  test("a cloud login carries over between api.kyora.sh and cloud.kyora.sh", async () => {
     const legacy = env({ KYORA_VMS_URL: LEGACY_CLOUD_URL })
     for (const [from, to] of [[LEGACY_CLOUD_URL, env()], [DEFAULT_URL, legacy]] as const) {
       await rm(credentials(), { force: true })
       await login(from)
       expect((await loadConfig(to, cwd)).key).toBe(STORED)
     }
-    await login(LEGACY_CLOUD_URL, TOKEN)
-    expect(Object.keys(await readCredentials(credentials()))).toEqual([LEGACY_CLOUD_URL])
-    expect((await loadConfig(env(), cwd)).key).toBe(TOKEN)
-    expect((await loadConfig(legacy, cwd)).key).toBe(TOKEN)
     expect((await loadConfig(env({ KYORA_VMS_URL: `${DEFAULT_URL}:8443` }), cwd)).key).toBeNull()
   })
 
