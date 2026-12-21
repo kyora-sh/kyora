@@ -122,7 +122,7 @@ export interface UploadOptions extends CallOptions {
 export type CallInput<O extends OperationId> = ((typeof OPERATIONS)[O]["pathParams"] extends readonly [] ? { path?: Record<string, never> } : { path: Operations[O]["path"] }) & {
   query?: Operations[O]["query"]
   body?: Operations[O]["body"]
-  headers?: Operations[O]["headers"]
+  headers?: Record<string, string>
   contentType?: string
 }
 
@@ -258,7 +258,7 @@ async function deleted(transport: Transport, operation: "deleteSandbox" | "delet
 
 /** a poll that failed on the way, not with the create's outcome: nothing answered, a gateway, or a restart (do_reset) */
 const lostOnTheWay = (error: unknown): error is KyoraError =>
-  error instanceof KyoraError && !finalRefusal(error) && error.code !== "timeout" && (error.status === 0 || error.status === 502 || error.status === 504 || error.code === "do_reset" || (error.retryable && error.code.startsWith("http_")))
+  error instanceof KyoraError && !finalRefusal(error) && ((error.status === 0 && error.code === "network_error") || error.status === 502 || error.status === 504 || error.code === "do_reset" || (error.retryable && error.code.startsWith("http_")))
 
 /** a keyed create's Idempotent-Replayed: null when kyora doesn't say */
 function replayedOf(response: Response): boolean | null {
@@ -267,7 +267,8 @@ function replayedOf(response: Response): boolean | null {
 }
 
 const hasSandboxId = (body: unknown): body is Sandbox =>
-  typeof body === "object" && body !== null && "id" in body && typeof body.id === "string" && !!body.id
+  typeof body === "object" && body !== null && "id" in body && typeof body.id === "string" && !!body.id &&
+  !("status" in body && body.status === "queued")
 
 function isTicket(body: unknown): body is QueueTicket {
   return typeof body === "object" && body !== null && "status" in body && body.status === "queued" &&
@@ -363,7 +364,9 @@ export class Kyora {
     const parts: RequestParts = { body: input.body, ...(input.contentType ? { contentType: input.contentType } : {}) }
     if (input.path) parts.path = input.path as Record<string, string | number>
     if (input.query) parts.query = input.query as RequestParts["query"]
-    const headers = { ...options.headers, ...(input.headers as Record<string, string> | undefined) }
+    const overridden = new Set(Object.keys(input.headers ?? {}).map(name => name.toLowerCase()))
+    const defaults = Object.entries(options.headers ?? {}).filter(([name]) => !overridden.has(name.toLowerCase()))
+    const headers = { ...Object.fromEntries(defaults), ...input.headers }
     if (!Object.hasOwn(OPERATIONS, operation)) throw new KyoraTypeError(`${operation}: unknown operation`)
     const spec = OPERATIONS[operation]
     if (spec.method !== "HEAD" && (spec.response === "json" || spec.response === "none")) return (await this.transport.json(operation, parts, { ...options, headers })) as CallResult<O>
@@ -786,11 +789,11 @@ export class Buckets {
   async delete(name: string, options: { force?: boolean } & CallOptions = {}): Promise<DeleteBucketResponse> {
     const { force = false, ...rest } = options
     if (typeof force !== "boolean") throw new KyoraTypeError("deleteBucket: force must be a boolean")
-    const { timeoutMs: _, ...call } = { ...rest, deadline: endOf(rest, this.transport.config.timeoutMs) }
+    const call = { ...rest, deadline: endOf(rest, this.transport.config.timeoutMs) }
     let objectsDeleted = 0
     for (;;) {
       const { status, body: answer } = await this.transport.jsonWithStatus<DeleteBucketResponse | DeleteBucketProgress>("deleteBucket", { path: { name }, query: { force: force ? "true" : undefined } }, call)
-      if (!answer || typeof answer.done !== "boolean" || answer.deleted !== answer.done || !Number.isSafeInteger(answer.objectsDeleted) || answer.objectsDeleted < 0 || (!force && !answer.done)) {
+      if (!answer || typeof answer.done !== "boolean" || answer.deleted !== answer.done || status !== (answer.done ? 200 : 202) || !Number.isSafeInteger(answer.objectsDeleted) || answer.objectsDeleted < 0 || (!force && !answer.done)) {
         throw new KyoraError({ code: "bad_response", status, message: "deleteBucket: invalid deletion progress", operation: "deleteBucket" })
       }
       objectsDeleted += answer.objectsDeleted
@@ -1015,7 +1018,7 @@ export class Tokens {
   }
 
   /** a new token; its secret is in the answer only */
-  create(request: CreateTokenRequest, options: TokenScope & CallOptions = {}): Promise<CreateTokenResponse> {
+  async create(request: CreateTokenRequest, options: TokenScope & CallOptions = {}): Promise<CreateTokenResponse> {
     const org = organization(options)
     return org ? this.transport.json("createOrgToken", { path: { org }, body: request }, options) : this.transport.json("createToken", { body: request }, options)
   }

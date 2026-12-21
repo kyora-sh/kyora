@@ -76,6 +76,10 @@ export async function readCase(name: string) {
   return data
 }
 
+export function hasKeyBinding(value: unknown): value is { key: string } {
+  return !!value && typeof value === "object" && "key" in value && typeof value.key === "string" && value.key.startsWith("$key:")
+}
+
 export function compare(step: string, expected: unknown, got: unknown) {
   if (!Bun.deepEquals(expected, got, true)) {
     const display = (value: unknown) => JSON.stringify(value, (_, field) =>

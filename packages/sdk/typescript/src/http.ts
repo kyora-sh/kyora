@@ -200,25 +200,47 @@ export class Transport {
       answer.settle()
       throw new KyoraError({ code: "bad_response", status: answer.response.status, message: `${operation}: the answer had no body`, operation })
     }
+    let finished = false
+    let controller: ReadableByteStreamController
+    const settle = () => {
+      finished = true
+      answer.signal?.removeEventListener("abort", abort)
+      answer.settle()
+    }
+    const fail = (error: unknown) => {
+      if (finished) return
+      settle()
+      controller.error(answer.failure(error))
+    }
+    const abort = () => {
+      fail(answer.signal?.reason)
+      reader.cancel().catch(() => {})
+    }
     return new ReadableStream({
       type: "bytes",
-      async pull(controller) {
+      start(stream) {
+        controller = stream
+        reader.closed.catch(fail)
+        if (answer.signal?.aborted) abort()
+        else answer.signal?.addEventListener("abort", abort, { once: true })
+      },
+      async pull() {
         try {
           for (;;) {
             const { done, value } = await reader.read()
+            if (finished) return
             if (done) break
             if (value.byteLength) return controller.enqueue(new Uint8Array(value))
           }
-          answer.settle()
+          settle()
           controller.close()
           controller.byobRequest?.respond(0)
         } catch (error) {
-          answer.settle()
-          controller.error(answer.failure(error))
+          fail(error)
         }
       },
       cancel(reason) {
-        answer.settle()
+        settle()
         return reader.cancel(reason)
       },
     })
@@ -281,7 +303,7 @@ export class Transport {
         if (!(caught instanceof KyoraError)) throw caught
         error = caught
       }
-      if (!retry || attempt >= retry.maxAttempts || !repeatable(error) || error.code === "timeout") throw error
+      if (!retry || attempt >= retry.maxAttempts || !repeatable(error) || (error.status === 0 && error.code === "timeout")) throw error
       const backoff = Math.min(retry.maxDelayMs, retry.baseDelayMs * 2 ** (attempt - 1))
       const wait = error.retryAfterMs ?? backoff
       if (wait > retry.maxRetryAfterMs || Date.now() + wait >= until) throw error
@@ -362,7 +384,8 @@ export class Transport {
     }
     if ((response.status >= 300 && response.status < 400) || response.type === "opaqueredirect") {
       settle()
-      throw new KyoraError({ code: "bad_response", status: response.status, message: this.redact(`${operation}: ${this.config.baseUrl} redirected to ${response.headers.get("location") ?? "?"}; check baseUrl`), operation })
+      response.body?.cancel().catch(() => {})
+      throw new KyoraError({ code: "bad_response", status: response.status, message: `${operation}: unexpected redirect, check baseUrl`, operation })
     }
     if (response.ok || parts.accept?.includes(response.status)) clearTimeout(startTimer)
     else if (!Number.isFinite(until)) deadlineTimer = setTimeout(() => deadline.abort(timeoutError(operation)), 30_000)
