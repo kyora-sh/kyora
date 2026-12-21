@@ -13,7 +13,7 @@ import httpx
 from pydantic import BaseModel, TypeAdapter
 from typing_extensions import Unpack
 
-from ._errors import ArgumentError, ArgumentTypeError, KyoraError, final_refusal, make_error
+from ._errors import ArgumentError, ArgumentTypeError, KyoraError, make_error
 from ._exec import Exec
 from ._http import (
     CLEANUP_TIMEOUT,
@@ -145,14 +145,25 @@ def wait_options(options: Mapping[str, Any]) -> CallOptions:
 def lost_on_the_way(error: KyoraError) -> bool:
     """a poll that failed on the way, not with the create's outcome: nothing answered, a gateway, or a restart"""
     return (
-        not final_refusal(error)
+        error.retryable
         and error.code != "timeout"
         and (error.status in (0, 502, 504) or error.code == "do_reset" or error.code.startswith("http_"))
     )
 
 
-def is_ticket(body: Any) -> bool:
-    return isinstance(body, dict) and body.get("status") == "queued" and isinstance(body.get("ticket"), str)
+def queue_ticket_id(answer: JsonResponse) -> str | None:
+    """a create can also answer 202 with a starting sandbox, but a 202 poll must be a ticket"""
+    if answer.status != 202:
+        return None
+    body = answer.body
+    if not isinstance(body, dict) or body.get("status") != "queued":
+        if answer.operation == "createSandbox":
+            return None
+        raise answer.invalid("expected a queue ticket")
+    ticket = body.get("ticket")
+    if not isinstance(ticket, str) or not ticket.strip():
+        raise answer.invalid("missing queue ticket id")
+    return ticket
 
 
 def replayed_of(response: httpx.Response) -> bool | None:
@@ -351,9 +362,7 @@ class Sandboxes:
             # read inside the call: a body that breaks off is asked again, under the same Idempotency-Key
             answer = read_json("createSandbox", response.status_code, await response.aread())
             replayed = replayed_of(response)
-            if response.status_code == 202 and is_ticket(answer.body):
-                # in line from here on, even when the call ends before the answer reaches it
-                queued = answer.body["ticket"]
+            queued = queue_ticket_id(answer)
             return answer
 
         call: CallOptions = {**options, "timeout": math.inf, "deadline": until}
@@ -425,7 +434,7 @@ class Sandboxes:
                     await asyncio.sleep(delay)
                     continue
                 failures = 0
-                if answer.status != 202 or not is_ticket(answer.body):
+                if queue_ticket_id(answer) is None:
                     return answer.load(Sandbox)
                 queued = answer.load(QueueTicket)
                 await self._transport.within(notify(on_queued, queued), until, "createSandbox")
@@ -440,7 +449,7 @@ class Sandboxes:
         """a queued create's ticket; `wait` long-polls up to that many seconds (at most 30)"""
         parts = RequestParts(path={"ticket": ticket}, query={"wait": wait})
         answer = await self._transport.json("getQueueTicket", parts, options)
-        return answer.load(QueueTicket) if is_ticket(answer.body) else answer.load(Sandbox)
+        return answer.load(QueueTicket) if queue_ticket_id(answer) is not None else answer.load(Sandbox)
 
     async def cancel_ticket(self, ticket: str, **options: Unpack[CallOptions]) -> None:
         await self._transport.json("cancelQueueTicket", RequestParts(path={"ticket": ticket}), options)

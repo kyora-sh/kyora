@@ -196,6 +196,42 @@ async def test_unanswered_exec_start_recovers_by_key(sdk, monkeypatch):
     assert [r.json["key"] for r in requests] == ["run-1", "run-1"]
 
 
+async def test_whitespace_ticket_never_reaches_callbacks_or_cleanup(sdk):
+    from test_retry import ticket
+
+    client, answers, requests = sdk
+    answers.append(json(202, ticket(" \t ")))
+    events = []
+    with pytest.raises(KyoraError) as caught:
+        await result(client.sandboxes.create({"wait": 60}, on_queued=events.append, on_replayed=events.append))
+    assert (caught.value.code, caught.value.status, caught.value.operation) == ("bad_response", 202, "createSandbox")
+    assert events == []
+    assert [r.method for r in requests] == ["POST"]
+
+
+async def test_202_starting_sandbox_is_valid_only_on_create(sdk):
+    client, answers, _ = sdk
+    starting = sandbox("sb_a", status="starting")
+    answers.extend([json(202, starting), json(202, starting)])
+    assert (await result(client.sandboxes.create())).id == "sb_a"
+    with pytest.raises(KyoraError) as caught:
+        await result(client.sandboxes.ticket("q_1"))
+    assert (caught.value.code, caught.value.status, caught.value.operation) == ("bad_response", 202, "getQueueTicket")
+
+
+@pytest.mark.parametrize("owned", [True, False])
+async def test_nonretryable_gateway_poll_cancels_only_owned_ticket(sdk, owned):
+    from test_retry import ticket
+
+    client, answers, requests = sdk
+    answers.extend([json(202, ticket("q_1")), error(502, "bad_reply"), json(204)])
+    with pytest.raises(KyoraError) as caught:
+        await result(client.sandboxes.create({"wait": 60}, idempotency_key=None if owned else "shared"))
+    assert (caught.value.code, caught.value.status, caught.value.retryable) == ("bad_reply", 502, False)
+    assert [r.method for r in requests] == (["POST", "GET", "DELETE"] if owned else ["POST", "GET"])
+    assert requests[-1].url.path == "/v1/queue/q_1"
+
+
 @pytest.mark.parametrize("bounds", [{"timeout": 3}, {"retry": Retry(max_retry_after=1)}])
 async def test_queue_retry_after_over_budget_preserves_the_error(sdk, bounds):
     from test_retry import ticket
