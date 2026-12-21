@@ -28,6 +28,7 @@ from ._models import (
     CreateTokenRequest,
     CreateTokenResponse,
     DeleteBucketResponse,
+    DesktopQualityState,
     Domain,
     Event,
     ExecCancelResponse,
@@ -56,6 +57,7 @@ from ._models import (
     Secret,
     SecretBinding,
     SecretDelivery,
+    SetDesktopQualityRequest,
     Snapshot,
     StorageKey,
     Token,
@@ -296,6 +298,14 @@ class Sandboxes(_Resource):
 
     def cancel_ticket(self, ticket: str, **options: Unpack[CallOptions]) -> None:
         return self._portal.run(self._aio.sandboxes.cancel_ticket(ticket, **options))
+
+    def desktop_quality(self, id: str, **options: Unpack[CallOptions]) -> DesktopQualityState:
+        return self._portal.run(self._aio.sandboxes.desktop_quality(id, **options))
+
+    def set_desktop_quality(
+        self, id: str, change: SetDesktopQualityRequest | Mapping[str, Any], **options: Unpack[CallOptions]
+    ) -> DesktopQualityState:
+        return self._portal.run(self._aio.sandboxes.set_desktop_quality(id, change, **options))
 
     def get(self, id: str, **options: Unpack[CallOptions]) -> Sandbox:
         """a sandbox by its id, its name, or a unique prefix of its id"""

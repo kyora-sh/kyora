@@ -49,6 +49,7 @@ from ._models import (
     CreateUploadResponse,
     DeleteBucketProgress,
     DeleteBucketResponse,
+    DesktopQualityState,
     Domain,
     DomainList,
     Event,
@@ -87,6 +88,7 @@ from ._models import (
     SecretBinding,
     SecretDelivery,
     SecretList,
+    SetDesktopQualityRequest,
     SetRegionResponse,
     Snapshot,
     SnapshotList,
@@ -442,6 +444,20 @@ class Sandboxes:
 
     async def cancel_ticket(self, ticket: str, **options: Unpack[CallOptions]) -> None:
         await self._transport.json("cancelQueueTicket", RequestParts(path={"ticket": ticket}), options)
+
+    async def desktop_quality(self, id: str, **options: Unpack[CallOptions]) -> DesktopQualityState:
+        parts = RequestParts(path={"id": id})
+        return load(
+            DesktopQualityState, await self._transport.json("getDesktopQuality", parts, options), "getDesktopQuality"
+        )
+
+    async def set_desktop_quality(
+        self, id: str, change: SetDesktopQualityRequest | Mapping[str, Any], **options: Unpack[CallOptions]
+    ) -> DesktopQualityState:
+        parts = RequestParts(path={"id": id}, body=dump(SetDesktopQualityRequest, change))
+        return load(
+            DesktopQualityState, await self._transport.json("setDesktopQuality", parts, options), "setDesktopQuality"
+        )
 
     async def get(self, id: str, **options: Unpack[CallOptions]) -> Sandbox:
         """a sandbox by its id, its name, or a unique prefix of its id"""

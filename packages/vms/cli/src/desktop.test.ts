@@ -40,8 +40,12 @@ beforeEach(async () => {
   created.name = "desk"
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname
-    const body = request.method === "POST" ? await request.json() : null
+    const body = request.method === "POST" || (request.method === "PUT" && path.endsWith("/desktop/quality")) ? await request.json() : null
     calls.push({ method: request.method, path, body })
+    if (path.endsWith("/desktop/quality")) {
+      const requested = (body as { requested?: unknown } | null)?.requested ?? { preset: "mid" }
+      return Response.json({ requested, applied: null, revision: "a".repeat(32) })
+    }
     if (path.endsWith("/resolve")) return Response.json({ id })
     if (path === "/v1/sandboxes" && request.method === "POST" && queued) {
       queued()
@@ -578,4 +582,25 @@ test("completion includes desktop as a subcommand and sandbox target", () => {
   for (const shell of ["bash", "zsh", "fish"]) {
     expect(completion(shell)).toContain("desktop")
   }
+})
+
+test("desktop quality keeps the read revision and never opens a link", async () => {
+  const result = await run(["desktop", "quality", id, "--set", "custom:15:4", "--json"])
+  expect(result.code).toBe(0)
+  expect(JSON.parse(result.stdout).applied).toBeNull()
+  expect(calls.map(c => c.method)).toEqual(["GET", "PUT"])
+  expect(calls[1]?.body).toEqual({ revision: "a".repeat(32), requested: { preset: "custom", maxFps: 15, maxMbps: 4 } })
+  expect((await run(["desktop", "quality", id, "--set", "custom:0:1"])).code).not.toBe(0)
+  expect(calls).toHaveLength(2)
+})
+
+test("desktop quality keeps a sandbox named quality accessible", async () => {
+  expect((await run(["desktop", "quality", "--no-open"])).stdout.trim()).toBe(link.url)
+})
+
+test("create passes the initial quality without opening a desktop", async () => {
+  const result = await run(["create", "--image", "desktop", "--desktop-quality", "high", "--json"])
+  expect(result.code).toBe(0)
+  expect(calls[0]?.body).toMatchObject({ desktopQuality: { preset: "high" } })
+  expect(calls.some(c => c.path.endsWith("/desktop"))).toBe(false)
 })

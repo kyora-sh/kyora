@@ -1,3 +1,4 @@
+import { isQualityState, type DesktopQuality, type QualityState } from "../../shared/desktop-quality.js"
 import { friendlyName, resolveDestructiveTarget, validName } from "./names.js"
 import { version } from "../package.json"
 import { isCloudOrigin, originOf, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, type Config } from "./client-config.js"
@@ -180,6 +181,7 @@ export interface CreateSpec {
   stealth?: boolean
   labels?: Record<string, string>
   /** a desktop image's screen size; its default is 1280x800 */
+  desktopQuality?: DesktopQuality
   display?: { width: number; height: number }
   /** kyora cloud: the session (ses_…) this sandbox is for, which gives it the session TTL class */
   session?: string
@@ -1334,6 +1336,15 @@ export class VmsClient {
   async openDesktop(id: string, signal?: AbortSignal, options: { share?: boolean; ttlSeconds?: number } = {}): Promise<DesktopLink> {
     const response = await this.send("open the sandbox's desktop", "POST", `${sandboxPath(id)}/desktop`, { json: options, timeout: TIMEOUTS.create, signal })
     return (await response.json()) as DesktopLink
+  }
+
+  async desktopQuality(id: string, change?: { requested: DesktopQuality; revision: string }): Promise<QualityState> {
+    const response = await this.send("desktop quality", change ? "PUT" : "GET", `${sandboxPath(id)}/desktop/quality`, {
+      ...(change ? { json: change } : {}), timeout: TIMEOUTS.short,
+    })
+    const state = await response.json()
+    if (!isQualityState(state)) throw new ApiError("The desktop did not confirm its settings.", 502, "display_error")
+    return state
   }
 
   async endDesktop(id: string): Promise<void> {
