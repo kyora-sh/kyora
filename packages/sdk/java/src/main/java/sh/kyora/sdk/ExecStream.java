@@ -137,7 +137,10 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
         } catch (KyoraException error) {
             if (stop.stopped()) throw stopped();
             if (error instanceof ExecDetachedException) throw error;
-            if (!until.expired()) throw collector.execId != null || !collector.untouched() ? located(error, error.getMessage()) : error;
+            if (!until.expired()) {
+                if (!collector.started && error.status() == 0 && error.retryCode == KyoraException.RetryCode.INVALID_REQUEST) throw error;
+                throw collector.execId != null || !collector.untouched() ? located(error, error.getMessage()) : error;
+            }
             // a refusal that came before the deadline stays what it is: the command never started
             if (error.retryCode != KyoraException.RetryCode.TIMEOUT && collector.execId == null && collector.untouched() && error.status() != 0) throw error;
             throw detached("timeout", "the deadline passed", error);
