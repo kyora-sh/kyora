@@ -204,7 +204,7 @@ impl Destination<'_> {
         let owner = client.clone();
         let guard = Cleanup::new(async move { owner.void(abort, input, cleanup).await });
         let result = self.send_parts(client, &mut source, &session, &call).await;
-        let _ = guard.finish(result.is_err()).await;
+        guard.finish(result.is_err(), call.deadline).await;
         result
     }
 

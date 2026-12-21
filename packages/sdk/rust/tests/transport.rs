@@ -216,6 +216,78 @@ async fn exhausted_part_limit_aborts_before_another_put() {
     assert_eq!((err.code.as_str(), err.status), ("invalid_request", 0));
 }
 
+async fn restore_request(
+    server: &Server,
+    status: &str,
+    restore: &mut (impl Future<Output = Result<Sandbox>> + Unpin),
+) -> Request {
+    tokio::select! {
+        result = restore => panic!("unexpected early result {result:?}"),
+        request = async {
+            server.reply(201, json!(sandbox(status))).await;
+            server.request().await
+        } => request,
+    }
+}
+
+#[tokio::test]
+async fn restore_deadline_leaves_one_delete_running() {
+    for status in ["starting", "failed"] {
+        let server = Server::new().await;
+        let snapshots = server.client.snapshots();
+        let options = WaitOptions {
+            interval: Some(Duration::ZERO),
+            call: CallOptions {
+                timeout: Some(Duration::from_secs(3)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut restore = std::pin::pin!(snapshots.restore("snap", Default::default(), options));
+        let request = restore_request(&server, status, &mut restore).await;
+        time::pause();
+        time::advance(Duration::from_secs(3)).await;
+        let err = timeout(Duration::from_secs(1), restore)
+            .await
+            .unwrap()
+            .unwrap_err();
+        time::resume();
+        assert_eq!(err.sandbox_id.as_deref(), Some("s"));
+        let mut delete = if status == "starting" {
+            assert_eq!(request.target, "GET /v1/sandboxes/s");
+            assert_eq!(err.code, "timeout");
+            server.request().await
+        } else {
+            assert_eq!(err.code, "sandbox_ended");
+            request
+        };
+        assert_eq!(delete.target, "DELETE /v1/sandboxes/s");
+        let mut byte = [0];
+        tokio::select! {
+            _ = delete.stream.read(&mut byte) => panic!("delete abandoned"),
+            _ = server.listener.accept() => panic!("duplicate delete"),
+            _ = time::sleep(Duration::from_millis(100)) => {}
+        }
+        delete.send(204, "", 0).await;
+    }
+}
+
+#[tokio::test]
+async fn failed_restore_waits_for_delete_with_time_left() {
+    let server = Server::new().await;
+    let snapshots = server.client.snapshots();
+    let mut restore =
+        std::pin::pin!(snapshots.restore("snap", Default::default(), Default::default()));
+    let delete = restore_request(&server, "failed", &mut restore).await;
+    assert_eq!(delete.target, "DELETE /v1/sandboxes/s");
+    poll_response(&mut restore).await;
+    time::resume();
+    delete.send(204, "", 0).await;
+    let err = restore.await.unwrap_err();
+    assert_eq!(err.code, "sandbox_ended");
+    assert_eq!(err.sandbox_id, None);
+}
+
 #[tokio::test]
 async fn failed_restore_retries_and_reports_orphans() {
     for status in [200, 403] {
