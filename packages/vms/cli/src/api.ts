@@ -524,7 +524,8 @@ export type DevicePoll =
 
 /**
  * the transport's code of a failed request. Deno has none: its message names the phase, and only one
- * that failed in "Connect" is sure not to have sent the request
+ * that failed in "Connect" is sure not to have sent the request. Node's fetch says "terminated" for a
+ * body the connection cut off, with no code when the cut was a clean close: that is a reset too
  * @internal
  */
 export function errorCode(error: unknown): string | undefined {
@@ -532,6 +533,7 @@ export function errorCode(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined
   const code = (error as NodeJS.ErrnoException).code ?? (error.cause as NodeJS.ErrnoException | undefined)?.code
   if (typeof code === "string") return code
+  if (error instanceof TypeError && error.message === "terminated") return "ECONNRESET"
   const connect = /^error sending request for url \(\S*\): client error \(Connect\): (dns error|tcp connect error: Connection refused|tcp connect error)\b/.exec(error.cause instanceof Error ? error.cause.message : error.message)?.[1]
   if (!connect) return undefined
   return connect === "dns error" ? "ENOTFOUND" : connect === "tcp connect error" ? "ENETUNREACH" : "ECONNREFUSED"
