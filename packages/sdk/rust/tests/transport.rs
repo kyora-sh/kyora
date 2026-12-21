@@ -489,6 +489,33 @@ async fn paused_download_keeps_first_failure() {
 }
 
 #[tokio::test]
+async fn cancelled_or_expired_download_drops_buffered_bytes() {
+    for expected in ["cancelled", "timeout"] {
+        let server = Server::new().await;
+        let cancel = CancellationToken::new();
+        let call = CallOptions {
+            cancel: cancel.clone(),
+            deadline: Some(Instant::now() + Duration::from_secs(30)),
+            ..Default::default()
+        };
+        let (stream, _socket) = tokio::join!(
+            async { server.client.files().download_tar("s", &[], call).await },
+            async { server.request().await.send(200, "x", 1).await }
+        );
+        let mut stream = stream.unwrap();
+        time::sleep(Duration::from_millis(100)).await;
+        if expected == "cancelled" {
+            cancel.cancel();
+        } else {
+            time::pause();
+            time::advance(Duration::from_secs(31)).await;
+        }
+        assert_eq!(stream.try_next().await.unwrap_err().code, expected);
+        assert!(stream.next().await.is_none());
+    }
+}
+
+#[tokio::test]
 async fn broken_error_keeps_status_and_broken_download_fails() {
     let server = Server::new().await;
     let (result, _) = tokio::join!(server.client.me(Default::default()), async {

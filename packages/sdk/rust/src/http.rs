@@ -411,6 +411,7 @@ pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> 
 // observe failures during a reader pause while keeping read-ahead bounded
 fn response_stream(id: &'static str, mut response: Response, call: CallOptions) -> ByteStream {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let consumer = call.clone();
     let reader = tokio::spawn(async move {
         let pump = async {
             while let Some(chunk) = response.chunk().await.map_err(|_| Error::network(id))? {
@@ -426,10 +427,19 @@ fn response_stream(id: &'static str, mut response: Response, call: CallOptions) 
         }
     });
     Box::pin(async_stream::try_stream! {
-        while let Some(chunk) = rx.recv().await {
+        let mut reader = Some(reader);
+        loop {
+            if let Some(ended) = reader.take_if(|r| r.is_finished()) {
+                ended.await.map_err(|_| Error::network(id))??;
+            }
+            let Some(chunk) = consumer.guard(id, async { Ok(rx.recv().await) }).await? else {
+                break;
+            };
             yield chunk;
         }
-        reader.await.map_err(|_| Error::network(id))??;
+        if let Some(reader) = reader {
+            reader.await.map_err(|_| Error::network(id))??;
+        }
     })
 }
 
