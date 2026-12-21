@@ -3,7 +3,9 @@
 //   npm-publish      the same packages: pack, publish with provenance for public sources, tag and create a GitHub release
 //   crates-preflight publishable crates whose version is not on crates.io: cargo publish --dry-run
 //   crates-publish   the same crates: cargo publish, then tag
-//   pypi-version-sync  sets the Python SDK's version (pyproject.toml, uv.lock) to @kyora-sh/sdk's, run by version-packages
+//   go-preflight     the Go SDK when its module tag is missing: check the module path and major version, build and vet
+//   go-publish       tag HEAD and request the version from the Go module proxy
+//   sdk-version-sync sets the Python and Rust SDK versions and lockfiles from @kyora-sh/sdk, run by version-packages
 //   pypi-preflight   the Python SDK, when PyPI lacks its version's wheel or sdist: uv build, twine check
 //   pypi-build       the same: the missing files into packages/sdk/python/dist for the publish action, built from the
 //                    commit an interrupted upload came from
@@ -201,7 +203,7 @@ async function npmCommit(pkg: Pkg) {
 
 /** the commit cargo recorded in the published .crate */
 async function crateCommit(crate: Crate) {
-  const name = `${crate.name}@${crate.version}`
+  const name = crateTag(crate)
   const file = join(await mkdtemp(join(tmpdir(), "kyora-crate-")), `${crate.name}-${crate.version}.crate`)
   await retry(`download ${name}`, async () => {
     const response = await fetch(`https://static.crates.io/crates/${crate.name}/${crate.name}-${crate.version}.crate`, { headers: { "user-agent": USER_AGENT } })
@@ -256,6 +258,9 @@ async function npmPublish() {
 
 type Crate = { name: string; version: string; published: boolean }
 
+/** a crate's tag: the npm package kyora already tags kyora@<version> */
+export const crateTag = (crate: { name: string; version: string }) => `crates/${crate.name}@${crate.version}`
+
 const USER_AGENT = "kyora-release (github.com/kyora-sh/kyora)"
 
 /** crates.io answers 200 for a published version and 404 otherwise */
@@ -276,8 +281,9 @@ async function pendingCrates() {
   // as with npm: unpublished, or published without a tag
   const pending: Crate[] = []
   for (const crate of publishable) {
+    if (crate.name === RUST_NAME) checkSdkVersion("rust", crate.version, await sdkVersion())
     const published = await crateVersionPublished(crate)
-    if (!published || !(await tagged(`${crate.name}@${crate.version}`))) pending.push({ name: crate.name, version: crate.version, published })
+    if (!published || !(await tagged(crateTag(crate)))) pending.push({ name: crate.name, version: crate.version, published })
   }
   return pending
 }
@@ -309,12 +315,15 @@ async function cratesPublish() {
     // tag whatever reached crates.io, also when cargo stopped part way
     for (const crate of pending) {
       if (!crate.published && !(await crateVersionPublished(crate))) continue
-      await tag(`${crate.name}@${crate.version}`, async () => (ours && !crate.published ? commit : crateCommit(crate)), crate.version)
+      await tag(crateTag(crate), async () => (ours && !crate.published ? commit : crateCommit(crate)), crate.version)
       await summary(`- crates: published ${crate.name}@${crate.version}`)
     }
   }
 }
 
+const RUST_NAME = "kyora"
+const GO_PATH = "packages/sdk/go"
+const GO_MODULE = `github.com/kyora-sh/kyora/${GO_PATH}`
 const PYTHON_DIR = join(root, "packages/sdk/python")
 const TS_SDK_DIR = join(root, "packages/sdk/typescript")
 const PYPI_NAME = "kyora"
@@ -341,22 +350,34 @@ function tomlTable(lines: string[], header: string) {
   return { start, end: end < 0 ? lines.length : end }
 }
 
-export function pyprojectVersion(text: string): string {
+function tomlVersion(text: string, header: string, file: string) {
   const lines = text.split("\n")
-  const table = tomlTable(lines, "[project]")
-  const version = table && lines.slice(table.start + 1, table.end).map(line => /^version\s*=\s*"([^"]*)"\s*$/.exec(line)?.[1]).find(Boolean)
-  if (!version) throw new Error("pyproject.toml has no [project] version")
-  return version
+  const table = tomlTable(lines, header)
+  const index = table ? lines.findIndex((line, i) => i > table.start && i < table.end && /^version\s*=/.test(line)) : -1
+  const version = /^version\s*=\s*"([^"]+)"\s*$/.exec(lines[index] ?? "")?.[1]
+  if (!version) throw new Error(`${file} has no ${header} version`)
+  return { version, withVersion: (next: string) => lines.with(index, `version = "${next}"`).join("\n") }
 }
 
-export function withPyprojectVersion(text: string, version: string): string {
-  pyprojectVersion(text)
-  const lines = text.split("\n")
-  const table = tomlTable(lines, "[project]")!
-  const index = lines.findIndex((line, i) => i > table.start && i < table.end && /^version\s*=/.test(line))
-  lines[index] = `version = "${version}"`
-  return lines.join("\n")
+const project = (text: string) => tomlVersion(text, "[project]", "pyproject.toml")
+export const pyprojectVersion = (text: string) => project(text).version
+export const withPyprojectVersion = (text: string, version: string) => project(text).withVersion(version)
+
+const cargoPackage = (text: string) => tomlVersion(text, "[package]", "Cargo.toml")
+export const cargoVersion = (text: string) => cargoPackage(text).version
+export const withCargoVersion = (text: string, version: string) => cargoPackage(text).withVersion(version)
+
+function cargoLockEntry(text: string, name: string) {
+  const entries = text.split(/(?=^\[\[package\]\]$)/m)
+  const matches = entries.filter(entry => entry.startsWith(`[[package]]\nname = "${name}"\n`) && !/^source\s*=/m.test(entry))
+  if (matches.length !== 1) throw new Error(`Cargo.lock has ${matches.length} workspace entries for ${name}`)
+  const entry = matches[0]!
+  const field = tomlVersion(entry, "[[package]]", "Cargo.lock")
+  return { version: field.version, withVersion: (next: string) => entries.with(entries.indexOf(entry), field.withVersion(next)).join("") }
 }
+
+export const cargoLockVersion = (text: string, name: string) => cargoLockEntry(text, name).version
+export const withCargoLockVersion = (text: string, name: string, version: string) => cargoLockEntry(text, name).withVersion(version)
 
 /** the version uv.lock records for the project itself */
 export function lockVersion(text: string, name: string): string {
@@ -398,27 +419,67 @@ export function metadataProblems(metadata: string, version: string, commit: stri
   return problems
 }
 
-async function pythonVersions() {
-  const ts = await Bun.file(join(TS_SDK_DIR, "package.json")).json()
-  const python = pyprojectVersion(await Bun.file(join(PYTHON_DIR, "pyproject.toml")).text())
-  return { ts: ts.version as string, python }
+async function sdkVersion(): Promise<string> {
+  return (await Bun.file(join(TS_SDK_DIR, "package.json")).json()).version
 }
 
-async function pypiVersionSync() {
-  const { ts } = await pythonVersions()
-  const version = pep440(ts)
+async function sdkVersionSync() {
+  const ts = await sdkVersion()
+  const python = pep440(ts)
   const pyproject = join(PYTHON_DIR, "pyproject.toml")
-  const lock = join(PYTHON_DIR, "uv.lock")
-  await Bun.write(pyproject, withPyprojectVersion(await Bun.file(pyproject).text(), version))
-  await Bun.write(lock, withLockVersion(await Bun.file(lock).text(), PYPI_NAME, version))
-  console.log(`${PYPI_NAME}: ${version} (@kyora-sh/sdk ${ts})`)
+  const uvLock = join(PYTHON_DIR, "uv.lock")
+  const manifest = join(root, "packages/sdk/rust/Cargo.toml")
+  const cargoLock = join(root, "Cargo.lock")
+  await Bun.write(pyproject, withPyprojectVersion(await Bun.file(pyproject).text(), python))
+  await Bun.write(uvLock, withLockVersion(await Bun.file(uvLock).text(), PYPI_NAME, python))
+  await Bun.write(manifest, withCargoVersion(await Bun.file(manifest).text(), ts))
+  await Bun.write(cargoLock, withCargoLockVersion(await Bun.file(cargoLock).text(), RUST_NAME, ts))
+  console.log(`${PYPI_NAME}: ${python}, ${RUST_NAME}: ${ts} (@kyora-sh/sdk ${ts})`)
 }
 
-/** the Python SDK's version, which must be @kyora-sh/sdk's: version-packages keeps them together */
+export function checkSdkVersion(sdk: "python" | "rust", version: string, ts: string) {
+  if (version !== (sdk === "python" ? pep440(ts) : ts)) throw new Error(`packages/sdk/${sdk} is ${version} but @kyora-sh/sdk is ${ts}: run bun .github/scripts/release.ts sdk-version-sync`)
+}
+
 async function lockstepVersion() {
-  const { ts, python } = await pythonVersions()
-  if (python !== pep440(ts)) throw new Error(`packages/sdk/python is ${python} but @kyora-sh/sdk is ${ts}: run bun .github/scripts/release.ts pypi-version-sync`)
+  const ts = await sdkVersion()
+  const python = pyprojectVersion(await Bun.file(join(PYTHON_DIR, "pyproject.toml")).text())
+  checkSdkVersion("python", python, ts)
   return { ts, python }
+}
+
+export const goTag = (version: string) => `${GO_PATH}/v${version}`
+
+export function checkGoModule(mod: string, version: string) {
+  const path = /^module[ \t]+(\S+)/m.exec(mod)?.[1]
+  if (path !== GO_MODULE) throw new Error(`go.mod must declare module ${GO_MODULE}`)
+  const major = version.split(".")[0]
+  if (Number(major) >= 2) throw new Error(`Go ${version} requires a /v${major} module path suffix`)
+}
+
+async function goPreflight() {
+  const version = await sdkVersion()
+  const name = goTag(version)
+  const pending = !(await tagged(name))
+  if (pending) {
+    const dir = join(root, GO_PATH)
+    checkGoModule(await Bun.file(join(dir, "go.mod")).text(), version)
+    await $`GOPROXY=off go build ./...`.cwd(dir)
+    await $`GOPROXY=off go vet ./...`.cwd(dir)
+    await summary(`- go: ${name} ready`)
+  } else await summary("- go: nothing to publish")
+  await output("go", pending ? "1" : "0")
+}
+
+async function goPublish() {
+  const version = await sdkVersion()
+  const name = goTag(version)
+  await tag(name, head, version)
+  await summary(`- go: published ${name}`)
+  await retry(`Go proxy ${name}`, async () => {
+    const response = await fetch(`https://proxy.golang.org/${GO_MODULE}/@v/v${version}.info`)
+    if (!response.ok) throw new Error(`proxy.golang.org answered ${response.status}`)
+  }).catch(() => console.log(`::warning::${name} is tagged but not visible on proxy.golang.org yet`))
 }
 
 type PypiRelease = { projectUrls?: Record<string, string> | null; files: string[] }
@@ -543,7 +604,9 @@ const steps: Record<string, () => Promise<unknown>> = {
   "npm-publish": npmPublish,
   "crates-preflight": cratesPreflight,
   "crates-publish": cratesPublish,
-  "pypi-version-sync": pypiVersionSync,
+  "sdk-version-sync": sdkVersionSync,
+  "go-preflight": goPreflight,
+  "go-publish": goPublish,
   "pypi-preflight": pypiPreflight,
   "pypi-build": pypiBuildStep,
   "pypi-finish": pypiFinish,
