@@ -1,0 +1,28 @@
+name: PR Lint
+
+# Checks that the pull request title is a Conventional Commit (commitizen's default rules; a
+# [tool.commitizen] block in the caller's pyproject.toml is read if present).
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: kyora-2x4
+
+jobs:
+  prlint:
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: pyproject.toml
+          sparse-checkout-cone-mode: false
+
+      - uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Lint PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: uvx --from 'commitizen>=4.16.4' cz check -m "$PR_TITLE"

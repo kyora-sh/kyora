@@ -6,4 +6,6 @@ on:
 
 jobs:
   prlint:
-    uses: kyora-sh/kyora-workflows/.github/workflows/pr-lint.yml@v1.3
+    uses: ./.github/workflows/pr-title.yml
+    with:
+      runner: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
