@@ -1,6 +1,6 @@
 import type { Server } from "bun"
 
-export type RouteHandler = (route: string, request: Request, send: () => Promise<Response>) => Response | Promise<Response>
+export type RouteHandler = (route: string, request: Request, send: () => Promise<Response>, clientPort: number) => Response | Promise<Response>
 
 // keep one accepted connection bound across outages so ephemeral port allocation skips this port
 export async function outageProxy(target: string, handle: RouteHandler) {
@@ -14,7 +14,7 @@ export async function outageProxy(target: string, handle: RouteHandler) {
       hostname: "127.0.0.1",
       port,
       idleTimeout: 0,
-      async fetch(request) {
+      async fetch(request, server) {
         const { pathname, search } = new URL(request.url)
         if (pathname === "/reserve") {
           bound.resolve()
@@ -27,7 +27,7 @@ export async function outageProxy(target: string, handle: RouteHandler) {
           const body = request.method === "GET" || request.method === "HEAD" || !request.body ? undefined : await request.arrayBuffer()
           return fetch(target + pathname + search, { method: request.method, headers, body, redirect: "manual" })
         }
-        const reply = await handle(`${request.method} ${pathname}`, request, send)
+        const reply = await handle(`${request.method} ${pathname}`, request, send, server.requestIP(request)!.port)
         const headers = new Headers(reply.headers)
         headers.delete("transfer-encoding")
         headers.set("connection", "close")

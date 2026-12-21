@@ -15,6 +15,7 @@ export interface CutProxy {
   connections: number
   /** drops every connection open right now, both ends at once: to the client, a reset network */
   cut(): number
+  endReply(port: number, data: Uint8Array): void
   stop(): void
 }
 
@@ -59,6 +60,13 @@ export function startCutProxy(target: string, holdFirst?: { after: number; until
         socket.terminate()
       }
       return sockets.length
+    },
+    endReply(port, data) {
+      const upstream = [...open].find(socket => socket.localPort === port)
+      const client = upstream?.data.peer
+      if (!upstream || !client) throw new Error("no connection for this reply")
+      upstream.data.peer = null
+      client.end(data)
     },
     stop() {
       proxy.cut()

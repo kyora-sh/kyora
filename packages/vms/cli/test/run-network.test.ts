@@ -26,7 +26,7 @@ interface Options extends FakeOptions {
   window?: number
   large?: boolean
   json?: boolean
-  reset?: boolean
+  tcp?: boolean
   script?: string
 }
 
@@ -41,7 +41,7 @@ async function network(options: Options = {}) {
   env.KYORA_VMS_TIMEOUT_GRACE_MS = "100"
   let handle: RouteHandler = (_, __, send) => send()
   const proxy = await outageProxy(server.url, (...args) => handle(...args))
-  const cut = options.reset ? startCutProxy(proxy.url) : null
+  const cut = options.tcp ? startCutProxy(proxy.url) : null
   env.KYORA_VMS_URL = cut?.url ?? proxy.url
   const script = options.script ?? "cat input > out || exit 99; printf 'first:last'; exit 17"
   const args = ["run", "--dir", dir, "--no-git", "--out", "out", "--to", to, "--name", "north"]
@@ -60,7 +60,19 @@ async function network(options: Options = {}) {
     })
     return { ...child, done }
   }
-  return { run, env, server, proxy, cut }
+  // bun frames streamed responses itself, so cut a fixed-length reply on the socket
+  const truncate = async (port: number, reply: Response, bytes: number) => {
+    const body = Buffer.from(await reply.arrayBuffer())
+    if (bytes >= body.length) throw new Error("expected a longer reply")
+    const headers = new Headers(reply.headers)
+    headers.delete("transfer-encoding")
+    headers.set("content-length", String(body.length))
+    headers.set("connection", "close")
+    const head = [`HTTP/1.1 ${reply.status} ${reply.statusText}`, ...Array.from(headers, ([name, value]) => `${name}: ${value}`), "", ""].join("\r\n")
+    cut!.endReply(port, Buffer.concat([Buffer.from(head), body.subarray(0, bytes)]))
+    return new Response(null)
+  }
+  return { run, env, server, proxy, cut, truncate }
 }
 
 interface Trial {
@@ -94,9 +106,7 @@ function kept({ server, results, notes }: Trial, code = 125) {
 }
 
 function broken(reply: Response, bytes: number) {
-  const headers = new Headers(reply.headers)
-  headers.delete("content-length")
-  return new Response(breakAfter(reply.body!, bytes), { headers, status: reply.status })
+  return new Response(breakAfter(reply.body!, bytes), { headers: reply.headers, status: reply.status })
 }
 
 for (const [phase, route, reset] of [
@@ -105,15 +115,15 @@ for (const [phase, route, reset] of [
   ["multipart complete", complete, false], ["download", download, false],
 ] as const) {
   test(`${phase} recovers after two ${reset ? "connection resets" : "broken bodies"}`, async () => {
-    const { run, cut } = await network({ direct: route === put, queueAhead: route === poll ? 0 : undefined, reset })
+    const { run, cut, truncate } = await network({ direct: route === put, queueAhead: route === poll ? 0 : undefined, tcp: true })
     const requests: string[] = []
-    const trial = await run(async (path, _, send) => {
+    const trial = await run(async (path, _, send, port) => {
       if (!route.test(path) || requests.push(path) > 2) return send()
-      if (cut) {
-        cut.cut()
+      if (reset) {
+        cut!.cut()
         return new Response(null, { status: 500 })
       }
-      return broken(await send(), 3)
+      return truncate(port, await send(), 3)
     }).done
     recovered(trial, 1, 0)
     expect(requests).toHaveLength(3)
@@ -123,7 +133,7 @@ for (const [phase, route, reset] of [
 
 for (const kind of ["lost POST answer", "stream reset before any id", "direct vmd", "old cloud node"] as const) {
   test(`${kind} keeps the VM without replay`, async () => {
-    const { run, cut } = await network({ direct: kind === "direct vmd", resumable: kind !== "old cloud node", reset: true })
+    const { run, cut } = await network({ direct: kind === "direct vmd", resumable: kind !== "old cloud node", tcp: true })
     let calls = 0
     const trial = await run(async (route, _, send) => {
       const reply = await send()
@@ -361,11 +371,11 @@ test("an HTTP refusal with a local-looking code never replays exec", async () =>
 })
 
 test("a connection error reading the complete reply cannot replay the same POST", async () => {
-  const { run } = await network()
+  const { run, truncate } = await network({ tcp: true })
   const posts: string[] = []
-  const trial = await run(async (route, _, send) => {
+  const trial = await run(async (route, _, send, port) => {
     const reply = await send()
-    if (complete.test(route) && posts.push(route) === 1) return broken(reply, 2)
+    if (complete.test(route) && posts.push(route) === 1) return truncate(port, reply, 2)
     return reply
   }).done
   expect(posts).toHaveLength(2)

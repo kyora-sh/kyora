@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { realpath, rm } from "node:fs/promises"
 import { KEY, startFakePlatform, startFakeVmd, type FakeVmd } from "./support/fake-vmd"
 import { baseEnv, cli, cliCommand, platformEnv, tempDir, waitFor } from "./support/fixtures"
-import { terminal } from "./support/terminal"
+import { stripDenoLineClears, terminal } from "./support/terminal"
 import { refuseListings } from "./support/shell"
 
 setDefaultTimeout(30_000)
@@ -260,7 +260,9 @@ for (const kind of ["vmd", "platform"] as const) {
       io.type("echo hi\r")
       await waitFor(() => io.output.includes("echo hi\r"), 5_000, "the echo")
       expect(sent(0).map((message) => message.text)).toEqual(["echo hi\r"])
-      const total = new TextEncoder().encode(io.output).byteLength
+      const shown = stripDenoLineClears(io.output)
+      expect(shown).toBe(redraw + "echo hi\r")
+      const total = new TextEncoder().encode(shown).byteLength
       await waitFor(() => sent(1).some((message) => message.control!.type === "ack" && message.control!.bytes === total), 5_000, "the ack")
       io.resize(132, 43)
       await waitFor(() => sent(1).some((message) => message.control!.type === "resize" && message.control!.cols === 132 && message.control!.rows === 43), 5_000, "the resize")
