@@ -1,0 +1,83 @@
+name: TypeScript lint
+
+# oxlint (default) or Biome over the caller's tree, without installing the caller's dependencies.
+# oxlint reads .oxlintrc.json from the working directory when there is one; without it, its
+# default set (the correctness category) applies. Biome runs `biome ci`, which reads biome.json.
+# The version comes from the caller's package.json (dependencies or devDependencies) when it
+# lists the linter, else from the oxlint_version / biome_version input.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: kyora-2x4
+      working_directory:
+        type: string
+        default: .
+      linter:
+        description: oxlint or biome
+        type: string
+        default: oxlint
+      oxlint_version:
+        description: Used when the caller's package.json does not pin oxlint
+        type: string
+        default: 1.96.0
+      biome_version:
+        description: Used when the caller's package.json does not pin @biomejs/biome
+        type: string
+        default: 2.5.15
+      node_version:
+        type: string
+        default: "24"
+      args:
+        description: Space-separated arguments to the linter (no quoting); empty means `--deny-warnings` for oxlint and `.` for biome ci. Type-aware oxlint needs installed dependencies and is not supported here
+        type: string
+        default: ""
+      timeout_minutes:
+        type: number
+        default: 10
+
+jobs:
+  lint:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      # the linters' npm launchers are node scripts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Lint
+        env:
+          LINTER: ${{ inputs.linter }}
+          OXLINT_VERSION: ${{ inputs.oxlint_version }}
+          BIOME_VERSION: ${{ inputs.biome_version }}
+          ARGS: ${{ inputs.args }}
+        run: |
+          case "$LINTER" in
+            oxlint) pkg=oxlint; v=$OXLINT_VERSION; args=${ARGS:---deny-warnings} ;;
+            biome) pkg=@biomejs/biome; v=$BIOME_VERSION; args=${ARGS:-.} ;;
+            *) echo "::error::linter must be oxlint or biome, got $LINTER"; exit 1 ;;
+          esac
+          if [ -f package.json ]; then
+            pinned=$(PKG=$pkg bun -e 'const p = require("./package.json"); const n = process.env.PKG; console.log((p.devDependencies || {})[n] || (p.dependencies || {})[n] || "")')
+            if [[ $pinned =~ ^[~^]?[0-9][0-9A-Za-z.+-]*$ ]]; then
+              v=$pinned
+            fi
+          fi
+          echo "$pkg $v"
+          # shellcheck disable=SC2086
+          if [ "$LINTER" = oxlint ]; then
+            bunx "oxlint@$v" --format=github $args
+          else
+            bunx "@biomejs/biome@$v" ci --reporter=github $args
+          fi
