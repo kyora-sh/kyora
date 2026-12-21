@@ -29,14 +29,20 @@ function pattern(seed: number): Uint8Array {
   return chunk
 }
 
-/** a file of chunks, null for a hole */
-export async function imageFile(name: string, chunks: Array<number | null>): Promise<{ path: string; keys: string[] }> {
+/** a file of chunks, null for a hole, with the sha256 of each distinct non-zero chunk's plaintext */
+export async function imageFile(name: string, chunks: Array<number | null>): Promise<{ path: string; shas: string[] }> {
   const file = new Uint8Array(chunks.length * CHUNK_SIZE)
   chunks.forEach((seed, index) => {
     if (seed !== null) file.set(pattern(seed), index * CHUNK_SIZE)
   })
   const path = join(root, name)
   await Bun.write(path, file)
-  const keys = chunks.filter((seed): seed is number => seed !== null).map((seed) => sha256Hex(new Uint8Array(Bun.zstdCompressSync(pattern(seed), { level: 3 }))))
-  return { path, keys: [...new Set(keys)] }
+  const shas = chunks.filter((seed): seed is number => seed !== null).map((seed) => sha256Hex(pattern(seed)))
+  return { path, shas: [...new Set(shas)] }
+}
+
+/** the stored keys an image's manifest gives the chunks with these plaintext hashes (each compressor makes its own bytes) */
+export function keysOf(imageId: string, shas: string[]): string[] {
+  const chunks = cloud.accountImages.get(imageId)!.chunks
+  return shas.map((sha) => chunks.find((entry) => entry[1] === sha)![2])
 }

@@ -3,8 +3,8 @@ import { join } from "node:path"
 import { CHUNK_SIZE } from "../../shared/image-chunks"
 import { sha256Hex } from "../../shared/image-chunks-bun"
 import { TOKEN } from "./support/fake-vmd"
-import { cli, KYORA_ENTRY, platformEnv, UNDER_DENO } from "./support/fixtures"
-import { cloud, imageFile, root, useAccountImages } from "./support/account-images"
+import { cli, KYORA_ENTRY, platformEnv } from "./support/fixtures"
+import { cloud, imageFile, keysOf, root, useAccountImages } from "./support/account-images"
 
 /**
  * `kyora vms image push|ls|rm|usage` (account-images.ts) against the fake kyora cloud's account
@@ -18,8 +18,7 @@ useAccountImages()
 
 const env = () => platformEnv(cloud.url)
 
-// the expected chunk keys are Bun's zstd output; Deno's zstd makes other bytes, so other (still checked) keys
-test.skipIf(UNDER_DENO)("push uploads each missing chunk once, skips holes, and a second image only sends its new chunks", async () => {
+test("push uploads each missing chunk once, skips holes, and a second image only sends its new chunks", async () => {
   const first = await imageFile("first.ext4", [1, null, 1, 2])
   const pushed = await cli(["image", "push", first.path, "--name", "tools"], { cwd: root, env: env() })
   expect(pushed.code).toBe(0)
@@ -28,8 +27,9 @@ test.skipIf(UNDER_DENO)("push uploads each missing chunk once, skips holes, and 
   expect(id).toMatch(/^img_/)
   expect(pushed.stderr).toContain("2 of 2 chunks to upload")
   // the repeated chunk 0/2 went up once, the hole never
-  expect(cloud.imageChunkPuts.sort()).toEqual([...first.keys].sort())
   const image = cloud.accountImages.get(id)!
+  const firstKeys = keysOf(id, first.shas)
+  expect(cloud.imageChunkPuts.sort()).toEqual([...new Set(firstKeys)].sort())
   expect(image.status).toBe("ready")
   expect(image.chunks.map((entry) => entry[0])).toEqual([0, 2, 3])
   expect(image.sha256).toBe(sha256Hex(await Bun.file(first.path).bytes()))
@@ -41,7 +41,9 @@ test.skipIf(UNDER_DENO)("push uploads each missing chunk once, skips holes, and 
   expect(view).toMatchObject({ uploaded: 1, region: "us", status: "ready" })
   // only chunk 3's key is new; chunk 2's the account holds from the first image
   expect(cloud.imageChunkPuts).toHaveLength(3)
-  expect(cloud.imageChunkPuts.at(-1)).toBe(second.keys.find((key) => !first.keys.includes(key)))
+  const secondKeys = keysOf(view.id, second.shas)
+  expect(secondKeys[0]).toBe(firstKeys[1])
+  expect(cloud.imageChunkPuts.at(-1)).toBe(secondKeys[1])
 
   // a name pushed again is its next version
   const next = await cli(["image", "push", second.path, "--name", "derived"], { cwd: root, env: env() })
@@ -53,7 +55,7 @@ test.skipIf(UNDER_DENO)("push uploads each missing chunk once, skips holes, and 
   expect(taken.stderr).toContain("kyora image's name")
 })
 
-test.skipIf(UNDER_DENO)("ls, usage and rm round trip; create --image takes an img_ id", async () => {
+test("ls, usage and rm round trip; create --image takes an img_ id", async () => {
   const file = await imageFile("one.ext4", [5, null])
   expect((await cli(["image", "push", file.path, "--name", "one"], { cwd: root, env: env() })).stdout.trim()).toBe("one@1")
   const id = [...cloud.accountImages.keys()].at(-1)!
@@ -64,7 +66,7 @@ test.skipIf(UNDER_DENO)("ls, usage and rm round trip; create --image takes an im
   expect(plain.stdout).toContain("one  one@1  1 version  8.0 MB  eu")
 
   const usage = await cli(["image", "usage", "--json"], { cwd: root, env: env() })
-  expect(JSON.parse(usage.stdout)).toMatchObject({ images: 1, rate: 0.0225, storedBytes: cloud.imageChunks.get(file.keys[0]!) })
+  expect(JSON.parse(usage.stdout)).toMatchObject({ images: 1, rate: 0.0225, storedBytes: cloud.imageChunks.get(keysOf(id, file.shas)[0]!) })
   expect((await cli(["image", "usage"], { cwd: root, env: env() })).stdout).toContain("$0.0225/GB-month")
 
   const created = await cli(["create", "--image", id], { cwd: root, env: env() })
