@@ -51,6 +51,9 @@ const KNOWN = new Set([
 /** schema names that java.lang already uses */
 const RENAMED: Record<string, string> = { Error: "ErrorBody" }
 
+/** fields whose inline enum is a schema of its own; named here, so that a new value on one side never changes a type */
+const SHARED: Record<string, string> = { "CreateSandboxRequest/network": "NetworkMode" }
+
 /** property names that are Java keywords or final methods of Object */
 const MEMBERS: Record<string, string> = { default: "isDefault", private: "isPrivate", public: "isPublic", wait: "waitSeconds" }
 
@@ -100,13 +103,11 @@ const enumValues = (schema: Schema): string[] | null => (typeof schema.const ===
 
 class Models {
   readonly files: Record<string, string> = {}
-  private readonly enums = new Map<string, string>()
 
-  constructor(private readonly schemas: Record<string, Schema>) {
-    for (const [name, schema] of Object.entries(schemas)) if (isEnum(schema)) this.enums.set((schema.enum as string[]).join("|"), typeName(name))
-  }
+  constructor(private readonly schemas: Record<string, Schema>) {}
 
   generate(): Record<string, string> {
+    for (const [path, shared] of Object.entries(SHARED)) this.share(path, shared)
     for (const [name, schema] of Object.entries(this.schemas)) {
       const java = typeName(name)
       const flat = this.flatten(schema, name)
@@ -119,6 +120,20 @@ class Models {
       this.files[`${java}.java`] = `${HEADER}package sh.kyora.sdk.model;\n\n${[...imports, ...base].map((type) => `import ${type};\n`).join("")}\n${body}`
     }
     return this.files
+  }
+
+  /** makes an inline enum the shared one, which gets the values only the inline one has */
+  private share(path: string, shared: string): void {
+    const [name, field] = path.split("/") as [string, string]
+    if (!this.schemas[name]) return
+    const property = (this.schemas[name].properties as Record<string, Schema> | undefined)?.[field]
+    const target = this.schemas[shared]
+    if (property?.$ref === `#/components/schemas/${shared}`) return
+    const values = property && enumValues(property)
+    if (!values || !target || !isEnum(target)) throw new Error(`${path}: no longer an enum like ${shared}`)
+    this.schemas[shared] = { ...target, enum: [...new Set([...(target.enum as string[]), ...values])] }
+    const { enum: _, type: __, ...rest } = property
+    ;(this.schemas[name].properties as Record<string, Schema>)[field] = { ...rest, $ref: `#/components/schemas/${shared}` }
   }
 
   private resolve(ref: string): [string, Schema] {
@@ -184,8 +199,6 @@ class Models {
     const flat = this.flatten(schema, path)
     if (flat.const !== undefined) return this.type({ type: typeof flat.const }, name, nested, indent, path)
     if (isEnum(flat)) {
-      const shared = this.enums.get(enumValues(flat)!.join("|"))
-      if (shared) return { name: shared, decoder: `enumOf(${shared}::of)` }
       nested.set(name, this.enumClass(name, { ...flat, description: undefined }, indent))
       return { name, decoder: `enumOf(${name}::of)` }
     }
@@ -239,7 +252,7 @@ class Models {
     const inner = `${indent}    `
     const required = new Set((schema.required ?? []) as string[])
     const nested = new Map<string, string>()
-    const properties = Object.entries(schema.properties as Record<string, Schema>).filter(([, property]) => property.deprecated !== true)
+    const properties = Object.entries(schema.properties as Record<string, Schema>)
     for (const field of secret) if (!properties.some(([property]) => property === field)) throw new Error(`${name}: no field ${field} to redact`)
     let accessors = ""
     let setters = ""
@@ -247,12 +260,13 @@ class Models {
       const java = member(field)
       const type = this.type(property, pascal(field) === name ? `${name}Value` : pascal(field), nested, inner, `${name}/${field}`)
       const nullable = this.nullable(property)
-      const comment = doc(property.description as string | undefined, inner)
+      const deprecated = property.deprecated === true ? "@Deprecated\n" : ""
+      const comment = `${doc(property.description as string | undefined, inner)}${deprecated && inner + deprecated}`
       const read = `read(${literal(field)}, ${type.decoder})`
       if (required.has(field) && !nullable && type.name !== "Object") accessors += `${comment}${inner}public ${type.primitive ?? type.name} ${java}() {\n${inner}    return require(${literal(field)}, ${read});\n${inner}}\n\n`
       else accessors += `${comment}${inner}public Optional<${type.name}> ${java}() {\n${inner}    return Optional.ofNullable(${read});\n${inner}}\n\n`
       const deep = `${inner}    `
-      const setter = (parameter: string, value: string) => `${doc(property.description as string | undefined, deep)}${deep}public Builder ${java}(${parameter} value) {\n${deep}    return put(${literal(field)}, ${value}, ${nullable || type.name === "Object"});\n${deep}}\n\n`
+      const setter = (parameter: string, value: string) => `${doc(property.description as string | undefined, deep)}${deprecated && deep + deprecated}${deep}public Builder ${java}(${parameter} value) {\n${deep}    return put(${literal(field)}, ${value}, ${nullable || type.name === "Object"});\n${deep}}\n\n`
       setters += setter(nullable ? type.name : (type.primitive ?? type.name), "value")
       const item = /^List<([A-Za-z]+)>$/.exec(type.name)?.[1]
       if (item && item !== "Object") setters += setter(`${item}...`, "List.of(value)")

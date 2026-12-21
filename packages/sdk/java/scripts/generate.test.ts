@@ -29,3 +29,21 @@ test("a union of objects is one model that requires only what every variant requ
   expect(text).toContain("public Type type()")
   expect(text).toContain("public Optional<String> name()")
 })
+
+test("a value more in an inline enum keeps the shared type and is a constant of it", () => {
+  const network = (...values: string[]) => ({ type: "string", enum: values })
+  const files = generate(spec({ NetworkMode: network("none", "open"), CreateSandboxRequest: object({ network: network("none", "open", "local") }) }))
+  expect(files["model/CreateSandboxRequest.java"]).toContain("public Builder network(NetworkMode value)")
+  expect(files["model/NetworkMode.java"]).toContain('LOCAL = new NetworkMode("local")')
+})
+
+test("two enums that happen to be equal stay two types", () => {
+  const text = generate(spec({ Mode: { type: "string", enum: ["a"] }, Thing: object({ kind: { type: "string", enum: ["a"] } }) }))["model/Thing.java"]
+  expect(text).toContain("public Optional<Kind> kind()")
+})
+
+test("a deprecated field keeps its members", () => {
+  const text = generate(spec({ Thing: object({ name: { type: "string", deprecated: true } }) }))["model/Thing.java"]
+  expect(text).toContain("    @Deprecated\n    public Optional<String> name()")
+  expect(text).toContain("        @Deprecated\n        public Builder name(String value)")
+})
