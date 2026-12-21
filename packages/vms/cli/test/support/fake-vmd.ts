@@ -194,6 +194,7 @@ export interface FakeOptions {
   cutDownload?: (attempt: number) => number | null
   /** kyora cloud: answers the complete of attempt `attempt` (from 1, any upload) instead of doing it; null does it */
   complete?: (attempt: number) => Response | null | Promise<Response | null>
+  intercept?: (route: string, request: Request) => Response | null | Promise<Response | null>
 }
 
 /** a command started with `resumable: true`: it outlives its stream, and its output is kept for reattaches */
@@ -1353,7 +1354,12 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     websocket: tty.websocket,
     async fetch(request, server) {
       const url = new URL(request.url)
-      vmd.requests.push(`${request.method} ${url.pathname}`)
+      const route = `${request.method} ${url.pathname}`
+      vmd.requests.push(route)
+      if (vmd.options.intercept) {
+        const override = await vmd.options.intercept(route, request)
+        if (override) return override
+      }
       if (url.pathname === "/v1/health") {
         if (platform) return Response.json({ ok: true, version: "kyora-cloud", nodes: 1, capacity: { vcpusFree: 12, memoryMbFree: 40960 } })
         return Response.json({ ok: true, version: "fake", execLimit: 32, features: [...(vmd.options.oldAgent ? [] : ["exec.concurrent"]), ...(vmd.options.networkPolicy === false ? ["tty"] : ["tty", "network.policy"])], capacity: { vcpusFree: 12, memoryMbFree: 40960 } })
