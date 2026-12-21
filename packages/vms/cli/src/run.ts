@@ -1,5 +1,6 @@
 import { sandboxArgument } from "./names"
 import { ApiError, finalRefusal, type CreateSpec, type ExecRequest, type Sandbox, type VmsClient } from "./api"
+import { machineMessage } from "./error-message"
 import { execDeadline, positiveEnv, queueGraceOverride, reattachPolicy, runExec, sandboxEnded, timeoutGraceMs, type ExecOutcome } from "./exec"
 
 export { sandboxEnded }
@@ -342,10 +343,10 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
         const notFound = error instanceof ApiError && error.status === 404
         if (notFound) gone = await sandboxEnded(api, sandbox.id, interrupt.signal)
         if (interrupt.interrupted) throw error
-        const reason = gone !== null ? `not downloaded, ${gone}${idleNote(sandbox.idleSeconds ?? spec.idleSeconds)}` : notFound ? "not found in the sandbox" : late?.aborted ? `not fetched within ${formatMs(timeoutGraceMs())} of giving up on the command` : message(error)
-        note(`--out ${out}: ${reason}`)
+        const reason = gone !== null ? `not downloaded, ${gone}${idleNote(sandbox.idleSeconds ?? spec.idleSeconds)}` : notFound ? "not found in the sandbox" : late?.aborted ? `not fetched within ${formatMs(timeoutGraceMs())} of giving up on the command` : null
+        note(`--out ${out}: ${reason ?? message(error)}`)
         if (notFound && gone === null) missing.push(out)
-        if (options.json) await json({ type: "download", path: out, error: gone !== null ? "sandbox_gone" : notFound ? "not_found" : reason })
+        if (options.json) await json({ type: "download", path: out, error: gone !== null ? "sandbox_gone" : notFound ? "not_found" : reason ?? machineMessage(error) })
         if (code === 0) code = FAILED
         if (!notFound) unfetched.push(out)
         if (transient(error) || error instanceof NetworkUnavailable) unreachable = true

@@ -1,3 +1,4 @@
+import { machineMessage } from "./error-message"
 import { timeoutGraceMs } from "./exec"
 import { Interrupt } from "./interrupt"
 import { resolveTarget } from "./names"
@@ -154,8 +155,8 @@ async function removeSnapshots(api: VmsClient, args: SnapshotCommandArgs, refs: 
       }
     } catch (error) {
       // one refusal (a snapshot still being taken) doesn't stop the others, and the report says what went
-      failed.push({ id, error: error instanceof Error ? error.message : String(error) })
-      note(`${id}: ${failed.at(-1)!.error}`)
+      failed.push({ id, error: machineMessage(error) })
+      note(`${id}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
   if (args.json) printJson({ deleted, missing, ...(failed.length ? { failed } : {}) })

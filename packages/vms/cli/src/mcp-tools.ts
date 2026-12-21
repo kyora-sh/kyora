@@ -6,6 +6,7 @@ import { NETWORKS, VmsClient, type CreateSpec, type ExecRequest } from "./api"
 import { loadConfig, type Config } from "./config"
 import { DeployUsage, resolveProject } from "./deploys"
 import { SIZES } from "./ergonomics"
+import { machineMessage } from "./error-message"
 import { execDeadline, runExec, timeoutGraceMs } from "./exec"
 import { lockedImage } from "./image-refs"
 import type { Schema } from "./mcp"
@@ -255,7 +256,7 @@ async function execute(api: VmsClient, id: string, request: ExecRequest, args: R
   const limit = (args.output_limit as number | undefined) ?? 20_000
   const out = { stdout: new Tail(limit), stderr: new Tail(limit) }
   const started = Date.now()
-  const outcome = await runExec(api, id, request, { json: false, signal, deadline: execDeadline(request), output: (stream, data) => out[stream].push(data) })
+  const outcome = await runExec(api, id, request, { json: false, signal, deadline: execDeadline(request), output: (stream, data) => out[stream].push(data), resultMessage: machineMessage })
   return {
     exit_code: outcome.code,
     ...(outcome.code === 124 ? { timed_out: true } : {}),
@@ -291,7 +292,7 @@ async function pullAll(context: ToolContext, id: string, paths: string[], to: st
       results.push(pulled(await pull(context.api, id, path, to, signal, undefined, () => local(context, to))))
     } catch (error) {
       if (signal.aborted) throw error
-      results.push({ path, error: error instanceof Error ? error.message : String(error) })
+      results.push({ path, error: machineMessage(error) })
     }
   }
   return results
@@ -528,7 +529,7 @@ export function kyoraTools(): Tool[] {
       handler: async (args, context) => {
         const repo = await repoTop(context.cwd).catch(() => null)
         const state = await resolveState(text(args.name), repo)
-        const cloud = state.id.startsWith("ses_") ? await getSession(context.api, state.id).catch((error) => ({ error: error instanceof Error ? error.message : String(error) })) : null
+        const cloud = state.id.startsWith("ses_") ? await getSession(context.api, state.id).catch((error) => ({ error: machineMessage(error) })) : null
         const { name, id, repo: where, agent, sandbox, driver, base, upstream, createdAt, pulledAt, stoppedAt } = state
         return { session: { name, id, repo: where, branch: `kyora/${name}`, agent, sandbox, driver, base, upstream, createdAt, pulledAt, stoppedAt }, cloud }
       },

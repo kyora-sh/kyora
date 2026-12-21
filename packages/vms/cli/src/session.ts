@@ -2,6 +2,7 @@ import { resolveTarget, shortIds } from "./names"
 import { ApiError, type CreateSpec, type ExecRequest, type Health, type NodeInfo, type Sandbox, type VmsClient } from "./api"
 import type { Config } from "./config"
 import { newDesktop, showSignIn } from "./desktop"
+import { machineMessage } from "./error-message"
 import { execDeadline, queueGraceOverride, reattachPolicy, runExec } from "./exec"
 import { describeHistory, historyHint, installHistory, prepareHistory, withHistory, type History, type HistoryOptions } from "./history"
 import { NetworkWait } from "./network"
@@ -195,7 +196,7 @@ export async function pullPaths(api: VmsClient, id: string, paths: string[], to:
         if (interrupt.interrupted) return interrupt.code!
         const reason = gone !== null ? `not downloaded, ${gone}` : missing ? "not found in the sandbox" : error instanceof Error ? error.message : String(error)
         note(`${path}: ${reason}`)
-        results.push({ path, error: gone !== null ? "sandbox_gone" : missing ? "not_found" : reason })
+        results.push({ path, error: gone !== null ? "sandbox_gone" : missing ? "not_found" : machineMessage(error) })
         code = FAILED
       }
     }
