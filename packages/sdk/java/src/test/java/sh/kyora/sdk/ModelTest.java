@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import sh.kyora.sdk.model.CreateImageRequest;
 import sh.kyora.sdk.model.CreateSandboxRequest;
 import sh.kyora.sdk.model.CreateSecretRequest;
 import sh.kyora.sdk.model.CreateTokenResponse;
@@ -21,6 +22,14 @@ import sh.kyora.sdk.model.SandboxStatus;
 import sh.kyora.sdk.model.UpdateSecretGrantRequest;
 
 class ModelTest {
+    @Test
+    void writesTheImageChunkSizeAsAnInteger() {
+        CreateImageRequest image = CreateImageRequest.builder().name("a").sha256("0".repeat(64))
+                .bytes(4194304).chunkSize(4194304).chunks(List.of()).build();
+        assertEquals("4194304", new String(Json.write(image.toMap().get("chunkSize"))));
+        assertEquals("4194304", new String(Json.write(image.chunkSize())));
+    }
+
     @Test
     void keepsWhatItDoesNotKnow() {
         Sandbox sandbox = Sandbox.fromMap(Map.of("id", "sb_a", "status", "dreaming", "future", List.of(1)));

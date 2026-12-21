@@ -56,7 +56,7 @@ final class Background {
         });
     }
 
-    /** a future of a blocking call; cancelling it interrupts the call */
+    /** a future of a blocking call that can be interrupted with cancel(true) */
     static <T> CompletableFuture<T> future(Supplier<T> call) {
         Interrupting<T> future = new Interrupting<>();
         future.task = THREADS.submit(() -> {
@@ -66,7 +66,6 @@ final class Background {
                 future.completeExceptionally(error);
             }
         });
-        if (future.isCancelled()) future.task.cancel(true);
         return future;
     }
 
@@ -76,7 +75,7 @@ final class Background {
         @Override
         public boolean cancel(boolean mayInterruptIfRunning) {
             boolean cancelled = super.cancel(mayInterruptIfRunning);
-            if (cancelled && task != null) task.cancel(true);
+            if (cancelled && task != null) task.cancel(mayInterruptIfRunning);
             return cancelled;
         }
 

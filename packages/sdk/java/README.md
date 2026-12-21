@@ -68,7 +68,7 @@ A call that fails with a retryable error is repeated, up to 4 tries, after the `
 
 Options take a `timeout` and a `deadline`; the earlier one bounds the whole call, waits and retries included. Calls that don't stream default to 30 s, creates to 2 min, and waiting for a state to an hour.
 
-Calls block. Interrupting the thread stops the request and ends the call with a `CancellationException`. `async` runs any call on a thread of its own, and cancelling the future interrupts it:
+Calls block. Interrupting the thread stops the request and ends the call with a `CancellationException`. `async` runs a call on its own thread. Calling `cancel(true)` on the future interrupts the call. Calling `cancel(false)` lets a running call finish.
 
 ```java
 CompletableFuture<Snapshot> snapshot = kyora.async(k -> k.snapshots().create(sandbox.id()));
