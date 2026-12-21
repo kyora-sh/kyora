@@ -39,6 +39,18 @@ def test_a_code_newer_than_the_catalog_is_taken_by_its_status():
     assert classify("brand_new_code", 500) == ("unavailable", False)
 
 
+@pytest.mark.parametrize("code", ["timeout", "network_error", "bad_response", "stream_lost", "exec_error"])
+def test_server_codes_matching_local_errors_use_their_status(code):
+    failure = answer(error(401, code))
+    assert (failure.code, failure.class_, failure.retryable) == (code, "auth", False)
+
+
+async def test_server_timeout_code_on_503_is_retryable(client):
+    kyora, requests = client(lambda r, i: error(503, "timeout") if i == 0 else json(200, {"ok": True}))
+    assert await kyora.call("getMe") == {"ok": True}
+    assert len(requests) == 2
+
+
 def test_reads_code_message_retryable_and_retry_after_from_the_body():
     failure = answer(error(503, "no_capacity", {"retryable": True, "retryAfterMs": 1500}, {"retry-after": "2"}))
     assert isinstance(failure, TransientError)

@@ -37,7 +37,7 @@
         {
           "method": "GET",
           "path": "/v1/sandboxes/sb_a",
-          "minDelayMs": 70,
+          "minDelayMs": 50,
           "reply": {
             "status": 200,
             "json": {
@@ -116,7 +116,7 @@
         {
           "method": "GET",
           "path": "/v1/sandboxes/sb_a",
-          "minDelayMs": 70,
+          "minDelayMs": 50,
           "reply": {
             "status": 200,
             "json": {
@@ -200,7 +200,7 @@
         {
           "method": "GET",
           "path": "/v1/sandboxes/sb_a",
-          "minDelayMs": 70,
+          "minDelayMs": 50,
           "reply": {
             "status": 200,
             "json": {
