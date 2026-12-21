@@ -29,6 +29,17 @@ describe("classify", () => {
 })
 
 describe("errorFromResponse", () => {
+  test("server codes that match SDK errors follow the HTTP status", async () => {
+    for (const code of ["network_error", "timeout", "exec_error", "stream_lost", "bad_response"]) {
+      expect(classify(code, 401)).toEqual({ class: "auth", retryable: false })
+      const failure = await errorFromResponse("getMe", error(401, code))
+      expect(failure).toMatchObject({ code, class: "auth", retryable: false })
+    }
+    const { kyora, requests } = client((_, index) => index ? json(200, {}) : error(503, "timeout"))
+    await kyora.me()
+    expect(requests).toHaveLength(2)
+  })
+
   test("reads code, message, retryable and retryAfterMs from the body", async () => {
     const failure = await errorFromResponse("createSandbox", error(503, "no_capacity", { retryable: true, retryAfterMs: 1500 }, { "retry-after": "2" }))
     expect(failure).toBeInstanceOf(KyoraError)

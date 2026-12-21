@@ -1,5 +1,5 @@
 {
-  "rules": ["R30","R09","R11"],
+  "rules": ["R05","R30","R09","R11"],
   "calls": [
     {
       "method": "storage.objects.put",
@@ -110,6 +110,11 @@
       "method": "storage.objects.head",
       "args": {"bucket":"demo","key":"dir/file"},
       "requests": [
+        {
+          "method": "HEAD",
+          "path": "/v1/storage/buckets/demo/o/dir/file",
+          "reply": {"status":503}
+        },
         {
           "method": "HEAD",
           "path": "/v1/storage/buckets/demo/o/dir/file",

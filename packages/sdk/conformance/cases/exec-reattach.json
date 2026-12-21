@@ -1,5 +1,5 @@
 {
-  "rules": ["R14","R15"],
+  "rules": ["R14","R15","R25"],
   "calls": [
     {
       "method": "exec.run",
@@ -17,7 +17,8 @@
               "{\"type\":\"stdout\",\"b64\":\"w6k=\"}\n",
               "{\"type\":\"stderr\",\"b64\":\"YQ==\"}\n",
               "{\"type\":\"detached\",\"reason\":\"shutdown\"}\n"
-            ]
+            ],
+            "stall": true
           }
         },
         {

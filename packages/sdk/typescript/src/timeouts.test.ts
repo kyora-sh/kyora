@@ -109,6 +109,14 @@ test("a stalled reattach error body leaves time for another attempt", async () =
     const result = await kyora.exec.run("sb_a", { cmd: ["cat"], key: "recover" })
     expect(result.exitCode).toBe(0)
     expect(requests.slice(1).map(request => request.url.searchParams.get("from"))).toEqual(["2,0", "2,0"])
+
+    const byKey = client(({ signal }, index) => {
+      if (index === 0) return ndjson([])
+      if (index === 1) return new Response(ndjson(["{"], { signal, hang: true }).body, { status: 401 })
+      return ndjson([{ type: "started", id, resumable: true }, exit])
+    })
+    expect((await byKey.kyora.exec.run("sb_a", { cmd: ["cat"], key: "recover" })).exitCode).toBe(0)
+    expect(byKey.requests.map(request => request.json)).toEqual(Array(3).fill({ cmd: ["cat"], key: "recover", resumable: true }))
   } finally {
     globalThis.setTimeout = schedule
   }

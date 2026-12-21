@@ -1,5 +1,5 @@
 {
-  "rules": ["R09","R17"],
+  "rules": ["R05","R09","R17"],
   "client": {"retry":{"baseDelayMs":1}},
   "calls": [
     {
@@ -98,6 +98,12 @@
       "method": "sandboxes.update",
       "args": {"id":"sb_a","change":{"ttlSeconds":3600}},
       "requests": [
+        {
+          "method": "PATCH",
+          "path": "/v1/sandboxes/sb_a",
+          "json": {"ttlSeconds":3600},
+          "reply": {"status":503,"json":{"error":"waking","message":"warming up"}}
+        },
         {
           "method": "PATCH",
           "path": "/v1/sandboxes/sb_a",
