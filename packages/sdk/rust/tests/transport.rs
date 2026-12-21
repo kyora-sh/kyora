@@ -1,5 +1,5 @@
 use futures::{StreamExt, TryStreamExt};
-use kyora_sdk::{wire::*, *};
+use kyora::{wire::*, *};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{

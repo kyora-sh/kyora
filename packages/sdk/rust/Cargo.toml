@@ -1,5 +1,5 @@
 [package]
-name = "kyora-sdk"
+name = "kyora"
 description = "Async Rust client for the kyora API"
 version.workspace = true
 edition.workspace = true

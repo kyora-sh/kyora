@@ -1,5 +1,5 @@
 use futures::{StreamExt, stream};
-use kyora_sdk::{wire::ExecRequest, *};
+use kyora::{wire::ExecRequest, *};
 use std::io;
 
 fn client() -> Client {
