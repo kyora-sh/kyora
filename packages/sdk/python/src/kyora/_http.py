@@ -132,6 +132,12 @@ def random_key(prefix: str) -> str:
     return f"{prefix}{uuid.uuid4()}"
 
 
+def merge_headers(defaults: Mapping[str, str] | None, overrides: Mapping[str, str]) -> dict[str, str]:
+    """override across maps without hiding conflicting key spellings within a map"""
+    names = {name.lower() for name in overrides}
+    return {name: value for name, value in (defaults or {}).items() if name.lower() not in names} | dict(overrides)
+
+
 def caller_key(operation: str, idempotency_key: str | None, headers: Mapping[str, str] | None) -> str | None:
     """the Idempotency-Key a caller gave, as `idempotency_key` or as a header in any casing; two that differ
     are a ValueError"""
@@ -166,28 +172,44 @@ class Bounded(httpx.AsyncByteStream):
         self.transport = transport
         self.until = until
         self.operation = operation
-        self.timer = asyncio.get_running_loop().call_later(
-            max(0.0, until - time.time()), lambda: transport.cleanup(response.aclose())
-        )
+        self.expired = False
+        self._closing: asyncio.Future[Any] | None = None
+
+        def expire() -> None:
+            self.expired = True
+            transport.cleanup(response.aclose())
+
+        self.timer = asyncio.get_running_loop().call_later(max(0.0, until - time.time()), expire)
+
+    def check_deadline(self) -> None:
+        if self.expired or time.time() >= self.until:
+            raise timeout_error(self.operation) from None
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         chunks = self.stream.__aiter__()
         try:
             while True:
+                self.check_deadline()
                 try:
                     chunk = await self.transport.within(chunks.__anext__(), self.until, self.operation)
+                except (httpx.HTTPError, httpx.StreamError, OSError):
+                    self.check_deadline()
+                    raise
                 except StopAsyncIteration:
+                    self.check_deadline()
                     self.timer.cancel()
                     return
+                self.check_deadline()
                 yield chunk
         except BaseException:
-            self.timer.cancel()
-            await self.transport.closing(self.stream.aclose(), self.until)
+            await self.aclose()
             raise
 
     async def aclose(self) -> None:
-        self.timer.cancel()
-        await self.transport.closing(self.stream.aclose())
+        if self._closing is None:
+            self.timer.cancel()
+            self._closing = self.transport.cleanup(self.stream.aclose())
+        await asyncio.wait({self._closing}, timeout=max(0.0, self.until - time.time()))
 
 
 class Transport:
@@ -391,7 +413,7 @@ class Transport:
                 return await self._answer(operation, parts, headers, until, reader, attempt)
             except KyoraError as caught:
                 error = caught
-            if retry is None or attempt >= retry.max_attempts or not repeatable(error) or error.code == "timeout":
+            if retry is None or attempt >= retry.max_attempts or not repeatable(error) or error._is_timeout:
                 raise error
             backoff = min(retry.max_delay, retry.base_delay * 2 ** (attempt - 1))
             wait = error.retry_after if error.retry_after is not None else backoff
@@ -443,10 +465,17 @@ class Transport:
             if not keep:
                 await self.closing(response.aclose(), until)
 
-    async def read_stream(self, operation: str, read: Awaitable[bytes], until: float = INF) -> bytes:
+    async def read_stream(
+        self, operation: str, response: httpx.Response, read: Callable[[], Awaitable[bytes]]
+    ) -> bytes:
+        stream = response.stream
+        if isinstance(stream, Bounded):
+            stream.check_deadline()
         try:
-            return await self.within(read, until, operation)
+            return await read()
         except (httpx.HTTPError, httpx.StreamError, OSError) as error:
+            if isinstance(stream, Bounded) and stream.expired:
+                raise timeout_error(operation) from None
             raise self._wrap(operation, "the answer broke off", error) from None
 
     def _wrap(self, operation: str, what: str, error: BaseException) -> KyoraError:
@@ -493,9 +522,8 @@ class Transport:
         if 300 <= response.status_code < 400:
             await self.closing(response.aclose(), until)
             # a redirect would carry the token to wherever it points
-            location = response.headers.get("location", "?")
             raise make_error(
-                self.redact(f"{operation}: {self.base_url} redirected to {location}; check base_url"),
+                f"{operation}: unexpected redirect, check base_url",
                 code="bad_response",
                 status=response.status_code,
                 operation=operation,

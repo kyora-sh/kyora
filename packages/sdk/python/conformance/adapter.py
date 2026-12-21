@@ -32,6 +32,7 @@ from kyora import (
     SyncByteStream,
 )
 from kyora._errors import ArgumentError, ArgumentTypeError
+from kyora._http import merge_headers
 from kyora.models import Sandbox
 
 
@@ -134,7 +135,7 @@ def arguments(method: str, args: dict, opts: dict, events: list, fail_output: bo
     if method == "call":
         raw = params.pop("input")
         if "headers" in raw:
-            params["headers"] = {**params.get("headers", {}), **raw.pop("headers")}
+            params["headers"] = merge_headers(params.get("headers"), raw.pop("headers"))
         if "body" in raw:
             raw["body"] = binary(raw["body"])
         params.update({snake(key): value for key, value in raw.items()})

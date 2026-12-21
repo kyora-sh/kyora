@@ -259,6 +259,15 @@ async def test_an_empty_upload_id_never_triggers_an_unscoped_write_or_delete(cli
     assert [route(r) for r in requests] == ["POST /v1/storage/buckets/site/o/big?uploads="]
 
 
+@pytest.mark.parametrize("content_type", [None, "video/mp4"])
+async def test_multipart_content_type_follows_single_put_precedence(client, small, content_type):
+    kyora, requests = client(multipart())
+    headers = {"Content-Type": "text/plain", "X-Example": "value"}
+    await kyora.storage.objects.put("site", "big", bytes(257 * KiB), headers=headers, content_type=content_type)
+    assert requests[0].headers.get_list("content-type") == [content_type or "application/octet-stream"]
+    assert requests[0].headers["x-example"] == "value"
+
+
 async def test_a_large_object_goes_up_in_parts_and_is_completed(client, small):
     kyora, requests = client(multipart())
     chunks = [b"x" * (100 * KiB)] * 2 + [b"y" * (56 * KiB + 1)]

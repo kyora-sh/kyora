@@ -29,6 +29,7 @@ from ._http import (
     caller_key,
     end_of,
     left,
+    merge_headers,
     read_json,
     timeout_error,
 )
@@ -146,7 +147,7 @@ def lost_on_the_way(error: KyoraError) -> bool:
     """a poll that failed on the way, not with the create's outcome: nothing answered, a gateway, or a restart"""
     return (
         error.retryable
-        and error.code != "timeout"
+        and not error._is_timeout
         and (error.status in (0, 502, 504) or error.code == "do_reset" or error.code.startswith("http_"))
     )
 
@@ -312,8 +313,7 @@ class AsyncKyora:
             else:
                 body = _iter_chunks(body)
         parts = RequestParts(path=path, query=query, body=body, content_type=content_type)
-        merged = {**(options.get("headers") or {}), **(headers or {})}
-        call: CallOptions = {**options, "headers": merged}
+        call: CallOptions = {**options, "headers": headers or {}}
         if spec["method"] != "HEAD" and spec["response"] in ("json", "none"):
             return (await self.transport.json(operation, parts, call)).body
         return await self.transport.send(operation, parts, call)
@@ -738,20 +738,43 @@ class ByteStream:
         self._response = response
         self._transport = transport
         self._chunks = response.aiter_bytes()
-        self._until = until
         self._operation = operation
+        self._until = until
+        self._closed = False
+        self._pending = self._prefetch() if until != math.inf else None
 
     def __aiter__(self) -> ByteStream:
         return self
 
-    async def __anext__(self) -> bytes:
+    def _prefetch(self) -> asyncio.Task[bytes]:
+        """read one chunk ahead so a disconnect during a pause wins over a later deadline"""
+        task = asyncio.create_task(self._read())
+        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        return task
+
+    async def _read(self) -> bytes:
         try:
-            return await self._transport.read_stream(self._operation, self._chunks.__anext__(), self._until)
+            return await self._transport.read_stream(self._operation, self._response, self._chunks.__anext__)
         except BaseException:
             await self._transport.closing(self._response.aclose(), self._until)
             raise
 
+    async def __anext__(self) -> bytes:
+        if self._closed:
+            raise StopAsyncIteration
+        if self._pending is None:
+            return await self._read()
+        chunk = await self._pending
+        if time.time() >= self._until:
+            raise timeout_error(self._operation)
+        self._pending = self._prefetch()
+        return chunk
+
     async def aclose(self) -> None:
+        self._closed = True
+        if self._pending is not None and not self._pending.done():
+            self._transport.abandon(self._pending)
+        self._pending = None
         await self._transport.closing(self._response.aclose())
 
     async def __aenter__(self) -> ByteStream:
@@ -851,7 +874,7 @@ class Files:
         or close it (`aclose`, or `async with`)."""
         until = end_of(options)
         parts = RequestParts(path={"id": sandbox}, query={"path": list(paths)})
-        response = await self._transport.send("pullFiles", parts, options)
+        response = await self._transport.send("pullFiles", parts, {**options, "deadline": until})
         return ByteStream(response, self._transport, until, "pullFiles")
 
     async def download(self, sandbox: str, paths: Iterable[str], **options: Unpack[CallOptions]) -> list[TarEntry]:
@@ -983,16 +1006,20 @@ class Buckets:
         if not isinstance(force, bool):
             raise ArgumentTypeError("deleteBucket: force must be a boolean")
         until = end_of(options, self._transport.timeout)
-        call: CallOptions = without(options, "timeout", "deadline")  # type: ignore[assignment]
-        if until != math.inf:
-            call["deadline"] = until
+        call: CallOptions = {**options, "timeout": math.inf, "deadline": until}
         parts = RequestParts(path={"name": name}, query={"force": True if force else None})
         deleted = 0
         while True:
             answer = await self._transport.json("deleteBucket", parts, call)
-            if not isinstance(answer.body, dict) or (answer.body.get("done") is not True and not force):
+            complete = answer.status == 200
+            if (
+                not isinstance(answer.body, dict)
+                or not (complete or (force and answer.status == 202))
+                or answer.body.get("done") is not complete
+                or answer.body.get("deleted") is not complete
+            ):
                 raise answer.invalid("invalid deletion progress")
-            if answer.body.get("done") is True:
+            if complete:
                 done = answer.load(DeleteBucketResponse)
                 return done.model_copy(update={"objects_deleted": deleted + done.objects_deleted})
             deleted += answer.load(DeleteBucketProgress).objects_deleted
@@ -1052,7 +1079,8 @@ class Objects:
         it (`aclose`, or `async with`)."""
         until = end_of(options)
         parts = RequestParts(path={"name": bucket, "objectKey": key})
-        return ByteStream(await self._transport.send("getObject", parts, options), self._transport, until, "getObject")
+        response = await self._transport.send("getObject", parts, {**options, "deadline": until})
+        return ByteStream(response, self._transport, until, "getObject")
 
     async def head(self, bucket: str, key: str, **options: Unpack[CallOptions]) -> ObjectInfo:
         """the object's size, etag, type and last change; a missing object is a not_found error"""
@@ -1119,10 +1147,8 @@ class Objects:
             if len(first) <= SINGLE_UPLOAD_BYTES:
                 parts = RequestParts(path=path, body=first, content_type=content_type or "application/octet-stream")
                 return (await self._transport.json("putObject", parts, call)).load(PutObjectResponse)
-            start: CallOptions = {
-                **call,
-                "headers": {**(call.get("headers") or {}), **({"content-type": content_type} if content_type else {})},
-            }
+            headers = merge_headers(call.get("headers"), {"content-type": content_type or "application/octet-stream"})
+            start: CallOptions = {**call, "headers": headers}
             answer = await self._transport.read(
                 "multipartObject", RequestParts(path=path, query={"uploads": ""}), start, opened
             )
