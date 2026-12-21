@@ -8,7 +8,7 @@ import { resolveDestructiveTarget, resolveTarget, sandboxArgs, validName } from 
 import { computer, computerAction, ComputerUsage, parseDisplay, parseScale, screenshot } from "./computer"
 import { imageCommand, isImageId } from "./account-images"
 import { isPinnedRef, lockedImage } from "./image-refs"
-import { checkUrl, loadConfig } from "./config"
+import { checkUrl, DEFAULT_URL, loadConfig } from "./config"
 import { gitMax, type HistoryOptions } from "./history"
 import { controlLink, showSignIn } from "./desktop"
 import { login, logout, whoami } from "./login"
@@ -255,7 +255,7 @@ A command that succeeded but left an --out path missing is 125 too, and the mess
 config: KYORA_VMS_URL, and KYORA_VMS_KEY (a server's kvms_… key) or KYORA_TOKEN (a
 kyora cloud kyora_… token), from the environment, else KEY=VALUE lines in
 ~/.config/kyora-vms/env, else the \`kyora vms login\` for that URL. With nothing set it
-is kyora cloud, https://cloud.kyora.sh (a kvms_ key alone still means https://vms.kyora.sh).`
+is kyora cloud, ${DEFAULT_URL} (a kvms_ key alone still means https://vms.kyora.sh).`
 
 const OPTIONS = {
   dir: { type: "string" },

@@ -263,7 +263,7 @@ describe("the rest of kyora cloud", () => {
       expect(who.stderr).toContain("requires an API key. Run `kyora vms health` to check the key")
       const login = await cli(["login"], { cwd: root, env: baseEnv(vmd.url) })
       expect(login.code).toBe(125)
-      expect(login.stderr).toContain(`${vmd.url} requires an API key (KYORA_VMS_KEY). To sign in to kyora cloud: kyora vms login --url https://cloud.kyora.sh`)
+      expect(login.stderr).toContain(`${vmd.url} requires an API key (KYORA_VMS_KEY). To sign in to kyora cloud: kyora vms login --url https://api.kyora.sh`)
       // the key says kyora-vmd, so only login (which sends no key) asked the server what it is
       expect(vmd.requests).toEqual(["GET /v1/health"])
     } finally {

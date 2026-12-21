@@ -18,7 +18,7 @@ import { Kyora } from "@kyora-sh/sdk"
 const kyora = new Kyora({ token: process.env.KYORA_TOKEN, region: "eu" })
 ```
 
-`token` defaults to `KYORA_TOKEN`. `baseUrl` defaults to `https://cloud.kyora.sh`. `region` is where creates and restores go when they name none; without it kyora picks. A scoped token (see `tokens.create`) is the usual choice for a service: it can be limited to labels, regions, sizes and a number of sandboxes.
+`token` defaults to `KYORA_TOKEN`. `baseUrl` defaults to `KYORA_VMS_URL` when set, then `https://api.kyora.sh`. `region` is where creates and restores go when they name none; without it kyora picks. A scoped token (see `tokens.create`) is the usual choice for a service: it can be limited to labels, regions, sizes and a number of sandboxes.
 
 ## Example: a document agent sandbox
 
