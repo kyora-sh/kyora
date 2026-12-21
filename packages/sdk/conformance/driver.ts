@@ -68,7 +68,8 @@ function adapter(command: string, envToken = "") {
       try {
         process.kill(-child.pid, "SIGKILL")
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
+        const { code } = error as NodeJS.ErrnoException
+        if (code !== "ESRCH" && code !== "EPERM") throw error
       }
     },
   }

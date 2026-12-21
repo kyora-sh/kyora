@@ -80,10 +80,18 @@ describe("exec stream", () => {
     expect((await short.kyora.exec.run("sb_1", { cmd: ["x"] })).truncated).toEqual({ stdout: true, stderr: false })
   })
 
-  test("an error frame is a KyoraError", async () => {
-    const { kyora } = client(() => ndjson([{ type: "started", id: ID, resumable: true }, { type: "error", message: "the machine went away" }]))
-    await expect(kyora.exec.run("sb_1", { cmd: ["x"] })).rejects.toMatchObject({ code: "exec_error" })
-  })
+  for (const execId of [ID, null]) {
+    test(`an error frame preserves the command key and offsets ${execId ? "with" : "without"} an id`, async () => {
+      const { kyora } = client(() => ndjson([
+        { type: "started", id: execId ?? undefined, resumable: !!execId },
+        { type: "stderr", data: "ab" },
+        { type: "error", message: "the machine went away" },
+      ]))
+      await expect(kyora.exec.run("sb_1", { cmd: ["x"], key: "job" })).rejects.toMatchObject({
+        code: "exec_error", execId, key: "job", offsets: { stdout: 0, stderr: 2 },
+      })
+    })
+  }
 
   test("a refused exec is the refusal, after retrying one that never started", async () => {
     const { kyora, requests } = client((_, index) => (index === 0 ? error(503, "exec_not_started", { retryable: true, retryAfterMs: 1 }) : error(409, "not_running")))
