@@ -220,17 +220,18 @@ impl Command {
         if e.refused || e.detached.is_some() {
             return false;
         }
-        if !first && self.result.exec_id.is_some() && e.incomplete_body {
+        if !first && e.incomplete_body {
             return !self.options.call.remaining().is_zero()
                 && !self.options.call.cancel.is_cancelled();
         }
-        if matches!(e.code.as_str(), "cancelled" | "stream_lost" | "timeout") {
+        if e.status == 0 && matches!(e.code.as_str(), "cancelled" | "stream_lost" | "timeout") {
             return false;
         }
         let ambiguous = self.request.is_some()
             && !self.started
             && (matches!(e.status, 500 | 502 | 504)
-                || matches!(e.code.as_str(), "network_error" | "do_reset"));
+                || (e.status == 0 && e.code == "network_error")
+                || e.code == "do_reset");
         ambiguous || (!first && (e.retryable || e.code == "exec_key_unknown"))
     }
 
@@ -261,7 +262,10 @@ impl Command {
         match err.code.as_str() {
             "timeout" if err.status == 0 => self.detached(Error::timeout(EXEC)),
             _ if err.detached.is_some() => err,
-            _ if self.started || self.result.exec_id.is_some() || err.code == "stream_lost" => {
+            _ if self.started
+                || self.result.exec_id.is_some()
+                || (err.status == 0 && err.code == "stream_lost") =>
+            {
                 self.detached(err)
             }
             _ => err,

@@ -838,7 +838,7 @@ pub struct ExecDetachedFrame {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ExecCancelResponse {
     pub cancelled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", default, deserialize_with = "present")]
     pub running: Option<bool>,
 }
 
