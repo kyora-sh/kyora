@@ -17,7 +17,9 @@ import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,6 +41,7 @@ import java.util.regex.Pattern;
 final class Transport {
     private static final Pattern PARAMETER = Pattern.compile("\\{([A-Za-z0-9_]+)\\}");
     private static final Pattern TOKEN = Pattern.compile("[\\x21-\\x7e]+");
+    private static final Pattern ESCAPE = Pattern.compile("(?:%|\\\\x)([0-9a-fA-F]{2})|\\\\u([0-9a-fA-F]{4})|\\\\([\"'\\\\/])");
     private static final Set<String> REPEATABLE = Set.of("GET", "HEAD", "PUT", "DELETE", "PATCH");
 
     /** more of an error answer than any error says */
@@ -47,6 +50,7 @@ final class Transport {
 
     final String baseUrl;
     private final String token;
+    private final List<String> tokenForms;
     private final String userAgent;
     private final Duration timeout;
     private final RetryOptions retry;
@@ -58,6 +62,7 @@ final class Transport {
         }
         this.baseUrl = baseUrl;
         this.token = token;
+        tokenForms = token == null ? List.of() : tokenForms(token);
         this.userAgent = userAgent;
         this.timeout = timeout;
         this.retry = retry;
@@ -72,9 +77,26 @@ final class Transport {
         return token == null ? "none" : "[token]";
     }
 
-    /** a text with the token taken out */
+    private static List<String> tokenForms(String token) {
+        byte[] bytes = token.getBytes(StandardCharsets.US_ASCII);
+        return List.of(token, Base64.getEncoder().withoutPadding().encodeToString(bytes),
+                Base64.getUrlEncoder().withoutPadding().encodeToString(bytes), HexFormat.of().formatHex(bytes), HexFormat.of().withUpperCase().formatHex(bytes));
+    }
+
+    /** check escaped echoes too, without decoding unrelated parts of the diagnostic for display */
     String redact(String text) {
-        return token == null || text == null ? text : text.replace(token, "[token]");
+        if (token == null || text == null) return text;
+        for (String form : tokenForms) text = text.replace(form, "[token]");
+        String check = text;
+        for (int depth = 0; depth < 2 && (check.indexOf('%') >= 0 || check.indexOf('\\') >= 0); depth++) {
+            check = ESCAPE.matcher(check).replaceAll(match -> {
+                if (match.group(3) != null) return Matcher.quoteReplacement(match.group(3));
+                String hex = match.group(1) != null ? match.group(1) : match.group(2);
+                return Matcher.quoteReplacement(String.valueOf((char) Integer.parseInt(hex, 16)));
+            });
+            for (String form : tokenForms) if (check.contains(form)) return "[token]";
+        }
+        return text;
     }
 
     private Object redactAll(Object value) {
@@ -245,9 +267,11 @@ final class Transport {
         if (!(value instanceof Map<?, ?>)) throw KyoraException.of(operation, "bad_response", status, "the answer is not a JSON object");
         try {
             T out = model.apply((Map<String, ?>) value);
-            if (out instanceof KyoraModel answer) answer.answered(operation, status);
+            if (out instanceof ListPage<?> page) KyoraModel.answered(page.items(), operation, status);
+            else if (out instanceof ObjectPage page) KyoraModel.answered(page.items(), operation, status);
+            else KyoraModel.answered(out, operation, status);
             return out;
-        } catch (KyoraException malformed) {
+        } catch (KyoraException | IllegalArgumentException malformed) {
             throw KyoraException.of(operation, "bad_response", status, malformed.getMessage());
         }
     }
@@ -323,7 +347,7 @@ final class Transport {
                 } catch (KyoraException thrown) {
                     error = thrown;
                 }
-                if (policy == RetryOptions.NONE || attempt >= policy.maxAttempts() || !error.retryable() || error.is("timeout")) throw error;
+                if (attempt >= policy.maxAttempts() || !error.retryable() || error.retryCode == KyoraException.RetryCode.TIMEOUT) throw error;
                 if (parts.body instanceof InputStream || !(repeatable || error.status() == 429)) throw error;
                 long wait = error.retryAfterMs() != null ? error.retryAfterMs() : policy.backoffMs(attempt);
                 if (wait > policy.maxRetryAfter().toMillis() || !until.allows(wait)) throw error;
@@ -367,7 +391,7 @@ final class Transport {
         all.forEach(request::setHeader);
         until.check();
         Chunks body = new Chunks();
-        CompletableFuture<HttpResponse<Chunks>> pending = stop.send(() -> http.sendAsync(request.build(), info -> body));
+        CompletableFuture<HttpResponse<Chunks>> pending = stop.send(body, () -> http.sendAsync(request.build(), info -> body));
         HttpResponse<Chunks> response;
         try {
             response = pending.get(Bound.after(parts.headersTimeout).and(until).left(), TimeUnit.NANOSECONDS);
@@ -448,7 +472,7 @@ final class Transport {
         if (said.get("message") instanceof String text && !text.isEmpty()) message = redact(text);
         else if (!raw.isEmpty() && !raw.startsWith("<")) message = raw.substring(0, Math.min(200, raw.length()));
         ErrorClass family = KyoraException.classify(code, status);
-        KyoraException.Details details = new KyoraException.Details(redact(code), status, operation.id() + ": " + message)
+        KyoraException.Details details = new KyoraException.Details(code, status, operation.id() + ": " + message).displayCode(redact(code))
                 .operation(operation.id()).errorClass(family).retryable(KyoraException.retryable(code, status)).damaged(damaged).body((Map<String, Object>) redactAll(said));
         if (said.get("retryAfterMs") instanceof Number after && after.doubleValue() >= 0 && Double.isFinite(after.doubleValue())) details.retryAfterMs(Math.round(after.doubleValue()));
         else details.retryAfterMs(parseRetryAfter(answer.header("retry-after"), Instant.now()));

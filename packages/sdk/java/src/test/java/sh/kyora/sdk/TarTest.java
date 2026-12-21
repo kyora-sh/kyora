@@ -23,6 +23,7 @@ class TarTest {
         assertEquals("a/\u00fcber.txt", entries.get(2).name());
         assertArrayEquals(new byte[513], entries.get(2).data());
         assertEquals(deep, entries.get(entries.size() - 1).name());
+        assertEquals(0644, entries.get(entries.size() - 1).mode());
     }
 
     @Test

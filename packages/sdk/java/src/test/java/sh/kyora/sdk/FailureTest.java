@@ -15,6 +15,9 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,6 +29,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -142,6 +146,15 @@ class FailureTest {
     }
 
     @Test
+    void unknownFramesDoNotEndTheRecoveryWindow() {
+        replies.add(json(200, ""));
+        replies.add(open(200, "{}\n{\"type\":\"future\"}\n"));
+        ExecOptions options = ExecOptions.builder().reattachWindow(Duration.ofSeconds(1)).timeout(Duration.ofSeconds(4)).build();
+        assertEquals("stream_lost", assertThrows(ExecDetachedException.class, () -> client().exec().run("sb_a", COMMAND, options)).code());
+        assertEquals(2, requests.size());
+    }
+
+    @Test
     void aStalledErrorAnswerEndsARecovery() {
         replies.add(json(200, ""));
         replies.add(open(500, "{"));
@@ -207,6 +220,36 @@ class FailureTest {
     }
 
     @Test
+    void outputBeforeStartedStillLocatesAnExecError() {
+        replies.add(json(200, HI + "{\"type\":\"error\"}\n"));
+        ExecRequest keyed = COMMAND.toBuilder().key("mine").build();
+        ExecDetachedException error = assertThrows(ExecDetachedException.class, () -> client().exec().run("sb_a", keyed));
+        assertEquals("exec_error", error.code());
+        assertEquals(Optional.empty(), error.execId());
+        assertEquals(Optional.of("mine"), error.key());
+        assertEquals(new ByteOffsets(2, 0), error.offsets());
+    }
+
+    @Test
+    void aDeadlineStillBoundsCachedOutputAndRows() throws InterruptedException {
+        Kyora kyora = client();
+        replies.add(json(200, STARTED + HI));
+        replies.add(json(200, "{\"sandboxes\":[{\"id\":\"sb_a\"}]}"));
+        Instant deadline = Instant.now().plusSeconds(1);
+        try (ExecStream stream = kyora.exec().stream("sb_a", COMMAND, ExecOptions.builder().deadline(deadline).build())) {
+            assertTrue(stream.hasNext());
+            var rows = kyora.sandboxes().iterate(ListOptions.builder().deadline(deadline).build()).iterator();
+            assertTrue(rows.hasNext());
+            Thread.sleep(1_100);
+            assertLocated("timeout", assertThrows(ExecDetachedException.class, stream::next));
+            KyoraException expired = assertThrows(KyoraException.class, rows::next);
+            assertEquals("timeout", expired.code());
+            assertEquals(Optional.of("listSandboxes"), expired.operation());
+        }
+        assertEquals(2, requests.size());
+    }
+
+    @Test
     void keepsTheTokenOutOfWhatKyoraEchoes() {
         replies.add(json(200, STARTED + "{\"type\":\"error\",\"message\":\"no " + TOKEN + "\"}\n"));
         KyoraException failed = assertThrows(KyoraException.class, () -> client().exec().run("sb_a", COMMAND));
@@ -235,6 +278,13 @@ class FailureTest {
         KyoraException error = assertThrows(KyoraException.class, () -> client().me());
         assertEquals("bad_response", error.code());
         assertEquals(200, error.status());
+    }
+
+    @Test
+    void oneExtraByteEndsAnOversizedJsonAnswer() {
+        replies.add(open(200, "[" + " ".repeat(64 * 1024 * 1024)));
+        CallOptions options = CallOptions.builder().timeout(Duration.ofSeconds(10)).build();
+        assertMalformed(200, "getMe", assertThrows(KyoraException.class, () -> client().me(options)));
     }
 
     @Test
@@ -299,6 +349,31 @@ class FailureTest {
     }
 
     @Test
+    void abandonedReadsCannotExhaustMoreThanFourThreads() {
+        AtomicInteger started = new AtomicInteger();
+        Stuck gate = new Stuck();
+        InputStream ignoresClose = new InputStream() {
+            @Override
+            public int read() {
+                started.incrementAndGet();
+                return gate.read();
+            }
+        };
+        try {
+            for (int i = 0; i < 6; i++) {
+                Upload upload = Upload.of("putObject", Bound.after(200), ignoresClose);
+                assertEquals("timeout", assertThrows(KyoraException.class, upload::whole).code());
+            }
+            assertEquals(4, started.get());
+        } finally {
+            gate.close();
+        }
+        Upload next = Upload.of("putObject", Bound.after(2_000), InputStream.nullInputStream());
+        assertEquals(0, next.whole().length());
+        assertEquals(4, started.get());
+    }
+
+    @Test
     void anInterruptedUploadIsAbortedBeforeTheCallReturns() {
         Thread caller = Thread.currentThread();
         replies.add(json(201, "{\"uploadId\":\"up_a\",\"partSize\":1048576,\"maxPartBytes\":1048576}"));
@@ -347,12 +422,80 @@ class FailureTest {
     }
 
     @Test
+    void nestedModelsKeepTheirResponseContext() {
+        Kyora kyora = client();
+        replies.add(json(200, "{\"sandboxes\":[{}]}"));
+        var sandbox = kyora.sandboxes().list().items().get(0);
+        assertMalformed(200, "listSandboxes", assertThrows(KyoraException.class, sandbox::id));
+        replies.add(json(200, "{\"you\":{}}"));
+        var you = kyora.regions().you();
+        assertMalformed(200, "listRegions", assertThrows(KyoraException.class, you::region));
+        replies.add(json(202, "{\"status\":\"queued\",\"ticket\":\"t1\"}"));
+        var ticket = kyora.sandboxes().ticket("t1").ticket().orElseThrow();
+        assertMalformed(202, "getQueueTicket", assertThrows(KyoraException.class, ticket::position));
+    }
+
+    @Test
+    void anOverflowingCancellationAnswerIsNotAnArgumentError() {
+        replies.add(json(200, "{\"cancelled\":1e309}"));
+        assertMalformed(200, "cancelExec", assertThrows(KyoraException.class, () -> client().exec().cancel("sb_a", "ex_a")));
+    }
+
+    @Test
+    void anInvalidAdapterArgumentFailsTheProcess() throws IOException, InterruptedException {
+        String java = System.getProperty("java.home") + "/bin/java";
+        Process adapter = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), "conformance/Adapter.java")
+                .redirectErrorStream(true).start();
+        try {
+            String call = """
+                    {"op":"call","client":{"baseUrl":"http://localhost","token":"sample"},"method":"storage.buckets.delete","args":{"name":"b"},"options":{"force":"x"}}
+                    """;
+            try (var input = adapter.getOutputStream()) {
+                input.write(call.getBytes(StandardCharsets.UTF_8));
+            }
+            String output = new String(adapter.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(adapter.waitFor() != 0, output);
+            assertTrue(output.contains("ClassCastException"), output);
+            assertFalse(output.contains("caller_error"), output);
+        } finally {
+            adapter.destroyForcibly();
+        }
+    }
+
+    @Test
     void aQueuePollGivesUpOnADelayPastTheCap() {
         replies.add(json(202, "{\"status\":\"queued\",\"ticket\":\"t1\"}"));
         replies.add(json(503, "{\"error\":\"do_reset\",\"retryAfterMs\":31000}"));
         KyoraException error = assertThrows(KyoraException.class, () -> client().sandboxes().create(CreateSandboxRequest.builder().waitSeconds(100).build()));
         assertEquals("do_reset", error.code());
         assertEquals(List.of("POST /v1/sandboxes", "GET /v1/queue/t1", "DELETE /v1/queue/t1"), List.copyOf(requests));
+    }
+
+    @Test
+    void recoveryHonoursTheClientCapEvenWithoutTransportRetries() {
+        Kyora kyora = client(TOKEN, RetryOptions.builder().maxRetryAfter(Duration.ofSeconds(1)).build());
+        Reply reset = json(503, "{\"error\":\"do_reset\",\"retryAfterMs\":2000}");
+        replies.add(json(202, "{\"status\":\"queued\",\"ticket\":\"t1\"}"));
+        replies.add(reset);
+        replies.add(exchange -> {
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        CreateOptions options = CreateOptions.builder().retry(RetryOptions.NONE).build();
+        KyoraException error = assertThrows(KyoraException.class, () -> kyora.sandboxes().create(CreateSandboxRequest.builder().build(), options));
+        assertEquals("do_reset", error.code());
+        assertEquals(List.of("POST /v1/sandboxes", "GET /v1/queue/t1", "DELETE /v1/queue/t1"), List.copyOf(requests));
+        replies.add(json(200, STARTED + HI));
+        replies.add(reset);
+        assertLocated("do_reset", assertThrows(KyoraException.class, () -> kyora.exec().run("sb_a", COMMAND)));
+        assertEquals(5, requests.size());
+    }
+
+    @Test
+    void aBlankQueueTicketIsMalformedEvenWithAnId() {
+        replies.add(json(202, "{\"status\":\"queued\",\"ticket\":\"  \",\"id\":\"sb_a\"}"));
+        assertMalformed(202, "createSandbox", assertThrows(KyoraException.class, () -> client().sandboxes().create()));
+        assertEquals(1, requests.size());
     }
 
     @Test
@@ -381,6 +524,34 @@ class FailureTest {
         assertEquals(1, requests.size());
         assertEquals("getMe: no [token]", error.getMessage());
         assertTrue(error.body().containsKey("[token]able"));
+    }
+
+    @Test
+    void aTokenInsideAnErrorCodeDoesNotEndRecovery() {
+        for (String token : List.of("key", "exec_key_unknown")) {
+            Kyora kyora = client(token, RetryOptions.NONE);
+            Reply unknown = json(404, "{\"error\":\"exec_key_unknown\",\"retryAfterMs\":0}");
+            replies.add(json(500, "{}"));
+            replies.add(unknown);
+            replies.add(json(200, "{\"type\":\"exit\",\"code\":0}\n"));
+            assertTrue(kyora.exec().run("sb_a", COMMAND).succeeded());
+            replies.add(unknown);
+            KyoraException error = assertThrows(KyoraException.class, kyora::me);
+            assertFalse(error.code().contains(token));
+            assertFalse(error.getMessage().contains(token));
+            assertFalse(error.body().toString().contains(token));
+        }
+    }
+
+    @Test
+    void encodedEchoesStayOutOfDiagnostics() {
+        byte[] bytes = TOKEN.getBytes(StandardCharsets.US_ASCII);
+        for (String echo : List.of("kyora%255Fsample", "kyora\\u005fsample", HexFormat.of().formatHex(bytes), Base64.getEncoder().encodeToString(bytes))) {
+            replies.add(json(403, echo));
+            KyoraException error = assertThrows(KyoraException.class, () -> client().me());
+            assertFalse(error.getMessage().contains(echo));
+            assertTrue(error.getMessage().contains("[token]"));
+        }
     }
 
     @Test

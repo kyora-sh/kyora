@@ -13,11 +13,13 @@ import java.util.stream.StreamSupport;
 public final class Paged<T> implements Iterable<T> {
     private final Operation operation;
     private final String start;
+    private final Bound deadline;
     private final Function<String, ListPage<T>> fetch;
 
-    Paged(Operation operation, String start, Function<String, ListPage<T>> fetch) {
+    Paged(Operation operation, String start, Bound deadline, Function<String, ListPage<T>> fetch) {
         this.operation = operation;
         this.start = start;
+        this.deadline = deadline;
         this.fetch = fetch;
     }
 
@@ -39,7 +41,9 @@ public final class Paged<T> implements Iterable<T> {
                     more = page.nextCursor().isPresent();
                     cursor = page.nextCursor().orElse(null);
                 }
-                return rows.hasNext();
+                if (!rows.hasNext()) return false;
+                if (deadline.expired()) throw KyoraException.timeout(operation.id());
+                return true;
             }
 
             @Override

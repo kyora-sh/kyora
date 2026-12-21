@@ -48,7 +48,9 @@ public abstract class KyoraModel {
         Object value = fields.get(field);
         if (value == null) return null;
         try {
-            return decoder.apply(value);
+            T decoded = decoder.apply(value);
+            if (operation != null) answered(decoded, operation, status);
+            return decoded;
         } catch (ClassCastException | ArithmeticException error) {
             throw invalid(field, "has an unexpected type");
         }
@@ -64,9 +66,15 @@ public abstract class KyoraModel {
         return operation == null ? new KyoraException("bad_response", 0, message) : KyoraException.of(operation, "bad_response", status, message);
     }
 
-    final void answered(Operation operation, int status) {
-        this.operation = operation;
-        this.status = status;
+    static void answered(Object value, Operation operation, int status) {
+        if (value instanceof KyoraModel model) {
+            model.operation = operation;
+            model.status = status;
+        } else if (value instanceof List<?> items) {
+            for (Object item : items) answered(item, operation, status);
+        } else if (value instanceof Map<?, ?> items) {
+            for (Object item : items.values()) answered(item, operation, status);
+        }
     }
 
     protected static <T> Function<Object, T> enumOf(Function<String, T> constructor) {

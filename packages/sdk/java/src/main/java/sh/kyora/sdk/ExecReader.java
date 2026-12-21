@@ -58,6 +58,7 @@ final class ExecReader implements AutoCloseable {
         while (true) {
             answer.until().check();
             try {
+                if (window.expired()) throw new TimeoutException();
                 byte[] text = takeLine();
                 if (text != null) {
                     Object event = handle(text);
@@ -112,13 +113,9 @@ final class ExecReader implements AutoCloseable {
             return null;
         }
         String type = frame.get("type") instanceof String value ? value : "";
-        if (type.equals("ping") && "cloud".equals(frame.get("from"))) cloudMarks = true;
-        else {
-            machine = System.nanoTime();
-            window = Bound.NONE;
-        }
         switch (type) {
             case "stdout", "stderr" -> {
+                heardMachine();
                 return output(type, frame);
             }
             case "started" -> {
@@ -141,7 +138,11 @@ final class ExecReader implements AutoCloseable {
             }
             case "ping" -> {
                 armed = true;
-                if (!"cloud".equals(frame.get("from")) && collector.execId != null) progressed = true;
+                if ("cloud".equals(frame.get("from"))) {
+                    cloudMarks = true;
+                    return null;
+                }
+                if (collector.execId != null) progressed = true;
             }
             case "exit" -> {
                 @SuppressWarnings("unchecked")
@@ -158,7 +159,13 @@ final class ExecReader implements AutoCloseable {
                 return null;
             }
         }
+        heardMachine();
         return null;
+    }
+
+    private void heardMachine() {
+        machine = System.nanoTime();
+        window = Bound.NONE;
     }
 
     private Object output(String type, Map<?, ?> frame) {

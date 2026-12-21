@@ -1,6 +1,7 @@
 package sh.kyora.sdk;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -22,9 +23,12 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
@@ -116,12 +120,27 @@ class DefaultsTest {
         assertSeconds(90, Transport.errorBound(null, System.nanoTime(), Bound.after(Duration.ofSeconds(90))).left());
     }
 
+    @Test
+    void closingEndsAStalledRecoveryErrorBody() throws InterruptedException {
+        waits.answers.add(new Answer(200, Map.of(), "", true));
+        waits.answers.add(new Answer(503, Map.of(), "{", false));
+        ExecStream stream = client(Defaults.TIMEOUT).exec().stream("sb_a", COMMAND);
+        CompletableFuture<Boolean> read = CompletableFuture.supplyAsync(stream::hasNext);
+        // the first chunk of each answer and the next chunk of the 503
+        assertTrue(waits.demand.tryAcquire(3, 5, TimeUnit.SECONDS));
+        stream.close();
+        ExecutionException failure = assertThrows(ExecutionException.class, () -> read.get(3, TimeUnit.SECONDS));
+        assertInstanceOf(CancellationException.class, failure.getCause());
+        assertEquals(2, waits.asked.size());
+    }
+
     private record Answer(int status, Map<String, List<String>> headers, String body, boolean ends) {}
 
     /** answers from a script and records how long each answer would have been waited for; without one it times out at once */
     private static final class Waits extends HttpClient {
         final Deque<Answer> answers = new ArrayDeque<>();
         final List<Long> asked = new ArrayList<>();
+        final Semaphore demand = new Semaphore(0);
 
         @Override
         public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
@@ -137,7 +156,7 @@ class DefaultsTest {
             };
         }
 
-        private static <T> HttpResponse<T> respond(HttpRequest request, HttpResponse.BodyHandler<T> handler, Answer answer) {
+        private <T> HttpResponse<T> respond(HttpRequest request, HttpResponse.BodyHandler<T> handler, Answer answer) {
             HttpHeaders headers = HttpHeaders.of(answer.headers(), (name, value) -> true);
             HttpResponse.BodySubscriber<T> subscriber = handler.apply(new HttpResponse.ResponseInfo() {
                 @Override
@@ -157,7 +176,9 @@ class DefaultsTest {
             });
             subscriber.onSubscribe(new Flow.Subscription() {
                 @Override
-                public void request(long count) {}
+                public void request(long count) {
+                    demand.release();
+                }
 
                 @Override
                 public void cancel() {}

@@ -78,7 +78,7 @@ public final class Snapshots {
 
     /** Every matching snapshot, page by page, from the cursor on. */
     public Paged<Snapshot> iterate(ListOptions options) {
-        return new Paged<>(Operation.LIST_SNAPSHOTS, options.cursor, cursor -> list(options, cursor));
+        return new Paged<>(Operation.LIST_SNAPSHOTS, options.cursor, Bound.at(options.deadline), cursor -> list(options, cursor));
     }
 
     public boolean delete(String id) {

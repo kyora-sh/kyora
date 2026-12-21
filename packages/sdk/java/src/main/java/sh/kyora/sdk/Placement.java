@@ -31,14 +31,19 @@ public final class Placement {
     }
 
     private static Placement of(Operation operation, int status, Map<String, ?> fields) {
-        if (status == 202 && "queued".equals(fields.get("status")) && filled(fields.get("ticket"))) return new Placement(QueueTicket.fromMap(fields), null);
+        if (status == 202 && "queued".equals(fields.get("status"))) {
+            if (!filled(fields.get("ticket"))) throw new KyoraException("bad_response", 0, "expected a queue ticket");
+            QueueTicket ticket = QueueTicket.fromMap(fields);
+            KyoraModel.answered(ticket, operation, status);
+            return new Placement(ticket, null);
+        }
         if (!filled(fields.get("id"))) throw new KyoraException("bad_response", 0, "expected a sandbox or a queue ticket");
         Sandbox sandbox = Sandbox.fromMap(fields);
-        ((KyoraModel) sandbox).answered(operation, status);
+        KyoraModel.answered(sandbox, operation, status);
         return new Placement(null, sandbox);
     }
 
     private static boolean filled(Object value) {
-        return value instanceof String text && !text.isEmpty();
+        return value instanceof String text && !text.isBlank();
     }
 }

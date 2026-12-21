@@ -6,7 +6,7 @@ import java.time.Duration;
 public final class RetryOptions {
     /** 4 tries, from 250 ms to 5 s apart, waiting out a Retry-After of up to 30 s */
     public static final RetryOptions DEFAULT = builder().maxAttempts(4).baseDelay(Duration.ofMillis(250)).maxDelay(Duration.ofSeconds(5)).maxRetryAfter(Duration.ofSeconds(30)).build();
-    /** one try only; waiting in line for a sandbox still waits out a Retry-After of up to 30 s */
+    /** one try only. Queue polls and exec recovery still respect the client's Retry-After limit. */
     public static final RetryOptions NONE = new RetryOptions(1, DEFAULT.baseDelay, DEFAULT.maxDelay, DEFAULT.maxRetryAfter);
 
     private final Integer maxAttempts;
@@ -25,11 +25,11 @@ public final class RetryOptions {
         return new Builder();
     }
 
-    /** these options over others; NONE on either side stays NONE */
+    /** disabling transport retries leaves the limit on recovery waits in force */
     RetryOptions over(RetryOptions base) {
-        if (this == NONE || base == NONE) return NONE;
+        if (this == NONE) return new RetryOptions(1, base.baseDelay, base.maxDelay, base.maxRetryAfter);
         return new RetryOptions(
-                maxAttempts != null ? maxAttempts : base.maxAttempts,
+                base == NONE || maxAttempts == null ? base.maxAttempts : maxAttempts,
                 baseDelay != null ? baseDelay : base.baseDelay,
                 maxDelay != null ? maxDelay : base.maxDelay,
                 maxRetryAfter != null ? maxRetryAfter : base.maxRetryAfter);

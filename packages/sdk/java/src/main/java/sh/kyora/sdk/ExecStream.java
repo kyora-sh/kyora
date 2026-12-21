@@ -64,8 +64,12 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
 
     @Override
     public boolean hasNext() {
-        if (ahead == null && !done) ahead = guard(this::advance);
-        return ahead != null;
+        if (done) return false;
+        return guard(() -> {
+            if (ahead == null) ahead = advance();
+            else until.check();
+            return ahead != null;
+        });
     }
 
     /** the next piece of output, as soon as it arrives */
@@ -87,8 +91,6 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
     /** stops reading and leaves the command running */
     public void detach() {
         stop.stop();
-        ExecReader reader = live;
-        if (reader != null) reader.close();
     }
 
     @Override
@@ -135,9 +137,9 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
         } catch (KyoraException error) {
             if (stop.stopped()) throw stopped();
             if (error instanceof ExecDetachedException) throw error;
-            if (!until.expired()) throw collector.execId != null || collector.started ? located(error, error.getMessage()) : error;
+            if (!until.expired()) throw collector.execId != null || !collector.untouched() ? located(error, error.getMessage()) : error;
             // a refusal that came before the deadline stays what it is: the command never started
-            if (!error.is("timeout") && collector.execId == null && error.status() != 0) throw error;
+            if (error.retryCode != KyoraException.RetryCode.TIMEOUT && collector.execId == null && collector.untouched() && error.status() != 0) throw error;
             throw detached("timeout", "the deadline passed", error);
         } finally {
             if (!finished) {
@@ -200,9 +202,10 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
     }
 
     private void reattach() throws InterruptedException, TimeoutException {
+        long longest = transport.policy(null).maxRetryAfter().toMillis();
         while (true) {
             if (until.expired()) throw new TimeoutException();
-            if (later != null && !episode.and(until).allows(later.retryAfterMs())) throw stillRunning(later);
+            if (later != null && (later.retryAfterMs() > longest || !episode.and(until).allows(later.retryAfterMs()))) throw stillRunning(later);
             if (episode.expired()) throw detached("stream_lost", "lost the stream (" + last + ") and could not reattach within " + window.toMillis() + " ms", null);
             long wait = later != null ? later.retryAfterMs() : delay;
             stop.pause(Math.min(wait, episode.and(until).left() / 1_000_000 + 1));
@@ -225,7 +228,7 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
         // the command runs, whatever an answer that never arrived whole would have said
         if (collector.execId != null && error.damaged()) return true;
         if (error.finalRefusal()) return false;
-        return error.retryable() || error.is(ErrorCodes.EXEC_KEY_UNKNOWN) || (collector.execId == null && ambiguous(error));
+        return error.retryable() || error.retryCode == KyoraException.RetryCode.UNKNOWN_KEY || (collector.execId == null && ambiguous(error));
     }
 
     private static Duration min(Duration left, Duration right) {
@@ -261,9 +264,9 @@ public final class ExecStream implements Iterator<ExecOutput>, AutoCloseable {
     private static boolean ambiguous(KyoraException error) {
         if (error.finalRefusal()) return false;
         return switch (error.status()) {
-            case 0 -> !error.is("invalid_request");
+            case 0 -> error.retryCode != KyoraException.RetryCode.INVALID_REQUEST;
             case 500, 502, 504 -> true;
-            default -> error.is(ErrorCodes.DO_RESET);
+            default -> error.retryCode == KyoraException.RetryCode.RESET;
         };
     }
 

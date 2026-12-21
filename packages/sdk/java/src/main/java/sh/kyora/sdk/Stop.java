@@ -9,6 +9,7 @@ import java.util.function.Supplier;
 final class Stop {
     private boolean stopped;
     private CompletableFuture<?> pending;
+    private Chunks body;
 
     synchronized boolean stopped() {
         return stopped;
@@ -16,19 +17,23 @@ final class Stop {
 
     void stop() {
         CompletableFuture<?> open;
+        Chunks reading;
         synchronized (this) {
             stopped = true;
             notifyAll();
             open = pending;
+            reading = body;
         }
         if (open != null) open.cancel(true);
+        if (reading != null) reading.close();
     }
 
     /** sends a request, which stop() then cancels; after stop() nothing is sent any more */
-    synchronized <T> CompletableFuture<T> send(Supplier<CompletableFuture<T>> request) {
+    synchronized <T> CompletableFuture<T> send(Chunks body, Supplier<CompletableFuture<T>> request) {
         check();
         CompletableFuture<T> sent = request.get();
         pending = sent;
+        this.body = body;
         return sent;
     }
 

@@ -7,17 +7,31 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
 import java.util.function.Supplier;
 
 /** Work off the calling thread, and clean-up that has to run although the caller gave up. */
 final class Background {
-    static final ExecutorService THREADS = Executors.newCachedThreadPool(task -> {
+    private static final ThreadFactory DAEMONS = task -> {
         Thread thread = new Thread(task, "kyora-sdk");
         thread.setDaemon(true);
         return thread;
-    });
+    };
+    private static final ExecutorService THREADS = Executors.newCachedThreadPool(DAEMONS);
+    private static final int MAX_READERS = 4;
+    private static final ScheduledThreadPoolExecutor READERS = new ScheduledThreadPoolExecutor(MAX_READERS, DAEMONS);
+    private static final ExecutorService CLOSERS = Executors.newFixedThreadPool(MAX_READERS, DAEMONS);
+
+    static {
+        READERS.setRemoveOnCancelPolicy(true);
+    }
 
     private Background() {}
+
+    static Future<byte[]> read(InputStream stream, int size) {
+        return READERS.submit(() -> stream.readNBytes(size));
+    }
 
     /** runs a best effort clean-up to its end, even on an interrupted thread, which stays interrupted */
     static void cleanUp(Runnable task) {
@@ -33,7 +47,7 @@ final class Background {
 
     /** closes a stream some thread may still be reading, which can block as long as that read */
     static void close(InputStream stream) {
-        THREADS.execute(() -> {
+        CLOSERS.execute(() -> {
             try {
                 stream.close();
             } catch (IOException ignored) {

@@ -49,7 +49,7 @@ public final class Objects {
 
     /** Every object under the prefix, page by page, from the cursor on. */
     public Paged<ObjectList.ObjectsItem> iterate(String bucket, ObjectListOptions options) {
-        return new Paged<>(Operation.LIST_OBJECTS, options.cursor, cursor -> list(bucket, options, cursor).page());
+        return new Paged<>(Operation.LIST_OBJECTS, options.cursor, Bound.at(options.deadline), cursor -> list(bucket, options, cursor).page());
     }
 
     public byte[] get(String bucket, String key) {
@@ -103,6 +103,7 @@ public final class Objects {
     /**
      * Stores a stream at the key, read part by part. The options' bounds cover the whole upload. The
      * stream is left open, except that a timeout, deadline or interrupt in the middle of a read closes it.
+     * All clients share four upload readers. Waiting for a reader counts toward the timeout.
      */
     public PutObjectResponse put(String bucket, String key, InputStream data, PutOptions options) {
         return put(bucket, key, Upload.of("putObject", Bound.of(options, null), data), options);

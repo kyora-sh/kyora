@@ -54,6 +54,7 @@ public final class Files {
     /**
      * The same from a stream, read part by part. The options' bounds cover the whole upload. The
      * stream is left open, except that a timeout, deadline or interrupt in the middle of a read closes it.
+     * All clients share four upload readers. Waiting for a reader counts toward the timeout.
      */
     public PushFilesResponse uploadTar(String sandbox, InputStream archive, UploadOptions options) {
         return uploadTar(sandbox, Upload.of("uploadTar", Bound.of(options, null), archive), options);

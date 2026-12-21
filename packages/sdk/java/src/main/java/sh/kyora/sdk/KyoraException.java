@@ -16,6 +16,7 @@ public class KyoraException extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
     private final String code;
+    final RetryCode retryCode;
     private final int status;
     private final ErrorClass errorClass;
     private final boolean retryable;
@@ -33,6 +34,7 @@ public class KyoraException extends RuntimeException {
     KyoraException(Details details) {
         super(details.message, details.cause);
         code = details.code;
+        retryCode = details.retryCode;
         status = details.status;
         errorClass = details.errorClass != null ? details.errorClass : classify(code, status);
         retryable = details.retryable != null ? details.retryable : retryable(code, status);
@@ -90,8 +92,19 @@ public class KyoraException extends RuntimeException {
         return retryAfterMs;
     }
 
-    boolean is(String code) {
-        return this.code.equals(code);
+    /** match before redaction, without keeping the original text */
+    enum RetryCode {
+        TIMEOUT, INVALID_REQUEST, RESET, UNKNOWN_KEY, HTTP, OTHER;
+
+        static RetryCode of(String code) {
+            return switch (code) {
+                case "timeout" -> TIMEOUT;
+                case "invalid_request" -> INVALID_REQUEST;
+                case ErrorCodes.DO_RESET -> RESET;
+                case ErrorCodes.EXEC_KEY_UNKNOWN -> UNKNOWN_KEY;
+                default -> code.startsWith("http_") ? HTTP : OTHER;
+            };
+        }
     }
 
     /** kyora refused, which rules out that only the answer was lost, and nothing it said invites another try */
@@ -129,7 +142,8 @@ public class KyoraException extends RuntimeException {
     }
 
     static final class Details {
-        final String code;
+        String code;
+        final RetryCode retryCode;
         final int status;
         final String message;
         ErrorClass errorClass;
@@ -143,8 +157,14 @@ public class KyoraException extends RuntimeException {
 
         Details(String code, int status, String message) {
             this.code = code;
+            retryCode = RetryCode.of(code);
             this.status = status;
             this.message = message;
+        }
+
+        Details displayCode(String value) {
+            code = value;
+            return this;
         }
 
         Details operation(String value) {

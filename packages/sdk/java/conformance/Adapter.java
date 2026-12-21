@@ -35,15 +35,6 @@ public final class Adapter {
         Object run(Kyora kyora, Input in) throws IOException;
     }
 
-    /** an argument Java's types keep from ever reaching the SDK */
-    private static final class Untypable extends RuntimeException {
-        private static final long serialVersionUID = 1L;
-
-        Untypable(String message) {
-            super(message);
-        }
-    }
-
     /** what a callback throws when the call is to fail in it */
     private static final class CallbackFailure extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -113,7 +104,7 @@ public final class Adapter {
         METHODS.put("storage.buckets.list", (k, in) -> k.storage().buckets().list(in.call()));
         METHODS.put("storage.buckets.create", (k, in) -> k.storage().buckets().create(in.text("name"), (String) in.options.get("region"), in.call()));
         METHODS.put("storage.buckets.get", (k, in) -> k.storage().buckets().get(in.text("name"), in.call()));
-        METHODS.put("storage.buckets.delete", (k, in) -> k.storage().buckets().delete(in.text("name"), flag(in.options.getOrDefault("force", false)), in.call()));
+        METHODS.put("storage.buckets.delete", (k, in) -> k.storage().buckets().delete(in.text("name"), (Boolean) in.options.getOrDefault("force", false), in.call()));
         METHODS.put("storage.buckets.cors", (k, in) -> k.storage().buckets().cors(in.text("name"), in.call()));
         METHODS.put("storage.buckets.setCors", (k, in) -> k.storage().buckets().setCors(in.text("name"), in.texts("origins"), in.call()));
         METHODS.put("storage.buckets.clearCors", (k, in) -> k.storage().buckets().clearCors(in.text("name"), in.call()));
@@ -333,11 +324,6 @@ public final class Adapter {
         return value == null ? null : ((Number) value).intValue();
     }
 
-    private static boolean flag(Object value) {
-        if (value instanceof Boolean flag) return flag;
-        throw new Untypable("not a boolean: " + value);
-    }
-
     /** bytes, a stream of chunks, or a text as it is */
     private static Object data(Object value) {
         if (!(value instanceof Map<?, ?> map)) return value;
@@ -435,7 +421,7 @@ public final class Adapter {
         String code;
         if (error instanceof CancellationException) code = "cancelled";
         else if (error instanceof CallbackFailure) code = "callback_error";
-        else if (error instanceof Untypable || (error instanceof IllegalArgumentException && error.getStackTrace()[0].getClassName().startsWith("sh.kyora.sdk."))) code = "caller_error";
+        else if (error instanceof IllegalArgumentException && error.getStackTrace()[0].getClassName().startsWith("sh.kyora.sdk.")) code = "caller_error";
         else throw error;
         return fields("code", code, "class", "invalid", "status", 0, "retryable", false, "retryAfterMs", null, "operation", null, "message", String.valueOf(error.getMessage()));
     }

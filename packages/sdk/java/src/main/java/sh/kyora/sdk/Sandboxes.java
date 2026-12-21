@@ -113,8 +113,9 @@ public final class Sandboxes {
 
     /** a poll that failed on the way, not with the create's outcome */
     private static boolean lostOnTheWay(KyoraException error) {
-        if (error.finalRefusal() || error.is("timeout")) return false;
-        return error.status() == 0 || error.status() == 502 || error.status() == 504 || error.is(ErrorCodes.DO_RESET) || error.code().startsWith("http_");
+        if (error.finalRefusal() || error.retryCode == KyoraException.RetryCode.TIMEOUT) return false;
+        if (error.status() >= 400 && error.status() < 500 && !error.retryable()) return false;
+        return error.status() == 0 || error.status() == 502 || error.status() == 504 || error.retryCode == KyoraException.RetryCode.RESET || error.retryCode == KyoraException.RetryCode.HTTP;
     }
 
     public Placement ticket(String ticket) {
@@ -179,7 +180,7 @@ public final class Sandboxes {
 
     /** Every matching sandbox, page by page, from the cursor on. */
     public Paged<Sandbox> iterate(ListOptions options) {
-        return new Paged<>(Operation.LIST_SANDBOXES, options.cursor, cursor -> list(options, cursor));
+        return new Paged<>(Operation.LIST_SANDBOXES, options.cursor, Bound.at(options.deadline), cursor -> list(options, cursor));
     }
 
     public SandboxStats stats() {

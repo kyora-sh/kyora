@@ -81,7 +81,10 @@ final class Chunks implements HttpResponse.BodySubscriber<Chunks>, AutoCloseable
     /** the whole body, or when it is longer than this its beginning, which is longer too */
     byte[] all(Bound until, int max) throws IOException, InterruptedException, TimeoutException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        for (byte[] chunk = next(until); chunk != null && out.size() <= max; chunk = next(until)) out.writeBytes(chunk);
+        for (byte[] chunk = next(until); chunk != null; chunk = next(until)) {
+            out.writeBytes(chunk);
+            if (out.size() > max) break;
+        }
         return out.toByteArray();
     }
 

@@ -62,7 +62,7 @@ final class Upload {
 
     /** reads on another thread, so a stream that stalls still ends at the deadline or an interrupt */
     private byte[] read(int size) {
-        Future<byte[]> pending = Background.THREADS.submit(() -> stream.readNBytes(size));
+        Future<byte[]> pending = Background.read(stream, size);
         try {
             return pending.get(until.left(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException expired) {

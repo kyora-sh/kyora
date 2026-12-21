@@ -251,7 +251,7 @@ public final class Kyora {
 
         /** over {@link RetryOptions#DEFAULT}; {@link RetryOptions#NONE} for one try per call */
         public Builder retry(RetryOptions value) {
-            retry = value.over(RetryOptions.DEFAULT);
+            retry = value == RetryOptions.NONE ? value : value.over(RetryOptions.DEFAULT);
             return this;
         }
 
