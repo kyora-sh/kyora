@@ -43,7 +43,9 @@ impl Placement {
         let placement = decode(op, status, &read(op, response).await?)?;
         let valid = match &placement {
             Self::Queued(t) => status == 202 && t.status == "queued" && !t.ticket.trim().is_empty(),
-            Self::Placed(s) => s.status != "queued" && !s.id.is_empty(),
+            Self::Placed(s) => {
+                (status != 202 || op == "createSandbox") && s.status != "queued" && !s.id.is_empty()
+            }
         };
         if !valid {
             return Err(Error::bad(op, status));

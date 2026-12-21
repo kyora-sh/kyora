@@ -268,6 +268,7 @@ impl Command {
         }
         match err.code.as_str() {
             "timeout" if err.status == 0 => self.detached(Error::timeout(EXEC)),
+            "invalid_request" if err.status == 0 && !self.started => err,
             _ if err.detached.is_some() => err,
             _ if self.started
                 || self.result.exec_id.is_some()
