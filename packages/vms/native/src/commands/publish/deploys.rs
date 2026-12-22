@@ -7,7 +7,7 @@ use crate::core::args::{Opt, Parsed, flag, parse, text};
 use crate::core::client::{Api, ApiError, Request, SHORT, detail, encode};
 use crate::core::config;
 use crate::core::output::{self, Error, FAILED, Result, note, print, print_json, println, prompt};
-use kyora_switch::json::stringify;
+use kyora_switch::json::{compact, lossy, read};
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use std::io::{IsTerminal, stdin};
@@ -199,7 +199,7 @@ async fn resolve_project(project: Option<&str>) -> Result<String> {
     }
     let link = repository_root().await?.join(".kyora").join("project.json");
     let linked = match tokio::fs::read(&link).await {
-        Ok(text) => serde_json::from_str(&String::from_utf8_lossy(&text)).unwrap_or(Value::Null),
+        Ok(text) => read(&text).unwrap_or(Value::Null),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(usage(
                 "no project linked to this checkout; run kyora link or use --project",
@@ -420,7 +420,7 @@ impl Run {
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(file_error("mkdir", &dir))?;
-        tokio::fs::write(&path, stringify(&link, 0) + "\n")
+        tokio::fs::write(&path, compact(&link) + "\n")
             .await
             .map_err(file_error("open", &path))?;
         if self.json {
@@ -612,11 +612,10 @@ impl Run {
 
     /// prints one line of a followed log; the exit, when the line is one
     fn consume(&self, line: &[u8]) -> Result<Option<Exit>> {
-        let line = String::from_utf8_lossy(line);
-        if trim(&line).is_empty() {
+        if trim(&String::from_utf8_lossy(line)).is_empty() {
             return Ok(None);
         }
-        let event: Value = serde_json::from_str(&line).map_err(|error| {
+        let event: Value = read(line).map_err(|error| {
             Error::failed(format!(
                 "the deployment's log has a line that is not JSON ({error})"
             ))
@@ -630,7 +629,7 @@ impl Run {
             output::json(&event);
         } else if let Some(stream) = stream {
             let data = event["data"].as_str().unwrap_or_default();
-            write_out(stream, data.as_bytes());
+            write_out(stream, lossy(data).as_bytes());
         }
         Ok((event["type"] == "exit").then_some(Exit(event)))
     }
