@@ -39,6 +39,7 @@ export class Machine {
     this.env = {
       PATH: this.at("bin"),
       HOME: this.at("home"),
+      USER: userInfo().username,
       TMPDIR: this.at("tmp"),
       TZ: "UTC",
       XDG_CONFIG_HOME: this.at("home", ".config"),
