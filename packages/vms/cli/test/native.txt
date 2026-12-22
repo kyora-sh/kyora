@@ -12,6 +12,7 @@ test/macos.test.ts
 test/multipart.test.ts
 test/orgs.test.ts
 test/output-exit.test.ts
+test/pull-replace.test.ts
 test/ranged.test.ts
 test/regions.test.ts
 test/reset-retry.test.ts
@@ -21,6 +22,7 @@ test/run.test.ts
 test/sandbox-ended.test.ts
 test/sessions.test.ts
 test/sharded.test.ts
+test/shell.test.ts
 test/update.test.ts
 test/usage.test.ts
 test/windows.test.ts

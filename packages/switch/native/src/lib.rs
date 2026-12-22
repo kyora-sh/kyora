@@ -1,0 +1,37 @@
+//! `kyora switch`: stores the logins of agent CLIs in slots and puts them back.
+
+#[allow(dead_code)]
+#[path = "../../../vms/native/src/core/args.rs"]
+mod args;
+mod backoff;
+mod commands;
+mod data_collection;
+mod date;
+mod env;
+mod error;
+mod fsx;
+mod history;
+mod identity;
+mod json;
+mod keychain;
+mod lock;
+mod process;
+mod providers;
+mod quota;
+mod renewal;
+mod store;
+mod sync;
+mod types;
+mod web_session;
+
+/// runs `kyora switch` with the arguments after its name, naming itself `name` in help and hints
+pub fn run(args: Vec<String>, name: &str) -> i32 {
+    env::set_program(name);
+    match commands::run(&args) {
+        Ok(()) => i32::from(env::failed()),
+        Err(error) => {
+            env::note(error);
+            2
+        }
+    }
+}

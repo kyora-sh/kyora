@@ -1,0 +1,27 @@
+[package]
+name = "kyora-switch"
+description = "kyora switch: hot-swap agent CLI logins between accounts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage = "https://kyora.sh"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+regex-lite = "0.1"
+reqwest = { workspace = true, features = ["blocking"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha2 = "0.10"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", default-features = false, features = ["fs", "process", "signal", "user"] }
+
+[lints]
+workspace = true
