@@ -395,6 +395,13 @@ test("a renewal trades the refresh token at xAI's token endpoint and keeps the s
   expect(meta("a")).toMatchObject({ identity: { account: "a@acme.dev", plan: "team" }, createdAt: 1, renewedFrom: fingerprint("fake-refresh-a") })
 })
 
+test("a renewal is not sent on to where a token server redirects", async () => {
+  putGrokSlot(m, "a", account("a@acme.dev", "a", expired()))
+  xai.reply = () => new Response(null, { status: 307, headers: { location: `${xai.url}/elsewhere` } })
+  expect((await grok("refresh")).err).toBe('[kyora-switch] grok "a": login not renewed: network error: could not reach the token server\n')
+  expect(xai.seen.map(({ path }) => path)).not.toContain("/elsewhere")
+})
+
 test("a renewal keeps the refresh token it sent and drops the expiry when the answer has neither", async () => {
   putGrokSlot(m, "a", account("a@acme.dev", "a", expired()))
   xai.reply = () => Response.json({ access_token: "fake-session-new" })

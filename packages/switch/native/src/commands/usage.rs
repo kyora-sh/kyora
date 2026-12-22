@@ -3,15 +3,17 @@ use crate::backoff::{Failures, held_back, read_failures, record_renewal};
 use crate::env::{self, note, now, pad, println};
 use crate::error::{Kind, Result};
 use crate::json::{self, Value};
-use crate::providers::agy::same_form;
+use crate::providers::agy::{is_reference, same_form};
 use crate::providers::{Provider, Sessions, running_sessions};
 use crate::quota::{LiveUsage, Quota};
 use crate::renewal::duration;
 use crate::store::{
-    Backup, LOCK_TIMEOUT, READ_TIMEOUT, Written, list_slots, read_slot, read_snapshot, with_lock,
-    write_backup, write_snapshot,
+    Backup, LOCK_TIMEOUT, READ_TIMEOUT, Slot, Written, list_slots, read_slot, read_snapshot,
+    with_lock, write_backup, write_snapshot,
 };
-use crate::sync::{LiveState, grant_fingerprint, sync_live, sync_now, take_back, warn_owned};
+use crate::sync::{
+    LiveState, grant_fingerprint, keep_rotation, sync_live, sync_now, take_back, warn_owned,
+};
 use crate::types::{Identity, Snapshot, scrub, scrub_for};
 use std::collections::HashMap;
 
@@ -539,8 +541,11 @@ fn rows(provider: &dyn Provider, refresh: bool, explicit: bool) -> Result<Vec<Ro
     let mut failed = Failed::new();
     for slot in &state.slots {
         let is_live = live == Some(&slot.name);
+        let reference = !is_live && is_reference(slot.provider, &slot.identity);
         let mut snapshot = if is_live {
             state.active.clone()
+        } else if reference {
+            None
         } else {
             read_snapshot(id, &slot.name)?
         };
@@ -555,7 +560,8 @@ fn rows(provider: &dyn Provider, refresh: bool, explicit: bool) -> Result<Vec<Ro
             snapshot = refresh_slot(provider, &slot.name, &mut failed, explicit)?.or(snapshot);
         }
         let quota = match &snapshot {
-            Some(snapshot) => provider.quota(snapshot, Some(&slot.name)),
+            Some(snapshot) => provider.quota(snapshot, Some(&slot.name))?,
+            None if reference => Quota::Unavailable(reference_hint(&state, slot)),
             None => Quota::None,
         };
         let mut row = Row::new(Some(&slot.name), &slot.identity, is_live, quota);
@@ -583,12 +589,13 @@ fn rows(provider: &dyn Provider, refresh: bool, explicit: bool) -> Result<Vec<Ro
         rows.push(row);
     }
 
+    keep_rotation(provider, &state)?;
     if let Some(active) = state
         .active
         .as_ref()
         .filter(|_| !rows.iter().any(|row| row.live))
     {
-        let quota = provider.quota(active, None);
+        let quota = provider.quota(active, None)?;
         let mut row = Row::new(None, &active.identity, true, quota);
         row.expires_at = provider.expiry(active);
         row.renewal = live_renewal(active);
@@ -607,6 +614,25 @@ fn rows(provider: &dyn Provider, refresh: bool, explicit: bool) -> Result<Vec<Ro
         }
     }
     Ok(rows)
+}
+
+/// where the quota of an account reference is, which holds no login to ask with
+fn reference_hint(state: &LiveState, slot: &Slot) -> String {
+    let active = state
+        .active
+        .as_ref()
+        .and_then(|active| active.identity.id());
+    if active != slot.identity.id() {
+        return "sign in to this account in agy to see its quota".into();
+    }
+    match &state.live {
+        Some(live) => format!("same account as \"{}\"", live.name),
+        None => format!(
+            "same account as the live login; `{} agy save {}` stores it",
+            env::program(),
+            slot.name
+        ),
+    }
 }
 
 /// why a stored login that lapsed is still not renewed, or what renews it
