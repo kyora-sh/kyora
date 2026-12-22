@@ -4,7 +4,7 @@ pub mod options;
 mod run;
 pub mod sandbox;
 mod shell;
-mod stream;
+pub mod stream;
 mod transfer;
 
 use super::groups::Group;
