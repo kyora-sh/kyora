@@ -21,6 +21,7 @@ mod quota;
 mod renewal;
 mod store;
 mod sync;
+mod tokens;
 mod types;
 mod web_session;
 

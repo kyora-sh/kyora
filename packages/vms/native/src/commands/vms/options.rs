@@ -458,7 +458,7 @@ pub async fn create_spec(ctx: &Ctx) -> Result<Spec> {
     Ok(spec)
 }
 
-async fn list_networks(api: &Api) -> Result<Vec<Value>> {
+pub async fn list_networks(api: &Api) -> Result<Vec<Value>> {
     let mut answer: Value = api
         .request("list private networks", Method::GET, "/v1/networks")
         .timeout(SHORT)

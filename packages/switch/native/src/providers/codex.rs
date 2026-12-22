@@ -12,12 +12,15 @@ const AUTH: &str = "auth.json";
 
 pub struct Codex;
 
-fn auth_path() -> PathBuf {
-    let dir = match env::var("CODEX_HOME") {
+pub fn codex_dir() -> PathBuf {
+    match env::var("CODEX_HOME") {
         Some(dir) => PathBuf::from(dir),
         None => env::join(env::home(), ".codex"),
-    };
-    env::join(dir, AUTH)
+    }
+}
+
+fn auth_path() -> PathBuf {
+    env::join(codex_dir(), AUTH)
 }
 
 impl Provider for Codex {

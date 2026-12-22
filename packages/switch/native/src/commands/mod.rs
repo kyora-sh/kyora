@@ -1,6 +1,7 @@
 mod help;
 mod slots;
 mod status;
+mod tokens;
 mod usage;
 
 use crate::args::{self, Opt, flag, text};
@@ -48,6 +49,7 @@ struct Flags {
     refresh: bool,
     force: bool,
     yes: bool,
+    tokens: tokens::Flags,
 }
 
 /// the stored private setting; settings that can't be read fail closed, with a note on how to fix them
@@ -107,7 +109,7 @@ fn run_provider(provider: &'static dyn Provider, args: &[String], flags: &Flags)
             slots::rename(provider, from, named(2, "rename needs the new name")?)
         }
         "clear" | "signout" => slots::clear(provider, flags.force),
-        "tokens" => not_native(&format!("{id} tokens")),
+        "tokens" => tokens::tokens(&[provider], flags.json, &flags.tokens),
         "team" if provider.id() == ProviderId::Muse => {
             let name = named(1, "team needs a slot name")?;
             slots::team(provider, name, args.get(2).map(String::as_str))
@@ -175,6 +177,11 @@ pub fn run(argv: &[String]) -> Result<()> {
         refresh: values.has("refresh"),
         force: values.has("force"),
         yes: values.has("yes"),
+        tokens: tokens::Flags {
+            local: values.has("local"),
+            detailed: values.has("detailed"),
+            window: WINDOW.map(|name| values.text(name).map(str::to_owned)),
+        },
     };
     if let Some(id) = provider {
         return run_provider(providers::by_id(id), &positionals[1..], &flags);
@@ -184,7 +191,7 @@ pub fn run(argv: &[String]) -> Result<()> {
             env::println(help::HELP.replace("kyora-switch", env::program()));
             Ok(())
         }
-        "tokens" => not_native(head),
+        "tokens" => tokens::tokens(&PROVIDERS, flags.json, &flags.tokens),
         "status" => status::status(flags.json),
         "usage" => usage::usage(&PROVIDERS, flags.json, flags.refresh, false),
         "refresh" => usage::usage(&PROVIDERS, flags.json, true, false),

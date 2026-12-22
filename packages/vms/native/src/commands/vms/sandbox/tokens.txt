@@ -1,0 +1,24 @@
+usage:
+  kyora vms tokens create <name> --scope CAPABILITY... [options]
+  kyora vms tokens ls [--org ORG] [--json]
+  kyora vms tokens revoke <id> [--org ORG] [--json]
+
+Capabilities: vms:read, vms:write, vms:exec, vms:share, public-urls, images, images:build, storage, storage:presign, projects:read, deploys
+
+Create options:
+  --scope CAPABILITY       repeat, or separate with commas
+  --project ID_OR_NAME     repeat, or separate with commas; allowed projects
+  --label KEY=VALUE        repeat; forced on creates and required for sandbox access
+  --region REGION          repeat, or separate with commas; allowed regions
+  --max-sandboxes N        concurrent sandboxes created through this token
+  --max-vcpus N            maximum vCPUs per sandbox
+  --max-memory SIZE        maximum memory per sandbox, such as 2G
+  --max-ttl DURATION       maximum lifetime per sandbox, such as 1h
+  --network MODE          repeat, or separate with commas; allowed network modes
+  --names NAME,...         allowed public URL names
+  --name-prefix PREFIX     allowed public URL name prefix
+  --image NAME             repeat, or separate with commas; the only account images it uploads, builds or manages, by name or
+                           name-* prefix; a sandbox can still start from any image of the account
+  --expires DURATION       30d by default, at most 90d (also accepts hours)
+  --org ORG                manage tokens for this org using a personal full token
+  --json                   structured output (create includes the secret once)

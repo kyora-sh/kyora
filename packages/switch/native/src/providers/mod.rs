@@ -1,6 +1,6 @@
 pub mod agy;
 pub mod claude;
-mod codex;
+pub mod codex;
 pub mod grok;
 pub mod muse;
 pub mod opencode;

@@ -60,6 +60,26 @@ pub fn codex_identity(auth: Option<&Object>) -> Identity {
     ])
 }
 
+/// who a Codex login is, by ids that don't change: the ChatGPT account (workspace) it acts in, and the user within it when
+/// a token names one. The email is not one: it can change, and two users of one workspace are two people
+pub fn codex_principal(auth: Option<&Object>) -> Option<(String, Option<String>)> {
+    let tokens = record(auth, "tokens")?;
+    let account = text(tokens.get("account_id"))?;
+    let user = |token: &str| {
+        let payload = jwt_payload(text(tokens.get(token))?)?;
+        let claims = record(Some(&payload), OPENAI_CLAIMS)?;
+        let claim = |key: &str| text(claims.get(key));
+        let same = claim("chatgpt_account_id").is_none_or(|of| of == account);
+        // the membership id only belongs to the account it names
+        let member = claim("chatgpt_account_user_id").filter(|_| same);
+        owned(claim("chatgpt_user_id").or(claim("user_id")).or(member))
+    };
+    Some((
+        account.into(),
+        user("id_token").or_else(|| user("access_token")),
+    ))
+}
+
 /// the credential an opencode auth entry stands for: the API key, or an oauth entry's account id
 pub fn opencode_credential(entry: Option<&Value>) -> Option<&str> {
     let auth = entry?.as_object()?;
