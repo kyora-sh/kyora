@@ -1,5 +1,6 @@
-import { chmod, copyFile, link, lstat, mkdir, open, realpath, symlink, unlink, utimes } from "node:fs/promises"
-import { isAbsolute, join, posix, relative, resolve, sep } from "node:path"
+import { randomUUID } from "node:crypto"
+import { chmod, copyFile, link, lstat, mkdir, open, realpath, rename, symlink, unlink, utimes } from "node:fs/promises"
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path"
 import { readTar, TarError, type TarEntry } from "./tar"
 
 export interface ExtractResult {
@@ -68,12 +69,26 @@ class Extractor {
     return current
   }
 
-  private async clear(target: string): Promise<void> {
+  /**
+   * Makes an entry under a name of its own next to `target` and moves it there once it is whole: what
+   * was there stays until then. A move replaces an existing symlink, it never writes through it.
+   */
+  private async replace(target: string, make: (path: string) => Promise<void>): Promise<void> {
     const stats = await lstat(target).catch(() => null)
-    if (!stats) return
-    if (stats.isDirectory()) throw new Error(`${target} is a directory`)
-    // unlink, never write through: an existing symlink here would redirect the write
-    await unlink(target)
+    if (stats?.isDirectory()) throw new Error(`${target} is a directory`)
+    const path = join(dirname(target), `.kyora-${randomUUID()}`)
+    try {
+      await make(path)
+      await rename(path, target).catch(async (error) => {
+        // Windows moves nothing over a read-only file
+        if (process.platform !== "win32") throw error
+        await unlink(target)
+        await rename(path, target)
+      })
+    } finally {
+      // still there after a failure, and after a move onto a hard link of the same file
+      await unlink(path).catch(() => {})
+    }
   }
 
   async add(entry: TarEntry, body: () => AsyncGenerator<Uint8Array>): Promise<void> {
@@ -103,8 +118,7 @@ class Extractor {
       if (logical === ".." || logical.startsWith("../") || !this.inside(resolve(parent, link))) {
         throw new Unsafe(`symlink to ${link} leads outside the destination`)
       }
-      await this.clear(target)
-      await symlink(link, target)
+      await this.replace(target, (path) => symlink(link, path))
     } else if (entry.type === "hardlink") {
       const source = cleanName(this.rename(entry.linkname))
       if (!source) throw new Unsafe(`hard link to ${entry.linkname}`)
@@ -112,29 +126,27 @@ class Extractor {
       const sourcePath = join(await this.directory(sourceParts.slice(0, -1)), sourceParts.at(-1)!)
       const stats = await lstat(sourcePath).catch(() => null)
       if (!stats?.isFile()) throw new Unsafe(`hard link to ${entry.linkname}, which is not a regular file inside the destination`)
-      await this.clear(target)
-      await linkOrCopy(sourcePath, target, (stats.mode & 0o755) | 0o600)
+      await this.replace(target, (path) => linkOrCopy(sourcePath, path, (stats.mode & 0o755) | 0o600))
     } else {
-      await this.clear(target)
-      const mode = (entry.mode & 0o755) | 0o600
-      const handle = await open(target, "wx", mode)
-      try {
-        for await (const chunk of body()) {
-          let offset = 0
-          while (offset < chunk.length) offset += (await handle.write(chunk, offset)).bytesWritten
-          this.result.bytes += chunk.length
-        }
-      } catch (error) {
-        // no half-written artifact left behind looking like a whole one
-        await handle.close()
-        await unlink(target).catch(() => {})
-        throw error
-      }
-      await handle.close()
-      await chmod(target, mode)
-      if (entry.mtime > 0) await utimes(target, entry.mtime, entry.mtime).catch(() => {})
+      await this.replace(target, (path) => this.file(entry, body, path))
     }
     this.result.written.push(name)
+  }
+
+  private async file(entry: TarEntry, body: () => AsyncGenerator<Uint8Array>, path: string): Promise<void> {
+    const mode = (entry.mode & 0o755) | 0o600
+    const handle = await open(path, "wx", mode)
+    try {
+      for await (const chunk of body()) {
+        let offset = 0
+        while (offset < chunk.length) offset += (await handle.write(chunk, offset)).bytesWritten
+        this.result.bytes += chunk.length
+      }
+    } finally {
+      await handle.close()
+    }
+    await chmod(path, mode)
+    if (entry.mtime > 0) await utimes(path, entry.mtime, entry.mtime).catch(() => {})
   }
 }
 

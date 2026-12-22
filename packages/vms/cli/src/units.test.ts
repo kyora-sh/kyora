@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { lstat, mkdir, readlink, rm, stat, symlink } from "node:fs/promises"
+import { lstat, mkdir, readdir, readlink, rm, stat, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { parseEnvFile } from "./config"
 import { exitCodeOf } from "./exec"
@@ -224,6 +224,13 @@ describe("safe extraction", () => {
     )
     expect(result.refused).toEqual([])
     expect(await Bun.file(join(root, "out/target/release/app")).text()).toBe("elf")
+  })
+
+  test("a hard link that is already there leaves nothing beside it", async () => {
+    const link = { header: { name: "b", type: "hardlink", linkname: "a", mode: 0o644, size: 0, mtime: 0 } } as const
+    const result = await extractTar(archive([file("a", "one"), link, link]), join(root, "out"))
+    expect(result.failed).toEqual([])
+    expect((await readdir(join(root, "out"))).sort()).toEqual(["a", "b"])
   })
 
   test("an entry that cannot be written costs only that entry", async () => {
