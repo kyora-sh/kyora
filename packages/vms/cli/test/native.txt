@@ -1,3 +1,4 @@
+test/account-images.test.ts
 test/burst.test.ts
 test/capacity.test.ts
 test/config.test.ts
@@ -6,6 +7,8 @@ test/exec-gone.test.ts
 test/exec-retry.test.ts
 test/help.test.ts
 test/history.test.ts
+test/image-build.test.ts
+test/image-cli.test.ts
 test/internal-error-ref.test.ts
 test/login-hosts.test.ts
 test/macos.test.ts

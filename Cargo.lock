@@ -774,6 +774,7 @@ name = "kyora-cli"
 version = "0.7.1"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "flate2",
  "form_urlencoded",
  "futures",
@@ -785,6 +786,7 @@ dependencies = [
  "kyora-switch",
  "libc",
  "psl",
+ "regex-lite",
  "reqwest",
  "serde",
  "serde_json",

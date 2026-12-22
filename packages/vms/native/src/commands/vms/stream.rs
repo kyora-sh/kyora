@@ -403,10 +403,9 @@ fn no_exit() -> String {
 pub struct Collected {
     pub code: i32,
     /// false when the stream ended without the command's exit
-    #[expect(dead_code, reason = "for image builds")]
+    #[expect(dead_code, reason = "for callers that tell a lost stream from an exit")]
     pub exited: bool,
     pub error: Option<String>,
-    #[expect(dead_code, reason = "for image builds")]
     pub stdout: String,
     pub stderr: String,
 }

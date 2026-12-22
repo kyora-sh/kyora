@@ -564,7 +564,6 @@ impl<'a> Request<'a> {
         self
     }
 
-    #[expect(dead_code, reason = "for uploads and streams")]
     pub fn body(mut self, body: impl Into<Body>, content_type: &str) -> Self {
         self.body = Some((body.into(), content_type.to_owned()));
         self.retry_reset = false;

@@ -1,4 +1,7 @@
 use super::{Ctx, usage};
+use crate::commands::images::refs::{
+    LOCK_FILE, is_account_image_name, is_image_id, is_image_ref, is_reserved, read_lock,
+};
 use crate::core::args::Values;
 use crate::core::client::{Api, ApiError, SHORT};
 use crate::core::config::env;
@@ -12,7 +15,6 @@ use reqwest::{Method, Url};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
-const LOCK_FILE: &str = "kyora.image.lock";
 /// how long a create waits in line for room on kyora cloud unless told otherwise: the most the server allows
 const DEFAULT_WAIT_S: u64 = 15 * 60;
 
@@ -49,81 +51,13 @@ fn is_image_name(text: &str) -> bool {
     )
 }
 
-fn is_account_image_name(text: &str) -> bool {
-    lower_word(text, |byte| byte.is_ascii_lowercase(), b"-", 64)
-}
-
-pub fn is_image_id(text: &str) -> bool {
-    text.strip_prefix("img_").is_some_and(|id| {
-        (8..=64).contains(&id.len())
-            && id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-    })
-}
-
-/// `name@N` or `name@sha256:<hex>`: one version of an account image
-pub fn is_image_ref(text: &str) -> bool {
-    let Some((name, version)) = text.split_once('@') else {
-        return false;
-    };
-    let numbered = (1..=9).contains(&version.len())
-        && !version.starts_with('0')
-        && version.bytes().all(|byte| byte.is_ascii_digit());
-    let hashed = version.strip_prefix("sha256:").is_some_and(|hash| {
-        hash.len() == 64
-            && hash
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    });
-    is_account_image_name(name) && (numbered || hashed)
-}
-
 /// what `--image` boots: a name that kyora.image.lock pins here is the pinned version, never whatever is newest
 fn locked_image(image: &str, dir: &Path) -> Result<String> {
-    const FLEET: [&str; 12] = [
-        "default",
-        "build",
-        "kyora",
-        "base",
-        "node",
-        "python",
-        "rust",
-        "full",
-        "demo",
-        "desktop",
-        "desktop-office",
-        "gha-runner",
-    ];
-    let path = dir.join(LOCK_FILE);
-    if !is_account_image_name(image)
-        || FLEET.contains(&image)
-        || image.starts_with("ai-")
-        || !path.exists()
-    {
+    if !is_account_image_name(image) || is_reserved(image) {
         return Ok(image.to_owned());
     }
-    let lock: Value = std::fs::read(&path)
-        .ok()
-        .and_then(|text| serde_json::from_slice(&text).ok())
-        .ok_or_else(|| {
-            usage(format!(
-                "{} is not JSON: fix it, or run kyora vms image lock again",
-                path.display()
-            ))
-        })?;
-    let images = lock["images"].as_object().filter(|images| {
-        images
-            .values()
-            .all(|entry| entry["ref"].as_str().is_some_and(is_image_ref))
-    });
-    let Some(images) = images else {
-        return Err(usage(format!(
-            "{} is not an image lock ({{\"lockVersion\": 1, \"images\": {{name: {{ref, …}}}}}}): run kyora vms image lock again",
-            path.display()
-        )));
-    };
-    let Some(entry) = images.get(image) else {
+    let lock = read_lock(dir).map_err(usage)?;
+    let Some(entry) = lock.as_ref().and_then(|images| images.get(image)) else {
         return Ok(image.to_owned());
     };
     let pinned = entry["ref"].as_str().unwrap_or(image);
@@ -599,25 +533,6 @@ mod tests {
             ("a_b.example.com", None),
         ] {
             assert_eq!(egress_host(given).as_deref(), expected, "{given}");
-        }
-    }
-
-    #[test]
-    fn image_refs_name_one_version() {
-        let hash = "a".repeat(64);
-        for text in ["app@1", "app@123456789", &format!("app@sha256:{hash}")] {
-            assert!(is_image_ref(text), "{text}");
-        }
-        for text in [
-            "app",
-            "app@0",
-            "app@01",
-            "App@1",
-            "app@1234567890",
-            "app@sha256:abc",
-            "@1",
-        ] {
-            assert!(!is_image_ref(text), "{text}");
         }
     }
 }
