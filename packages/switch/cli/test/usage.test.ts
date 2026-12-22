@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { createServer, type AddressInfo } from "node:net"
 import { PROGRAM } from "./support/command"
 import { useMachine } from "./support/machine"
-import { startVendor, type Answer, type Seen, type Vendor } from "./support/vendor"
+import { startProxy, startVendor, type Answer, type Seen, type Vendor } from "./support/vendor"
 
 /** what each vendor is asked for a login's quota, and what is read out of its answer; agy's is in agy.test.ts */
 
@@ -375,20 +374,6 @@ test("a vendor that does not answer, or stops in the middle of one, is given up 
 }, 20_000)
 
 // ── where a login's token may go ──
-
-/** a proxy that notes where each connection wants to go and lets none through */
-async function startProxy(): Promise<{ url: string; wanted: string[]; stop(): void }> {
-  const wanted: string[] = []
-  const server = createServer((socket) => {
-    socket.on("error", () => {})
-    socket.once("data", (data) => {
-      wanted.push(data.toString().split(" HTTP/")[0]!)
-      socket.end("HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n")
-    })
-  })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, wanted, stop: () => void server.close() }
-}
 
 test("a KYORA_*_USAGE_URL counts only when it is a loopback address: any other leaves each login with its own vendor", async () => {
   putEvery()

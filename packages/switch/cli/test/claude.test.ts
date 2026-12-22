@@ -4,6 +4,7 @@ import { account, anHourAgo, CLAUDE_CLIENT_ID, claudeConfig, credentials, inAnHo
 import { PROGRAM } from "./support/command"
 import { fingerprint } from "./support/login"
 import { useMachine } from "./support/machine"
+import { startProxy } from "./support/vendor"
 
 const m = useMachine()
 const claude = useClaudeVendor(m)
@@ -253,6 +254,21 @@ test("a token server that cannot be reached is a network error", async () => {
     out: `  work  work@acme.dev\n        access token expired 1h ago; not renewed: ${why}\n`,
     err: `[kyora-switch] claude "work": login not renewed: ${why}\n`,
   })
+})
+
+test("token URL overrides follow the same rules as the usage ones", async () => {
+  putClaudeSlot(m, "work", "work@acme.dev", "fake-spent", anHourAgo())
+  const proxy = await startProxy()
+  try {
+    for (const url of [`${claude.url.replace("127.0.0.1", "0.0.0.0")}/token`, "127.0.0.1", ""]) {
+      proxy.wanted.length = 0
+      expect((await m.runWith({ HTTPS_PROXY: proxy.url, HTTP_PROXY: proxy.url, KYORA_CLAUDE_TOKEN_URL: url }, "claude", "refresh")).code).toBe(0)
+      expect(proxy.wanted).toContain("CONNECT platform.claude.com:443")
+    }
+    expect(claude.spent()).toEqual([])
+  } finally {
+    proxy.stop()
+  }
 })
 
 test("usage points at refresh for a slot whose access token lapsed", async () => {
