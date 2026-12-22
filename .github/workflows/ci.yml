@@ -15,9 +15,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# Linux jobs (the Rust jobs, ts, the TypeScript CLIs and SDK, and python, the Python SDK) run on a fresh kyora VM (kyora-2x4-apac: 2 vCPU / 4 GB, in apac only). Fork pull
-# requests stay on GitHub-hosted runners, so they never wait for a runner that won't come. macOS has
-# no kyora runner and stays on GitHub's, as does the ci-ok gate (one shell test, no VM needed).
+# Linux jobs (the Rust jobs, the native CLI's x64 build, ts, the TypeScript CLIs and SDK, and python, the Python SDK) run on a fresh kyora VM (kyora-2x4-apac: 2 vCPU / 4 GB, in apac only). Fork pull
+# requests stay on GitHub-hosted runners, so they never wait for a runner that won't come. macOS, Windows and arm64 Linux have
+# no kyora runner and stay on GitHub's, as does the ci-ok gate (one shell test, no VM needed).
 
 jobs:
   ts:
@@ -65,6 +65,111 @@ jobs:
             deno) export KYORA_TEST_RUNTIME='["deno","run","-A"]' ;;
           esac
           bun test test/
+
+  native:
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt -p kyora-cli --check
+      - run: cargo clippy -p kyora-cli --all-targets --locked -- -D warnings
+      - run: cargo test -p kyora-cli --locked
+
+  native-build:
+    name: native build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show && rustup target add ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+      # windows has code of its own, which no other job compiles
+      - if: runner.os == 'Windows'
+        run: cargo clippy -p kyora-cli --all-targets --locked --target ${{ matrix.target }} -- -D warnings
+      - if: runner.os == 'Windows'
+        run: cargo test -p kyora-cli --locked --target ${{ matrix.target }}
+      - run: cargo build -p kyora-cli --release --locked --target ${{ matrix.target }}
+      - name: Archive
+        shell: bash
+        run: |
+          cd "target/${{ matrix.target }}/release"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./kyora.exe --version
+            7z a "$GITHUB_WORKSPACE/dist/kyora-${{ matrix.target }}.zip" kyora.exe
+          else
+            ./kyora --version
+            tar -czf "$GITHUB_WORKSPACE/dist/kyora-${{ matrix.target }}.tar.gz" kyora
+          fi
+      - if: runner.os == 'Linux'
+        run: |
+          file "target/${{ matrix.target }}/release/kyora"
+          ! readelf -l "target/${{ matrix.target }}/release/kyora" | grep -q INTERP
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyora-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  cli-native:
+    needs: native-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kyora-x86_64-unknown-linux-musl
+          path: dist
+      - run: tar -xzf dist/kyora-x86_64-unknown-linux-musl.tar.gz -C dist
+      - name: CLI tests
+        working-directory: packages/vms/cli
+        run: bun test $(cat test/native.txt)
+        env:
+          KYORA_TEST_BIN: ${{ github.workspace }}/dist/kyora
+
+  native-pack:
+    needs: native-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kyora-*
+          merge-multiple: true
+          path: dist
+      - run: bun packages/vms/native/scripts/pack.ts dist dist/npm
 
   python:
     strategy:
@@ -238,10 +343,10 @@ jobs:
 
   ci-ok:
     if: ${{ always() }}
-    needs: [ts, cli-runtimes, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
+    needs: [ts, cli-runtimes, native, native-build, cli-native, native-pack, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs['cli-runtimes'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
+          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs['cli-runtimes'].result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['native-pack'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
         run: test "$CHECKS_PASSED" = true
