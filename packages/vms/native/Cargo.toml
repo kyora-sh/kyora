@@ -26,6 +26,7 @@ jiff = { version = "0.2", default-features = false, features = ["std"] }
 kyora = { path = "../../sdk/rust", features = ["cli", "terminal", "transfer", "zstd"] }
 kyora-switch = { path = "../../switch/native" }
 psl = "2"
+regex-lite = "0.1"
 reqwest.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
@@ -34,15 +35,19 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 tokio = { workspace = true, features = ["io-std"] }
 tokio-util.workspace = true
+unicode-normalization = "0.1"
 uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-rustix = { version = "1", features = ["event"] }
+rustix = { version = "1", features = ["event", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 crossterm_winapi = "0.9"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

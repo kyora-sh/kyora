@@ -8,6 +8,7 @@ mod sdk;
 mod tar;
 mod windows_names;
 
+pub use fs::failed as file_error;
 pub use pack::{Listing, list_files};
 pub use pull::{PullOptions, Pulled, pull};
 pub use push::{UploadOptions, push};

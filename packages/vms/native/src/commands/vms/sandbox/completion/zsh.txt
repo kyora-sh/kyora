@@ -1,0 +1,41 @@
+# source <(kyora vms completion zsh)
+_kyora() {
+  local -a candidates
+  local n=2
+  if [[ ${words[1]:t} != kyora-vms ]]; then
+    n=0
+    if (( CURRENT == 2 )); then candidates=(vms detach back session switch top support projects link deploy deployments image images login logout whoami org help)
+    elif [[ $words[2] == vms ]]; then n=3
+    elif [[ $words[2] == (image|images) ]] && (( CURRENT == 3 )); then candidates=(build check lock ls versions rm push usage)
+    fi
+  fi
+  if (( n > 0 )); then
+    if (( CURRENT == n )); then
+      candidates=(new ls usage top attach rm run create shell share desktop ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore)
+    elif [[ $words[n] == completion ]]; then
+      candidates=(bash zsh fish)
+    elif [[ $words[n] == tokens ]]; then
+      if (( CURRENT == n + 1 )); then candidates=(create ls revoke)
+      elif [[ $words[CURRENT-1] == --scope ]]; then candidates=(vms:read vms:write vms:exec vms:share public-urls images images:build storage storage:presign projects:read deploys)
+      elif [[ $words[n+1] == create ]]; then candidates=(--scope --project --label --region --max-sandboxes --max-vcpus --max-memory --max-ttl --network --names --name-prefix --image --expires --org --json)
+      fi
+    elif [[ $words[n] == (image|images) ]] && (( CURRENT == n + 1 )); then
+      candidates=(build check lock ls versions rm push usage)
+    elif [[ $words[n] == (snapshot|snapshots) ]]; then
+      if (( CURRENT == n + 1 )); then candidates=(create ls list show rm delete restore); [[ $words[n] == snapshot ]] && candidates+=(${(f)"$(kyora vms __complete 2>/dev/null)"})
+      elif (( CURRENT == n + 2 )) && [[ $words[n+1] == create ]]; then candidates=(${(f)"$(kyora vms __complete 2>/dev/null)"})
+      elif [[ $words[n+1] == restore ]]; then candidates=(--no-share --size --network --allow --cpus --allocated-cpus --cpu-limit --max-memory --autoscale --memory --disk --ttl --idle --display --region --wait --no-wait --name --no-resume --json)
+      elif [[ $words[n+1] == (ls|list|show|rm|delete) ]]; then candidates=(--json)
+      else candidates=(--full --name --ttl --no-wait --json)
+      fi
+    elif [[ $words[n] == restore ]] && (( CURRENT > n + 1 )); then
+      candidates=(--no-share --size --network --allow --cpus --allocated-cpus --cpu-limit --max-memory --autoscale --memory --disk --ttl --idle --display --region --wait --no-wait --name --no-resume --json)
+    elif [[ $words[n] == ls ]]; then
+      candidates=(--label --json ${(f)"$(kyora vms __complete 2>/dev/null)"})
+    elif [[ " attach ssh shell share desktop ls exec push pull rm screenshot computer rename ttl resize network " == *" $words[n] "* ]]; then
+      candidates=(${(f)"$(kyora vms __complete 2>/dev/null)"})
+    fi
+  fi
+  compadd -- $candidates
+}
+compdef _kyora kyora kyora-vms

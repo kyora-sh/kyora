@@ -4,6 +4,7 @@
 #[path = "../../../vms/native/src/core/args.rs"]
 mod args;
 mod backoff;
+mod browser;
 mod commands;
 mod data_collection;
 mod date;

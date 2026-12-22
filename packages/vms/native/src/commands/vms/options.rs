@@ -49,7 +49,7 @@ fn is_image_name(text: &str) -> bool {
     )
 }
 
-fn is_account_image_name(text: &str) -> bool {
+pub fn is_account_image_name(text: &str) -> bool {
     lower_word(text, |byte| byte.is_ascii_lowercase(), b"-", 64)
 }
 
@@ -524,7 +524,7 @@ pub async fn create_spec(ctx: &Ctx) -> Result<Spec> {
     Ok(spec)
 }
 
-async fn list_networks(api: &Api) -> Result<Vec<Value>> {
+pub async fn list_networks(api: &Api) -> Result<Vec<Value>> {
     let mut answer: Value = api
         .request("list private networks", Method::GET, "/v1/networks")
         .timeout(SHORT)
