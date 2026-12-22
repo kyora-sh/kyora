@@ -131,6 +131,12 @@ test("an invalid history id or a guest's exec id is ignored", async () => {
   }
 }, 10_000)
 
+test("base64 output prints whole with line breaks, without padding and in the url alphabet", async () => {
+  const output = [["stdout", "aGVs\nbG8gd29ybGQ"], ["stdout", "\r\nPj4-Pz8_"], ["stdout", "aGk=aGk="], ["stderr", "b29w\ncw"]]
+  const { vms } = await setup(() => stream([started, ...output.map(([type, b64]) => ({ type, b64 })), exit(0)]))
+  expect(await vms(...args)).toEqual({ code: 0, stdout: "hello world>>>???hi", stderr: "oops" })
+})
+
 test("exec_not_started retries with the same key, other refusals are answers", async () => {
   const bodies: { key: string; resumable: boolean }[] = []
   const { vms } = await scenario({ intercept: async (_, request) => {
