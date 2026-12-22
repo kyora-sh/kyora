@@ -3,7 +3,7 @@ use super::sdk::{cancelled, client, is_cancelled, is_unreadable, lock, worded};
 use super::tar::Kind as Type;
 use crate::core::client::{Api, Kind};
 use crate::core::net::{self, NetworkWait, Policy};
-use crate::core::output::{Error, Result, note};
+use crate::core::output::{Error, Result, note, note_prefix};
 use crate::core::units::{format_bytes, json_number};
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -51,16 +51,6 @@ impl Pushed {
             .into_iter()
             .filter_map(|(name, count)| Some((name.to_owned(), count?.into())))
             .collect()
-    }
-}
-
-/// `[kyora]`, or the alias this runs as
-fn note_prefix() -> &'static str {
-    let program = std::env::args_os().next().unwrap_or_default();
-    let alias = std::path::Path::new(&program).file_stem();
-    match alias.is_some_and(|name| name == "kyora-vms") {
-        true => "[kyora-vms]",
-        false => "[kyora]",
     }
 }
 

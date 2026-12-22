@@ -27,7 +27,7 @@ use crate::core::config::env;
 use crate::core::interrupt::Interrupt;
 use crate::core::names::resolve_target;
 use crate::core::net::{NetworkWait, Policy};
-use crate::core::output::{Error, FAILED, Result, note, print_json, println};
+use crate::core::output::{FAILED, Result, note, print_json, println};
 use crate::core::units::{format_bytes, format_duration, positive_int, quoted};
 use history::{HistoryOptions, git_max, grouped};
 use kyora::transfers::MAX_SHARDS;
@@ -123,7 +123,8 @@ pub fn report_pull(pulled: &Pulled) -> bool {
     !refused.is_empty() || !failed.is_empty()
 }
 
-fn local(path: &str) -> Result<PathBuf> {
+/// a path from the command line, made absolute
+pub fn local(path: &str) -> Result<PathBuf> {
     Ok(fs::resolve(&std::env::current_dir()?, path))
 }
 

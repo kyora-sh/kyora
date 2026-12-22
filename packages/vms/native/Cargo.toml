@@ -14,6 +14,7 @@ name = "kyora"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 flate2 = "1"
 form_urlencoded = "1"
 futures.workspace = true
