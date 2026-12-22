@@ -86,6 +86,11 @@ impl Error {
             _ => None,
         }
     }
+    /// The server said itself that no retry helps. `retryable` is also false when it said nothing
+    /// and the status alone suggests so.
+    pub fn is_final(&self) -> bool {
+        self.refused
+    }
     /// what broke when no complete answer came
     pub fn transport(&self) -> Option<&Transport> {
         match self.cause.as_deref() {
