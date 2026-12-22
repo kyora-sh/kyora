@@ -525,7 +525,7 @@ async fn restore(ctx: &Ctx, given: &[&str]) -> Result<i32> {
     let booted = boot(&ctx.api, &snapshot, spec, wait, interrupt.token()).await;
     if let Some(code) = interrupt.code() {
         if let Ok(sandbox) = &booted {
-            ctx.api.destroy_quietly(id_of(sandbox)).await;
+            ctx.api.destroy_quietly(id_of(sandbox), None).await;
         }
         return Ok(code);
     }
