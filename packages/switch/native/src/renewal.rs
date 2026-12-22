@@ -14,6 +14,12 @@ pub static DIRECT: LazyLock<Client> = LazyLock::new(|| {
     let built = Client::builder().redirect(Policy::none()).build();
     built.unwrap_or_default()
 });
+/// fails at a redirect, as at a server it can't reach
+pub static UNMOVED: LazyLock<Client> = LazyLock::new(|| {
+    let moved = Policy::custom(|attempt| attempt.error("redirected"));
+    let built = Client::builder().redirect(moved).build();
+    built.unwrap_or_default()
+});
 
 pub fn duration(ms: f64) -> String {
     let minutes = (ms / 60_000.0 + 0.5).floor().max(1.0) as u64;
