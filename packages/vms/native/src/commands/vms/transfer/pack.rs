@@ -102,7 +102,7 @@ impl Listing {
     }
 
     /// keeps the entries whose path is wanted
-    #[cfg_attr(not(test), expect(dead_code, reason = "for sessions"))]
+    #[cfg_attr(not(all(test, unix)), expect(dead_code, reason = "for sessions"))]
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
         Arc::make_mut(&mut self.entries).retain(|entry| keep(&entry.rel));
         self.settle();
