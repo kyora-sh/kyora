@@ -116,7 +116,7 @@ jobs:
       # windows has code of its own, which no other job compiles
       - if: runner.os == 'Windows'
         run: cargo clippy -p kyora-cli -p kyora-switch --all-targets --locked --target ${{ matrix.target }} -- -D warnings
-      - if: runner.os == 'Windows'
+      - if: runner.os == 'Windows' || matrix.target == 'aarch64-apple-darwin'
         run: cargo test -p kyora-cli -p kyora-switch --locked --target ${{ matrix.target }}
       - run: cargo build -p kyora-cli --release --locked --target ${{ matrix.target }}
       - name: Archive
