@@ -129,6 +129,16 @@ pub fn resolve_listed<'a>(sandboxes: &'a [Value], input: &str) -> Result<&'a Val
     }
 }
 
+/// the id of the sandbox a request answered with; another request made without one would go to another path
+fn known_id(action: &str, sandbox: &Value) -> Result<String> {
+    let id = id_of(sandbox);
+    if id.is_empty() {
+        let message = format!("{action}: the answer could not be read (no id)");
+        return Err(Error::failed(message));
+    }
+    Ok(id.to_owned())
+}
+
 /// a sandbox's id from its name, id or a unique prefix; names resolve only on the server, so a stale list cannot bring one back
 pub async fn resolve_target(api: &Api, input: &str) -> Result<String> {
     if input.is_empty() {
@@ -138,7 +148,7 @@ pub async fn resolve_target(api: &Api, input: &str) -> Result<String> {
         return Ok(input.to_owned());
     }
     if is_name(input) {
-        return Ok(id_of(&api.get(input).await?).to_owned());
+        return known_id(&format!("get {input}"), &api.get(input).await?);
     }
     let sandboxes = api.list().await?;
     if is_legacy_id(input)
@@ -148,7 +158,7 @@ pub async fn resolve_target(api: &Api, input: &str) -> Result<String> {
     {
         return Ok(input.to_owned());
     }
-    Ok(id_of(resolve_listed(&sandboxes, input)?).to_owned())
+    known_id("list sandboxes", resolve_listed(&sandboxes, input)?)
 }
 
 /// the same for a command that ends something: the server resolves it, so an incomplete list never picks the wrong one
@@ -166,7 +176,7 @@ pub async fn resolve_destructive(api: &Api, input: &str) -> Result<String> {
             _ => {}
         }
     }
-    Ok(id_of(&api.resolve(input).await?).to_owned())
+    known_id(&format!("resolve {input}"), &api.resolve(input).await?)
 }
 
 /// ids cut to the shortest that still tells them apart
