@@ -1,7 +1,4 @@
 use super::output::{Error, Result};
-use base64::Engine;
-use base64::alphabet::STANDARD;
-use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> i64 {
@@ -15,14 +12,27 @@ pub fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string()
 }
 
-/// base64 that may have line breaks or other white space in it, and may lack its padding, as Buffer.from takes it
-pub fn base64_decoded(text: &str) -> Option<Vec<u8>> {
-    const UNPADDED_TOO: GeneralPurpose = GeneralPurpose::new(
-        &STANDARD,
-        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
-    );
-    let text: String = text.split_whitespace().collect();
-    UNPADDED_TOO.decode(text).ok()
+/// base64 as Buffer.from takes it: in either alphabet, over at the first `=`, and with every other character skipped
+pub fn base64_decoded(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() / 4 * 3 + 2);
+    let (mut held, mut bits) = (0_u32, 0);
+    for byte in text.bytes().take_while(|byte| *byte != b'=') {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => continue,
+        };
+        held = (held << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((held >> bits) as u8);
+        }
+    }
+    bytes
 }
 
 /// JavaScript's Number(): blank is 0, anything that is no number is NaN
@@ -248,15 +258,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base64_needs_no_padding_and_may_be_wrapped() {
-        for text in ["aGVsbG8=", "aGVsbG8", "aGVs\r\nbG8=\n", " aGVs\tbG8"] {
-            assert_eq!(
-                base64_decoded(text).as_deref(),
-                Some(&b"hello"[..]),
-                "{text:?}"
-            );
+    fn base64_is_read_as_buffer_from_reads_it() {
+        for (text, bytes) in [
+            ("aGVsbG8=", &b"hello"[..]),
+            ("aGVsbG8", b"hello"),
+            ("aGk===", b"hi"),
+            ("aGVs\r\nbG 8=\n", b"hello"),
+            ("a*GVs\u{e9}bG8=", b"hello"),
+            ("+/-_", b"\xfb\xff\xbf"),
+            ("-_+/", b"\xfb\xff\xbf"),
+            ("aGk=aGk=", b"hi"),
+            ("aG=k", b"h"),
+            ("aGl=", b"hi"),
+            ("aGVsb", b"hel"),
+            ("a", b""),
+            ("", b""),
+        ] {
+            assert_eq!(base64_decoded(text), bytes, "{text:?}");
         }
-        assert_eq!(base64_decoded("aGV*sbG8="), None);
     }
 
     #[test]

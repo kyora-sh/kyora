@@ -387,7 +387,7 @@ pub async fn computer(ctx: &Ctx) -> Result<i32> {
     if let Some(image) = blocks.iter().find(|block| is_image(block)) {
         let png = image["source"]["data"]
             .as_str()
-            .and_then(base64_decoded)
+            .map(base64_decoded)
             .ok_or_else(|| Error::failed(format!("{label}: the screenshot could not be read")))?;
         let saved = save(&png, out, &id).await?;
         if !ctx.json {
