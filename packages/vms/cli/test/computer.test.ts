@@ -127,6 +127,15 @@ describe("kyora vms computer", () => {
     })
   })
 
+  test("an image's base64 may have line breaks and lack its padding", async () => {
+    await vmd.stop()
+    vmd = await startFakeVmd({ computerImage: Buffer.from(FAKE_PNG).toString("base64").replace(/=+$/, "").replace(/.{40}/g, "$&\r\n") })
+    const id = await sandbox()
+    const result = await cli(["computer", id, "zoom", "0", "0", "10", "10", "-o", "zoom.png"], { cwd: root, env: env() })
+    expect({ code: result.code, stdout: result.stdout }).toEqual({ code: 0, stdout: `${join(root, "zoom.png")}\n` })
+    expect(new Uint8Array(await readFile(join(root, "zoom.png")))).toEqual(FAKE_PNG)
+  })
+
   test("usage mistakes fail before anything is sent", async () => {
     const id = await sandbox()
     const bad = [
