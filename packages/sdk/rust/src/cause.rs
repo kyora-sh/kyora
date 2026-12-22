@@ -1,4 +1,5 @@
 use crate::{Client, Error};
+use reqwest::header::{HeaderMap, LOCATION};
 use serde_json::Value;
 use std::{error::Error as _, io};
 
@@ -29,7 +30,12 @@ pub struct Transport {
 pub(crate) enum Cause {
     Body(Value),
     Transport(Transport),
+    Location(Location),
 }
+
+/// may hold a signed url, so only `Error::location` shows it
+pub(crate) struct Location(String);
+redacted_debug!(Location);
 
 impl Cause {
     pub(crate) fn body(client: &Client, body: Value) -> Self {
@@ -90,6 +96,18 @@ impl Error {
     /// and the status alone suggests so.
     pub fn is_final(&self) -> bool {
         self.refused
+    }
+    /// where a redirect pointed; none is followed
+    pub fn location(&self) -> Option<&str> {
+        match self.cause.as_deref() {
+            Some(Cause::Location(location)) => Some(&location.0),
+            _ => None,
+        }
+    }
+    pub(crate) fn redirected(mut self, client: &Client, headers: &HeaderMap) -> Self {
+        let location = headers.get(LOCATION).and_then(|value| value.to_str().ok());
+        self.cause = location.map(|text| Box::new(Cause::Location(Location(client.redact(text)))));
+        self
     }
     /// what broke when no complete answer came
     pub fn transport(&self) -> Option<&Transport> {

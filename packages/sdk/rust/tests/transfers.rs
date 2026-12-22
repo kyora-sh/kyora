@@ -45,6 +45,8 @@ struct Cloud {
     together: AtomicUsize,
     /// the upload whose start is answered late
     slow_start: AtomicUsize,
+    /// the upload whose start is never answered
+    stuck_start: AtomicUsize,
     /// the upload whose abort is never answered
     stuck_abort: AtomicUsize,
     fault: Fault,
@@ -61,6 +63,7 @@ impl Cloud {
             most_in_flight: AtomicUsize::new(0),
             together: AtomicUsize::new(0),
             slow_start: AtomicUsize::new(usize::MAX),
+            stuck_start: AtomicUsize::new(usize::MAX),
             stuck_abort: AtomicUsize::new(usize::MAX),
             fault,
         });
@@ -112,6 +115,9 @@ impl Cloud {
                 };
                 if id == self.slow_start.load(SeqCst) {
                     tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                if id == self.stuck_start.load(SeqCst) {
+                    std::future::pending::<()>().await;
                 }
                 Reply::json(
                     201,
@@ -193,11 +199,11 @@ impl Cloud {
     }
 }
 
-async fn push(client: &Client, archives: &[Archive], options: PushOptions) -> Result<Pushed> {
+async fn push(client: &Client, archives: &[Archive], options: PushOptions<'_>) -> Result<Pushed> {
     let transfers = client.transfers();
     transfers.push("sb", "/work", archives, options).await
 }
-async fn pull(client: &Client, paths: &[String], options: DownloadOptions) -> Result<Download> {
+async fn pull(client: &Client, paths: &[String], options: DownloadOptions<'_>) -> Result<Download> {
     client.transfers().download("sb", paths, options).await
 }
 
@@ -246,7 +252,7 @@ impl Hooks for Seen {
     }
 }
 
-fn options(hooks: Arc<dyn Hooks>) -> PushOptions {
+fn options<'h>(hooks: Arc<dyn Hooks + 'h>) -> PushOptions<'h> {
     PushOptions {
         hooks,
         ..Default::default()
@@ -620,6 +626,26 @@ async fn an_abort_that_hangs_holds_up_no_other() {
     .unwrap_or_else(|_| panic!("{:?}", cloud.statuses()));
 }
 
+#[tokio::test]
+async fn a_start_that_hangs_holds_up_no_abort() {
+    let (cloud, fake) = Cloud::plain(MIB).await;
+    cloud.slow_start.store(0, SeqCst);
+    cloud.stuck_start.store(1, SeqCst);
+    let options = PushOptions::default();
+    let token = options.call.cancel.clone();
+    let cancel = async {
+        while cloud.statuses().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        token.cancel();
+    };
+    let client = fake.client();
+    let archives = [endless(), endless()];
+    let (pushed, ()) = tokio::join!(push(&client, &archives, options), cancel);
+    assert_eq!(pushed.unwrap_err().code, "cancelled");
+    assert_eq!(cloud.statuses(), ["aborted", "open"]);
+}
+
 /// gives a start up after a moment and asks again
 struct Impatient(AtomicUsize);
 impl Hooks for Impatient {
@@ -654,6 +680,61 @@ async fn an_upload_that_starts_after_the_caller_gave_up_is_aborted() {
     let error = push(&client, &archives, late).await.unwrap_err();
     assert_eq!(error.code, "timeout");
     cloud.all_aborted(1).await;
+}
+
+#[tokio::test]
+async fn an_answer_may_leave_out_what_it_counted() {
+    for route in [Route::Direct, Route::Parts] {
+        for (shards, raw) in [
+            (1, json!({"entries": 1, "note": "new"})),
+            (2, json!({"bytes": 0, "entries": 2, "durationMs": 0})),
+        ] {
+            let fault: Fault = Box::new(|line, _| {
+                let last = line == "PUT files" || line.ends_with("/complete");
+                last.then(|| Reply::json(200, json!({"entries": 1, "note": "new"})))
+            });
+            let (_cloud, fake) = Cloud::start(MIB, fault).await;
+            let archives: Vec<_> = (0..shards).map(|_| archive(data(9, 1))).collect();
+            let options = PushOptions {
+                route,
+                ..Default::default()
+            };
+            let pushed = push(&fake.client(), &archives, options).await.unwrap();
+            assert_eq!(pushed.raw, raw);
+            assert_eq!((pushed.reply.entries, pushed.reply.bytes), (shards, 0));
+        }
+    }
+}
+
+/// counts in something of the caller's
+struct Borrows<'a>(&'a AtomicUsize);
+impl Hooks for Borrows<'_> {
+    fn part(&self, _: usize, _: PartProgress) {
+        self.0.fetch_add(1, SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn hooks_may_borrow_from_the_caller() {
+    let (_cloud, fake) = Cloud::plain(MIB).await;
+    let count = AtomicUsize::new(0);
+    let client = fake.client();
+    let archives = [archive(data(2 * MIB, 1))];
+    let counts = options(Arc::new(Borrows(&count)));
+    push(&client, &archives, counts).await.unwrap();
+    assert_eq!(count.load(SeqCst), 2);
+
+    let fake = Stored::new(17 * MIB).serve().await;
+    let options = DownloadOptions {
+        use_ranges: Some(Arc::new(|| {
+            Box::pin(async { Ok(count.fetch_add(1, SeqCst) == 0) })
+        })),
+        ..Default::default()
+    };
+    let client = fake.client();
+    let paths = ["/work/out".to_owned()];
+    assert!(!pull(&client, &paths, options).await.unwrap().ranged);
+    assert_eq!(count.load(SeqCst), 3);
 }
 
 struct Refuses;
@@ -889,6 +970,69 @@ async fn an_object_that_changed_later_on_fails_the_download() {
     let (read, ranged, end) = stored.pull().await;
     assert!(ranged && read.len() == 96 * MIB);
     assert_eq!(end.unwrap_err().status, 412);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_that_failed_says_which_and_why() {
+    let bytes = |count: usize, cut| Reply {
+        status: 206,
+        headers: vec![(
+            "content-range",
+            format!("bytes {}-{}/*", 96 * MIB, 112 * MIB - 1),
+        )],
+        body: vec![0; count],
+        cut,
+    };
+    let cases: [(Reply, &str); 6] = [
+        (
+            Reply::json(200, json!("all")),
+            ": the server answered 200 without a content-range",
+        ),
+        (
+            Reply {
+                headers: vec![("content-range", "bytes 0-4/9".into())],
+                ..Reply::json(206, json!("odd"))
+            },
+            ": the server answered 206 bytes 0-4/9",
+        ),
+        (
+            Reply {
+                headers: vec![("content-range", "test-credential".into())],
+                ..Reply::json(206, json!("odd"))
+            },
+            ": the server answered 206 [redacted]",
+        ),
+        (
+            bytes(16 * MIB + 1, None),
+            ": more bytes came than were asked for",
+        ),
+        (bytes(5, None), " ended after 5 of 16777216 bytes"),
+        (
+            Reply::json(412, json!({"error": "changed", "message": "it changed"})),
+            ": it changed",
+        ),
+    ];
+    for (reply, expected) in cases {
+        let Reply {
+            status,
+            headers,
+            body,
+            cut,
+        } = reply;
+        let stored = Stored::with(120 * MIB, "/v1/transfers/t1", move |start, _| {
+            (start == (96 * MIB).to_string()).then(|| Reply {
+                status,
+                headers: headers.clone(),
+                body: body.clone(),
+                cut,
+            })
+        });
+        let (_, _, end) = stored.pull().await;
+        let error = end.unwrap_err();
+        let detail = format!("bytes 100663296-117440511{expected}");
+        assert_eq!(error.detail(), detail);
+        assert_eq!(error.message, format!("downloadRange: {detail}"));
+    }
 }
 
 #[tokio::test]

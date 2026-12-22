@@ -537,6 +537,9 @@ export async function pullSession(api: VmsClient, options: PullOptions): Promise
         state.local = { id: conversation.id, file: conversation.file, extra: fork.extra, hash: conversation.hash }
       } else state.local = { ...state.local, hash: conversation.hash }
     }
+    // recorded before the PR or the end can fail: the next pull compares the laptop's transcript with this hash
+    state.pulledAt = iso()
+    await saveState(state)
 
     let prUrl: string | null = null
     if (options.pr) prUrl = await openPullRequest(top, state, commits, options.base)
@@ -549,9 +552,8 @@ export async function pullSession(api: VmsClient, options: PullOptions): Promise
       else if (await api.destroy(state.sandbox)) destroyed = [state.sandbox]
       state.driver = "local"
       state.stoppedAt = iso()
+      await saveState(state)
     }
-    state.pulledAt = iso()
-    await saveState(state)
     const kept = options.stop && !stopping
 
     if (options.json) printJson({ session: state.name, source, commits, conversation, pr: prUrl, destroyed, stopped: stopping, ...(kept ? { kept: state.sandbox } : {}) })
