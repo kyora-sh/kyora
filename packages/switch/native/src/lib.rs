@@ -26,6 +26,8 @@ mod tokens;
 mod types;
 mod web_session;
 
+pub use fsx::plain_path;
+
 /// runs `kyora switch` with the arguments after its name, naming itself `name` in help and hints
 pub fn run(args: Vec<String>, name: &str) -> i32 {
     env::set_program(name);

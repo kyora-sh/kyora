@@ -1,6 +1,7 @@
 use super::args::{self, flag};
 use super::client::body;
 use super::output::{Error, FAILED, Result, note, println};
+use kyora_switch::plain_path;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -62,7 +63,7 @@ pub async fn main(args: &[String]) -> Result<i32> {
         ));
         return Ok(0);
     }
-    let program = std::env::current_exe()?.canonicalize()?;
+    let program = plain_path(std::env::current_exe()?.canonicalize()?);
     match Install::of(&program) {
         Install::Script => {
             let binary = download(&client, &release).await?;

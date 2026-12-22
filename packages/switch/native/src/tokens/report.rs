@@ -4,6 +4,7 @@ use super::local::counts_at;
 use super::prices::{Price, PriceList};
 use crate::env;
 use crate::error::Result;
+use crate::fsx::plain_path;
 use crate::history::sha256;
 use crate::json::{self, Object, Value, json};
 use crate::quota::round;
@@ -107,16 +108,17 @@ fn opaque(harness: ProviderId, id: &str) -> String {
 
 /// where a path leads, or the path itself when nothing is there
 fn real(path: &Path) -> PathBuf {
-    let Ok(real) = std::fs::canonicalize(path) else {
-        let here = std::env::current_dir().unwrap_or_default();
-        return env::join(here, &path.to_string_lossy());
-    };
-    // Windows answers with `\\?\` before the drive, which a path that is gone has not
-    let plain = real.to_str().and_then(|path| path.strip_prefix(r"\\?\"));
-    match plain.filter(|path| !path.starts_with("UNC")) {
-        Some(plain) => plain.into(),
-        None => real,
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return plain_path(real);
     }
+    let here = std::env::current_dir().unwrap_or_default();
+    let path = env::join(here, &path.to_string_lossy());
+    // on Windows a folder has a short name too: the folders that are still there get their real one
+    let resolved = path.ancestors().filter(|_| cfg!(windows)).find_map(|dir| {
+        let real = plain_path(std::fs::canonicalize(dir).ok()?);
+        Some(real.join(path.strip_prefix(dir).ok()?))
+    });
+    resolved.unwrap_or(path)
 }
 
 type SessionKey = (ProviderId, String);
