@@ -104,6 +104,12 @@ describe("kyora", () => {
     expect(out.text).toBe("ready\nSIGTERM\n")
   })
 
+  test("an empty PATH still means the system's readlink and uname", async () => {
+    const bin = await install("no-path", "lib/node_modules/kyora", "lib/node_modules/kyora/node_modules/" + platform)
+    for (const tool of ["readlink", "uname"]) await write(root, `no-path/here/${tool}`, "#!/bin/sh\necho wrong\n", 0o755)
+    expect(await run([join(bin, "kyora"), "a"], { PATH: "" }, join(root, "no-path/here"))).toEqual({ code: 7, stdout: "<a>", stderr: "" })
+  })
+
   test("finds a binary hoisted further up through Node or Bun", async () => {
     const bin = await install("hoisted", "node_modules/other/node_modules/kyora", `node_modules/${platform}`)
     expect(await run([join(bin, "kyora"), "a"], { PATH: `${dirname(NODE)}:${SYSTEM}` })).toEqual({ code: 7, stdout: "<a>", stderr: "" })

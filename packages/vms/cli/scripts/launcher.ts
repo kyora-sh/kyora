@@ -7,8 +7,8 @@ import { basename } from "node:path"
  */
 const DIRECT = [
   'p=$0; case "$p" in */*) ;; *) p=./$p;; esac',
-  'while [ -L "$p" ]; do l=$(PATH=$PATH:/usr/bin:/bin; readlink "$p"); case "$l" in /*) p=$l;; *) p=${p%/*}/$l;; esac; done',
-  't=; x=; case "$(PATH=$PATH:/usr/bin:/bin; uname -sm)" in "Darwin arm64") t=darwin-arm64;; "Darwin x86_64") t=darwin-x64;; "Linux x86_64") t=linux-x64;; "Linux aarch64") t=linux-arm64;; MINGW*x86_64|MSYS*x86_64) t=win32-x64; x=.exe;; esac',
+  'while [ -L "$p" ]; do l=$(PATH=${PATH:+$PATH:}/usr/bin:/bin; readlink "$p"); case "$l" in /*) p=$l;; *) p=${p%/*}/$l;; esac; done',
+  't=; x=; case "$(PATH=${PATH:+$PATH:}/usr/bin:/bin; uname -sm)" in "Darwin arm64") t=darwin-arm64;; "Darwin x86_64") t=darwin-x64;; "Linux x86_64") t=linux-x64;; "Linux aarch64") t=linux-arm64;; MINGW*x86_64|MSYS*x86_64) t=win32-x64; x=.exe;; esac',
   'for d in "${p%/*}/../node_modules" "${p%/*}/../.."; do b=$d/@kyora-sh/cli-$t/bin/kyora$x; [ -x "$b" ] && exec "$b" "$@"; done',
 ]
 
