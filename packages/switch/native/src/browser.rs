@@ -245,7 +245,7 @@ fn own(_info: &fs::Metadata) -> bool {
     false
 }
 
-/// the browser and its throwaway profile: closed and deleted whatever happens
+/// the running browser: closed, or stopped, whatever happens
 struct Browser {
     child: Child,
     tools: Option<DevTools>,
