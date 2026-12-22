@@ -1,0 +1,9 @@
+kyora top [--interval SECONDS] [--region ID] [--once] [--json]
+
+Your running VMs and their latest usage. Refreshes every 2 seconds by default (minimum 2 seconds).
+The node reports about every 15 seconds. MEM is guest used memory (MemTotal - MemAvailable) against allocated RAM.
+DISK is guest filesystem used/total. A trailing ~ marks the host fallback:
+MEM is the resident interval average; DISK is allocated backing-file blocks.
+q quit, up/down select, Enter details, s sort, / filter name, r cycle regions.
+--once samples until every vm has a fresh report (up to 20 seconds) and prints a plain table. --json prints computed rows.
+Piped output uses --once. Rates are unknown until the node reports a new sample.
