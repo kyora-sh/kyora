@@ -40,9 +40,12 @@
       catch { throw "kyora: cannot download $file of kyora $version ($_)" }
     }
     $expected = Get-Content (Join-Path $tmp "SHA256SUMS") | ForEach-Object { , ($_ -split '\s+') } | Where-Object { $_[1] -eq $archive } | ForEach-Object { $_[0] }
-    if (-not $expected -or (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $archive)).Hash -ne $expected) { throw "kyora: $archive does not match its checksum in SHA256SUMS; nothing was installed" }
+    # .NET, as PowerShell 5.1 does not find Get-FileHash and Expand-Archive when PowerShell 7 started it
+    $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes((Join-Path $tmp $archive)))
+    if (-not $expected -or ([BitConverter]::ToString($hash) -replace "-") -ne $expected) { throw "kyora: $archive does not match its checksum in SHA256SUMS; nothing was installed" }
 
-    Expand-Archive -Force (Join-Path $tmp $archive) $tmp
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp $archive), $tmp)
     $fresh = Join-Path $tmp "kyora.exe"
     & $fresh --version | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "kyora: kyora $version does not run on this machine; nothing was installed" }
