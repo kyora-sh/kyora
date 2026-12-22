@@ -1,0 +1,13 @@
+usage:
+  kyora projects create --repo owner/name [--name N] [--branch B] [--region R]
+  kyora projects ls
+  kyora projects show [N] [--project N]
+  kyora projects rm N [--yes]
+  kyora link [N]
+  kyora deploy [--prod | --env production] [--ref R | --sha S] [--project N] [--follow]
+  kyora deployments ls [--project N]
+  kyora deployments logs [dpl] [--project N] [--follow]
+
+All commands accept --json. Follow emits NDJSON.
+Project defaults: --project, then .kyora/project.json at the git repository root.
+Run kyora link to select this checkout's project.
