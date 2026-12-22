@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { copyFile, mkdir, readdir, realpath, rm, symlink } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, symlink } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, parse, resolve } from "node:path"
 import { sh, tempDir, write } from "../support/fixtures"
 
 setDefaultTimeout(60_000)
@@ -151,6 +152,41 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
     expect(code).toBe(1)
     expect(stderr.replace(/\s+/g, " ")).toContain(`kyora: there is no build for ${WINDOWS ? "Windows ARM64" : "Linux riscv64"}`)
     expect(requests).toEqual([])
+  })
+})
+
+describe.skipIf(!WINDOWS || !archives)("install.ps1", () => {
+  for (const shell of shells) {
+    test(`in ${shell}, the older kyora is back when the new one cannot take its place`, async () => {
+      await mkdir(dir(), { recursive: true })
+      await copyFile(process.execPath, join(dir(), program))
+      const move = "Move-Item $fresh $program"
+      const parts = (await Bun.file(join(native, "install.ps1")).text()).split(move)
+      expect(parts).toHaveLength(2)
+      // open elsewhere at that moment, as a virus scanner has a new program
+      const script = parts.join(`$open = [IO.File]::Open($fresh, "Open", "Read", "Read"); try { ${move} } finally { $open.Dispose() }`)
+      const { code, stdout, stderr } = await install({}, shell, script)
+      expect({ code, stdout }).toEqual({ code: 1, stdout: "downloading kyora 2.10.0\n" })
+      expect(stderr.replace(/[\s|]+/g, " ")).toContain("being used by another process")
+      expect(sh([join(dir(), program), "--version"]).trim()).toBe(Bun.version)
+      await nothing()
+    })
+  }
+
+  // the runner has its temporary folder on C: and the repository on D:
+  const drive = parse(import.meta.dir).root
+  test.skipIf(drive === parse(tmpdir()).root)("the temporary folder may be on another drive", async () => {
+    const elsewhere = await mkdtemp(join(drive, "kyora-temp-"))
+    try {
+      await write(dir(), program, "old", 0o755)
+      const { code, stderr } = await install({ TEMP: elsewhere, TMP: elsewhere })
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+      expect(sh([join(dir(), program), "--version"])).toMatch(/^\d+\.\d+\.\d+$/)
+      expect(await readdir(elsewhere)).toEqual([])
+      await nothing()
+    } finally {
+      await rm(elsewhere, { recursive: true, force: true })
+    }
   })
 })
 
