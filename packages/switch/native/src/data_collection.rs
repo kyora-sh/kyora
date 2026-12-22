@@ -1,7 +1,10 @@
 use crate::env;
 use crate::identity::record;
 use crate::json::{self, Object, Value};
+use crate::providers::agy::agy_dir;
 use crate::providers::claude::claude_dir;
+use crate::providers::grok;
+use crate::providers::muse::config_dir;
 use crate::types::{ProviderId, Snapshot, scrub};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -80,8 +83,99 @@ fn claude() -> DataCollection {
     }
 }
 
+fn state(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// the training choice is kept in the login itself
+fn grok(snapshot: Option<&Snapshot>) -> DataCollection {
+    let session = snapshot.and_then(grok::session);
+    let flag = |key: &str| session.as_ref()?.entry.get(key)?.as_bool();
+    let (training, choice) = if flag("is_zdr") == Some(true) {
+        ("opted-out", "ZDR (account, auth.json)")
+    } else {
+        match flag("coding_data_retention_opt_out") {
+            Some(true) => ("opted-out", "training opted out (account, auth.json)"),
+            Some(false) => ("opted-in", "training opted in (account, auth.json)"),
+            None if snapshot.is_some() => ("unknown", "training: not recorded in this login"),
+            None => ("unknown", "training: no login"),
+        }
+    };
+    let config = grok::read_config();
+    let setting = record(config.as_ref(), "features")
+        .and_then(|features| features.get("telemetry")?.as_bool());
+    let own = env::filled("GROK_TELEMETRY_ENABLED");
+    let (telemetry, source) = if let Some(setting) = setting {
+        (state(setting), "[features] telemetry")
+    } else if config.is_none() {
+        ("unknown", "config.toml unreadable")
+    } else if own.is_some() {
+        (state(on(own.as_deref())), "GROK_TELEMETRY_ENABLED")
+    } else if on(env::var("DISABLE_TELEMETRY").as_deref()) {
+        ("off", "DISABLE_TELEMETRY")
+    } else {
+        ("on", "default; [features] telemetry unset")
+    };
+    DataCollection {
+        training,
+        telemetry,
+        line: format!("{choice} · telemetry {telemetry} ({source})"),
+    }
+}
+
+fn agy() -> DataCollection {
+    let path = env::join(agy_dir(), "settings.json");
+    let at = shown(&path);
+    let settings = settings(&path);
+    let (telemetry, source) = match settings
+        .as_ref()
+        .map(|settings| settings.get("enableTelemetry"))
+    {
+        None => ("unknown", format!("{at} unreadable")),
+        Some(None) => ("on", format!("default; enableTelemetry unset in {at}")),
+        Some(Some(Value::Bool(setting))) => (state(*setting), format!("enableTelemetry in {at}")),
+        Some(Some(_)) => (
+            "unknown",
+            format!("unexpected value; enableTelemetry in {at}"),
+        ),
+    };
+    DataCollection {
+        training: "unknown",
+        telemetry,
+        line: format!(
+            "telemetry {telemetry} ({source}) · interactions per the Antigravity terms, toggle: /config in agy"
+        ),
+    }
+}
+
+fn muse() -> DataCollection {
+    let path = env::join(config_dir(), "settings.json");
+    let at = shown(&path);
+    let settings = settings(&path);
+    let enabled = settings
+        .as_ref()
+        .map(|settings| settings.get("contributor_mode_enabled")?.as_bool());
+    let (training, line) = match enabled {
+        None => (
+            "unknown",
+            format!("contributor mode unknown ({at} unreadable)"),
+        ),
+        Some(None) => (
+            "unknown",
+            format!("contributor mode unset, Muse's default ({at})"),
+        ),
+        Some(Some(true)) => ("opted-in", format!("contributor mode on ({at})")),
+        Some(Some(false)) => ("opted-out", format!("contributor mode off ({at})")),
+    };
+    DataCollection {
+        training,
+        telemetry: "unknown",
+        line,
+    }
+}
+
 /// `snapshot` is the login it is read for
-pub fn data_collection(provider: ProviderId, _snapshot: Option<&Snapshot>) -> DataCollection {
+pub fn data_collection(provider: ProviderId, snapshot: Option<&Snapshot>) -> DataCollection {
     let vendors = |line: &str| DataCollection {
         training: "unknown",
         telemetry: "unknown",
@@ -92,6 +186,9 @@ pub fn data_collection(provider: ProviderId, _snapshot: Option<&Snapshot>) -> Da
         ProviderId::Codex => {
             vendors("training: account setting (chatgpt.com data controls), not readable locally")
         }
-        _ => vendors("no local setting: the model provider's terms apply"),
+        ProviderId::Opencode => vendors("no local setting: the model provider's terms apply"),
+        ProviderId::Muse => muse(),
+        ProviderId::Grok => grok(snapshot),
+        ProviderId::Agy => agy(),
     }
 }

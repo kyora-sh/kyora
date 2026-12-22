@@ -14,6 +14,12 @@ pub static DIRECT: LazyLock<Client> = LazyLock::new(|| {
     let built = Client::builder().redirect(Policy::none()).build();
     built.unwrap_or_default()
 });
+/// fails at a redirect, as at a server it can't reach
+pub static UNMOVED: LazyLock<Client> = LazyLock::new(|| {
+    let moved = Policy::custom(|attempt| attempt.error("redirected"));
+    let built = Client::builder().redirect(moved).build();
+    built.unwrap_or_default()
+});
 
 pub fn duration(ms: f64) -> String {
     let minutes = (ms / 60_000.0 + 0.5).floor().max(1.0) as u64;
@@ -67,7 +73,7 @@ fn error_code(response: Response) -> Option<String> {
     plain.then(|| code.to_owned())
 }
 
-fn refusal(response: Response) -> String {
+pub fn refusal(response: Response) -> String {
     let status = response.status().as_u16();
     if status == 429 {
         let header = response.headers().get(RETRY_AFTER);
@@ -84,15 +90,18 @@ fn refusal(response: Response) -> String {
     }
 }
 
+pub fn network_failure(error: &reqwest::Error) -> String {
+    let why = if error.is_timeout() {
+        "the token server did not answer in time"
+    } else {
+        "could not reach the token server"
+    };
+    format!("network error: {why}")
+}
+
 /// a token request: its JSON answer, or why there was none
 pub fn token_request(request: RequestBuilder) -> Result<Object, String> {
-    let response = request.send().map_err(|error| {
-        if error.is_timeout() {
-            "network error: the token server did not answer in time"
-        } else {
-            "network error: could not reach the token server"
-        }
-    })?;
+    let response = request.send().map_err(|error| network_failure(&error))?;
     if !response.status().is_success() {
         return Err(refusal(response));
     }

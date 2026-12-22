@@ -1,9 +1,12 @@
 use crate::date;
 use crate::env;
 use crate::json::{self, Object, Value, text};
+use crate::providers::muse::PORTAL;
 use crate::renewal::DIRECT;
 use crate::types::{Identity, scrub_for};
+use crate::web_session::Session;
 use reqwest::Url;
+use std::collections::HashSet;
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,7 +30,6 @@ pub struct LiveUsage {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Quota {
     Left(LiveUsage),
-    #[expect(dead_code)]
     Unavailable(String),
     None,
 }
@@ -295,6 +297,327 @@ pub fn opencode_usage(key: &str) -> Option<LiveUsage> {
         })
     });
     summarize(windows.collect())
+}
+
+/// an amount in cents; proto3 JSON leaves a zero out, so $0 arrives as {}
+fn cents(value: Option<&Value>) -> Option<f64> {
+    match value?.as_object()?.get("val") {
+        None | Some(Value::Null) => Some(0.0),
+        Some(cents) => cents.as_f64(),
+    }
+}
+
+/// the share of the included credits used in the current period, else the older monthly spend of a limit. A period with
+/// no percentage is one with nothing used yet
+fn parse_grok(payload: &Value) -> Option<LiveUsage> {
+    let config = payload.get("config")?;
+    let period = config.get("currentPeriod").and_then(Value::as_object);
+    let limit = cents(config.get("monthlyLimit")).filter(|limit| *limit > 0.0);
+    let spent = |limit| cents(config.get("used")).unwrap_or(0.0) / limit * 100.0;
+    let share = config.get("creditUsagePercent").and_then(Value::as_f64);
+    let used = share.or_else(|| limit.map(spent)).or(period.map(|_| 0.0))?;
+    let label = period.map_or("monthly", |period| {
+        let kind = text(period.get("type")).unwrap_or_default().to_uppercase();
+        let labels = [("WEEK", "weekly"), ("MONTH", "monthly"), ("DAY", "daily")];
+        let named = labels.into_iter().find(|(part, _)| kind.contains(part));
+        named.map_or("period", |(_, label)| label)
+    });
+    let end = period
+        .and_then(|period| period.get("end"))
+        .filter(|end| !end.is_null());
+    summarize(vec![Window {
+        label: label.into(),
+        used: round(used).clamp(0.0, 100.0),
+        resets_at: timestamp(end.or(config.get("billingPeriodEnd"))),
+        active: None,
+    }])
+}
+
+/// what is left of a Grok Build login's included credits: the call its `/usage` makes, headers included
+pub fn grok_usage(token: &str, user: &str) -> Option<LiveUsage> {
+    let url = vendor_url(
+        "KYORA_GROK_USAGE_URL",
+        "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+    );
+    let bearer = format!("Bearer {token}");
+    let mut headers = vec![
+        ("authorization", bearer.as_str()),
+        ("x-xai-token-auth", "xai-grok-cli"),
+        ("x-grok-client-version", "1.0.52"),
+        ("x-grok-client-mode", "headless"),
+        ("accept", "application/json"),
+    ];
+    if !user.is_empty() {
+        headers.push(("x-userid", user));
+    }
+    parse_grok(&probe(&url, &headers)?)
+}
+
+/// a vendor refused the login itself
+pub struct Refused;
+
+/// what a request to dev.meta.ai signs in with
+pub enum MuseAuth<'a> {
+    Token(&'a str),
+    Browser(&'a Session),
+}
+
+fn muse_portal(path: &str, auth: &MuseAuth) -> Result<Option<Value>, Refused> {
+    let base = vendor_url("KYORA_MUSE_USAGE_URL", PORTAL.origin);
+    let Ok(url) = Url::parse(&base).and_then(|base| base.join(path)) else {
+        return Ok(None);
+    };
+    let headers = match auth {
+        MuseAuth::Token(token) => vec![("authorization", format!("Bearer {token}"))],
+        MuseAuth::Browser(session) => session.headers(&PORTAL, path),
+    };
+    let mut request = DIRECT.get(url).timeout(Duration::from_secs(5));
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let Ok(response) = request.header("accept", "application/json").send() else {
+        return Ok(None);
+    };
+    match response.status().as_u16() {
+        401 | 403 => Err(Refused),
+        200..300 => Ok(response.text().ok().and_then(|text| json::parse(&text))),
+        _ => Ok(None),
+    }
+}
+
+/// the ids of the teams a Muse login belongs to
+pub fn muse_teams(auth: &MuseAuth) -> Result<Option<Vec<String>>, Refused> {
+    let listing = muse_portal("/api/portal/teams", auth)?;
+    let teams = listing
+        .as_ref()
+        .and_then(|listing| listing.get("teams")?.as_array());
+    let id = |team: &Value| text(team.get("team_id")).map(str::to_owned);
+    Ok(teams.map(|teams| teams.iter().filter_map(id).collect()))
+}
+
+/// where the portal keeps what is left of a team's subscription
+pub fn muse_quota_path(team: &str) -> String {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte);
+    let encoded = team.bytes().map(|byte| {
+        if plain(byte) {
+            char::from(byte).to_string()
+        } else {
+            format!("%{byte:02X}")
+        }
+    });
+    format!(
+        "/api/portal/teams/{}/subscription-quota",
+        encoded.collect::<String>()
+    )
+}
+
+pub fn muse_usage(auth: &MuseAuth, team: &str) -> Result<Option<LiveUsage>, Refused> {
+    let payload = muse_portal(&muse_quota_path(team), auth)?;
+    Ok(payload.as_ref().and_then(parse_muse))
+}
+
+/// a rolling window and a weekly one, each an amount used of a limit in decimal strings, and the tier's name
+fn parse_muse(payload: &Value) -> Option<LiveUsage> {
+    let quota = payload.get("subscription_quota")?;
+    let amount = |key: &str| match quota.get(key)? {
+        Value::String(text) => text
+            .trim()
+            .parse()
+            .ok()
+            .filter(|amount: &f64| amount.is_finite()),
+        value => value.as_f64(),
+    };
+    let window = |name: &str, label: String| {
+        let limit = amount(&format!("{name}_weighted_limit")).filter(|limit| *limit > 0.0)?;
+        Some(Window {
+            label,
+            used: round(amount(&format!("{name}_weighted_used"))? / limit * 100.0).max(0.0),
+            resets_at: timestamp(quota.get(format!("{name}_resets_at"))),
+            active: None,
+        })
+    };
+    let rolling = window("window", window_label(quota.get("window_duration_secs")));
+    let windows = [rolling, window("weekly", "weekly".into())];
+    let usage = summarize(windows.into_iter().flatten().collect())?;
+    let plan = text(quota.get("tier")).map(str::to_owned);
+    Some(LiveUsage { plan, ..usage })
+}
+
+/// a field under its camelCase or its snake_case name
+fn either<'a>(bucket: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
+    let given = |key: &str| bucket.get(key).filter(|value| !value.is_null());
+    given(camel).or_else(|| given(snake))
+}
+
+/// a bucket's share left; proto3 JSON leaves a zero out, so a bucket with a reset and no share is spent
+fn agy_window(bucket: &Value, label: String) -> Option<Window> {
+    if bucket.get("disabled") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    let resets_at = timestamp(either(bucket, "resetTime", "reset_time"));
+    let left = either(bucket, "remainingFraction", "remaining_fraction").and_then(Value::as_f64);
+    let left = left.or(resets_at.map(|_| 0.0))?;
+    let used = round((1.0 - left) * 100.0).clamp(0.0, 100.0);
+    Some(Window {
+        label,
+        used,
+        resets_at,
+        active: None,
+    })
+}
+
+struct Bucket<'a> {
+    bucket: &'a Value,
+    label: String,
+    /// what tells it from another bucket of the same label
+    detail: Option<String>,
+}
+
+impl<'a> Bucket<'a> {
+    fn new(bucket: &'a Value, group: Option<&str>) -> Self {
+        let field = |key: &str| text(bucket.get(key));
+        let names = [
+            "displayName",
+            "window",
+            "modelId",
+            "bucketId",
+            "tokenType",
+            "name",
+        ];
+        let name = names.into_iter().find_map(field).unwrap_or("quota");
+        let details = [
+            field("window").map(str::to_owned),
+            field("tokenType").map(str::to_lowercase),
+            field("bucketId").map(str::to_owned),
+        ];
+        let label = match group.filter(|group| *group != name) {
+            Some(group) => format!("{group} {name}"),
+            None => name.into(),
+        };
+        let detail = details.into_iter().flatten().find(|detail| detail != name);
+        Self {
+            bucket,
+            label,
+            detail,
+        }
+    }
+}
+
+/// Antigravity's quota: the summary agy's `/usage` shows (buckets, alone or in groups, each a share left and a reset),
+/// else per model buckets, in the camelCase of the service or the snake_case agy prints
+pub fn parse_agy(payload: &Value) -> Option<LiveUsage> {
+    let list = |value: &'_ Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut all: Vec<(Option<String>, Value)> = Vec::new();
+    all.extend(
+        list(payload, "buckets")
+            .into_iter()
+            .map(|bucket| (None, bucket)),
+    );
+    for group in list(payload, "groups") {
+        let name = text(group.get("displayName"))
+            .or(text(group.get("name")))
+            .map(str::to_owned);
+        all.extend(
+            list(&group, "buckets")
+                .into_iter()
+                .map(|bucket| (name.clone(), bucket)),
+        );
+    }
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for (group, bucket) in all.iter().filter(|(_, bucket)| bucket.is_object()) {
+        // the same bucket only when every field that names it matches: one model's REQUESTS and TOKENS buckets are two
+        let names = ["bucketId", "displayName", "window", "modelId", "tokenType"];
+        if seen.insert(json::compact(&(group, names.map(|name| bucket.get(name))))) {
+            found.push(Bucket::new(bucket, group.as_deref()));
+        }
+    }
+    let windows = found.iter().filter_map(|entry| {
+        let shared = found
+            .iter()
+            .filter(|other| other.label == entry.label)
+            .count()
+            > 1;
+        let label = match &entry.detail {
+            Some(detail) if shared => format!("{} {detail}", entry.label),
+            _ => entry.label.clone(),
+        };
+        agy_window(entry.bucket, label)
+    });
+    summarize(windows.collect())
+}
+
+/// KYORA_SWITCH_DEBUG=1 prints a call's path, status and the answer's field names, never a value
+fn code_assist(path: &str, token: &str, body: &Value) -> Result<Option<Value>, Refused> {
+    let base = vendor_url(
+        "KYORA_AGY_USAGE_URL",
+        "https://daily-cloudcode-pa.googleapis.com",
+    );
+    let url = format!("{}/v1internal:{path}", base.trim_end_matches('/'));
+    let request = DIRECT
+        .post(url)
+        .bearer_auth(token)
+        .header("accept", "application/json");
+    let request = request
+        .header("content-type", "application/json")
+        .body(json::compact(body));
+    let Ok(response) = request.timeout(Duration::from_secs(10)).send() else {
+        return Ok(None);
+    };
+    let status = response.status();
+    let answer = if status.is_success() {
+        let Some(answer) = response.text().ok().and_then(|text| json::parse(&text)) else {
+            return Ok(None);
+        };
+        Some(answer)
+    } else {
+        None
+    };
+    if env::debugging() {
+        let fields = answer
+            .as_ref()
+            .and_then(Value::as_object)
+            .filter(|answer| !answer.is_empty());
+        let fields = fields.map_or_else(String::new, |answer| {
+            let names: Vec<&str> = answer.keys().map(String::as_str).collect();
+            format!(" ({})", names.join(","))
+        });
+        eprintln!("agy {path}: HTTP {}{fields}", status.as_u16());
+    }
+    if status.as_u16() == 401 {
+        Err(Refused)
+    } else {
+        Ok(answer)
+    }
+}
+
+/// what is left of an Antigravity login's quota, read only: its Code Assist project and tier, then that project's quota
+pub fn agy_usage(token: &str) -> Result<Option<LiveUsage>, Refused> {
+    let client = json::json!({ "metadata": {
+        "ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI",
+    } });
+    let Some(info) = code_assist("loadCodeAssist", token, &client)? else {
+        return Ok(None);
+    };
+    let named = info.get("cloudaicompanionProject");
+    let Some(project) = text(named).or(text(named.and_then(|named| named.get("id")))) else {
+        return Ok(None);
+    };
+    let tier = |key: &str| text(info.get(key)?.get("name")).map(str::to_owned);
+    let plan = tier("paidTier").or_else(|| tier("currentTier"));
+    for path in ["retrieveUserQuotaSummary", "retrieveUserQuota"] {
+        let payload = code_assist(path, token, &json::json!({ "project": project }))?;
+        if let Some(usage) = payload.as_ref().and_then(parse_agy) {
+            return Ok(Some(LiveUsage { plan, ..usage }));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

@@ -63,11 +63,10 @@ impl Provider for Codex {
         Ok(None)
     }
 
-    fn quota(&self, snapshot: &Snapshot, _slot: Option<&str>) -> Quota {
+    fn quota(&self, snapshot: &Snapshot, _slot: Option<&str>) -> Result<Quota> {
         let credentials = codex_credentials(snapshot.file(AUTH).unwrap_or_default());
-        credentials
-            .and_then(|(token, account)| codex_usage(&token, &account))
-            .into()
+        let usage = credentials.and_then(|(token, account)| codex_usage(&token, &account));
+        Ok(usage.into())
     }
 
     fn expiry(&self, snapshot: &Snapshot) -> Option<f64> {

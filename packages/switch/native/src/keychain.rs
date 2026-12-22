@@ -90,10 +90,42 @@ pub fn delete(service: &str, account: &str) -> Result<()> {
     Err(Error::new(format!("keychain delete failed: {why}")))
 }
 
+fn hexed(secret: &str) -> String {
+    let hex: String = secret.bytes().map(|byte| format!("{byte:02x}")).collect();
+    format!("-X {hex}")
+}
+
+fn command(service: &str, account: &str, value: &str) -> String {
+    format!("add-generic-password -U -a \"{account}\" -s \"{service}\" {value}\n")
+}
+
+/// whether a value is short enough for [`write`]
+pub fn fits(secret: &str, service: &str, account: &str) -> bool {
+    command(service, account, &hexed(secret)).len() <= STDIN_LIMIT
+}
+
 /// sends the value over stdin only, never as an argument
 pub fn write(secret: &str, service: &str, account: &str) -> Result<()> {
-    let hex: String = secret.bytes().map(|byte| format!("{byte:02x}")).collect();
-    put(secret, service, account, &format!("-X {hex}"))
+    put(secret, service, account, &hexed(secret))
+}
+
+fn quotable(secret: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_graphic() && byte != b'"' && byte != b'\\';
+    !secret.is_empty() && secret.bytes().all(plain)
+}
+
+/// whether [`write_ascii`] would take a value, so nothing is replaced that could not be put back
+pub fn writable(secret: &str, service: &str, account: &str) -> bool {
+    let command = command(service, account, &format!("-w \"{secret}\""));
+    quotable(secret) && command.len() <= STDIN_LIMIT
+}
+
+/// [`write`], for a CLI that reads the item as plain text
+pub fn write_ascii(secret: &str, service: &str, account: &str) -> Result<()> {
+    if !quotable(secret) {
+        return Err(Error::new("keychain value is not plain ASCII"));
+    }
+    put(secret, service, account, &format!("-w \"{secret}\""))
 }
 
 fn put(secret: &str, service: &str, account: &str, value: &str) -> Result<()> {
@@ -103,7 +135,7 @@ fn put(secret: &str, service: &str, account: &str, value: &str) -> Result<()> {
             "cannot quote keychain account \"{account}\" or service \"{service}\""
         )));
     }
-    let command = format!("add-generic-password -U -a \"{account}\" -s \"{service}\" {value}\n");
+    let command = command(service, account, value);
     if command.len() > STDIN_LIMIT {
         return Err(Error::new("too large for the keychain's stdin"));
     }

@@ -1,16 +1,19 @@
 use super::die;
 use crate::backoff::record_renewal;
+use crate::data_collection::data_collection;
 use crate::env::{self, note, println};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::history::{begin_switch, record_switch};
 use crate::json::Value;
-use crate::providers::{Provider, Sessions, running_sessions};
+use crate::providers::agy::{is_reference, replaceable, unified_reference};
+use crate::providers::{Provider, Sessions, muse, running_sessions};
 use crate::store::{
     self, Backup, LOCK_TIMEOUT, READ_TIMEOUT, Slot, Written, check_name, mark_live, read_slot,
     read_snapshot, with_lock, write_backup, write_snapshot,
 };
-use crate::sync::{grant_fingerprint, sync_live, sync_now, take_back, warn_owned};
-use crate::types::{Snapshot, scrub};
+use crate::sync::{grant_fingerprint, keep_rotation, sync_live, sync_now, take_back, warn_owned};
+use crate::types::{ProviderId, Snapshot, scrub};
+use crate::web_session;
 use std::io::{BufRead, IsTerminal};
 
 pub const CLOUD_TAG: &str = "  (kyora cloud)";
@@ -79,7 +82,7 @@ pub fn save(provider: &dyn Provider, name: &str, force: bool) -> Result<()> {
     let snapshot = with_lock(id, LOCK_TIMEOUT, || {
         let snapshot = captured()?;
         let previous = read_slot(id, name)?;
-        if previous.is_some_and(|slot| slot.is_cloud_owned()) {
+        if previous.as_ref().is_some_and(Slot::is_cloud_owned) {
             if !force {
                 return die(format!(
                     "\"{name}\" is in use by kyora cloud. {} first; --force saves anyway",
@@ -89,6 +92,21 @@ pub fn save(provider: &dyn Provider, name: &str, force: bool) -> Result<()> {
             note(format!(
                 "\"{name}\" stays marked as kyora cloud's: `kyora session creds return --slot {name}` will see the slot changed here and leave it alone without --force"
             ));
+        }
+        if let Some(previous) = &previous {
+            if id == ProviderId::Agy && !replaceable(&previous.identity, &snapshot.identity) {
+                return die(format!(
+                    "\"{name}\" uses a different Antigravity login format. Save under a new slot name to keep both."
+                ));
+            }
+            if provider.web_session()
+                && previous.identity.key() != snapshot.identity.key()
+                && web_session::delete(id, name)?
+            {
+                note(format!(
+                    "dropped \"{name}\"'s web session: it belonged to the slot's previous account"
+                ));
+            }
         }
         begin_switch(id);
         // the live login, saved: the next sync finds in the slot that login's own past
@@ -136,10 +154,13 @@ fn check_cloud_owned(provider: &dyn Provider, slot: &Slot, force: bool, noted: b
 pub fn load(provider: &dyn Provider, name: &str, force: bool) -> Result<()> {
     let slot = existing(provider, name)?;
     check_cloud_owned(provider, &slot, force, false)?;
-    let snapshot = with_lock(provider.id(), LOCK_TIMEOUT, || {
+    let loaded = with_lock(provider.id(), LOCK_TIMEOUT, || {
         let _login = provider.exclusive()?;
         switch_to(provider, name, force, slot.is_cloud_owned())
     })?;
+    let Some(snapshot) = loaded else {
+        return Ok(());
+    };
     println(format!(
         "{} → \"{name}\": {}",
         provider.id().name(),
@@ -150,10 +171,41 @@ pub fn load(provider: &dyn Provider, name: &str, force: bool) -> Result<()> {
     Ok(())
 }
 
-/// puts a slot's login live, under every lock; `noted` when its use by kyora cloud was already said
-fn switch_to(provider: &dyn Provider, name: &str, force: bool, noted: bool) -> Result<Snapshot> {
+/// an account reference holds no login to load: all there is to do is to see that agy is signed in to its account
+fn check_reference(provider: &dyn Provider, slot: &Slot) -> Result<()> {
+    let name = &slot.name;
+    let before = sync_now(provider)?;
+    let active = unified_reference();
+    keep_rotation(provider, &before)?;
+    let active = active?.filter(|active| active.identity.id() == slot.identity.id());
+    let Some(active) = active else {
+        return die(format!(
+            "\"{name}\" is an Antigravity account reference. Sign in to that account in agy, then run `{} agy load {name}` again.",
+            env::program()
+        ));
+    };
+    record_switch(provider.id(), Some(name));
+    println(format!(
+        "agy \"{name}\" is already active: {}",
+        active.identity.describe()
+    ));
+    Ok(())
+}
+
+/// puts a slot's login live, under every lock; `noted` when its use by kyora cloud was already said. None when there was
+/// nothing to put live
+fn switch_to(
+    provider: &dyn Provider,
+    name: &str,
+    force: bool,
+    noted: bool,
+) -> Result<Option<Snapshot>> {
     let id = provider.id();
-    check_cloud_owned(provider, &existing(provider, name)?, force, noted)?;
+    let slot = existing(provider, name)?;
+    check_cloud_owned(provider, &slot, force, noted)?;
+    if is_reference(id, &slot.identity) {
+        return check_reference(provider, &slot).map(|()| None);
+    }
     check_idle(provider, force, "keep or overwrite its login", "loads")?;
     let state = sync_now(provider)?;
     warn_owned(provider, &state);
@@ -219,7 +271,22 @@ fn switch_to(provider: &dyn Provider, name: &str, force: bool, noted: bool) -> R
     } else if let Some(live) = live {
         mark_live(id, name, &live)?;
     }
-    Ok(incoming)
+    Ok(Some(incoming))
+}
+
+/// Grok Build keeps the training choice per account, in the login itself
+fn training(slot: &Slot) -> Result<&'static str> {
+    if slot.provider != ProviderId::Grok {
+        return Ok("");
+    }
+    let stored = read_snapshot(slot.provider, &slot.name)?;
+    Ok(
+        match data_collection(slot.provider, stored.as_ref()).training {
+            "opted-out" => "  training opted out",
+            "opted-in" => "  training opted in",
+            _ => "",
+        },
+    )
 }
 
 pub fn list(provider: &dyn Provider, json: bool) -> Result<()> {
@@ -249,7 +316,7 @@ pub fn list(provider: &dyn Provider, json: bool) -> Result<()> {
     let live = state.live.as_ref().map(|slot| slot.name.as_str());
     for slot in &state.slots {
         println(format!(
-            "{} {}{}{}",
+            "{} {}{}{}{}",
             env::pad(&slot.name, 8),
             slot.identity.describe(),
             if slot.is_cloud_owned() { CLOUD_TAG } else { "" },
@@ -257,7 +324,8 @@ pub fn list(provider: &dyn Provider, json: bool) -> Result<()> {
                 "  (active)"
             } else {
                 ""
-            }
+            },
+            training(slot)?
         ));
     }
     Ok(())
@@ -273,6 +341,9 @@ pub fn clear(provider: &dyn Provider, force: bool) -> Result<()> {
         let Some(outgoing) = &state.active else {
             return Ok(None);
         };
+        if is_reference(id, &outgoing.identity) {
+            return die("Antigravity shares this login across apps. Manage sign-out in agy.");
+        }
         warn_owned(provider, &state);
         let backup = write_backup(outgoing, Backup::Load)?;
         if state.live.is_none() {
@@ -330,6 +401,9 @@ pub fn remove(provider: &dyn Provider, name: &str, yes: bool) -> Result<()> {
     }
     let removed = with_lock(id, LOCK_TIMEOUT, || {
         let current = existing(provider, name)?;
+        if provider.web_session() {
+            web_session::delete(id, name)?;
+        }
         store::remove_slot(id, name)?;
         Ok(current)
     })?;
@@ -354,8 +428,61 @@ pub fn rename(provider: &dyn Provider, from: &str, to: &str) -> Result<()> {
         if read_slot(id, check_name(to)?)?.is_some() {
             return die(format!("{} slot \"{to}\" already exists", id.name()));
         }
-        store::rename_slot(id, from, to)
+        if !provider.web_session() {
+            return store::rename_slot(id, from, to);
+        }
+        web_session::rename(id, from, to)?;
+        let renamed = store::rename_slot(id, from, to);
+        if let Err(error) = &renamed
+            && read_slot(id, from)?.is_some()
+            && web_session::rename(id, to, from).is_err()
+        {
+            return Err(Error::new(format!(
+                "{error}; the web session stayed under \"{to}\": `{} {} web-login {from}` replaces it",
+                env::program(),
+                id.name()
+            )));
+        }
+        renamed
     })?;
     println(format!("renamed {} \"{from}\" to \"{to}\"", id.name()));
+    Ok(())
+}
+
+/// shows, sets or clears the team a Muse slot's usage is read for
+pub fn team(provider: &dyn Provider, name: &str, team: Option<&str>) -> Result<()> {
+    existing(provider, name)?;
+    println(match team {
+        None => match muse::read_team(name)? {
+            Some(team) => format!("muse \"{name}\" reads usage for team {team}"),
+            None => {
+                format!("muse \"{name}\" has no team set; its usage reads the login's only team")
+            }
+        },
+        Some("unset") => {
+            muse::write_team(name, None)?;
+            format!("muse \"{name}\" team unset")
+        }
+        Some(team) => {
+            muse::write_team(name, Some(team))?;
+            format!("muse \"{name}\" reads usage for team {team}")
+        }
+    });
+    Ok(())
+}
+
+/// forgets the browser session kept for a slot
+pub fn web_logout(provider: &dyn Provider, name: &str) -> Result<()> {
+    let id = provider.id();
+    let had = with_lock(id, LOCK_TIMEOUT, || web_session::delete(id, name))?;
+    if !had {
+        existing(provider, name)?;
+    }
+    let done = if had {
+        "web session removed"
+    } else {
+        "has no web session"
+    };
+    println(format!("{} \"{name}\" {done}", id.name()));
     Ok(())
 }

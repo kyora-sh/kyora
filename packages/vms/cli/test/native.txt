@@ -29,6 +29,7 @@ test/run.test.ts
 test/sandbox-ended.test.ts
 test/sharded.test.ts
 test/shares.test.ts
+test/shell.test.ts
 test/snapshots.test.ts
 test/storage.test.ts
 test/tokens.test.ts

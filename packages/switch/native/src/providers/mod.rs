@@ -1,6 +1,8 @@
 pub mod agy;
 pub mod claude;
 mod codex;
+pub mod grok;
+pub mod muse;
 pub mod opencode;
 
 use crate::error::{Error, Result};
@@ -35,9 +37,13 @@ pub trait Provider: Sync {
         Ok(())
     }
     /// `slot` names the slot the login was read from, when it is one
-    fn quota(&self, snapshot: &Snapshot, slot: Option<&str>) -> Quota;
+    fn quota(&self, snapshot: &Snapshot, slot: Option<&str>) -> Result<Quota>;
     fn quota_hint(&self) -> Option<&'static str> {
         None
+    }
+    /// whether it can use the browser session `web-login` keeps for a slot
+    fn web_session(&self) -> bool {
+        false
     }
     /// when the access token expires
     fn expiry(&self, _snapshot: &Snapshot) -> Option<f64> {
@@ -95,10 +101,24 @@ pub trait Provider: Sync {
     }
 }
 
-pub static PROVIDERS: [&dyn Provider; 3] = [&claude::Claude, &codex::Codex, &opencode::Opencode];
+pub static PROVIDERS: [&dyn Provider; 6] = [
+    &claude::Claude,
+    &codex::Codex,
+    &opencode::Opencode,
+    &muse::Muse,
+    &grok::Grok,
+    &agy::Agy,
+];
 
-pub fn by_id(id: ProviderId) -> Option<&'static dyn Provider> {
-    PROVIDERS.into_iter().find(|provider| provider.id() == id)
+pub fn by_id(id: ProviderId) -> &'static dyn Provider {
+    match id {
+        ProviderId::Claude => &claude::Claude,
+        ProviderId::Codex => &codex::Codex,
+        ProviderId::Opencode => &opencode::Opencode,
+        ProviderId::Muse => &muse::Muse,
+        ProviderId::Grok => &grok::Grok,
+        ProviderId::Agy => &agy::Agy,
+    }
 }
 
 /// how many processes hold a CLI's login in memory, or why that could not be told

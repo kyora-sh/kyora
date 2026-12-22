@@ -106,6 +106,90 @@ pub fn claude_identity(account: &Object) -> Identity {
     ])
 }
 
+/// the `providers.meta` entry of a Muse auth.json, or the document itself when it is a bare credential, as the
+/// keychain holds one
+pub fn muse_meta(auth: &Object) -> Option<&Object> {
+    let nested = record(record(Some(auth), "providers"), "meta").or(record(Some(auth), "meta"));
+    let fields = ["access_token", "refresh_token", "api_key", "mechanism"];
+    nested.or_else(|| {
+        fields
+            .iter()
+            .any(|field| auth.contains_key(*field))
+            .then_some(auth)
+    })
+}
+
+/// a Muse login stored as an API key rather than an account login
+pub fn muse_api_key(meta: &Object) -> bool {
+    let mechanism = text(meta.get("mechanism"));
+    mechanism == Some("api_key")
+        || (mechanism != Some("oauth") && text(meta.get("api_key")).is_some())
+}
+
+/// the account email; the full name only as a display name when there is none, since names are not unique
+pub fn muse_identity(meta: Option<&Object>) -> Identity {
+    let field = |key: &str| text(meta?.get(key));
+    let on = |key: &str| meta.and_then(|meta| meta.get(key)) == Some(&Value::Bool(true));
+    let account = field("user_email");
+    let name = field("user_full_name").filter(|_| account.is_none());
+    let tier = ["subs_tier_name", "subs_tier_id", "tier"]
+        .into_iter()
+        .find_map(field);
+    let plan = tier.or_else(|| {
+        if on("is_subs_active") || on("subs_active") {
+            Some("subscription")
+        } else {
+            meta.is_some_and(muse_api_key).then_some("api key")
+        }
+    });
+    Identity::new([
+        ("account", owned(account)),
+        ("name", owned(name)),
+        ("plan", owned(plan)),
+    ])
+}
+
+/// a Grok Build login: the account email, else the full name to show, and the team or organization it acts for. A
+/// login without an email is matched by its sign-in scope and user id, and one acting for a team (or, without an
+/// email, an organization) by its scope and that principal alone: grok rewrites such a login's user id. A stored API
+/// key is named by the key, like an OpenCode one
+pub fn grok_identity(entry: Option<&Object>, scope: Option<&str>) -> Identity {
+    let field = |key: &str| text(entry?.get(key));
+    if field("auth_mode") == Some("api_key") {
+        let plan = Some("api key".to_owned());
+        return Identity::new([("account", field("key").map(key_account)), ("plan", plan)]);
+    }
+    let account = field("email");
+    let names: Vec<&str> = ["first_name", "last_name"]
+        .into_iter()
+        .filter_map(field)
+        .collect();
+    let name = Some(names.join(" ")).filter(|name| account.is_none() && !name.is_empty());
+    let kind = field("principal_type");
+    let team = kind == Some("Team");
+    let key = match kind {
+        // without its principal such a login has no stable id at all
+        Some(kind) if team || (kind == "Organization" && account.is_none()) => {
+            let own = if team { "team_id" } else { "organization_id" };
+            let principal = field("principal_id").or(field(own));
+            principal.map(|principal| format!("{kind} {principal}"))
+        }
+        _ if account.is_none() => owned(field("user_id")),
+        _ => None,
+    };
+    let id = scope.zip(key).map(|(scope, key)| format!("{scope} {key}"));
+    Identity::new([
+        ("account", owned(account)),
+        ("name", name),
+        ("id", id),
+        (
+            "org",
+            owned(field("team_name").or(field("organization_name"))),
+        ),
+        ("plan", team.then(|| "team".into())),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
