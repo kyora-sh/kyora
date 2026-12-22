@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 const MINUTE: Duration = Duration::from_secs(60);
+/// the most KYORA_VMS_REATTACH_WINDOW_MS can ask for
+const MAX_WINDOW: Duration = Duration::from_secs(60 * 60);
 
 /// a request that failed with one of these never reached the server
 fn never_sent(code: &str) -> bool {
@@ -35,7 +37,7 @@ impl Policy {
     pub fn from_env(cap: Option<Duration>) -> Self {
         let base_delay = env_ms("KYORA_VMS_REATTACH_BASE_MS").unwrap_or(Duration::from_millis(250));
         let window = env_ms("KYORA_VMS_REATTACH_WINDOW_MS")
-            .map(|window| cap.map_or(window, |cap| cap.min(window)));
+            .map(|window| window.min(cap.unwrap_or(MAX_WINDOW)));
         Self {
             window: window.unwrap_or(10 * MINUTE),
             local_window: window.unwrap_or(35 * MINUTE),
@@ -113,19 +115,21 @@ impl<'a> NetworkWait<'a> {
         if left.is_zero() {
             return Ok(());
         }
-        let probed = self
-            .api
-            .health_with(|request| {
-                let request = request.fresh().timeout(left);
+        // over the whole probe: a restarting server's answer is retried within it
+        let probed = tokio::time::timeout(
+            left,
+            self.api.health_with(|request| {
+                let request = request.fresh();
                 match cancel {
                     Some(cancel) => request.cancel(cancel),
                     None => request,
                 }
-            })
-            .await;
+            }),
+        )
+        .await;
         match probed {
-            Err(Error::Interrupted) => Err(Error::Interrupted),
-            Err(Error::Api(error))
+            Ok(Err(Error::Interrupted)) => Err(Error::Interrupted),
+            Ok(Err(Error::Api(error)))
                 if error.status == 0 && error.transport.is_some_and(worth_waiting) =>
             {
                 Err(Error::Api(error))

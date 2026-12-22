@@ -4,23 +4,25 @@ import { notes, useScenarios } from "./support/scenario"
 
 const scenario = useScenarios()
 
-test("Ctrl-C while the answer from the line is still arriving takes the create out of line", async () => {
-  let polling = false
-  const { server, spawn } = await scenario({
-    queueAhead: 1,
-    intercept: (route) => {
-      if (!route.startsWith("GET /v1/queue/")) return null
-      polling = true
-      return new Response(new ReadableStream({ start: (controller) => controller.enqueue(new TextEncoder().encode("{")) }), { status: 202 })
-    },
-  })
-  const running = spawn("create")
-  await waitFor(() => polling, 10_000, "the first poll")
-  await Bun.sleep(200)
-  running.proc.kill("SIGINT")
-  const { code, stdout } = await running.done
-  expect({ code, stdout }).toEqual({ code: 130, stdout: "" })
-  expect(server.requests.filter((route) => route.startsWith("DELETE /v1/queue/"))).toHaveLength(1)
+test("Ctrl-C while an answer from the line is still arriving takes the create out of line", async () => {
+  for (const status of [202, 403]) {
+    let polling = false
+    const { server, spawn } = await scenario({
+      queueAhead: 1,
+      intercept: (route) => {
+        if (!route.startsWith("GET /v1/queue/")) return null
+        polling = true
+        return new Response(new ReadableStream({ start: (controller) => controller.enqueue(new TextEncoder().encode("{")) }), { status })
+      },
+    })
+    const running = spawn("create")
+    await waitFor(() => polling, 10_000, "the first poll")
+    await Bun.sleep(200)
+    running.proc.kill("SIGINT")
+    const { code, stdout } = await running.done
+    expect({ status, code, stdout }).toEqual({ status, code: 130, stdout: "" })
+    expect(server.requests.filter((route) => route.startsWith("DELETE /v1/queue/"))).toHaveLength(1)
+  }
 })
 
 test("a create answered without a sandbox fails, and destroys nothing", async () => {
@@ -55,8 +57,12 @@ test("labels are sent as a form encodes them", async () => {
   expect(searches).toEqual(["?label=project%3Da+b%21%7E&label=team%3D%C3%A4%26c"])
 })
 
-test("a usage report without a total is an error, never zero dollars", async () => {
-  const { vms } = await scenario({ intercept: (route) => (route === "GET /v1/usage" ? Response.json({ account: { login: "acme" }, period: { id: "2026-10" }, totalUsd: null }) : null) })
-  const { code, stdout } = await vms("usage")
-  expect({ code, stdout }).toEqual({ code: 125, stdout: "" })
+test("a usage report without its amounts is an error, never zero dollars or no limit", async () => {
+  const account = { account: { login: "acme" }, period: { id: "2026-10" } }
+  const limit = { enabled: true, period: "month", remainingUsd: null }
+  for (const report of [{ ...account, totalUsd: null }, { ...account, totalUsd: 1, spendLimit: limit }]) {
+    const { vms } = await scenario({ intercept: (route) => (route === "GET /v1/usage" ? Response.json(report) : null) })
+    const { code, stdout } = await vms("usage")
+    expect({ code, stdout }).toEqual({ code: 125, stdout: "" })
+  }
 })

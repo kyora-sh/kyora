@@ -693,24 +693,26 @@ pub async fn usage_report(ctx: &Ctx) -> Result<i32> {
     };
     let login = report["account"]["login"].as_str().unwrap_or_default();
     let period = report["period"]["id"].as_str().unwrap_or_default();
-    println(format_args!(
-        "{login}, {period}: {} estimated at list prices",
-        money(&report["totalUsd"])?
-    ));
+    let total = money(&report["totalUsd"])?;
+    let mut lines = vec![format!(
+        "{login}, {period}: {total} estimated at list prices"
+    )];
     let limit = &report["spendLimit"];
-    if limit["enabled"] == true && !limit["limitUsd"].is_null() {
+    let unlimited = limit.get("limitUsd").is_some_and(Value::is_null);
+    if limit["enabled"] == true && !unlimited {
         let left = if limit["remainingUsd"].is_null() {
             String::new()
         } else {
             format!(", {} left", money(&limit["remainingUsd"])?)
         };
         let period = limit["period"].as_str().unwrap_or_default();
-        println(format_args!(
+        lines.push(format!(
             "Monthly spend limit ({period}): {}{left}. Contact support@kyora.sh to raise it.",
             money(&limit["limitUsd"])?
         ));
     } else if limit.is_object() {
-        println("Monthly spend limit: off");
+        lines.push("Monthly spend limit: off".into());
     }
+    println(lines.join("\n"));
     Ok(0)
 }

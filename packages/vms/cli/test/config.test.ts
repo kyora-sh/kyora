@@ -61,8 +61,15 @@ test("nothing configured is kyora cloud, not logged in", async () => {
 })
 
 test("an env file saved with a byte order mark still says where the key goes", async () => {
-  await write(home, ".config/kyora-vms/env", "\uFEFFKYORA_VMS_URL=" + vmd.url + "\nKYORA_VMS_KEY=" + KEY + "\n")
-  expect(await health()).toMatchObject({ url: vmd.url, key: { accepted: true } })
+  for (const start of ["\uFEFF", "export\uFEFF"]) {
+    await write(home, ".config/kyora-vms/env", start + "KYORA_VMS_URL=" + vmd.url + "\nKYORA_VMS_KEY=" + KEY + "\n")
+    expect(await health()).toMatchObject({ url: vmd.url, key: { accepted: true } })
+  }
+})
+
+test("a config folder named through one that does not exist is still the one read", async () => {
+  await write(home, "profile/kyora-vms/env", "KYORA_VMS_URL=" + vmd.url + "\nKYORA_VMS_KEY=" + KEY + "\n")
+  expect(await health({ XDG_CONFIG_HOME: home + "/profile/missing/.." })).toMatchObject({ url: vmd.url, key: { accepted: true } })
 })
 
 // root reads any file

@@ -617,12 +617,21 @@ impl<'a> Request<'a> {
 
     pub async fn send(mut self) -> Result<Response> {
         if !self.retry_reset {
-            return self.send_once(None).await;
+            return self.send_once().await;
         }
         let mut deadline: Option<Instant> = None;
         for attempt in 1.. {
             let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            let error = match self.send_once(left).await {
+            let once = self.send_once();
+            let answer = match left {
+                Some(left) => tokio::time::timeout(left, once).await.ok(),
+                None => Some(once.await),
+            };
+            let Some(answer) = answer else {
+                let message = format!("{}: reset retry deadline exceeded", self.action);
+                return Err(ApiError::new(message, 0, None).into());
+            };
+            let error = match answer {
                 Err(Error::Api(error)) if error.is_reset() && attempt < RESET_TRIES => error,
                 answer => return answer,
             };
@@ -639,8 +648,12 @@ impl<'a> Request<'a> {
         unreachable!("the last attempt returns")
     }
 
-    /// `left` is what remains for the retries of a restarting server: it bounds the wait for an answer, not a body that is arriving
-    async fn send_once(&mut self, left: Option<Duration>) -> Result<Response> {
+    /// one try, up to an answer's headers or the whole of an error
+    async fn send_once(&mut self) -> Result<Response> {
+        until_cancelled(self.cancel, self.exchange()).await
+    }
+
+    async fn exchange(&mut self) -> Result<Response> {
         let api = self.api;
         let action = &self.action;
         let client = if self.fresh {
@@ -671,51 +684,26 @@ impl<'a> Request<'a> {
         if self.fresh {
             request = request.header("connection", "close");
         }
-        let timeout = self
-            .timeout
-            .map(|timeout| left.map_or(timeout, |left| timeout.min(left)));
-        let limit = [self.headers_timeout, left].into_iter().flatten().min();
-        if let Some(timeout) = timeout {
+        if let Some(timeout) = self.timeout {
             request = request.timeout(timeout);
         }
-
-        let answer = async {
-            match limit {
-                Some(limit) => tokio::time::timeout(limit, request.send())
-                    .await
-                    .map_err(|_| limit),
-                None => Ok(request.send().await),
-            }
+        let answer = match self.headers_timeout {
+            Some(limit) => tokio::time::timeout(limit, request.send())
+                .await
+                .map_err(|_| limit),
+            None => Ok(request.send().await),
         };
-        let answer = match self.cancel {
-            Some(cancel) => tokio::select! {
-                () = cancel.cancelled() => return Err(Error::Interrupted),
-                answer = answer => answer,
-            },
-            None => answer.await,
-        };
-        let waited = match &answer {
-            Ok(Err(error)) if error.is_timeout() => timeout,
-            Err(limit) => Some(*limit),
-            _ => None,
-        };
-        let (detail, transport) = match (answer, waited) {
-            (Ok(Ok(response)), _) => {
+        let silent = |limit: Duration| format!("no answer after {}s", limit.as_secs_f64());
+        let (detail, transport) = match answer {
+            Ok(Ok(response)) => {
                 api.answered.store(true, Ordering::Relaxed);
                 return self.check(response).await;
             }
-            (_, Some(waited)) if left == Some(waited) => {
-                let message = format!("{action}: reset retry deadline exceeded");
-                return Err(ApiError::new(message, 0, None).into());
+            Ok(Err(error)) if error.is_timeout() => {
+                (silent(self.timeout.unwrap_or_default()), None)
             }
-            (Ok(Err(error)), None) => (detail(&error), transport_code(&error)),
-            (_, waited) => (
-                format!(
-                    "no answer after {}s",
-                    waited.unwrap_or_default().as_secs_f64()
-                ),
-                None,
-            ),
+            Err(limit) => (silent(limit), None),
+            Ok(Err(error)) => (detail(&error), transport_code(&error)),
         };
         let message = format!("{action}: can't reach {} ({detail})", api.url);
         Err(ApiError {
@@ -751,25 +739,32 @@ impl<'a> Request<'a> {
     }
 }
 
+async fn until_cancelled<T>(
+    cancel: Option<&CancellationToken>,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    match cancel {
+        Some(cancel) => tokio::select! {
+            () = cancel.cancelled() => Err(Error::Interrupted),
+            done = work => done,
+        },
+        None => work.await,
+    }
+}
+
 /// an answer's body, which a cancelled call does not wait for
 pub async fn read_json<T: DeserializeOwned>(
     action: &str,
     response: Response,
     cancel: Option<&CancellationToken>,
 ) -> Result<T> {
-    let body = async {
+    until_cancelled(cancel, async {
         response
             .json()
             .await
             .map_err(|error| Error::from(unread(action, error)))
-    };
-    match cancel {
-        Some(cancel) => tokio::select! {
-            () = cancel.cancelled() => Err(Error::Interrupted),
-            body = body => body,
-        },
-        None => body.await,
-    }
+    })
+    .await
 }
 
 /// whether a stored token's `expiresAt` leaves it usable for another minute

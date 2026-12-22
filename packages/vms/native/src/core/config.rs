@@ -3,7 +3,7 @@ use super::output::{Error, Result};
 use reqwest::Url;
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// kyora cloud: where a fresh install with nothing configured goes, and what `login` signs in to
 pub const DEFAULT_URL: &str = "https://api.kyora.sh";
@@ -70,7 +70,25 @@ pub fn env(name: &str) -> Option<String> {
 
 /// trimmed as JavaScript trims, which takes a byte order mark for a space
 fn trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+    text.trim_matches(is_space)
+}
+
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// `..` taken away by name, as Node joins paths: the folder before it need not exist
+fn normalized(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        let below = matches!(plain.components().next_back(), Some(Component::Normal(_)));
+        if part == Component::ParentDir && below {
+            plain.pop();
+        } else if part != Component::ParentDir || !plain.has_root() {
+            plain.push(part);
+        }
+    }
+    plain
 }
 
 fn config_base() -> Result<PathBuf> {
@@ -80,13 +98,13 @@ fn config_base() -> Result<PathBuf> {
             .map(PathBuf::from)
     };
     if let Some(base) = dir("XDG_CONFIG_HOME") {
-        return Ok(base);
+        return Ok(normalized(&base));
     }
     let home = dir("HOME")
         .or_else(std::env::home_dir)
         .filter(|home| !home.as_os_str().is_empty())
         .ok_or_else(|| Error::failed("cannot find your home directory; set HOME"))?;
-    Ok(home.join(".config"))
+    Ok(normalized(&home.join(".config")))
 }
 
 /// KEY=VALUE lines; `#` comments, an optional `export ` and matching quotes are allowed
@@ -96,8 +114,8 @@ fn parse_env_file(text: &str) -> HashMap<String, String> {
         let line = trim(raw);
         let line = line
             .strip_prefix("export")
-            .filter(|rest| rest.starts_with(char::is_whitespace))
-            .map_or(line, str::trim_start);
+            .filter(|rest| rest.starts_with(is_space))
+            .map_or(line, trim);
         let Some((name, value)) = line
             .split_once('=')
             .filter(|(name, _)| !name.is_empty() && !line.starts_with('#'))

@@ -197,9 +197,10 @@ pub fn format_duration(duration: Duration) -> String {
     format_ms(duration.as_secs_f64() * 1000.0)
 }
 
-/// an API timestamp in ms since the epoch
+/// an API timestamp in ms since the epoch; a date alone is its midnight in UTC
 pub fn parse_time(iso: &str) -> Option<i64> {
     iso.parse::<jiff::Timestamp>()
+        .or_else(|_| format!("{iso}T00:00:00Z").parse())
         .ok()
         .map(|at| at.as_millisecond())
 }
