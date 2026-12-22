@@ -17,7 +17,7 @@ regex-lite = "0.1"
 reqwest = { workspace = true, features = ["blocking"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde.workspace = true
-serde_json = { workspace = true, features = ["preserve_order"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }
 sha2 = "0.10"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 uuid = { workspace = true, features = ["v4"] }

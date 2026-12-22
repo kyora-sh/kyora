@@ -1,5 +1,5 @@
 use super::rows;
-use crate::commands::vms::options::is_account_image_name;
+use crate::commands::images::refs::is_account_image_name;
 use crate::core::args::{Opt, Values, flag, parse, text};
 use crate::core::client::{Api, SHORT, encode};
 use crate::core::config;
