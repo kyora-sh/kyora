@@ -158,8 +158,8 @@ struct Watch<'a> {
     shards: usize,
     /// the server's own answer to the last archive it unpacked
     reply: Mutex<Value>,
-    /// what ended the push, when that was no request's failure
-    stopped: Mutex<Option<Error>>,
+    /// failures that were no request's; the SDK gets their words, and ends the push with one of them or with another shard's
+    stopped: Mutex<Vec<Error>>,
     asks: mpsc::UnboundedSender<Ask>,
 }
 
@@ -235,7 +235,7 @@ impl Watch<'_> {
                 Some(last) => last,
                 None => {
                     let words = error.to_string();
-                    lock(&self.stopped).get_or_insert(error);
+                    lock(&self.stopped).push(error);
                     kyora::Error::other(words)
                 }
             }),
@@ -248,7 +248,9 @@ impl Watch<'_> {
         if is_cancelled(self.cancel) {
             return Error::Interrupted;
         }
-        if let Some(stopped) = lock(&self.stopped).take_if(|_| error.code == "caller_error") {
+        let mut stopped = std::mem::take(&mut *lock(&self.stopped)).into_iter();
+        let same = |stopped: &Error| stopped.to_string() == error.message;
+        if let Some(stopped) = stopped.find(same).filter(|_| error.code == "caller_error") {
             return stopped;
         }
         let words = self.words(&error);

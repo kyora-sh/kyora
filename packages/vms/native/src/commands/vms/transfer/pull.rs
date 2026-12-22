@@ -399,14 +399,10 @@ pub async fn pull(
             Err(error) => error,
         };
         let policy = options.retry.map(|(policy, _)| policy);
-        if let (Some(failing), Some(policy), true) = (&mut failing, &policy, expired.into_inner()) {
-            let last = std::mem::replace(&mut failing.last, Error::Interrupted);
-            let failing = Failing {
-                deadline: Mutex::new(failing.since),
-                last,
-                ..*failing
-            };
-            return Err(failing.give_up(policy));
+        if expired.into_inner()
+            && let (Some(state), Some(policy)) = (failing.take(), &policy)
+        {
+            return Err(state.give_up(policy));
         }
         if !is_transient(&error) {
             return Err(error);
