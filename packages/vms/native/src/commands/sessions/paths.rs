@@ -146,7 +146,8 @@ pub fn within(root: &str, path: &str) -> bool {
 pub fn without_end<'a>(path: &'a str, rel: &str) -> Option<&'a str> {
     let (root, end) = path.split_at_checked(path.len().checked_sub(rel.len() + 1)?)?;
     let end = end.strip_prefix(is_separator)?;
-    (end == rel || cfg!(windows) && end.replace('\\', "/") == rel).then_some(root)
+    let same = |end: &str| end.replace('\\', "/").eq_ignore_ascii_case(rel);
+    (end == rel || cfg!(windows) && same(end)).then_some(root)
 }
 
 pub fn basename(path: &str) -> &str {
@@ -202,6 +203,7 @@ mod tests {
         }
         let windows = cfg!(windows).then_some(r"C:\repo");
         assert_eq!(without_end(r"C:\repo\a\b", "a/b"), windows);
+        assert_eq!(without_end(r"C:\repo\A\b", "a/b"), windows);
     }
 
     #[test]
