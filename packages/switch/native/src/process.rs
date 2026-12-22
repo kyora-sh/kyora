@@ -43,10 +43,11 @@ pub fn run(command: &[&str], stdin: Option<&str>, timeout: Option<Duration>) -> 
     };
     let stdout = collect(child.stdout.take());
     let stderr = collect(child.stderr.take());
-    let fed = match (child.stdin.take(), stdin) {
-        (Some(mut pipe), Some(text)) => pipe.write_all(text.as_bytes()),
-        _ => Ok(()),
-    };
+    // on its own thread, so a program that never reads can't hold this one past the timeout
+    let fed = child.stdin.take().zip(stdin).map(|(mut pipe, text)| {
+        let text = text.to_owned();
+        thread::spawn(move || pipe.write_all(text.as_bytes()))
+    });
     let status = match timeout {
         None => child.wait().ok(),
         Some(timeout) => {
@@ -66,8 +67,10 @@ pub fn run(command: &[&str], stdin: Option<&str>, timeout: Option<Duration>) -> 
     };
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
+    let fed = fed.map_or(Ok(()), |fed| fed.join().unwrap_or(Ok(())));
     match (status.and_then(|status| status.code()), fed) {
-        (Some(0), Err(error)) => failed(stdout, error.to_string()),
+        (Some(0), Err(error)) if stderr.is_empty() => failed(stdout, error.to_string()),
+        (Some(0), Err(_)) => failed(stdout, stderr),
         (Some(code), _) => Output {
             code,
             stdout,

@@ -43,7 +43,8 @@ fn retry_after(header: Option<&str>) -> String {
     let header = header.unwrap_or_default().trim();
     let digits = !header.is_empty() && header.bytes().all(|byte| byte.is_ascii_digit());
     let wait = if digits {
-        header.parse::<f64>().ok().map(|seconds| seconds * 1000.0)
+        let ms = header.parse::<f64>().ok().map(|seconds| seconds * 1000.0);
+        ms.filter(|ms| ms.is_finite())
     } else {
         date::parse(header).map(|at| at - env::now())
     };

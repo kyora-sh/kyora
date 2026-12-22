@@ -95,7 +95,7 @@ fn append_line(path: &Path, line: &str) -> Result<()> {
     let unfinished = ends_inside_a_line(&mut file, size).map_err(failed("read"))?;
     if unfinished || (size > 0 && size + bytes >= ROTATE) {
         drop(file);
-        let aside = PathBuf::from(format!("{}.{}.segment", path.display(), env::uuid()));
+        let aside = fsx::beside(path, &format!(".{}.segment", env::uuid()));
         match fs::rename(path, &aside) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(Error::rename(&error, path, &aside));
@@ -121,7 +121,7 @@ pub fn invalid_paths(provider: ProviderId) -> [PathBuf; 2] {
 
 fn write_mark(path: &Path) -> Result<()> {
     fsx::make_dir(&root())?;
-    let temp = PathBuf::from(format!("{}.{}.tmp", path.display(), env::uuid()));
+    let temp = fsx::beside(path, &format!(".{}.tmp", env::uuid()));
     let written = fsx::private_options()
         .write(true)
         .create_new(true)
