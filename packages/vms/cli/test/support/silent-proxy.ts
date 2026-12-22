@@ -18,6 +18,7 @@ export async function startSilentProxy(target: string) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    open: () => open.size,
     silence() {
       for (const socket of open) silent.add(socket)
       return open.size

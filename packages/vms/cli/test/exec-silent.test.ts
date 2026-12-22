@@ -34,9 +34,13 @@ for (const verb of ["exec", "run", "run --out"]) {
   test(`${verb}: no request waits for a connection that went silent with the stream`, async () => {
     let output!: ReadableStreamDefaultController<Uint8Array>
     let looks = 0
+    let attaches = 0
     const { server, cwd, env, spawn, vms } = await scenario({ intercept: (route) => {
       if (isLook(route)) looks++
-      if (isAttach(route)) return stream([attached, exit])
+      if (isAttach(route)) {
+        attaches++
+        return stream([attached, exit])
+      }
       if (!isExec(route)) return null
       let seq = 0
       return new Response(new ReadableStream<Uint8Array>({
@@ -51,17 +55,18 @@ for (const verb of ["exec", "run", "run --out"]) {
     } })
     const args = await command(verb, cwd, vms)
     proxy = await startSilentProxy(server.url)
-    Object.assign(env, { KYORA_VMS_URL: proxy.url, KYORA_VMS_STREAM_IDLE_MS: "1000" })
+    Object.assign(env, { KYORA_VMS_URL: proxy.url, KYORA_VMS_STREAM_IDLE_MS: "2000" })
     const child = spawn(...args)
 
     await waitFor(() => looks > 0, 10_000, "a look at the sandbox")
-    await Bun.sleep(200)
+    // only the stream's own connection is left; a run has others from before its command
+    if (verb === "exec") await waitFor(() => proxy!.open() === 1, 1_500, "the look to close its connection")
+    else await Bun.sleep(200)
     clearInterval(pings)
     output.enqueue(line({ type: "stdout", data: "last words\n" }))
     await waitFor(() => child.stdout().includes("last words"), 10_000, "the output")
-    const connections = proxy.silence()
-    // the stream's own: the look left none behind
-    if (verb === "exec") expect(connections).toBe(1)
+    proxy.silence()
+    expect(attaches).toBe(0)
     const silent = Date.now()
     const { code, stdout } = await child.done
     expect({ code, stdout }).toEqual({ code: 0, stdout: "last words\n" })
@@ -74,19 +79,24 @@ for (const verb of ["exec", "run", "run --out"]) {
 for (const verb of ["exec", "run --out"]) {
   test.skipIf(!UNDER_NATIVE && Boolean(process.env.KYORA_TEST_RUNTIME))(`${verb}: no request waits for the connection of a refused reattach that went silent`, async () => {
     const attaches: number[] = []
+    let silent = Infinity
     const { server, cwd, env, spawn, vms } = await scenario({ intercept: (route) => {
       if (isExec(route)) return stream([started, { type: "detached", reason: "rollout" }])
       if (!isAttach(route)) return null
       if (attaches.push(Date.now()) > 1) return stream([attached, exit])
-      setTimeout(() => proxy?.silence(), 500)
+      setTimeout(() => {
+        proxy?.silence()
+        silent = Date.now()
+      }, 1_000)
       return failure(503, "node_offline", "offline")
     } })
     const args = await command(verb, cwd, vms)
     proxy = await startSilentProxy(server.url)
-    // the second reattach comes at least a second after the first
-    Object.assign(env, { KYORA_VMS_URL: proxy.url, KYORA_VMS_REATTACH_BASE_MS: "1000" })
+    // the second reattach comes at least two seconds after the first
+    Object.assign(env, { KYORA_VMS_URL: proxy.url, KYORA_VMS_REATTACH_BASE_MS: "2000" })
     expect((await spawn(...args).done).code).toBe(0)
     expect(attaches).toHaveLength(2)
+    expect(attaches[1]).toBeGreaterThanOrEqual(silent)
     expect(Date.now() - attaches[0]!).toBeLessThan(15_000)
   })
 }
