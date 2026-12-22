@@ -213,7 +213,19 @@ jobs:
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy -p kyora --all-targets --locked -- -D warnings
+      - run: cargo clippy -p kyora --all-targets --all-features --locked -- -D warnings
       - run: cargo test -p kyora --locked
+      - run: cargo test -p kyora --all-features --locked
+
+  rust-sdk-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy -p kyora --all-targets --all-features --locked -- -D warnings
+      - run: cargo test -p kyora --all-features --locked
 
   rust-sdk:
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
@@ -229,10 +241,12 @@ jobs:
       - run: bun test packages/sdk/rust/scripts/generate.test.ts
       - run: cargo fmt -p kyora --check
       - run: cargo clippy -p kyora --all-targets --locked -- -D warnings
+      - run: cargo clippy -p kyora --all-targets --all-features --locked -- -D warnings
       - run: cargo build -p kyora --locked
       - run: cargo test -p kyora --locked
+      - run: cargo test -p kyora --all-features --locked
       - run: cargo test -p kyora --locked --example sdk-conformance
-      - run: cargo doc -p kyora --locked --no-deps
+      - run: cargo doc -p kyora --all-features --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -343,10 +357,10 @@ jobs:
 
   ci-ok:
     if: ${{ always() }}
-    needs: [ts, cli-runtimes, native, native-build, cli-native, native-pack, lint, python, conformance, rust-sdk, rust-sdk-macos, java-sdk, go-sdk]
+    needs: [ts, cli-runtimes, native, native-build, cli-native, native-pack, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs['cli-runtimes'].result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['native-pack'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
+          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs['cli-runtimes'].result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['native-pack'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
         run: test "$CHECKS_PASSED" = true

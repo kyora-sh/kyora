@@ -14,12 +14,15 @@ name = "kyora"
 path = "src/main.rs"
 
 [dependencies]
+crossterm = { version = "0.29", default-features = false, features = ["windows"] }
 flate2 = "1"
 form_urlencoded = "1"
 futures.workspace = true
 gethostname = "1"
+http = "1"
 httpdate = "1"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
+kyora = { path = "../../sdk/rust", features = ["cli", "terminal"] }
 psl = "2"
 reqwest.workspace = true
 serde.workspace = true
@@ -32,6 +35,7 @@ uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["event"] }
 
 [target.'cfg(windows)'.dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }
