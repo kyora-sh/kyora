@@ -5,7 +5,8 @@ use super::client::{
 use super::names::{friendly_name, resolve_destructive, valid_name};
 use super::net::{self, NetworkWait};
 use super::output::{Error, Result, note};
-use super::units::{LONGEST, env_ms, format_duration, json_number, relative_time};
+use super::units::{LONGEST, env_ms, format_duration, plain, relative_time};
+use kyora_switch::json::number;
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
@@ -62,9 +63,9 @@ pub fn queue_notes(wait: u64) -> impl Fn(&Value) + Sync {
 
 pub fn memory(mb: f64) -> String {
     if mb % 1024.0 == 0.0 {
-        format!("{}G", json_number(mb / 1024.0))
+        format!("{}G", number(mb / 1024.0))
     } else {
-        format!("{}M", json_number(mb))
+        format!("{}M", number(mb))
     }
 }
 
@@ -94,9 +95,9 @@ pub fn describe(sandbox: &Value) -> String {
     format!(
         "{} · {} vCPU · {} RAM · {}G disk · network {}{shared} · {expiry}{place}",
         text(sandbox, "status").unwrap_or_default(),
-        sandbox["vcpus"],
+        plain(&sandbox["vcpus"]),
         memory(sandbox["memoryMb"].as_f64().unwrap_or(0.0)),
-        sandbox["diskGb"],
+        plain(&sandbox["diskGb"]),
         text(sandbox, "network").unwrap_or_default(),
     )
 }

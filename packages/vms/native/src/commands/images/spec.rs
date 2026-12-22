@@ -4,7 +4,8 @@ use super::refs::{is_account_image_name, is_fleet_image, is_reserved};
 use crate::commands::groups::Group;
 use crate::commands::vms::transfer::{file_error, local};
 use crate::core::output::Error;
-use crate::core::units::{disk_gb, js_number, json_number, parse_seconds};
+use crate::core::units::{disk_gb, js_number, json_number, parse_seconds, plain};
+use kyora_switch::json::stringify;
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -234,7 +235,7 @@ pub fn check(raw: &Value, path: &str, name: Option<&str>) -> Result<Spec, Proble
         .or_else(|| raw.get("name").cloned())
         .unwrap_or_default();
     match name.as_str().filter(|name| is_account_image_name(name)) {
-        None => problems.add("name", format!("must be 1-64 lowercase letters, digits and dashes, a letter first (or pass --name): {name}")),
+        None => problems.add("name", format!("must be 1-64 lowercase letters, digits and dashes, a letter first (or pass --name): {}", stringify(&name, 0))),
         Some(name) if is_reserved(name) => problems.add("name", format!("{name} is a kyora image's own name (--image {name} boots it); give yours another")),
         Some(_) => {}
     }
@@ -322,11 +323,11 @@ pub fn check(raw: &Value, path: &str, name: Option<&str>) -> Result<Spec, Proble
 /// a kyora image only: the builder boots the base, and the content key trusts the build id it reports
 fn check_base<'a>(given: Option<&'a Value>, problems: &mut Problems) -> &'a str {
     let is_image = |name: &&str| name.len() <= 64 && matches(r"^[a-z0-9][a-z0-9._-]*$", name);
-    let shown = given.unwrap_or(&Value::Null);
-    let base = shown
-        .as_str()
+    let base = given
+        .and_then(Value::as_str)
         .map(|base| base.strip_prefix("kyora/").unwrap_or(base))
         .filter(is_image);
+    let shown = stringify(&given, 0);
     let Some(base) = base else {
         problems.add(
             "base",
@@ -376,7 +377,10 @@ fn check_tools(raw: &Map<String, Value>, problems: &mut Problems) {
         let fits = |item: &str| (pattern.as_ref()).is_some_and(|pattern| pattern.is_match(item));
         for (at, item) in items.iter().enumerate() {
             if !item.as_str().is_some_and(fits) {
-                problems.add(format!("{key}[{at}]"), format!("must be {what}: {item}"));
+                problems.add(
+                    format!("{key}[{at}]"),
+                    format!("must be {what}: {}", stringify(item, 0)),
+                );
             }
         }
     }
@@ -391,7 +395,10 @@ fn check_tools(raw: &Map<String, Value>, problems: &mut Problems) {
             };
             problems.add(
                 key,
-                format!("must be an exact version like \"{example}\"{pin}: {value}"),
+                format!(
+                    "must be an exact version like \"{example}\"{pin}: {}",
+                    stringify(value, 0)
+                ),
             );
         }
     }
@@ -400,7 +407,10 @@ fn check_tools(raw: &Map<String, Value>, problems: &mut Problems) {
     {
         problems.add(
             "pnpm",
-            format!("must be an exact version like \"10.33.2\" (corepack installs it): {pnpm}"),
+            format!(
+                "must be an exact version like \"10.33.2\" (corepack installs it): {}",
+                stringify(pnpm, 0)
+            ),
         );
     }
     if raw.get("rustup").is_some_and(|rustup| !rustup.is_object()) {
@@ -426,7 +436,8 @@ fn check_env(env: Option<&Value>, problems: &mut Problems) {
             "is not a variable name".to_owned()
         } else if !value.is_null() && !value.as_str().is_some_and(|text| matches(ENV_VALUE, text)) {
             format!(
-                "values are plain words (no spaces, quotes or $), or null to remove one: {value}"
+                "values are plain words (no spaces, quotes or $), or null to remove one: {}",
+                stringify(value, 0)
             )
         } else if matches(SECRET, key) {
             "looks like a secret: env is written into the image for anyone who boots it (build-time secrets come later)".to_owned()
@@ -559,7 +570,7 @@ fn check_build(value: Option<&Value>, problems: &mut Problems) -> Build {
                     Some(host) => build.allow.push(host),
                     None => problems.add(
                         format!("build.allow[{at}]"),
-                        format!("must be a hostname or *.suffix: {given}"),
+                        format!("must be a hostname or *.suffix: {}", stringify(given, 0)),
                     ),
                 }
             }
@@ -576,7 +587,7 @@ fn check_build(value: Option<&Value>, problems: &mut Problems) -> Build {
         let given = match value.get(key) {
             None => continue,
             Some(Value::String(text)) => Ok(text.clone()),
-            Some(Value::Number(number)) => Ok(number.to_string()),
+            Some(number @ Value::Number(_)) => Ok(plain(number)),
             Some(_) => Err(Error::failed("must be a string")),
         };
         if let Err(error) = given.and_then(|given| build.set(key, &given)) {
@@ -676,7 +687,10 @@ fn check_files(value: Option<&Value>, dir: &Path, problems: &mut Problems) -> Ve
         let Some(mode) = mode.as_str().filter(|mode| matches(MODE, mode)) else {
             problems.add(
                 format!("{at}.mode"),
-                format!("must be an octal string like \"0644\" or \"0755\" (no setuid): {mode}"),
+                format!(
+                    "must be an octal string like \"0644\" or \"0755\" (no setuid): {}",
+                    stringify(&mode, 0)
+                ),
             );
             continue;
         };

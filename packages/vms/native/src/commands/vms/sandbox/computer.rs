@@ -8,6 +8,7 @@ use crate::core::output::{Error, Result, note, print_json, println};
 use crate::core::units::{
     base64_decoded, format_bytes, js_number, json_number, positive_int, quoted,
 };
+use kyora_switch::json::{number, stringify};
 use reqwest::header::HeaderMap;
 use reqwest::{Method, Response};
 use serde_json::{Map, Value, json};
@@ -263,7 +264,9 @@ fn described(image: &Value, screen: &Value, bytes: usize, path: &str) -> String 
         format!(" → {path}")
     };
     format!(
-        "{width}x{height} PNG{scaled}, {}{place}",
+        "{}x{} PNG{scaled}, {}{place}",
+        number(width),
+        number(height),
         format_bytes(bytes as u64)
     )
 }
@@ -422,7 +425,7 @@ pub async fn computer(ctx: &Ctx) -> Result<i32> {
         let said = blocks.iter().find(|block| block["type"] == "text");
         println(
             said.and_then(|block| block["text"].as_str())
-                .map_or_else(|| result["desktop"].to_string(), str::to_owned),
+                .map_or_else(|| stringify(&result["desktop"], 0), str::to_owned),
         );
     }
     if let Some(path) = path.filter(|path| path != "-") {

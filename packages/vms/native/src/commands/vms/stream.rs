@@ -2,6 +2,7 @@ use crate::core::client::{Api, ApiError, SHORT, detail, encode, sandbox_path};
 use crate::core::net::{self, NetworkWait, Policy};
 use crate::core::output::{Error, FAILED, Result, note};
 use crate::core::units::{base64_decoded, env_ms, format_bytes, format_duration};
+use kyora_switch::json::stringify;
 use reqwest::{Method, Response};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -490,7 +491,7 @@ pub fn write_out(stream: Stream, mut data: &[u8]) {
 
 /// one line of --json's events
 pub fn write_event(event: &impl Serialize) {
-    let line = serde_json::to_string(event).unwrap_or_default();
+    let line = stringify(event, 0);
     write_out(Stream::Stdout, format!("{line}\n").as_bytes());
 }
 
@@ -1206,7 +1207,7 @@ impl Relay<'_> {
         if let Some(history) = &self.history {
             event.insert("historyId".into(), history.as_str().into());
         }
-        serde_json::to_string(&event).ok()
+        Some(stringify(&event, 0))
     }
 
     /// output the sandbox no longer holds: said, and skipped

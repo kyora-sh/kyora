@@ -1,6 +1,7 @@
 use super::config::{Config, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, is_cloud, origin_of};
 use super::output::{Error, Result};
 use super::units::parse_time;
+use kyora_switch::json::{number, stringify};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Body, Method, Response};
 use serde::de::DeserializeOwned;
@@ -682,7 +683,9 @@ impl<'a> Request<'a> {
             request = request.bearer_auth(key);
         }
         if let Some(json) = &self.json {
-            request = request.json(json);
+            request = request
+                .header("content-type", "application/json")
+                .body(stringify(json, 0));
         } else if let Some((body, content_type)) = self.body.take() {
             request = request.header("content-type", content_type).body(body);
         }
@@ -711,7 +714,7 @@ impl<'a> Request<'a> {
             let message = format!("{action}: reset retry deadline exceeded");
             return Err(ApiError::new(message, 0, None).into());
         }
-        let silent = |limit: Duration| format!("no answer after {}s", limit.as_secs_f64());
+        let silent = |limit: Duration| format!("no answer after {}s", number(limit.as_secs_f64()));
         let (detail, transport) = match answer {
             Ok(Ok(response)) => {
                 api.mark_answered();

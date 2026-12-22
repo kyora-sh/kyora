@@ -1,15 +1,10 @@
 use crate::core::units::{json_number, quoted};
+use kyora_switch::json::{index, stringify};
 use serde_json::{Map, Value};
 
 /// JavaScript's String.trim
 pub fn trim(text: &str) -> &str {
     text.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
-}
-
-/// a key JavaScript takes for an array index, which its objects list first and in order
-fn index(key: &str) -> Option<u32> {
-    let number: u32 = key.parse().ok()?;
-    (number < u32::MAX && number.to_string() == key).then_some(number)
 }
 
 /// an object's entries in the order JavaScript lists them
@@ -53,7 +48,7 @@ pub fn canonical(value: &Value) -> String {
                 .collect();
             format!("{{{}}}", entries.join(","))
         }
-        value => value.to_string(),
+        value => stringify(value, 0),
     }
 }
 
@@ -63,14 +58,16 @@ mod tests {
 
     #[test]
     fn values_read_and_print_as_in_javascript() {
-        let read = |text: &str| parse(text).unwrap().to_string();
+        let read = |text: &str| stringify(&parse(text).unwrap(), 0);
         assert_eq!(
             read(r#"{"b":1.0,"2":6e1,"01":-0.0,"1":0.5}"#),
             r#"{"1":0.5,"2":60,"b":1,"01":0}"#
         );
         assert_eq!(
-            canonical(&parse(r#"{"b":1,"a":[{"d":null,"c":"x"}]}"#).unwrap()),
-            r#"{"a":[{"c":"x","d":null}],"b":1}"#
+            canonical(
+                &parse(r#"{"b":1e16,"a":[{"d":null,"c":"x"}],"2":0.000001,"10":2.0}"#).unwrap()
+            ),
+            r#"{"10":2,"2":0.000001,"a":[{"c":"x","d":null}],"b":10000000000000000}"#
         );
         assert_eq!(trim("\u{feff} \u{a0}a\u{85}\n"), "a\u{85}");
     }
