@@ -126,9 +126,9 @@ export interface CliOptions {
 /** every stdout and stderr any test saw, checked for the key at the end */
 export const transcripts: string[] = []
 
-/** BROWSER=none: nothing a test runs may open a real browser on the developer's desktop */
+/** BROWSER=none: nothing a test runs may open a real browser on the developer's desktop; nor look for a newer release */
 export function baseEnv(url: string, extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
-  return { ...GIT_ENV, HOME: TEST_HOME, XDG_CONFIG_HOME: undefined, KYORA_VMS_URL: url, KYORA_VMS_KEY: KEY, BROWSER: "none", NO_COLOR: "1", ...extra }
+  return { ...GIT_ENV, HOME: TEST_HOME, XDG_CONFIG_HOME: undefined, KYORA_VMS_URL: url, KYORA_VMS_KEY: KEY, BROWSER: "none", NO_COLOR: "1", KYORA_NO_UPDATE_NOTIFIER: "1", ...extra }
 }
 
 /** the same, pointed at a fake kyora cloud with a personal token */
