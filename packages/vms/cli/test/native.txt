@@ -5,6 +5,7 @@ test/config.test.ts
 test/core.test.ts
 test/desktop.test.ts
 test/domains.test.ts
+test/ergonomics.test.ts
 test/exec-gone.test.ts
 test/exec-retry.test.ts
 test/help.test.ts
@@ -14,6 +15,7 @@ test/kyora-vms.test.ts
 test/login-hosts.test.ts
 test/macos.test.ts
 test/multipart.test.ts
+test/networks.test.ts
 test/orgs.test.ts
 test/output-exit.test.ts
 test/ports.test.ts
