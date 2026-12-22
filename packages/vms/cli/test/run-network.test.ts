@@ -282,7 +282,7 @@ for (const phase of ["download", "exec"] as const) {
     const trial = await child.done
     const elapsed = (ended ?? Date.now()) - created
     expect(elapsed).toBeGreaterThanOrEqual(1950)
-    expect(elapsed).toBeLessThan(window / 2)
+    expect(elapsed).toBeLessThan(4000)
     if (phase === "download") kept(trial, 17)
     else {
       expect(server.requests.filter(route => exec.test(route))).toEqual([])
