@@ -304,7 +304,7 @@ impl Shell<'_> {
             });
             let remaining = || Duration::from_millis((since + window - now_ms()).max(0) as u64);
             self.unless_left(sleep(delay.min(remaining()))).await;
-            delay = (delay * 2).min(policy.max_delay);
+            delay = delay.saturating_mul(2).min(policy.max_delay);
             if !remaining().is_zero() {
                 let (api, id) = (self.api, self.id);
                 let listing = timeout(remaining(), api.tty_sessions(id, false));
