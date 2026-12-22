@@ -38,6 +38,7 @@ libc = "0.2"
 rustix = { version = "1", features = ["event"] }
 
 [target.'cfg(windows)'.dependencies]
+crossterm_winapi = "0.9"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [lints]
