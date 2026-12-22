@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { VmsClient, type DesktopLink } from "./library"
+import { VmsClient, type DesktopLink } from "./api"
 import { create } from "./session"
 import { calls, desktopCalls, id, link, server, state, useDesktop } from "../test/support/desktop"
 
