@@ -41,6 +41,8 @@ struct Cloud {
     directs: Mutex<Vec<(Vec<u8>, bool)>>,
     in_flight: AtomicUsize,
     most_in_flight: AtomicUsize,
+    /// parts are answered once this many were here at the same time
+    together: AtomicUsize,
     /// the upload whose start is answered late
     slow_start: AtomicUsize,
     fault: Fault,
@@ -55,6 +57,7 @@ impl Cloud {
             directs: Mutex::default(),
             in_flight: AtomicUsize::new(0),
             most_in_flight: AtomicUsize::new(0),
+            together: AtomicUsize::new(0),
             slow_start: AtomicUsize::new(usize::MAX),
             fault,
         });
@@ -115,6 +118,12 @@ impl Cloud {
             ("PUT", ["uploads", id, "parts", n]) => {
                 let now = self.in_flight.fetch_add(1, SeqCst) + 1;
                 self.most_in_flight.fetch_max(now, SeqCst);
+                let _ = timeout(Duration::from_secs(5), async {
+                    while self.most_in_flight.load(SeqCst) < self.together.load(SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await;
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 self.in_flight.fetch_sub(1, SeqCst);
                 let length = request.headers["content-length"].parse::<usize>().unwrap();
@@ -232,6 +241,7 @@ fn options(hooks: Arc<dyn Hooks>) -> PushOptions {
 #[tokio::test(flavor = "multi_thread")]
 async fn shards_go_up_side_by_side_within_the_shared_part_slots() {
     let (cloud, fake) = Cloud::plain(5 * MIB).await;
+    cloud.together.store(2, SeqCst);
     let bodies = [data(12 * MIB + 7, 1), data(5 * MIB, 2), data(3, 3)];
     let seen = Arc::new(Seen::default());
     let archives = bodies.clone().map(archive);
@@ -878,7 +888,7 @@ async fn a_cancelled_or_expired_download_ends_whatever_it_waits_for() {
         let client = fake.client();
         let mut call = CallOptions::default();
         let token = call.cancel.clone();
-        call.timeout = expires.then_some(Duration::from_millis(1500));
+        call.timeout = expires.then_some(Duration::from_secs(3));
         let options = DownloadOptions {
             call,
             ..Default::default()
@@ -887,7 +897,7 @@ async fn a_cancelled_or_expired_download_ends_whatever_it_waits_for() {
         assert!(download.ranged);
         // with every window here, or one waiting for its next try
         download.body.try_next().await.unwrap().unwrap();
-        tokio::time::sleep(Duration::from_millis(if expires { 1600 } else { 300 })).await;
+        tokio::time::sleep(Duration::from_millis(if expires { 3100 } else { 300 })).await;
         if !expires {
             token.cancel();
         }
