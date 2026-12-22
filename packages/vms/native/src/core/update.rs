@@ -380,22 +380,24 @@ fn unpack(archive: &[u8]) -> std::io::Result<Vec<u8>> {
 /// swaps the running program for the new one: a rename on the same disk, so there is never half a program at its path
 fn replace(program: &Path, binary: &[u8]) -> std::io::Result<()> {
     let fresh = program.with_file_name(format!(".kyora-update-{}", std::process::id()));
-    let swapped = write_program(&fresh, binary).and_then(|()| {
-        // windows renames a running program but does not overwrite or delete it: that one goes with a later update
-        if cfg!(windows) {
-            remove_old(program);
-            let old = program.with_file_name(format!("{OLD}-{}.exe", std::process::id()));
-            fs::rename(program, &old)?;
-            return fs::rename(&fresh, program).inspect_err(|_| {
-                let _ = fs::rename(&old, program);
-            });
-        }
-        fs::rename(&fresh, program)
-    });
+    let swapped = write_program(&fresh, binary).and_then(|()| swap(&fresh, program));
     if swapped.is_err() {
         let _ = fs::remove_file(&fresh);
     }
     swapped
+}
+
+/// windows renames a running program but does not overwrite or delete it: that one goes with a later update
+fn swap(fresh: &Path, program: &Path) -> std::io::Result<()> {
+    if !cfg!(windows) {
+        return fs::rename(fresh, program);
+    }
+    remove_old(program);
+    let old = program.with_file_name(format!("{OLD}-{}.exe", std::process::id()));
+    fs::rename(program, &old)?;
+    fs::rename(fresh, program).inspect_err(|_| {
+        let _ = fs::rename(&old, program);
+    })
 }
 
 /// what earlier updates and install.ps1 left, but for those that still run
@@ -658,6 +660,40 @@ mod tests {
             replace(&program, binary.as_bytes()).unwrap();
             assert_eq!(fs::read_to_string(&program).unwrap(), binary);
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_old_program_is_back_when_the_new_one_cannot_take_its_place() {
+        let dir = std::env::temp_dir().join(format!("kyora-swap-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (program, fresh) = (dir.join(PROGRAM), dir.join("fresh"));
+        fs::write(&program, "old").unwrap();
+        fs::write(&fresh, "new").unwrap();
+        // open elsewhere for reading alone, as a virus scanner has a new program: it cannot be renamed
+        let open =
+            std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 1)
+                .open(&fresh)
+                .unwrap();
+        let error = swap(&fresh, &program).unwrap_err();
+        drop(open);
+        assert_eq!(error.raw_os_error(), Some(32), "{error}");
+        assert_eq!(fs::read_to_string(&program).unwrap(), "old");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_swap_that_fails_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("kyora-swap-{}", std::process::id()));
+        // a file cannot be renamed onto a directory
+        let program = dir.join(PROGRAM);
+        fs::create_dir_all(program.join("kept")).unwrap();
+        replace(&program, b"new").unwrap_err();
+        assert!(program.join("kept").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

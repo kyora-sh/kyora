@@ -156,15 +156,20 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
 })
 
 describe.skipIf(!WINDOWS || !archives)("install.ps1", () => {
+  /** the script with something else around its last move */
+  const lastMove = async (around: (move: string) => string) => {
+    const move = "Move-Item $fresh $program"
+    const parts = (await Bun.file(join(native, "install.ps1")).text()).split(move)
+    expect(parts).toHaveLength(2)
+    return parts.join(around(move))
+  }
+
   for (const shell of shells) {
     test(`in ${shell}, the older kyora is back when the new one cannot take its place`, async () => {
       await mkdir(dir(), { recursive: true })
       await copyFile(process.execPath, join(dir(), program))
-      const move = "Move-Item $fresh $program"
-      const parts = (await Bun.file(join(native, "install.ps1")).text()).split(move)
-      expect(parts).toHaveLength(2)
       // open elsewhere at that moment, as a virus scanner has a new program
-      const script = parts.join(`$open = [IO.File]::Open($fresh, "Open", "Read", "Read"); try { ${move} } finally { $open.Dispose() }`)
+      const script = await lastMove((move) => `$open = [IO.File]::Open($fresh, "Open", "Read", "Read"); try { ${move} } finally { $open.Dispose() }`)
       const { code, stdout, stderr } = await install({}, shell, script)
       expect({ code, stdout }).toEqual({ code: 1, stdout: "downloading kyora 2.10.0\n" })
       expect(stderr.replace(/[\s|]+/g, " ")).toContain("being used by another process")
@@ -175,11 +180,13 @@ describe.skipIf(!WINDOWS || !archives)("install.ps1", () => {
 
   // the runner has its temporary folder on C: and the repository on D:
   const drive = parse(import.meta.dir).root
-  test.skipIf(drive === parse(tmpdir()).root)("the temporary folder may be on another drive", async () => {
+  test.skipIf(drive === parse(tmpdir()).root)("the temporary folder may be on another drive, and the last move is still a rename", async () => {
     const elsewhere = await mkdtemp(join(drive, "kyora-temp-"))
     try {
       await write(dir(), program, "old", 0o755)
-      const { code, stderr } = await install({ TEMP: elsewhere, TMP: elsewhere })
+      // between drives a move is a copy, which can stop halfway
+      const script = await lastMove((move) => `if ((Split-Path -Qualifier $fresh) -ne (Split-Path -Qualifier $program)) { throw "the last move is a copy" }; ${move}`)
+      const { code, stderr } = await install({ TEMP: elsewhere, TMP: elsewhere }, shells[0], script)
       expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
       expect(sh([join(dir(), program), "--version"])).toMatch(/^\d+\.\d+\.\d+$/)
       expect(await readdir(elsewhere)).toEqual([])
