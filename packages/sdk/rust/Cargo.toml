@@ -18,6 +18,7 @@ include = ["src/**", "README.md", "LICENSE", "NOTICE"]
 cli = []
 terminal = ["dep:tokio-tungstenite"]
 transfer = ["dep:tempfile"]
+zstd = ["dep:zstd"]
 
 [dependencies]
 async-stream.workspace = true
@@ -35,6 +36,7 @@ tokio.workspace = true
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
 tokio-util.workspace = true
 uuid.workspace = true
+zstd = { version = "0.13", default-features = false, optional = true }
 
 [lints]
 workspace = true

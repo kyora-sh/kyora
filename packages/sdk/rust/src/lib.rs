@@ -13,6 +13,9 @@ macro_rules! redacted_debug {
     )+};
 }
 
+#[cfg(any(feature = "cli", feature = "terminal"))]
+#[macro_use]
+mod answers;
 #[cfg(feature = "cli")]
 mod cause;
 mod error;
@@ -30,6 +33,8 @@ pub mod transfers;
 
 #[rustfmt::skip]
 pub mod wire;
+#[cfg(feature = "zstd")]
+pub mod zstd;
 
 #[cfg(feature = "cli")]
 pub use cause::{Transport, TransportKind};

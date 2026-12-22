@@ -286,6 +286,18 @@ async fn sessions_are_listed_created_and_killed() {
     assert_eq!(list[0].running.as_deref(), Some(&["vim".to_owned()][..]));
     assert!(!list[1].busy);
 
+    // whatever a server leaves out or changes is empty
+    let odd = json!({"sessions": [{"name": "odd", "windows": null, "busy": "yes"}]});
+    for (answer, names) in [(odd, vec!["odd"]), (json!({}), vec![])] {
+        let (list, _) = tokio::join!(
+            terminals.list("sb", false, Default::default()),
+            server.answer(200, "", answer)
+        );
+        let list = list.unwrap();
+        assert!(list.iter().all(|one| one.windows == 0 && !one.busy));
+        assert_eq!(list.iter().map(|one| &one.name).collect::<Vec<_>>(), names);
+    }
+
     let request = CreateTerminalSessionRequest {
         name: Some("main".into()),
         ..Default::default()
