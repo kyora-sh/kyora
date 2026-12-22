@@ -193,8 +193,9 @@ impl Open {
     fn ids(&self) -> MutexGuard<'_, BTreeSet<String>> {
         self.ids.lock().unwrap_or_else(PoisonError::into_inner)
     }
+    /// a start adds its upload before it is over, so the starts are looked at first
     fn any(&self) -> bool {
-        !self.ids().is_empty() || self.starting.try_write().is_err()
+        self.starting.try_write().is_err() || !self.ids().is_empty()
     }
 }
 
@@ -329,9 +330,11 @@ impl Push<'_> {
                 }))
                 .await;
             };
-            abort().await;
-            drop(open.starting.write().await);
-            abort().await;
+            let late = async {
+                drop(open.starting.write().await);
+                abort().await;
+            };
+            tokio::join!(abort(), late);
             Ok(())
         })
     }

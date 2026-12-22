@@ -45,6 +45,8 @@ struct Cloud {
     together: AtomicUsize,
     /// the upload whose start is answered late
     slow_start: AtomicUsize,
+    /// the upload whose abort is never answered
+    stuck_abort: AtomicUsize,
     fault: Fault,
 }
 
@@ -59,6 +61,7 @@ impl Cloud {
             most_in_flight: AtomicUsize::new(0),
             together: AtomicUsize::new(0),
             slow_start: AtomicUsize::new(usize::MAX),
+            stuck_abort: AtomicUsize::new(usize::MAX),
             fault,
         });
         let answer = cloud.clone();
@@ -156,8 +159,11 @@ impl Cloud {
                 Reply::json(200, done(upload.object.len()))
             }
             ("DELETE", ["uploads", id]) => {
-                let mut uploads = self.uploads.lock().unwrap();
-                uploads[id.parse::<usize>().unwrap()].status = "aborted";
+                let id = id.parse::<usize>().unwrap();
+                if id == self.stuck_abort.load(SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                self.uploads.lock().unwrap()[id].status = "aborted";
                 Reply {
                     status: 204,
                     ..Default::default()
@@ -200,6 +206,15 @@ fn archive(data: Vec<u8>) -> Archive {
     Archive::new("application/zstd", move |feed| {
         data.chunks(100_003)
             .try_for_each(|chunk| feed.write_all(chunk))
+    })
+}
+
+fn endless() -> Archive {
+    Archive::new("application/zstd", |feed| {
+        let chunk = vec![7; MIB];
+        loop {
+            feed.write_all(&chunk)?;
+        }
     })
 }
 
@@ -382,14 +397,7 @@ async fn cancelling_or_dropping_a_push_aborts_every_upload() {
         let token = call.cancel.clone();
         let client = fake.client();
         let task = tokio::spawn(async move {
-            let archives = [0, 1].map(|_| {
-                Archive::new("application/zstd", |feed| {
-                    let chunk = vec![7; MIB];
-                    loop {
-                        feed.write_all(&chunk)?;
-                    }
-                })
-            });
+            let archives = [endless(), endless()];
             let options = PushOptions {
                 call,
                 ..Default::default()
@@ -591,6 +599,25 @@ async fn hooks_wrap_every_request_and_may_send_it_again() {
             Route::Direct => assert_eq!(*steps, [Step::Direct]),
         }
     }
+}
+
+#[tokio::test]
+async fn an_abort_that_hangs_holds_up_no_other() {
+    let (cloud, fake) = Cloud::plain(MIB).await;
+    cloud.stuck_abort.store(0, SeqCst);
+    cloud.slow_start.store(1, SeqCst);
+    let mut options = PushOptions::default();
+    options.call.timeout = Some(Duration::from_millis(300));
+    let client = fake.client();
+    let pushed = push(&client, &[endless(), endless()], options).await;
+    assert_eq!(pushed.unwrap_err().code, "timeout");
+    timeout(Duration::from_secs(5), async {
+        while cloud.statuses() != ["open", "aborted"] {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{:?}", cloud.statuses()));
 }
 
 /// gives a start up after a moment and asks again
