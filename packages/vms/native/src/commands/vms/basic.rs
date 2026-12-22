@@ -59,7 +59,7 @@ pub async fn create(ctx: &Ctx) -> Result<i32> {
             .await;
         if let Some(code) = interrupt.code() {
             if let Ok(sandbox) = &created {
-                ctx.api.destroy_quietly(id_of(sandbox)).await;
+                ctx.api.destroy_quietly(id_of(sandbox), None).await;
             }
             return Ok(code);
         }

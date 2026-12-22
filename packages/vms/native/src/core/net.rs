@@ -40,7 +40,7 @@ impl Policy {
             window: window.unwrap_or(10 * MINUTE),
             local_window: window.unwrap_or(35 * MINUTE),
             base_delay,
-            max_delay: base_delay.max((base_delay * 40).min(Duration::from_secs(10))),
+            max_delay: base_delay.max(base_delay.saturating_mul(40).min(Duration::from_secs(10))),
             idle: env_ms("KYORA_VMS_STREAM_IDLE_MS").unwrap_or(MINUTE),
         }
     }

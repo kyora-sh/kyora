@@ -132,7 +132,6 @@ impl Exit {
         self.0["timedOut"] == true
     }
 
-    #[expect(dead_code, reason = "for run")]
     pub fn was_killed(&self) -> bool {
         self.0["code"].as_f64().is_none_or(|code| code < 0.0)
     }
@@ -184,7 +183,6 @@ impl Exit {
 }
 
 /// how kyora's part in a command ended
-#[expect(dead_code, reason = "for run")]
 #[derive(Debug)]
 pub enum End {
     Exited(Exit),
@@ -205,7 +203,6 @@ pub struct Outcome {
     pub code: i32,
     /// what went wrong on the way; the caller prints it
     pub error: Option<String>,
-    #[expect(dead_code, reason = "for run")]
     pub end: End,
 }
 
@@ -494,6 +491,12 @@ fn write_out(stream: Stream, mut data: &[u8]) {
     let _ = retried(|| out.flush());
 }
 
+/// one line of --json's events
+pub fn write_event(event: &impl Serialize) {
+    let line = serde_json::to_string(event).unwrap_or_default();
+    write_out(Stream::Stdout, format!("{line}\n").as_bytes());
+}
+
 /// `data` for a Windows console, which takes nothing but UTF-8: a character that is cut off at the end waits in `cut` for its rest
 fn console_text(cut: &mut Vec<u8>, data: &[u8]) -> String {
     cut.extend_from_slice(data);
@@ -643,7 +646,7 @@ async fn give_up(relay: &Relay<'_>, deadline: Deadline) -> Outcome {
     }
 }
 
-async fn until(time: Option<Instant>) {
+pub async fn until(time: Option<Instant>) {
     match time {
         Some(time) => sleep_until(time.into()).await,
         None => std::future::pending().await,
@@ -1227,6 +1230,7 @@ impl Relay<'_> {
             stream.name()
         ));
         *written = to;
+        self.cut[stream as usize].clear();
     }
 }
 
