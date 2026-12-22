@@ -13,8 +13,13 @@ macro_rules! redacted_debug {
     )+};
 }
 
+#[cfg(any(feature = "cli", feature = "terminal"))]
+#[macro_use]
+mod answers;
 #[cfg(feature = "cli")]
 mod cause;
+#[cfg(feature = "cli")]
+pub mod cli;
 mod error;
 mod exec;
 mod files;

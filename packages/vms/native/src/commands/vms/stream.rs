@@ -132,7 +132,6 @@ impl Exit {
         self.0["timedOut"] == true
     }
 
-    #[expect(dead_code, reason = "for run")]
     pub fn was_killed(&self) -> bool {
         self.0["code"].as_f64().is_none_or(|code| code < 0.0)
     }
@@ -184,7 +183,6 @@ impl Exit {
 }
 
 /// how kyora's part in a command ended
-#[expect(dead_code, reason = "for run")]
 #[derive(Debug)]
 pub enum End {
     Exited(Exit),
@@ -205,7 +203,6 @@ pub struct Outcome {
     pub code: i32,
     /// what went wrong on the way; the caller prints it
     pub error: Option<String>,
-    #[expect(dead_code, reason = "for run")]
     pub end: End,
 }
 
@@ -402,20 +399,20 @@ fn no_exit() -> String {
 }
 
 /// what a command that kyora runs for itself printed
-#[expect(dead_code, reason = "for the git history's setup and image builds")]
 #[derive(Debug)]
 pub struct Collected {
     pub code: i32,
     /// false when the stream ended without the command's exit
+    #[expect(dead_code, reason = "for image builds")]
     pub exited: bool,
     pub error: Option<String>,
+    #[expect(dead_code, reason = "for image builds")]
     pub stdout: String,
     pub stderr: String,
 }
 
 /// runs a plain command for kyora itself and keeps its output instead of showing it. It may be dropped at any await, for a limit or a
 /// Ctrl-C of the caller's: that kills the command.
-#[expect(dead_code, reason = "for the git history's setup and image builds")]
 pub async fn collect(api: &Api, id: &str, mut command: Command) -> Result<Collected> {
     let mut response = send(api, id, &mut command, None).await?;
     let mut lines = Lines::default();
@@ -492,6 +489,12 @@ fn write_out(stream: Stream, mut data: &[u8]) {
         }
     }
     let _ = retried(|| out.flush());
+}
+
+/// one line of --json's events
+pub fn write_event(event: &impl Serialize) {
+    let line = serde_json::to_string(event).unwrap_or_default();
+    write_out(Stream::Stdout, format!("{line}\n").as_bytes());
 }
 
 /// `data` for a Windows console, which takes nothing but UTF-8: a character that is cut off at the end waits in `cut` for its rest
@@ -643,7 +646,7 @@ async fn give_up(relay: &Relay<'_>, deadline: Deadline) -> Outcome {
     }
 }
 
-async fn until(time: Option<Instant>) {
+pub async fn until(time: Option<Instant>) {
     match time {
         Some(time) => sleep_until(time.into()).await,
         None => std::future::pending().await,
@@ -1227,6 +1230,7 @@ impl Relay<'_> {
             stream.name()
         ));
         *written = to;
+        self.cut[stream as usize].clear();
     }
 }
 

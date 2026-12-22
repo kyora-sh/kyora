@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { startCutProxy } from "./support/cut-proxy"
-import { cli, platformEnv, spawnCli, waitFor } from "./support/fixtures"
+import { startFakeVmd } from "./support/fake-vmd"
+import { baseEnv, cli, platformEnv, spawnCli, waitFor } from "./support/fixtures"
 import { cloud, describeTree, KiB, root, sha, tree, useShards } from "./support/sharded"
 
 setDefaultTimeout(30_000)
@@ -27,7 +28,7 @@ test("equal parts except the last, retries resend identical bytes with backoff a
     return null
   }
   cloud.options.part = async (n, attempt) => {
-    if (n === 1) await waitFor(() => cloud.partPuts.length >= 2)
+    await waitFor(() => cloud.partPuts.length >= 2)
     if (n !== 3) return null
     times.push(Date.now())
     if (attempt === 1) return new Response("bad gateway", { status: 502 })
@@ -111,4 +112,30 @@ test("three shards share four upload slots and every file arrives intact", async
     expect(upload.parts).toHaveLength(Math.ceil(upload.bytes / size))
   }
   expect(await describeTree(cloud.work(id))).toEqual(await describeTree(dir))
+})
+
+test("an upload answered with something that is no JSON fails and is not sent again", async () => {
+  cloud.options.complete = () => new Response("{")
+  const { done, dir } = await push()
+  expect((await done).code).toBe(125)
+  expect(cloud.multipart).toHaveLength(1)
+  expect(cloud.requests.filter((request) => request.endsWith("/complete"))).toHaveLength(1)
+
+  let puts = 0
+  const vmd = await startFakeVmd({
+    intercept: async (route, request) => {
+      if (!route.startsWith("PUT ")) return null
+      puts++
+      await request.arrayBuffer()
+      return new Response("{")
+    },
+  })
+  try {
+    const env = baseEnv(vmd.url)
+    const id = (await cli(["create"], { cwd: root, env })).stdout.trim()
+    expect((await cli(["push", id, dir], { cwd: root, env })).code).toBe(125)
+    expect(puts).toBe(1)
+  } finally {
+    await vmd.stop()
+  }
 })
