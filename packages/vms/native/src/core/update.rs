@@ -18,6 +18,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://api.github.com/repos/kyora-sh/kyora/releases";
 const TAG: &str = "cli-v";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// how the name of a program that windows had to keep begins
+const OLD: &str = ".kyora-update-old";
 const PROGRAM: &str = if cfg!(windows) { "kyora.exe" } else { "kyora" };
 
 const HELP: &str = "kyora update: update this kyora to the newest release
@@ -118,15 +120,19 @@ impl Install {
                 .windows(names.len())
                 .position(|window| window == names)
         };
-        let Some(scope) = parts
+        let scope = parts
             .windows(2)
-            .rposition(|dirs| dirs[0] == "@kyora-sh" && dirs[1].starts_with("cli-"))
-        else {
-            return Self::Script;
-        };
-        // Deno's cache: npm/<registry>/@kyora-sh/cli-linux-x64/0.7.1/bin/kyora
-        if scope == 0 || parts[scope - 1] != "node_modules" {
-            return Self::Fetched("deno run -A --no-config npm:");
+            .rposition(|dirs| dirs[0] == "@kyora-sh" && dirs[1].starts_with("cli-"));
+        match scope {
+            // Deno's cache: npm/<registry>/@kyora-sh/cli-linux-x64/0.7.1/bin/kyora
+            Some(scope) if scope == 0 || parts[scope - 1] != "node_modules" => {
+                return Self::Fetched("deno run -A --no-config npm:");
+            }
+            // Yarn's pnpm linker: node_modules/.store/@kyora-sh-cli-linux-x64-npm-0.7.1-9ef2298bea/package/bin/kyora
+            None if !parts.iter().any(|dir| dir.starts_with("@kyora-sh-cli-")) => {
+                return Self::Script;
+            }
+            _ => {}
         }
         if within(&["_npx"]).is_some() {
             return Self::Fetched("npx ");
@@ -137,8 +143,20 @@ impl Install {
         {
             return Self::Fetched("bunx ");
         }
+        // `pnpm/dlx/<hash>`, on Windows `pnpm-cache`; `xfs-6e7ac8ec/dlx-885` in the temporary folder
+        for (cache, dir, run) in [("pnpm", "dlx", "pnpm dlx "), ("xfs-", "dlx-", "yarn dlx ")] {
+            if parts
+                .windows(2)
+                .any(|dirs| dirs[0].starts_with(cache) && dirs[1].starts_with(dir))
+            {
+                return Self::Fetched(run);
+            }
+        }
         if within(&["install", "global", "node_modules"]).is_some() {
             return Self::Global(["bun", "add", "-g", "kyora@latest"]);
+        }
+        if within(&["yarn", "global", "node_modules"]).is_some() {
+            return Self::Global(["yarn", "global", "add", "kyora@latest"]);
         }
         // `v11/links`, wherever the store itself is
         let store_version = |dir: &str| {
@@ -154,12 +172,15 @@ impl Install {
         if within(&["pnpm", "global"]).is_some() {
             return Self::Global(["pnpm", "add", "-g", "kyora@latest"]);
         }
-        // npm's global folder holds packages only; a project has its manifest next to node_modules
+        // npm's global folder holds packages only; a project has its manifest next to node_modules, or Yarn's .yarn
         let root: PathBuf = parts
             .iter()
-            .take_while(|part| **part != "node_modules")
+            .take_while(|part| !matches!(**part, "node_modules" | ".yarn"))
             .collect();
-        if root.join("package.json").exists() {
+        if ["package.json", "deno.json", "deno.jsonc"]
+            .iter()
+            .any(|manifest| root.join(manifest).exists())
+        {
             Self::Project(root)
         } else {
             Self::Global(["npm", "i", "-g", "kyora@latest"])
@@ -360,10 +381,10 @@ fn unpack(archive: &[u8]) -> std::io::Result<Vec<u8>> {
 fn replace(program: &Path, binary: &[u8]) -> std::io::Result<()> {
     let fresh = program.with_file_name(format!(".kyora-update-{}", std::process::id()));
     let swapped = write_program(&fresh, binary).and_then(|()| {
-        // windows renames a running program but does not overwrite it
+        // windows renames a running program but does not overwrite or delete it: that one goes with a later update
         if cfg!(windows) {
-            let old = program.with_file_name(".kyora-update-old.exe");
-            let _ = fs::remove_file(&old);
+            remove_old(program);
+            let old = program.with_file_name(format!("{OLD}-{}.exe", std::process::id()));
             fs::rename(program, &old)?;
             return fs::rename(&fresh, program).inspect_err(|_| {
                 let _ = fs::rename(&old, program);
@@ -375,6 +396,16 @@ fn replace(program: &Path, binary: &[u8]) -> std::io::Result<()> {
         let _ = fs::remove_file(&fresh);
     }
     swapped
+}
+
+/// what earlier updates and install.ps1 left, but for those that still run
+fn remove_old(program: &Path) {
+    let beside = program.parent().and_then(|dir| fs::read_dir(dir).ok());
+    for entry in beside.into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(OLD) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn write_program(path: &Path, binary: &[u8]) -> std::io::Result<()> {
@@ -515,6 +546,7 @@ mod tests {
         let npm = Install::Global(["npm", "i", "-g", "kyora@latest"]);
         let pnpm = Install::Global(["pnpm", "add", "-g", "kyora@latest"]);
         let bun = Install::Global(["bun", "add", "-g", "kyora@latest"]);
+        let yarn = Install::Global(["yarn", "global", "add", "kyora@latest"]);
         for (path, expected) in [
             ("/home/a/.local/bin/kyora", Install::Script),
             ("/opt/tools/kyora", Install::Script),
@@ -547,12 +579,58 @@ mod tests {
                 Install::Fetched("bunx "),
             ),
             (
+                "/home/a/.cache/pnpm/dlx/3739/1a29-40a/node_modules/.pnpm/@kyora-sh+cli-linux-x64@0.7.1/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
+                Install::Fetched("pnpm dlx "),
+            ),
+            (
+                "/tmp/xfs-6e7ac8ec/dlx-885/.yarn/unplugged/@kyora-sh-cli-linux-x64-npm-0.7.1-76dd/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
+                Install::Fetched("yarn dlx "),
+            ),
+            (
+                "/home/a/.config/yarn/global/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
+                yarn,
+            ),
+            (
                 "/home/a/.cache/deno/npm/registry.npmjs.org/@kyora-sh/cli-linux-x64/0.7.1/bin/kyora",
                 Install::Fetched("deno run -A --no-config npm:"),
             ),
         ] {
             assert_eq!(Install::of(Path::new(path)), expected, "{path}");
         }
+    }
+
+    #[test]
+    fn a_project_is_told_by_its_manifest() {
+        let dir = std::env::temp_dir().join(format!("kyora-project-{}", std::process::id()));
+        for (name, manifest, path) in [
+            (
+                "npm",
+                "package.json",
+                "node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
+            ),
+            (
+                "deno",
+                "deno.json",
+                "node_modules/.deno/@kyora-sh+cli-linux-x64@0.7.1/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
+            ),
+            (
+                "yarn-pnp",
+                "package.json",
+                ".yarn/unplugged/@kyora-sh-cli-linux-x64-npm-0.7.1-1f48/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
+            ),
+            (
+                "yarn-pnpm",
+                "package.json",
+                "node_modules/.store/@kyora-sh-cli-linux-x64-npm-0.7.1-9ef2/package/bin/kyora",
+            ),
+        ] {
+            let root = dir.join(name);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join(manifest), "{}").unwrap();
+            let program: PathBuf = root.join(path).iter().collect();
+            assert_eq!(Install::of(&program), Install::Project(root), "{path}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdir, readdir, realpath, rm, symlink } from "node:fs/promises"
+import { copyFile, mkdir, readdir, realpath, rm, symlink } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { sh, tempDir, write } from "../support/fixtures"
 
@@ -101,6 +101,28 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
     expect(code).toBe(0)
     expect(stdout).toBe(`downloading kyora 2.10.0\nkyora 2.10.0 is installed: ${join(dir(), program)}\n`)
     expect(await installed().text()).not.toBe("old")
+  })
+
+  test.skipIf(!WINDOWS)("replaces a kyora that runs, and another while that one still does", async () => {
+    await mkdir(dir(), { recursive: true })
+    const running: Array<ReturnType<typeof Bun.spawn>> = []
+    try {
+      for (let round = 0; round < 2; round++) {
+        await rm(join(dir(), program), { force: true })
+        await copyFile(process.execPath, join(dir(), program))
+        running.push(Bun.spawn([join(dir(), program), "-e", "console.log(1); setTimeout(() => {}, 60_000)"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" }))
+        await (running.at(-1)!.stdout as ReadableStream<Uint8Array>).getReader().read()
+        const { code, stderr } = await install()
+        expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+        expect(sh([join(dir(), program), "--version"])).toMatch(/^\d+\.\d+\.\d+$/)
+        expect(await readdir(dir())).toHaveLength(round + 2)
+      }
+    } finally {
+      for (const child of running) child.kill()
+      await Promise.all(running.map((child) => child.exited))
+    }
+    expect((await install()).code).toBe(0)
+    expect(await readdir(dir())).toEqual([program])
   })
 
   test("KYORA_VERSION installs that version without a lookup, and one that does not exist changes nothing", async () => {

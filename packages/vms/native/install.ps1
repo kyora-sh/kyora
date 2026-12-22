@@ -32,6 +32,7 @@
   }
 
   $tmp = Join-Path ([IO.Path]::GetTempPath()) "kyora-install-$PID"
+  $fresh = Join-Path $dir ".kyora-install-$PID.exe"
   New-Item -ItemType Directory -Force $tmp, $dir | Out-Null
   try {
     Write-Output "downloading kyora $version"
@@ -46,14 +47,21 @@
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp $archive), $tmp)
-    $fresh = Join-Path $tmp "kyora.exe"
+    # renames at the end, so there is never half a program at its path; the temporary folder may be on another disk
+    Move-Item (Join-Path $tmp "kyora.exe") $fresh
     & $fresh --version | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "kyora: kyora $version does not run on this machine; nothing was installed" }
-    # Windows renames a running program but does not overwrite it
-    if (Test-Path $program) { Move-Item -Force $program (Join-Path $dir ".kyora-update-old.exe") }
-    Move-Item $fresh $program
+    # Windows renames a running program but does not overwrite or delete it: that one goes with a later install
+    $old = Join-Path $dir ".kyora-update-old-$PID.exe"
+    if (Test-Path $program) { Move-Item $program $old }
+    try { Move-Item $fresh $program }
+    catch {
+      if (Test-Path $old) { Move-Item $old $program }
+      throw
+    }
+    Remove-Item (Join-Path $dir ".kyora-update-old*.exe") -ErrorAction SilentlyContinue
   }
-  finally { Remove-Item -Recurse -Force $tmp }
+  finally { Remove-Item -Recurse -Force $tmp, $fresh -ErrorAction SilentlyContinue }
   Write-Output "kyora $version is installed: $program"
 
   if (($env:Path -split ";") -notcontains $dir) {

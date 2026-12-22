@@ -89,10 +89,11 @@ describe.skipIf(!packages || process.platform === "win32")("the npm package", ()
   for (const [tool, once, again] of [
     ["npx", ["npx", "--yes", "kyora"], "npx kyora@latest"],
     ["bunx", ["bunx", "kyora"], "bunx kyora@latest"],
+    ["pnpm", ["pnpm", "dlx", "kyora"], "pnpm dlx kyora@latest"],
     ["deno", ["deno", "run", "-A", "--no-config", "npm:kyora"], `deno run -A --no-config npm:kyora@${NEXT}`],
   ] as const) {
-    test.concurrent.skipIf(!Bun.which(tool))(`${tool} runs it, and kyora update says how to run a newer one`, async () => {
-      const { registry, run } = await machine(tool)
+    test.concurrent.skipIf(!Bun.which(tool))(`${once.slice(0, -1).join(" ")} runs it, and kyora update says how to run a newer one`, async () => {
+      const { registry, run } = await machine(`${tool}-once`)
       try {
         const first = await run([...once, "--version"])
         expect({ code: first.code, stdout: first.stdout }, first.stderr).toEqual({ code: 0, stdout: `${version}\n` })
