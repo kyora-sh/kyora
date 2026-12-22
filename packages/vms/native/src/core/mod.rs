@@ -4,6 +4,7 @@ pub mod client;
 pub mod config;
 pub mod credentials;
 pub mod desktop;
+pub mod exit;
 pub mod interrupt;
 pub mod names;
 pub mod net;
