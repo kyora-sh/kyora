@@ -2,6 +2,7 @@ mod account;
 pub mod groups;
 mod help;
 mod images;
+mod mcp;
 mod publish;
 mod sessions;
 mod switch;
@@ -66,7 +67,7 @@ async fn dispatch(args: &[String]) -> Result<i32> {
         Group::Support => publish::support(rest).await,
         Group::Top => vms::sandbox::top(rest).await,
         Group::Pages => publish::pages(name, rest).await,
-        Group::Mcp => publish::mcp(rest).await,
+        Group::Mcp => mcp::main(rest).await,
         Group::Sessions => sessions::main(name, rest).await,
         Group::Images => images::main(rest).await,
         // it runs outside the async runtime, from `run`

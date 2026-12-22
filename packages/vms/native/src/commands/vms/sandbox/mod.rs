@@ -20,7 +20,7 @@ pub use shares::share;
 pub use snapshots::snapshot;
 pub use storage::storage;
 pub use tokens::tokens;
-pub use top::top;
+pub use top::{top, top_rows};
 
 use super::transfer::file_error;
 use crate::core::output::Result;
