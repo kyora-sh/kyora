@@ -631,12 +631,11 @@ describe("what goes up", () => {
     await makeRepo(at)
     linkLogin()
     await program("sudo", "exit 1")
-    const isWindows = WINDOWS
     const lower = at.charAt(0).toLowerCase() + at.slice(1)
-    for (const [index, top] of (isWindows ? [at, lower] : [at]).entries()) {
+    for (const [index, top] of (WINDOWS ? [at, lower] : [at]).entries()) {
       const name = `spelled${index}`
       const line = (cwd: string) => ({ type: "user", sessionId: SESSION, cwd, version: "2.1.287" })
-      const spelled = isWindows ? [top, at, lower, at.replaceAll("\\", "/")] : [top]
+      const spelled = WINDOWS ? [top, at, lower, at.replaceAll("\\", "/")] : [top]
       const elsewhere = line(`${at}-other`)
       const file = await conversation({ cwd: join(top, "src"), lines: [...spelled.map((path) => line(join(path, "src"))), ...spelled.map((path) => line(`${path}/my docs`)), line(at), elsewhere] })
       const up = await kyora(["detach", name, "--json"], { cwd: join(top, "src") })
