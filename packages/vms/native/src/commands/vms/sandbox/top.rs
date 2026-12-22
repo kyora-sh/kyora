@@ -191,9 +191,10 @@ impl Screen {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        let _ = show("\x1b[0m\x1b[?25h\x1b[?1049l");
+        // last: a Ctrl-Z typed meanwhile takes effect here
         #[cfg(unix)]
         ask_for_input();
-        let _ = show("\x1b[0m\x1b[?25h\x1b[?1049l");
     }
 }
 
