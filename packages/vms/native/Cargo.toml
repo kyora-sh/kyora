@@ -24,6 +24,7 @@ httpdate = "1"
 http = "1"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 kyora = { path = "../../sdk/rust", features = ["cli", "terminal", "transfer", "zstd"] }
+kyora-switch = { path = "../../switch/native" }
 psl = "2"
 reqwest.workspace = true
 serde.workspace = true
