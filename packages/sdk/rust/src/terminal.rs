@@ -211,7 +211,7 @@ impl TerminalSender {
         self.control(json!({"type": "ping"})).await
     }
     /// Lets go of the session, which keeps running. A connection too full to take that is as good
-    /// as closed: dropping it cuts it.
+    /// as closed: dropping it cuts it. The protocol has room for 123 bytes of `reason`.
     pub async fn close(&mut self, reason: &str) -> Result<()> {
         let frame = CloseFrame {
             code: CloseCode::Normal,
