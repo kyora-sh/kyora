@@ -107,7 +107,7 @@ async fn save(response: &mut Response, path: &Path, cancel: &CancellationToken) 
         }
         Ok(size)
     };
-    let copied = copy.await;
+    let copied: Result<u64> = copy.await;
     let flushed = file.flush().await.map_err(file_error("write", path));
     let size = copied?;
     flushed?;

@@ -345,6 +345,7 @@ impl Pages {
         cancel: Option<&CancellationToken>,
     ) -> Result<()> {
         let put = async |file: &PageFile| {
+            go_on(cancel)?;
             let listed = file.clone();
             let bytes = tokio::task::spawn_blocking(move || listed.read())
                 .await
