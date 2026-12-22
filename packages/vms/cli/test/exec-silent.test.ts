@@ -15,6 +15,12 @@ const isExec = (route: string) => /^POST .*\/exec$/.test(route)
 const isAttach = (route: string) => /^GET .*\/execs\/a+\/stream$/.test(route)
 const isLook = (route: string) => /^GET \/v1\/sandboxes\/[^/]+$/.test(route)
 
+async function command(verb: string, cwd: string, vms: (...args: string[]) => Promise<{ stdout: string }>) {
+  if (verb === "exec") return ["exec", (await vms("create")).stdout.trim(), "--", "true"]
+  await write(join(cwd, "input"), "file", "input")
+  return ["run", "--dir", "input", "--no-git", ...(verb === "run --out" ? ["--out", "file", "--to", "results"] : []), "--", "true"]
+}
+
 let proxy: Awaited<ReturnType<typeof startSilentProxy>> | undefined
 let pings: ReturnType<typeof setInterval> | undefined
 
@@ -43,19 +49,19 @@ for (const verb of ["exec", "run", "run --out"]) {
         cancel: () => clearInterval(pings),
       }), { headers: { "x-kyora-keepalive-ms": "20000" } })
     } })
-    await write(join(cwd, "input"), "file", "input")
-    const id = verb === "exec" ? (await vms("create")).stdout.trim() : ""
+    const args = await command(verb, cwd, vms)
     proxy = await startSilentProxy(server.url)
     Object.assign(env, { KYORA_VMS_URL: proxy.url, KYORA_VMS_STREAM_IDLE_MS: "1000" })
-    const args = verb === "exec" ? ["exec", id] : ["run", "--dir", "input", "--no-git", ...(verb === "run" ? [] : ["--out", "file", "--to", "results"])]
-    const child = spawn(...args, "--", "true")
+    const child = spawn(...args)
 
     await waitFor(() => looks > 0, 10_000, "a look at the sandbox")
-    clearInterval(pings)
     await Bun.sleep(200)
+    clearInterval(pings)
     output.enqueue(line({ type: "stdout", data: "last words\n" }))
     await waitFor(() => child.stdout().includes("last words"), 10_000, "the output")
-    proxy.silence()
+    const connections = proxy.silence()
+    // the stream's own: the look left none behind
+    if (verb === "exec") expect(connections).toBe(1)
     const silent = Date.now()
     const { code, stdout } = await child.done
     expect({ code, stdout }).toEqual({ code: 0, stdout: "last words\n" })
@@ -65,20 +71,22 @@ for (const verb of ["exec", "run", "run --out"]) {
 }
 
 // Node and Deno take a pooled connection whatever a request says
-test.skipIf(!UNDER_NATIVE && Boolean(process.env.KYORA_TEST_RUNTIME))("a reattach does not wait for the connection of a refused one that went silent", async () => {
-  const attaches: number[] = []
-  const { server, env, spawn, vms } = await scenario({ intercept: (route) => {
-    if (isExec(route)) return stream([started, { type: "detached", reason: "rollout" }])
-    if (!isAttach(route)) return null
-    if (attaches.push(Date.now()) > 1) return stream([attached, exit])
-    setTimeout(() => proxy?.silence(), 200)
-    return failure(503, "node_offline", "offline")
-  } })
-  const id = (await vms("create")).stdout.trim()
-  proxy = await startSilentProxy(server.url)
-  // the second reattach comes at least a second after the first
-  Object.assign(env, { KYORA_VMS_URL: proxy.url, KYORA_VMS_REATTACH_BASE_MS: "1000" })
-  expect((await spawn("exec", id, "--", "true").done).code).toBe(0)
-  expect(attaches).toHaveLength(2)
-  expect(attaches[1]! - attaches[0]!).toBeLessThan(15_000)
-})
+for (const verb of ["exec", "run --out"]) {
+  test.skipIf(!UNDER_NATIVE && Boolean(process.env.KYORA_TEST_RUNTIME))(`${verb}: no request waits for the connection of a refused reattach that went silent`, async () => {
+    const attaches: number[] = []
+    const { server, cwd, env, spawn, vms } = await scenario({ intercept: (route) => {
+      if (isExec(route)) return stream([started, { type: "detached", reason: "rollout" }])
+      if (!isAttach(route)) return null
+      if (attaches.push(Date.now()) > 1) return stream([attached, exit])
+      setTimeout(() => proxy?.silence(), 500)
+      return failure(503, "node_offline", "offline")
+    } })
+    const args = await command(verb, cwd, vms)
+    proxy = await startSilentProxy(server.url)
+    // the second reattach comes at least a second after the first
+    Object.assign(env, { KYORA_VMS_URL: proxy.url, KYORA_VMS_REATTACH_BASE_MS: "1000" })
+    expect((await spawn(...args).done).code).toBe(0)
+    expect(attaches).toHaveLength(2)
+    expect(Date.now() - attaches[0]!).toBeLessThan(15_000)
+  })
+}
