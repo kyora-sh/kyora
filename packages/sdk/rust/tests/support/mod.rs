@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use futures::future::BoxFuture;
 use kyora::{Client, ClientOptions};
 use std::{collections::HashMap, io, sync::Arc};

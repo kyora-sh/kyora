@@ -1,0 +1,77 @@
+#![cfg(feature = "cli")]
+
+mod support;
+
+use kyora::*;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use support::{Fake, Reply};
+
+async fn refused(status: u16, body: Value) -> Error {
+    let fake = Fake::start(Arc::new(move |_| {
+        let reply = Reply::json(status, body.clone());
+        Box::pin(async move { reply })
+    }))
+    .await;
+    let once = CallOptions {
+        retry: Some(RetryOptions::DISABLED),
+        ..Default::default()
+    };
+    fake.client().me(once).await.unwrap_err()
+}
+
+#[tokio::test]
+async fn only_the_server_calls_a_refusal_final() {
+    for (status, body, retryable, is_final) in [
+        (404, json!({"error": "not_found"}), false, false),
+        (503, json!({"error": "node_offline"}), true, false),
+        (503, json!({"error": "x", "retryable": true}), true, false),
+        (503, json!({"error": "x", "retryable": false}), false, true),
+    ] {
+        let error = refused(status, body).await;
+        assert_eq!((error.retryable, error.is_final()), (retryable, is_final));
+        assert_eq!(error.status, status);
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_keeps_its_body_without_the_token() {
+    let body = json!({"error": "no", "links": ["https://example.test/?t=test-credential"], "n": 1});
+    let error = refused(400, body).await;
+    let body = error.body().unwrap();
+    assert_eq!(body["links"][0], "https://example.test/?t=[redacted]");
+    assert_eq!(body["n"], 1);
+    assert!(error.transport().is_none());
+}
+
+#[tokio::test]
+async fn a_network_failure_says_where_it_broke() {
+    let fake = Fake::start(Arc::new(|_| {
+        Box::pin(async {
+            Reply {
+                cut: Some(3),
+                ..Reply::json(200, json!({"id": "me"}))
+            }
+        })
+    }))
+    .await;
+    let once = || CallOptions {
+        retry: Some(RetryOptions::DISABLED),
+        ..Default::default()
+    };
+    let error = fake.client().me(once()).await.unwrap_err();
+    assert_eq!(error.transport().unwrap().kind, TransportKind::Response);
+    assert!(error.body().is_none() && !error.is_final());
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", port.local_addr().unwrap());
+    drop(port);
+    let client = Client::new(ClientOptions {
+        base_url: url,
+        ..Default::default()
+    });
+    let error = client.unwrap().me(once()).await.unwrap_err();
+    let transport = error.transport().unwrap();
+    assert_eq!(transport.kind, TransportKind::Connect);
+    assert_eq!(transport.io, Some(std::io::ErrorKind::ConnectionRefused));
+}
