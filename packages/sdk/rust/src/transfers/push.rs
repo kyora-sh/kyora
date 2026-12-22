@@ -4,7 +4,7 @@ use super::{
     spool::Pool,
 };
 use crate::{
-    CallOptions, Error, Headers, Input, Result, RetryOptions,
+    CallOptions, Client, Error, Headers, Input, Result, RetryOptions,
     http::{Body, Cleanup, ResponseMode, decode, read},
     wire::{CreateUploadRequest, PushFilesResponse},
 };
@@ -21,7 +21,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -186,6 +186,8 @@ pub struct Pushed {
 #[derive(Default)]
 struct Open {
     ids: Mutex<BTreeSet<String>>,
+    /// set with `ids` locked, once the cleanup took them
+    over: AtomicBool,
     /// read by every start under way
     starting: Arc<RwLock<()>>,
 }
@@ -196,6 +198,20 @@ impl Open {
     /// a start adds its upload before it is over, so the starts are looked at first
     fn any(&self) -> bool {
         self.starting.try_write().is_err() || !self.ids().is_empty()
+    }
+    fn take(&self) -> BTreeSet<String> {
+        let mut ids = self.ids();
+        self.over.store(true, Ordering::Relaxed);
+        std::mem::take(&mut *ids)
+    }
+    /// false when the cleanup has begun without this one
+    fn add(&self, id: &str) -> bool {
+        let mut ids = self.ids();
+        let over = self.over.load(Ordering::Relaxed);
+        if !over {
+            ids.insert(id.into());
+        }
+        !over
     }
 }
 
@@ -290,6 +306,11 @@ fn unusable(op: &'static str, detail: &str) -> Error {
     }
 }
 
+async fn abort(client: &Client, sandbox: &str, id: &str, options: CallOptions) -> Result<()> {
+    let input = Input::id(sandbox).path("upload", id);
+    client.void("abortUpload", input, options).await
+}
+
 impl Push<'_> {
     /// a new one per try: the packer of the last may still be on its way out
     fn counter(&self, shard: usize) -> Arc<AtomicU64> {
@@ -322,19 +343,11 @@ impl Push<'_> {
         let options = Self::detached_options(&self.call);
         let open = self.open.clone();
         Cleanup::new(async move {
-            let abort = || async {
-                let ids = std::mem::take(&mut *open.ids());
-                join_all(ids.iter().map(|id| {
-                    let input = Input::id(&sandbox).path("upload", id.as_str());
-                    client.void("abortUpload", input, options.clone())
-                }))
-                .await;
-            };
-            let late = async {
-                drop(open.starting.write().await);
-                abort().await;
-            };
-            tokio::join!(abort(), late);
+            let ids = open.take();
+            let aborts = ids
+                .iter()
+                .map(|id| abort(&client, &sandbox, id, options.clone()));
+            let (_, _started) = tokio::join!(join_all(aborts), open.starting.write());
             Ok(())
         })
     }
@@ -379,9 +392,8 @@ impl Push<'_> {
                 Err(Failure::Restart(e) | Failure::Final(e)) => return Err(e),
             };
             if let Some(id) = opened {
-                let input = Input::id(self.sandbox).path("upload", id.as_str());
                 let options = Self::detached_options(&self.call);
-                let aborted = (self.transfers.0).void("abortUpload", input, options).await;
+                let aborted = abort(self.transfers.0, self.sandbox, &id, options).await;
                 if aborted.is_ok() {
                     self.open.ids().remove(&id);
                 }
@@ -426,7 +438,8 @@ impl Push<'_> {
         Ok((reply, parts.len()))
     }
 
-    /// Goes on when the caller gives up, since the answer names an upload to abort.
+    /// Goes on when the caller gives up, since the answer names an upload to abort. One that comes
+    /// after the cleanup began is aborted here, so that no start waits for another.
     async fn start(&self, shard: usize) -> Result<Value> {
         const OP: &str = "createUpload";
         let input = Input::id(self.sandbox).json(CreateUploadRequest {
@@ -436,12 +449,15 @@ impl Push<'_> {
         let client = self.transfers.0.clone();
         let options = Self::detached_options(&self.call);
         let open = self.open.clone();
+        let sandbox = self.sandbox.to_owned();
         let starting = open.starting.clone().read_owned().await;
         let start = tokio::spawn(async move {
             let _starting = starting;
-            let reply: Value = client.json(OP, input, options).await?;
-            if let Some(id) = upload_id(&reply) {
-                open.ids().insert(id.into());
+            let reply: Value = client.json(OP, input, options.clone()).await?;
+            if let Some(id) = upload_id(&reply)
+                && !open.add(id)
+            {
+                let _ = abort(&client, &sandbox, id, options).await;
             }
             Ok(reply)
         });
