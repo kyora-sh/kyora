@@ -685,6 +685,7 @@ dependencies = [
 name = "kyora-cli"
 version = "0.7.1"
 dependencies = [
+ "base64 0.22.1",
  "flate2",
  "form_urlencoded",
  "futures",
