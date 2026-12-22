@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 import { chmodSync, lstatSync, mkdirSync, readdirSync, statSync, symlinkSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { PROGRAM } from "./support/command"
-import { holdFlock } from "./support/flock"
-import { ACCOUNT, API_KEY, apiKey, authFile, CLIENT_ID, ENTERPRISE, type Entries, expired, holdSlots, isLocked, LEGACY, liveLogin, liveText, loginLock, logIntoGrok, putGrokSlot, session, slotFile, slotLogin, slotText, useGrokVendor } from "./support/grok"
+import { holdFlock, holdSlots } from "./support/flock"
+import { ACCOUNT, API_KEY, apiKey, authFile, CLIENT_ID, ENTERPRISE, type Entries, expired, isLocked, LEGACY, liveLogin, liveText, loginLock, logIntoGrok, putGrokSlot, session, slotFile, slotLogin, slotText, useGrokVendor } from "./support/grok"
 import { fingerprint } from "./support/login"
 import { type Env, useMachine } from "./support/machine"
 
@@ -613,7 +613,7 @@ test("a refresh that waited for a load never spends the grant the load put live"
   putGrokSlot(m, "b", b)
   await save("a", account("a@acme.dev", "a-2"))
   // the refresh reads slot "a", the live login, then waits for the load that holds the slots before it gets to "b"
-  const release = holdSlots(m)
+  const release = holdSlots(m, "grok")
   const refresh = m.spawn(["grok", "refresh"])
   while (xai.seen.length === 0) await Bun.sleep(10)
   await Bun.sleep(300)
@@ -638,7 +638,7 @@ test("clear copies a token grok rotated since the last sync into its slot before
 test("list and usage leave the live login's copy to the next run while the slots are busy", async () => {
   await save("a", account("a@acme.dev", "a"))
   logIntoGrok(m, account("a@acme.dev", "a2"))
-  const release = holdSlots(m)
+  const release = holdSlots(m, "grok")
   const [list, usage] = await Promise.all([grok("list"), grok("usage")]).finally(release)
   expect(list).toMatchObject({ code: 0, out: "a        a@acme.dev  (active)  training opted out\n", err: "" })
   expect(usage).toMatchObject({ code: 0, out: "* a  a@acme.dev\n     no quota reported\n", err: "" })
