@@ -17,6 +17,8 @@ mod status;
 mod temp;
 mod up;
 
+pub use status::view;
+
 use agents::Agent;
 
 use crate::core::args::{self, Opt, Values, flag, text};

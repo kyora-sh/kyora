@@ -144,14 +144,31 @@ async fn git_line(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
     Ok(done.ok.then(|| trim(&done.stdout).to_owned()))
 }
 
-async fn repository_root() -> Result<PathBuf> {
-    let cwd = std::env::current_dir()?;
-    let root = git_line(&cwd, &["rev-parse", "--show-toplevel"]).await?;
-    root.map(PathBuf::from).ok_or_else(|| {
-        usage(
-            "this directory is not in a git repository; run kyora link from a checkout, or use --project",
-        )
-    })
+/// why a checkout gives no project
+pub enum Unlinked {
+    /// what to do about it, which the commands say with their help text
+    Usage(&'static str),
+    Failed(Error),
+}
+
+impl From<Unlinked> for Error {
+    fn from(unlinked: Unlinked) -> Self {
+        match unlinked {
+            Unlinked::Usage(message) => usage(message),
+            Unlinked::Failed(error) => error,
+        }
+    }
+}
+
+async fn repository_root() -> Result<PathBuf, Unlinked> {
+    let root = async {
+        let cwd = std::env::current_dir()?;
+        git_line(&cwd, &["rev-parse", "--show-toplevel"]).await
+    };
+    let root = root.await.map_err(Unlinked::Failed)?;
+    root.map(PathBuf::from).ok_or(Unlinked::Usage(
+        "this directory is not in a git repository; run kyora link from a checkout, or use --project",
+    ))
 }
 
 /// the owner/name a GitHub remote stands for
@@ -194,14 +211,19 @@ fn github_repository(remote: &str) -> Option<String> {
 
 /// the project given, or the one this checkout is linked to
 async fn resolve_project(project: Option<&str>) -> Result<String> {
-    if let Some(project) = project {
-        return Ok(project.to_owned());
+    match project {
+        Some(project) => Ok(project.to_owned()),
+        None => Ok(linked_project().await?),
     }
+}
+
+/// the project this checkout is linked to
+pub async fn linked_project() -> Result<String, Unlinked> {
     let link = repository_root().await?.join(".kyora").join("project.json");
     let linked = match tokio::fs::read(&link).await {
         Ok(text) => read(&text).unwrap_or(Value::Null),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(usage(
+            return Err(Unlinked::Usage(
                 "no project linked to this checkout; run kyora link or use --project",
             ));
         }
@@ -211,11 +233,13 @@ async fn resolve_project(project: Option<&str>) -> Result<String> {
         .as_str()
         .filter(|project| is_word(project))
         .map(str::to_owned)
-        .ok_or_else(|| usage("invalid .kyora/project.json; run kyora link again"))
+        .ok_or(Unlinked::Usage(
+            "invalid .kyora/project.json; run kyora link again",
+        ))
 }
 
 /// what an answer lists under `name`; an answer without the list doesn't say that there is nothing
-fn listed<'a>(answer: &'a Value, name: &str) -> Result<&'a [Value]> {
+pub fn listed<'a>(answer: &'a Value, name: &str) -> Result<&'a [Value]> {
     let list = answer[name].as_array().map(Vec::as_slice);
     list.ok_or_else(|| Error::failed(format!("projects: the answer has no {name}")))
 }
@@ -639,7 +663,7 @@ fn deployment_path(project: &str, id: &str) -> String {
     format!("/{}/deployments/{}", encode(project), encode(id))
 }
 
-fn cut_off(error: reqwest::Error) -> Error {
+pub fn cut_off(error: reqwest::Error) -> Error {
     let detail = detail(&error);
     Error::failed(format!("projects: the answer could not be read ({detail})"))
 }

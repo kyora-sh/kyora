@@ -1,0 +1,8 @@
+kyora mcp: the kyora CLI as an MCP server on stdio
+
+  claude mcp add kyora -- kyora mcp
+
+Its tools run VMs (create, exec, run, push, pull, destroy), publish pages, and manage storage,
+public URLs, custom domains and deploys, as your `kyora login` (or KYORA_TOKEN in the server's
+environment). Local paths must stay inside the server directory. Review each tool call before
+approving uploads, commands, downloads or changes to your account.

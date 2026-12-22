@@ -1,4 +1,4 @@
-use kyora_switch::json::number;
+use kyora_switch::json::{number, object};
 use serde_json::{Value, json};
 
 use super::attach::{End, follow};
@@ -10,6 +10,35 @@ use crate::core::client::Api;
 use crate::core::interrupt::Interrupt;
 use crate::core::output::{self, Error, FAILED, Result, note, print_json, println};
 use crate::core::units::relative_time;
+
+/// a session as this computer has it, and kyora cloud's view of it
+pub async fn view(api: &Api, name: Option<&str>, dir: &str) -> Result<Value> {
+    let repo = git::repo_top(dir).ok();
+    let state = state::resolve(name, repo.as_deref())?;
+    let cloud = if state.text("id").starts_with("ses_") {
+        cloud::get_session(api, state.text("id"))
+            .await
+            .unwrap_or_else(|error| json!({ "error": error.to_string() }))
+    } else {
+        Value::Null
+    };
+    let field = |name: &str| state.0.get(name).cloned();
+    let session = object([
+        ("name", field("name")),
+        ("id", field("id")),
+        ("repo", field("repo")),
+        ("branch", Some(format!("kyora/{}", state.name()).into())),
+        ("agent", field("agent")),
+        ("sandbox", field("sandbox")),
+        ("driver", field("driver")),
+        ("base", field("base")),
+        ("upstream", field("upstream")),
+        ("createdAt", field("createdAt")),
+        ("pulledAt", field("pulledAt")),
+        ("stoppedAt", field("stoppedAt")),
+    ]);
+    Ok(json!({ "session": session, "cloud": cloud }))
+}
 
 pub async fn status(api: &Api, name: Option<&str>, repo: Option<&str>, json: bool) -> Result<i32> {
     let state = state::resolve(name, repo)?;
