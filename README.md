@@ -31,7 +31,7 @@ npm has the same program:
 npm install -g kyora  # or pnpm add -g kyora, bun add -g kyora
 ```
 
-You can also run `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`. On Windows, npm's `kyora` works in Git Bash only: use the script for PowerShell and cmd.
+You can also run `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`. On Windows, npm's `kyora` works in Git Bash only, and not at all when Bun installed it: use the script for PowerShell and cmd.
 
 Run this from a directory you want to upload. Approve the login code in your browser.
 
