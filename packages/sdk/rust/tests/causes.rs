@@ -45,6 +45,32 @@ async fn a_refusal_keeps_its_body_without_the_token() {
 }
 
 #[tokio::test]
+async fn a_redirect_is_not_followed_and_says_where_it_pointed() {
+    for (location, expected) in [
+        (
+            Some("https://other.test/?t=test-credential"),
+            Some("https://other.test/?t=[redacted]"),
+        ),
+        (None, None),
+    ] {
+        let fake = Fake::start(Arc::new(move |request| {
+            assert_eq!(request.path, "/v1/me");
+            let headers = location.map(|to| ("location", to.to_owned()));
+            let reply = Reply {
+                status: 302,
+                headers: headers.into_iter().collect(),
+                ..Default::default()
+            };
+            Box::pin(async move { reply })
+        }))
+        .await;
+        let error = fake.client().me(Default::default()).await.unwrap_err();
+        assert_eq!((error.status, error.location()), (302, expected));
+        assert!(!format!("{error:?}").contains("other.test"));
+    }
+}
+
+#[tokio::test]
 async fn a_network_failure_says_where_it_broke() {
     let fake = Fake::start(Arc::new(|_| {
         Box::pin(async {
