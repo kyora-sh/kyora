@@ -1,6 +1,6 @@
 use super::clipboard::ClipboardFilter;
 use super::keys::Escapes;
-use super::terminal::{Input, Raw, Screen, Signals, is_terminal, size, status};
+use super::terminal::{Input, Raw, Screen, Signals, is_terminal, line, size};
 use crate::commands::groups::Group;
 use crate::core::client::{Api, ApiError, Kind, SHORT, api_error, sandbox_path};
 use crate::core::net::Policy;
@@ -53,8 +53,11 @@ pub struct Options {
 /// tmux redraws the screen. `~.` after Enter lets go of it, as in ssh, and so does a signal; the exit code is then 128 and its number.
 pub async fn open(api: &Api, id: &str, options: &Options) -> Result<i32> {
     if !is_terminal() {
-        status(
-            "shell needs a terminal: stdin and stdout aren't one (for a command, use kyora vms exec)",
+        eprint!(
+            "{}",
+            line(
+                "shell needs a terminal: stdin and stdout aren't one (for a command, use kyora vms exec)",
+            )
         );
         return Ok(FAILED);
     }
@@ -76,7 +79,7 @@ pub async fn open(api: &Api, id: &str, options: &Options) -> Result<i32> {
             ready = &mut ready => break ready?,
         }
     }
-    let shell = Shell {
+    let mut shell = Shell {
         api,
         client,
         id,
@@ -87,7 +90,10 @@ pub async fn open(api: &Api, id: &str, options: &Options) -> Result<i32> {
         attached: false,
         left: None,
     };
-    Ok(shell.run().await)
+    let code = shell.run().await;
+    // a terminal that takes nothing does not get the last words
+    let _ = timeout(LEAVE_WITHIN, shell.screen.flush()).await;
+    Ok(code)
 }
 
 /// what is refused is refused before the terminal goes raw, and a command's window opens once: a reattach does not run it again
@@ -226,23 +232,24 @@ struct Shell<'a> {
 }
 
 impl Shell<'_> {
-    /// what of the input goes up to an open session
-    fn take(&mut self, input: Input) -> Option<Up> {
+    /// what of the input goes up to a session, which takes no key from before it was open
+    fn take(&mut self, input: Input, opened: Option<Instant>) -> Option<Up> {
         match input {
-            Input::Resize => Some(Up::Resize),
+            Input::Resize => opened.map(|_| Up::Resize),
             Input::Signal(code) => {
                 self.left = Some(code);
                 None
             }
-            Input::Keys(keys) => {
+            Input::Keys(keys, read) => {
                 let typed = self.escapes.push(&keys);
                 if typed.help {
-                    status(HELP);
+                    self.screen.say(HELP);
                 }
                 if typed.detach {
                     self.left = Some(0);
                 }
-                (self.options.control && !typed.send.is_empty()).then_some(Up::Keys(typed.send))
+                let goes = self.options.control && opened.is_some_and(|opened| read > opened);
+                (goes && !typed.send.is_empty()).then_some(Up::Keys(typed.send))
             }
         }
     }
@@ -252,21 +259,22 @@ impl Shell<'_> {
         let mut work = pin!(work);
         while self.left.is_none() {
             tokio::select! {
-                input = self.local.next() => drop(self.take(input)),
+                input = self.local.next() => drop(self.take(input, None)),
                 done = &mut work => return Some(done),
             }
         }
         None
     }
 
-    async fn run(mut self) -> i32 {
+    async fn run(&mut self) -> i32 {
         let policy = Policy::from_env(Some(MAX_WINDOW));
         let window = policy.window.as_millis() as i64;
         let mut delay = policy.base_delay;
         // when this break began: an attach that opened ends it
         let mut since: Option<i64> = None;
         if !self.options.control {
-            status("view only: keys go nowhere; ~. after Enter leaves");
+            self.screen
+                .say("view only: keys go nowhere; ~. after Enter leaves");
         }
         loop {
             let Break {
@@ -280,18 +288,18 @@ impl Shell<'_> {
                     }
                     return 0;
                 }
-                Outcome::Left => return self.leave().await,
+                Outcome::Left => return self.leave(),
                 Outcome::Broken(broken) => broken,
             };
             if let Some(refusal) = refusal {
-                return self.refused(&refusal).await;
+                return self.refused(&refusal);
             }
             if opened {
                 since = None;
                 delay = policy.base_delay;
             }
             let since = *since.get_or_insert_with(|| {
-                status("reconnecting…");
+                self.screen.say("reconnecting…");
                 now_ms()
             });
             let remaining = || Duration::from_millis((since + window - now_ms()).max(0) as u64);
@@ -301,20 +309,21 @@ impl Shell<'_> {
                 let (api, id) = (self.api, self.id);
                 let listing = timeout(remaining(), api.tty_sessions(id, false));
                 if let Some(Ok(listed)) = self.unless_left(listing).await
-                    && let Some(code) = self.gone(listed).await
+                    && let Some(code) = self.gone(listed)
                 {
                     return code;
                 }
             }
             if self.left.is_some() {
-                return self.leave().await;
+                return self.leave();
             }
             if remaining().is_zero() {
-                self.reset().await;
-                status(&format!(
+                let again = self.again();
+                self.screen.show(RESET, 0);
+                self.screen.say(&format!(
                     "gave up reattaching after {} ({why}); the session keeps running: {}",
                     format_duration(policy.window),
-                    self.again()
+                    again
                 ));
                 return FAILED;
             }
@@ -322,20 +331,20 @@ impl Shell<'_> {
     }
 
     /// whether what there is to attach to went away in the meantime: the code to end with
-    async fn gone(&mut self, listed: Result<Vec<Value>>) -> Option<i32> {
+    fn gone(&mut self, listed: Result<Vec<Value>>) -> Option<i32> {
         match listed {
             Ok(sessions) => {
                 let name = &self.options.session;
                 if !self.attached || sessions.iter().any(|session| session["name"] == **name) {
                     return None;
                 }
-                status(&format!(
+                self.screen.say(&format!(
                     "the session {name} ended while this was disconnected"
                 ));
-                self.reset().await;
+                self.screen.show(RESET, 0);
                 Some(0)
             }
-            Err(Error::Api(error)) if is_final(&error) => Some(self.refused(&error.message).await),
+            Err(Error::Api(error)) if is_final(&error) => Some(self.refused(&error.message)),
             Err(_) => None,
         }
     }
@@ -388,14 +397,13 @@ impl Shell<'_> {
             // a terminal that takes no more output can still be let go of
             while self.left.is_none() && self.screen.is_behind() {
                 tokio::select! {
-                    input = self.local.next() => drop(self.take(input)),
+                    input = self.local.next() => drop(self.take(input, None)),
                     _ = self.screen.written() => {}
                 }
             }
-            return if self.left.is_none() {
-                outcome
-            } else {
-                Outcome::Left
+            return match outcome {
+                Outcome::Broken(_) if self.left.is_some() => Outcome::Left,
+                outcome => outcome,
             };
         }
         // the last keys go up before the close, and the answer to it says they were read
@@ -407,7 +415,6 @@ impl Shell<'_> {
         if closed.await.is_err() {
             sending.abort();
         }
-        let _ = timeout(LEAVE_WITHIN, self.screen.flush()).await;
         outcome
     }
 
@@ -420,7 +427,7 @@ impl Shell<'_> {
         opens_by: i64,
     ) -> Outcome {
         let mut clipboard = (!self.options.clipboard).then(ClipboardFilter::default);
-        let mut opened = false;
+        let mut opened: Option<Instant> = None;
         let mut exit = None;
         let (mut received, mut acked) = (0, 0);
         let mut ack_at: Option<Instant> = None;
@@ -433,17 +440,16 @@ impl Shell<'_> {
             if self.left.is_some() {
                 return exit.map_or(Outcome::Left, Outcome::Exit);
             }
-            // in this order: what was typed before the session opened is read, and dropped, before that is known
             tokio::select! {
-                biased;
-                input = self.local.next() => if let Some(input) = self.take(input) && opened {
+                input = self.local.next() => if let Some(input) = self.take(input, opened) {
                     let _ = up.send(input);
                 },
                 written = self.screen.written() => {
                     received += written;
-                    let at = ack_at.get_or_insert_with(|| Instant::now() + ACK_DELAY);
                     if received - acked >= ACK_BYTES {
-                        *at = Instant::now();
+                        ack_at = Some(Instant::now());
+                    } else if received > acked {
+                        ack_at.get_or_insert_with(|| Instant::now() + ACK_DELAY);
                     }
                 }
                 () = sleep_until(ack_at.unwrap_or_else(Instant::now)), if ack_at.is_some() => {
@@ -454,11 +460,11 @@ impl Shell<'_> {
                 _ = ping.tick() => {
                     let _ = up.send(Up::Ping);
                 }
-                () = sleep(Duration::from_millis((opens_by - now_ms()).max(0) as u64)), if !opened => {
+                () = sleep(Duration::from_millis((opens_by - now_ms()).max(0) as u64)), if opened.is_none() => {
                     break "the terminal did not open".into();
                 }
                 _ = look.tick() => {
-                    if opened && now_ms() - heard > MACHINE_SILENT.as_millis() as i64 {
+                    if opened.is_some() && now_ms() - heard > MACHINE_SILENT.as_millis() as i64 {
                         break format!("nothing from the sandbox's machine for {}", format_duration(MACHINE_SILENT));
                     }
                 }
@@ -482,8 +488,9 @@ impl Shell<'_> {
                         kind => {
                             heard = now_ms();
                             match kind {
-                                TerminalControlKind::Opened => {
-                                    opened = true;
+                                // too late is not at all
+                                TerminalControlKind::Opened if now_ms() < opens_by => {
+                                    opened = Some(Instant::now());
                                     self.attached = true;
                                     if size() != asked {
                                         let _ = up.send(Up::Resize);
@@ -509,29 +516,22 @@ impl Shell<'_> {
             Some(reason) => Outcome::Exit(reason),
             None => Outcome::Broken(Break {
                 why,
-                opened,
+                opened: opened.is_some(),
                 refusal: None,
             }),
         }
     }
 
-    /// whether the terminal took it: one that is stuck would hold up a line on stderr for good
-    async fn reset(&mut self) -> bool {
+    fn refused(&mut self, why: &str) -> i32 {
+        self.screen.say(why);
         self.screen.show(RESET, 0);
-        timeout(LEAVE_WITHIN, self.screen.flush()).await.is_ok()
-    }
-
-    async fn refused(&mut self, why: &str) -> i32 {
-        status(why);
-        self.reset().await;
         FAILED
     }
 
     /// tmux did not get to put the terminal back: its client was let go of
-    async fn leave(&mut self) -> i32 {
-        if self.reset().await {
-            self.detach_hint();
-        }
+    fn leave(&mut self) -> i32 {
+        self.screen.show(RESET, 0);
+        self.detach_hint();
         self.left.unwrap_or(0)
     }
 
@@ -564,15 +564,16 @@ impl Shell<'_> {
         format!("{} {verb}{target}", Group::Vms.command())
     }
 
-    fn detach_hint(&self) {
-        status(&match self.main_of() {
+    fn detach_hint(&mut self) {
+        let hint = match self.main_of() {
             Some(name) => back_in(name),
             None => format!(
                 "detached from {}; it keeps running: {}",
                 self.options.session,
                 self.again()
             ),
-        });
+        };
+        self.screen.say(&hint);
     }
 }
 

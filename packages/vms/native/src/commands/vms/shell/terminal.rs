@@ -1,7 +1,8 @@
-use crate::core::output::{Result, note};
-use std::io::{self, IsTerminal, Write, stdin, stdout};
+use crate::core::output::{Result, note_prefix};
+use std::io::{self, IsTerminal, stdin, stdout};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::Instant;
 use tokio_util::bytes::Bytes;
 
 /// the most columns and rows a server takes
@@ -9,7 +10,7 @@ const MAX_SIZE: u16 = 1000;
 /// as many keys as one message takes up
 const KEYS: usize = 32 * 1024;
 /// small chunks are written together up to this: more, and the server waits for an ack with its window full
-const WRITE: usize = 32 * 1024;
+const WRITE: u64 = 32 * 1024;
 
 pub fn is_terminal() -> bool {
     stdin().is_terminal() && stdout().is_terminal()
@@ -22,14 +23,14 @@ pub fn size() -> (u16, u16) {
     (within(cols, 80), within(rows, 24))
 }
 
-/// a line of kyora's own on stderr, whatever mode the terminal is in
-pub fn status(text: &str) {
-    let _ = write!(io::stderr(), "\r\n");
-    note(format_args!("{text}\r"));
+/// a line of kyora's own, whatever mode the terminal is in
+pub fn line(text: &str) -> String {
+    format!("\r\n{} {text}\r\n", note_prefix())
 }
 
 pub enum Input {
-    Keys(Vec<u8>),
+    /// what was typed, and when it was read
+    Keys(Vec<u8>, Instant),
     Resize,
     /// a signal from outside, as the exit code it asks for: in raw mode the keys send none
     Signal(i32),
@@ -37,7 +38,7 @@ pub enum Input {
 
 /// This terminal in raw mode, with what is typed. Dropped, its modes are what they were.
 pub struct Raw {
-    keys: UnboundedReceiver<Vec<u8>>,
+    keys: UnboundedReceiver<Input>,
     signals: Signals,
     _modes: Modes,
     #[cfg(unix)]
@@ -69,14 +70,14 @@ impl Raw {
     pub async fn next(&mut self) -> Input {
         tokio::select! {
             input = self.signals.next() => input,
-            Some(keys) = self.keys.recv() => Input::Keys(keys),
+            Some(keys) = self.keys.recv() => keys,
         }
     }
 }
 
 /// reads until the other end of `stopped` is dropped: a read still waiting would take the next line typed
 #[cfg(unix)]
-fn read_keys(keys: &UnboundedSender<Vec<u8>>, stopped: &std::os::unix::net::UnixStream) {
+fn read_keys(keys: &UnboundedSender<Input>, stopped: &std::os::unix::net::UnixStream) {
     use rustix::event::{PollFd, PollFlags, poll};
     use rustix::io::Errno;
     let stdin = stdin();
@@ -93,25 +94,58 @@ fn read_keys(keys: &UnboundedSender<Vec<u8>>, stopped: &std::os::unix::net::Unix
         }
         match rustix::io::read(&stdin, &mut buffer) {
             Err(Errno::INTR | Errno::AGAIN) => {}
-            Ok(read) if read > 0 && keys.send(buffer[..read].to_vec()).is_ok() => {}
+            Ok(read)
+                if read > 0
+                    && keys
+                        .send(Input::Keys(buffer[..read].to_vec(), Instant::now()))
+                        .is_ok() => {}
             _ => return,
         }
     }
 }
 
+/// reads the console's own events: its text would lose a Ctrl-Z, and half of an emoji
 #[cfg(windows)]
-fn read_keys(keys: &UnboundedSender<Vec<u8>>) {
-    use std::io::Read;
-    let mut buffer = vec![0; KEYS];
+fn read_keys(keys: &UnboundedSender<Input>) {
+    use crossterm_winapi::{Console, Handle, InputRecord};
+    const ALT: u16 = 0x12;
+    const SPACE: u16 = 0x20;
+    let Ok(console) = Handle::current_in_handle().map(Console::from) else {
+        return;
+    };
+    let mut units: Vec<u16> = Vec::new();
     loop {
-        let typed = match stdin().read(&mut buffer) {
-            // a console has no end of input: the standard library takes Ctrl-Z for one
-            Ok(0) => vec![0x1a],
-            Ok(read) => buffer[..read].to_vec(),
-            Err(_) => return,
-        };
-        if keys.send(typed).is_err() {
+        let (Ok(first), Ok(more)) = (
+            console.read_single_input_event(),
+            console.read_console_input(),
+        ) else {
             return;
+        };
+        for record in std::iter::once(first).chain(more) {
+            let InputRecord::KeyEvent(key) = record else {
+                continue;
+            };
+            // a key without a character has 0, and so has Ctrl-Space; a character typed by its number comes as Alt goes up
+            let typed = match key.u_char {
+                0 => key.key_down && matches!(key.virtual_key_code, 0 | SPACE),
+                _ => key.key_down || key.virtual_key_code == ALT,
+            };
+            if typed {
+                units.extend(std::iter::repeat_n(key.u_char, key.repeat_count.into()));
+            }
+        }
+        // half a character waits for its other half
+        let half = units.pop_if(|unit| (0xd800..0xdc00).contains(unit));
+        let text = String::from_utf16_lossy(&units);
+        units.clear();
+        units.extend(half);
+        for part in text.as_bytes().chunks(KEYS) {
+            if keys
+                .send(Input::Keys(part.to_vec(), Instant::now()))
+                .is_err()
+            {
+                return;
+            }
         }
     }
 }
@@ -262,34 +296,54 @@ impl Signals {
     }
 }
 
-/// Output on its way to the terminal, written beside everything else: a terminal that takes it slowly holds up no key.
+/// Everything on its way to the terminal, in order and beside all else: one that takes it slowly, or not at all, holds up no key.
 pub struct Screen {
-    waiting: UnboundedSender<(Bytes, u64)>,
+    waiting: UnboundedSender<Chunk>,
     written: UnboundedReceiver<(usize, u64)>,
     queued: usize,
 }
 
+struct Chunk {
+    bytes: Bytes,
+    /// what [`Screen::written`] says once this is out
+    counted: u64,
+    /// a line of kyora's own, on stderr
+    own: bool,
+}
+
 impl Screen {
     pub fn new() -> Self {
-        let (waiting, mut chunks) = unbounded_channel::<(Bytes, u64)>();
+        let (waiting, mut chunks) = unbounded_channel::<Chunk>();
         let (done, written) = unbounded_channel();
         tokio::spawn(async move {
-            let mut stdout = tokio::io::stdout();
+            let (mut stdout, mut stderr) = (tokio::io::stdout(), tokio::io::stderr());
             let mut batch = Vec::new();
-            while let Some((bytes, mut counted)) = chunks.recv().await {
-                let mut merged = 1;
+            while let Some(mut chunk) = chunks.recv().await {
+                let (mut merged, mut counted, mut own) = (1, 0, None);
                 batch.clear();
-                batch.extend_from_slice(&bytes);
-                while batch.len() < WRITE
-                    && let Ok((bytes, more)) = chunks.try_recv()
-                {
-                    batch.extend_from_slice(&bytes);
-                    counted += more;
+                loop {
+                    if chunk.own {
+                        own = Some(chunk.bytes);
+                        break;
+                    }
+                    batch.extend_from_slice(&chunk.bytes);
+                    counted += chunk.counted;
+                    if counted >= WRITE {
+                        break;
+                    }
+                    let Ok(next) = chunks.try_recv() else {
+                        break;
+                    };
+                    chunk = next;
                     merged += 1;
                 }
                 // a terminal that is gone takes nothing, and the session goes on
                 let _ = stdout.write_all(&batch).await;
                 let _ = stdout.flush().await;
+                if let Some(line) = own {
+                    let _ = stderr.write_all(&line).await;
+                    let _ = stderr.flush().await;
+                }
                 if done.send((merged, counted)).is_err() {
                     return;
                 }
@@ -302,11 +356,23 @@ impl Screen {
         }
     }
 
-    /// `counted` is what [`Screen::written`] says once this is out
-    pub fn show(&mut self, bytes: impl Into<Bytes>, counted: u64) {
-        if self.waiting.send((bytes.into(), counted)).is_ok() {
+    fn queue(&mut self, bytes: Bytes, counted: u64, own: bool) {
+        let chunk = Chunk {
+            bytes,
+            counted,
+            own,
+        };
+        if self.waiting.send(chunk).is_ok() {
             self.queued += 1;
         }
+    }
+
+    pub fn show(&mut self, bytes: impl Into<Bytes>, counted: u64) {
+        self.queue(bytes.into(), counted, false);
+    }
+
+    pub fn say(&mut self, text: &str) {
+        self.queue(line(text).into(), 0, true);
     }
 
     pub async fn written(&mut self) -> u64 {
