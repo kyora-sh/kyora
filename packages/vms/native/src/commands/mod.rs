@@ -1,4 +1,5 @@
 mod account;
+pub mod groups;
 mod help;
 mod images;
 mod publish;
@@ -6,13 +7,18 @@ mod sessions;
 mod switch;
 mod vms;
 
-use crate::core::output::{self, Error, FAILED, Result};
+use crate::core::output::{self, Error, FAILED, Result, note};
 use crate::core::update;
+use groups::Group;
 
 /// runs `kyora <args…>` and returns its exit code
 pub fn run(args: Vec<String>) -> i32 {
     let notice = update::notice(&args);
-    let code = if args.first().is_some_and(|group| group == "switch") {
+    let code = if args
+        .first()
+        .and_then(|name| groups::find(name))
+        .is_some_and(|spelling| spelling.group == Group::Switch)
+    {
         switch::run(args[1..].to_vec())
     } else {
         match tokio::runtime::Runtime::new() {
@@ -40,30 +46,37 @@ pub fn run(args: Vec<String>) -> i32 {
 }
 
 async fn dispatch(args: &[String]) -> Result<i32> {
-    let (group, rest) = match args.split_first() {
-        Some((group, rest)) => (group.as_str(), rest),
+    let (name, rest) = match args.split_first() {
+        Some((name, rest)) => (name.as_str(), rest),
         None => ("", args),
     };
-    match group {
-        "vms" => vms::main(rest).await,
-        "login" | "logout" | "whoami" | "org" => vms::main(args).await,
-        "projects" | "link" | "deploy" | "deployments" => publish::deploys(group, rest).await,
-        "support" => publish::support(rest).await,
-        "top" => vms::sandbox::top(rest).await,
-        "publish" | "pages" => publish::pages(group, rest).await,
-        "mcp" => publish::mcp(rest).await,
-        "session" | "detach" | "back" => sessions::main(group, rest).await,
-        "image" | "images" => images::main(rest).await,
-        "update" => update::main(rest).await,
-        update::CHECK => update::check().await,
-        "help" if rest.first().is_some_and(|topic| topic == "session") => {
+    let Some(spelling) = groups::find(name) else {
+        return Err(Error::usage("kyora", format!("unknown command \"{name}\"")));
+    };
+    // a completion runs at every Tab: a note would land in the middle of the line being typed
+    if let Some(deprecated) = spelling.deprecated
+        && rest.first().is_none_or(|verb| verb != "__complete")
+    {
+        note(deprecated);
+    }
+    match spelling.group {
+        Group::Vms => vms::main(rest).await,
+        Group::Account => vms::main(args).await,
+        Group::Deploys => publish::deploys(name, rest).await,
+        Group::Support => publish::support(rest).await,
+        Group::Top => vms::sandbox::top(rest).await,
+        Group::Pages => publish::pages(name, rest).await,
+        Group::Mcp => publish::mcp(rest).await,
+        Group::Sessions => sessions::main(name, rest).await,
+        Group::Images => images::main(rest).await,
+        // it runs outside the async runtime, from `run`
+        Group::Switch => Ok(switch::run(rest.to_vec())),
+        Group::Update => update::main(rest).await,
+        Group::UpdateCheck => update::check().await,
+        Group::Help if name == "help" && rest.first().is_some_and(|topic| topic == "session") => {
             sessions::main("session", &["--help".to_owned()]).await
         }
-        "" | "help" | "--help" | "-h" => help::kyora(),
-        "--version" | "-v" => help::version(),
-        _ => Err(Error::usage(
-            "kyora",
-            format!("unknown command \"{group}\""),
-        )),
+        Group::Help => help::kyora(),
+        Group::Version => help::version(),
     }
 }
