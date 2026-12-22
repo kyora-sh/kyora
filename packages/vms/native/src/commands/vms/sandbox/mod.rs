@@ -25,6 +25,7 @@ pub use top::top;
 use super::transfer::file_error;
 use crate::core::output::Result;
 use crate::core::units::plain;
+use kyora_switch::json::lossy;
 use serde_json::Value;
 use std::path::Path;
 
@@ -55,7 +56,7 @@ fn rows(answer: &Value, name: &str) -> Vec<Value> {
 
 /// as JavaScript counts a string's length
 fn width(text: &str) -> usize {
-    text.encode_utf16().count()
+    lossy(text).encode_utf16().count()
 }
 
 fn padded(text: &str, to: usize) -> String {
