@@ -1,4 +1,5 @@
 use crate::core::output::Error;
+use std::collections::HashMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -98,13 +99,50 @@ pub fn parent(path: &str) -> &str {
     }
 }
 
+fn is_absolute(target: &str) -> bool {
+    Path::new(target).is_absolute() || target.starts_with('/')
+}
+
 /// where a link at `path` leads, and whether that is outside the tree `path` is in
 pub fn link_escapes(path: &str, target: &str) -> bool {
     let end = normalize(&format!("{}/{target}", parent(path)));
-    Path::new(target).is_absolute()
-        || target.starts_with('/')
-        || end == ".."
-        || end.starts_with("../")
+    is_absolute(target) || end == ".." || end.starts_with("../")
+}
+
+/// whether a link at `path` leads out of the tree by itself, or through the tree's other `links`
+pub fn link_leads_out(path: &str, target: &str, links: &HashMap<String, String>) -> bool {
+    // more links in a row than any system follows
+    const MOST: usize = 64;
+    if link_escapes(path, target) {
+        return true;
+    }
+    let mut at: Vec<&str> = path.split('/').collect();
+    at.pop();
+    let mut ahead: Vec<&str> = target.split('/').rev().collect();
+    let mut followed = 0;
+    while let Some(part) = ahead.pop() {
+        match part {
+            "" | "." => {}
+            ".." if at.pop().is_none() => return true,
+            ".." => {}
+            part => {
+                at.push(part);
+                let Some(next) = links.get(&at.join("/")) else {
+                    continue;
+                };
+                if is_absolute(next) {
+                    return true;
+                }
+                followed += 1;
+                if followed > MOST {
+                    return false;
+                }
+                at.pop();
+                ahead.extend(next.split('/').rev());
+            }
+        }
+    }
+    false
 }
 
 /// a local path made absolute without looking at the disk, so a symlink's name stays
@@ -141,6 +179,12 @@ mod tests {
         assert!(link_escapes("a/b", "../../c"));
         assert!(link_escapes("a", "/etc/passwd"));
         assert!(!link_escapes("a/b/c", "../../c"));
+        let links = [("a/up", ".."), ("now", "v/1"), ("loop", "loop")];
+        let links = HashMap::from(links.map(|(path, target)| (path.into(), target.into())));
+        assert!(link_leads_out("a/out", "up/..", &links));
+        assert!(!link_leads_out("a/in", "up/v", &links));
+        assert!(!link_leads_out("next", "now/../2", &links));
+        assert!(!link_leads_out("again", "loop/..", &links));
         let base = Path::new(if cfg!(windows) { "C:\\r" } else { "/r" });
         assert_eq!(resolve(base, "a/../b/."), base.join("b"));
     }
