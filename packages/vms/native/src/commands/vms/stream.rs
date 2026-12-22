@@ -491,6 +491,12 @@ fn write_out(stream: Stream, mut data: &[u8]) {
     let _ = retried(|| out.flush());
 }
 
+/// one line of --json's events
+pub fn write_event(event: &impl Serialize) {
+    let line = serde_json::to_string(event).unwrap_or_default();
+    write_out(Stream::Stdout, format!("{line}\n").as_bytes());
+}
+
 /// `data` for a Windows console, which takes nothing but UTF-8: a character that is cut off at the end waits in `cut` for its rest
 fn console_text(cut: &mut Vec<u8>, data: &[u8]) -> String {
     cut.extend_from_slice(data);
@@ -1224,6 +1230,7 @@ impl Relay<'_> {
             stream.name()
         ));
         *written = to;
+        self.cut[stream as usize].clear();
     }
 }
 

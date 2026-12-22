@@ -8,7 +8,7 @@ use crate::core::client::{Api, pause};
 use crate::core::interrupt::Interrupt;
 use crate::core::names::id_of;
 use crate::core::net::{NetworkWait, Policy};
-use crate::core::output::{self, Error, FAILED, Result, note};
+use crate::core::output::{Error, FAILED, Result, note};
 use crate::core::sandboxes::{CreateOptions, Spec, queue_notes, region_note};
 use crate::core::units::{env_ms, format_bytes, format_duration, now_ms, parse_time};
 use serde_json::{Map, Value, json};
@@ -114,14 +114,14 @@ fn check_windows(cwd: Option<&str>, outs: &[String], history: bool) -> Result<()
 }
 
 fn seconds(duration: Duration) -> u64 {
-    duration.as_millis().div_ceil(1000) as u64
+    duration.as_nanos().div_ceil(1_000_000_000) as u64
 }
 
 /// how long a run keeps a sandbox it could not download from
 fn keep_seconds() -> u64 {
     // it is in seconds, which env_ms reads as ms
     env_ms("KYORA_VMS_KEEP_ON_FAILURE_TTL")
-        .map_or(3600, |ttl| ttl.as_micros().div_ceil(1000) as u64)
+        .map_or(3600, |ttl| ttl.as_nanos().div_ceil(1_000_000) as u64)
 }
 
 /// how long each step took; None for one that was not reached
@@ -279,7 +279,7 @@ impl Run<'_> {
                         event.insert(name.into(), value.clone());
                     }
                 }
-                output::json(&event);
+                stream::write_event(&event);
             }
             let since = queued.map_or_else(Instant::now, |(since, _)| since);
             *queued = Some((since, ahead));
@@ -320,7 +320,7 @@ impl Run<'_> {
         if plan.json {
             let mut event = Map::from_iter([("type".to_owned(), "sandbox".into())]);
             event.extend(self.sandbox.as_object().cloned().unwrap_or_default());
-            output::json(&event);
+            stream::write_event(&event);
         } else {
             region_note(&self.sandbox);
         }
@@ -356,7 +356,7 @@ impl Run<'_> {
             if let Some(event) = event.as_object_mut() {
                 event.extend(pushed.shape());
             }
-            output::json(&event);
+            stream::write_event(&event);
         }
         if let Some(history) = &self.history {
             let took =
@@ -366,7 +366,7 @@ impl Run<'_> {
                 let mut event = Map::from_iter([("type".to_owned(), "git".into())]);
                 event.extend(history.event());
                 event.insert("durationMs".into(), millis(took).into());
-                output::json(&event);
+                stream::write_event(&event);
             }
             self.timings.git = Some(took);
         }
@@ -494,7 +494,7 @@ impl Run<'_> {
 
     fn say_not_downloaded(&self, out: &str, error: &str) {
         if self.plan.json {
-            output::json(&json!({ "type": "download", "path": out, "error": error }));
+            stream::write_event(&json!({ "type": "download", "path": out, "error": error }));
         }
     }
 
@@ -536,7 +536,7 @@ impl Run<'_> {
                     if pulled.ranged {
                         event["ranged"] = true.into();
                     }
-                    output::json(&event);
+                    stream::write_event(&event);
                 }
                 if incomplete {
                     self.fail();
@@ -618,6 +618,9 @@ impl Run<'_> {
                 self.missing.join(", ")
             ));
         }
+        if let Some(history) = &mut self.history {
+            history.clean_up();
+        }
         if self.sandbox.is_null() {
             return;
         }
@@ -637,7 +640,7 @@ impl Run<'_> {
                 ));
             }
             if self.plan.json {
-                output::json(&json!({ "type": "gone", "id": self.id(), "reason": gone }));
+                stream::write_event(&json!({ "type": "gone", "id": self.id(), "reason": gone }));
             }
             return;
         }
@@ -711,6 +714,9 @@ impl Run<'_> {
             () = self.cancel().cancelled() => return false,
             updated = self.api.update(self.id(), json!({ "ttlSeconds": ttl })) => updated,
         };
+        if self.cancel().is_cancelled() {
+            return false;
+        }
         let (answer, failure) = match updated {
             Ok(answer) => (answer, None),
             Err(error) => (Value::Null, Some(error.to_string())),
@@ -765,7 +771,7 @@ impl Run<'_> {
             self.later(label)
         ));
         if self.plan.json {
-            output::json(&json!({
+            stream::write_event(&json!({
                 "type": "kept",
                 "id": self.id(),
                 "reason": reason,
@@ -801,7 +807,7 @@ impl Run<'_> {
                 "execMs": timings.exec.map(millis),
                 "downloadMs": timings.download.map(millis),
             });
-            return output::json(&event);
+            return stream::write_event(&event);
         }
         if self.sandbox.is_null() {
             return;
