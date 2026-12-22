@@ -51,9 +51,11 @@ pub(crate) struct Operation {
 }
 
 fn operation(id: &str) -> Result<&'static Operation> {
-    OPERATIONS
-        .iter()
-        .find(|op| op.id == id)
+    let all = OPERATIONS.iter();
+    #[cfg(feature = "cli")]
+    let all = all.chain(crate::cli::OPERATIONS);
+    let mut all = all;
+    all.find(|op| op.id == id)
         .ok_or_else(|| Error::caller("unknown operation"))
 }
 

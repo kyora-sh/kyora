@@ -15,6 +15,8 @@ macro_rules! redacted_debug {
 
 #[cfg(feature = "cli")]
 mod cause;
+#[cfg(feature = "cli")]
+pub mod cli;
 mod error;
 mod exec;
 mod files;
