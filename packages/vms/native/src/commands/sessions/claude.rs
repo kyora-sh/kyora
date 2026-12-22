@@ -75,15 +75,15 @@ pub fn local_paths(command: &str, project: &str) -> Vec<String> {
     while let Some(first) = command[at..].chars().next() {
         let boundary = first.is_whitespace() || "'\"=:(`".contains(first);
         let start = at + first.len_utf8();
-        let (start, path) = match named_path(command).filter(|_| at == 0) {
-            Some(path) => (0, path),
-            None => match named_path(&command[start..]).filter(|_| boundary) {
-                Some(path) => (start, path),
-                None => {
-                    at = start;
-                    continue;
-                }
-            },
+        let (start, path) = if at == 0
+            && let Some(path) = named_path(command)
+        {
+            (0, path)
+        } else if boundary && let Some(path) = named_path(&command[start..]) {
+            (start, path)
+        } else {
+            at = start;
+            continue;
         };
         at = start + path.len();
         let is_systems = || {
@@ -112,10 +112,11 @@ fn named_path(text: &str) -> Option<&str> {
         return ends(rest, |next| next.is_whitespace() || "/'\"".contains(next))
             .then_some(&text[..1]);
     }
-    let path = text
-        .split(|next: char| next.is_whitespace() || "'\"`;|&)".contains(next))
-        .next()?;
-    path.starts_with('/').then_some(path)
+    if !text.starts_with('/') {
+        return None;
+    }
+    text.split(|next: char| next.is_whitespace() || "'\"`;|&)".contains(next))
+        .next()
 }
 
 /// the first `max` UTF-16 units of a text, as JavaScript cuts it
@@ -271,7 +272,7 @@ fn describe(text: &str) -> Facts {
 }
 
 /// the newest transcript of each directory, the earlier directory's when two are as new
-fn newest(dirs: &[String]) -> Option<String> {
+fn newest(dirs: &[String]) -> std::io::Result<Option<String>> {
     let mut best = None;
     for dir in dirs {
         for name in names(dir) {
@@ -279,15 +280,13 @@ fn newest(dirs: &[String]) -> Option<String> {
                 continue;
             }
             let file = join(dir, &name);
-            let Ok(at) = fs::metadata(&file).and_then(|stats| stats.modified()) else {
-                continue;
-            };
+            let at = fs::metadata(&file)?.modified()?;
             if best.as_ref().is_none_or(|(newest, _)| at > *newest) {
                 best = Some((at, file));
             }
         }
     }
-    best.map(|(_, file)| file)
+    Ok(best.map(|(_, file)| file))
 }
 
 pub fn find(cwd: &str, top: &str, id: Option<&str>) -> Result<Conversation> {
@@ -309,7 +308,7 @@ pub fn find(cwd: &str, top: &str, id: Option<&str>) -> Result<Conversation> {
             .find(|file| exists(file))
             .ok_or_else(|| Error::failed(format!("no Claude Code session {id} under {projects}")))?
     } else {
-        newest(&dirs).ok_or_else(|| {
+        newest(&dirs)?.ok_or_else(|| {
             Error::failed(format!("no Claude Code session for {top} under {projects} (start one with `claude` first, or pass --session <id>)"))
         })?
     };
@@ -356,7 +355,7 @@ pub fn stage(session: &Conversation, map: &PathMap) -> Result<Vec<Staged>> {
         transcript(&session.file)?,
     )];
     if let Some(extra) = &session.extra {
-        for rel in walk(extra) {
+        for rel in walk(extra)? {
             let path = join(extra, &rel);
             let contents = if is_transcript(&rel) {
                 transcript(&path)?.into_bytes()
@@ -579,6 +578,7 @@ mod tests {
             ["$HOME", "${HOME}"]
         );
         assert_eq!(named("/Users/me/x"), ["/Users/me/x"]);
+        assert!(named(&"a".repeat(1 << 20)).is_empty(), "in one pass");
         assert!(named("/repo/a.sh /usr/bin/env /tmp a/b / /dev/null 2>/dev/null").is_empty());
     }
 

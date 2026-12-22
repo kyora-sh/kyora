@@ -5,6 +5,38 @@ use serde_json::Value;
 
 use super::paths::rebase;
 
+/// JSON as JavaScript reads it: half a surrogate pair (an emoji cut in two) is no error, it becomes U+FFFD
+pub fn lenient(text: &str) -> Option<Value> {
+    let strict = serde_json::from_str(text).ok();
+    strict.or_else(|| serde_json::from_str(&paired(text)).ok())
+}
+
+fn paired(text: &str) -> String {
+    let unit = |at: usize| {
+        let digits = text.get(at..at + 6)?.strip_prefix("\\u")?;
+        u16::from_str_radix(digits, 16).ok()
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(found) = text[at..].find('\\') {
+        out.push_str(&text[at..at + found]);
+        at += found;
+        let (escape, length) = match (unit(at), unit(at + 6)) {
+            (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF)) => (&text[at..at + 12], 12),
+            (Some(0xD800..=0xDFFF), _) => ("\\ufffd", 6),
+            _ => {
+                let escaped = text[at + 1..].chars().next();
+                let length = 1 + escaped.map_or(0, char::len_utf8);
+                (&text[at..at + length], length)
+            }
+        };
+        out.push_str(escape);
+        at += length;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 /// a JSON object as it is written: its fields and where their values are in the text
 pub struct Entry<'a> {
     text: &'a str,
@@ -178,6 +210,17 @@ mod tests {
             to: &moved("/repo", "/work"),
         }
         .over(text)
+    }
+
+    #[test]
+    fn half_a_surrogate_pair_is_no_error() {
+        let read = |text: &str| lenient(text).unwrap();
+        assert_eq!(read(r#""\ud83d\ude00 \ud83d x""#), "😀 \u{fffd} x");
+        assert_eq!(
+            read(r#""\\ud83d \ude00\ud83d""#),
+            "\\ud83d \u{fffd}\u{fffd}"
+        );
+        assert_eq!(lenient(r#"{"a":"\ud83d""#), None);
     }
 
     #[test]

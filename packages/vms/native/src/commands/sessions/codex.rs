@@ -15,7 +15,13 @@ fn codex_home() -> String {
 }
 
 pub fn rollout_id(name: &str) -> Option<&str> {
-    let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let is =
+        |part: Option<&str>, text: &str| part.is_some_and(|part| part.eq_ignore_ascii_case(text));
+    let end = name.len().checked_sub(".jsonl".len())?;
+    if !is(name.get(..8), "rollout-") || !is(name.get(end..), ".jsonl") {
+        return None;
+    }
+    let stem = name.get(8..end)?;
     let at = stem.len().checked_sub(36)?;
     let time = stem.get(..at)?.strip_suffix('-')?;
     let id = stem.get(at..)?;
@@ -39,7 +45,7 @@ pub fn find(top: &str, id: Option<&str>) -> Result<Conversation> {
     }
     let sessions = join(&codex_home(), "sessions");
     let mut best = None;
-    for rel in walk(&sessions) {
+    for rel in walk(&sessions)? {
         let Some(found) = rollout_id(basename(&rel)) else {
             continue;
         };
@@ -155,6 +161,7 @@ mod tests {
             rollout_id(&format!("rollout-2026-12-01T10-00-00-{id}.jsonl")),
             Some(id)
         );
+        assert_eq!(rollout_id(&format!("ROLLOUT-x-{id}.JSONL")), Some(id));
         for name in [
             format!("rollout-{id}.jsonl"),
             format!("rollout-x-{id}.json"),

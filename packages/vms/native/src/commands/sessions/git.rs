@@ -45,7 +45,10 @@ fn command(args: &[&str], dir: &str) -> Command {
     command
         .args(["-c", "core.fsmonitor=false"])
         .args(args)
-        .current_dir(dir);
+        .current_dir(dir)
+        // no index.lock from a refresh, which would block the user's own git, and no prompt
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 

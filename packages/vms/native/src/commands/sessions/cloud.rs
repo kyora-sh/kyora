@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::agents::Agent;
 use crate::core::client::{Api, LONG, encode};
-use crate::core::output::Result;
+use crate::core::output::{Error, Result};
 
 /// kyora cloud's sessions API
 
@@ -34,9 +34,13 @@ pub async fn get_session(api: &Api, id: &str) -> Result<Value> {
     call(api, "read the session", Method::GET, session(id), None).await
 }
 
-pub async fn update_session(api: &Api, id: &str, change: Value) -> Result<Value> {
-    let action = "update the session";
-    call(api, action, Method::PATCH, session(id), Some(change)).await
+pub async fn update_session(api: &Api, id: &str, change: Value) -> Result<()> {
+    api.request("update the session", Method::PATCH, session(id))
+        .timeout(LONG)
+        .body_json(change)
+        .send()
+        .await?;
+    Ok(())
 }
 
 /// ends it, destroying its sandbox: the token stops working, and the slots it held are released
@@ -61,10 +65,8 @@ fn credential(provider: Agent, name: &str) -> String {
 pub async fn list_credentials(api: &Api) -> Result<Vec<Value>> {
     let path = "/v1/credentials".into();
     let answer = call(api, "list credentials", Method::GET, path, None).await?;
-    Ok(answer["credentials"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default())
+    let credentials = answer["credentials"].as_array().cloned();
+    credentials.ok_or_else(|| Error::failed("list credentials: the answer has no credentials"))
 }
 
 pub async fn put_credential(api: &Api, provider: Agent, name: &str, body: Value) -> Result<Value> {

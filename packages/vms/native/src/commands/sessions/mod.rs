@@ -137,7 +137,9 @@ pub async fn main(group: &str, args: &[String]) -> Result<i32> {
     let parsed = args::parse(&words, OPTIONS, true).map_err(usage)?;
     let values = parsed.values;
     let (verb, rest) = match parsed.positionals.split_first() {
-        Some((verb, rest)) if verb != "help" && !values.has("help") => (verb.as_str(), rest),
+        Some((verb, rest)) if !["", "help"].contains(&verb.as_str()) && !values.has("help") => {
+            (verb.as_str(), rest)
+        }
         _ => {
             output::println(HELP);
             return Ok(0);
@@ -177,7 +179,7 @@ pub async fn main(group: &str, args: &[String]) -> Result<i32> {
 
     let api = Api::new(&config::load()?);
     let name = rest.first().cloned();
-    let repo = || git::repo_top(&absolute(values.text("repo").unwrap_or("."))).ok();
+    let repo = || git::repo_top(values.text("repo").unwrap_or(".")).ok();
     let json = values.has("json");
     match verb {
         "up" | "detach" => {
@@ -284,14 +286,9 @@ fn up_options(values: &Values, name: Option<String>) -> Result<up::Options> {
         }
         spec.insert("image".into(), image.into());
     }
-    let wait = match values.text("wait") {
-        Some(_) if values.has("no-wait") => {
-            return Err(usage("--wait and --no-wait don't go together"));
-        }
-        _ if values.has("no-wait") => 0,
-        Some(wait) => parse_seconds(wait, "--wait")?,
-        None => DEFAULT_WAIT_S,
-    };
+    if values.has("no-wait") && values.has("wait") {
+        return Err(usage("--wait and --no-wait don't go together"));
+    }
     let git_depth = match values.text("git-depth") {
         None => DEFAULT_DEPTH,
         Some("0") => 0,
@@ -306,6 +303,11 @@ fn up_options(values: &Values, name: Option<String>) -> Result<up::Options> {
             "--checkpoint must be at least {CHECKPOINT_MIN_S}s"
         )));
     }
+    let wait = match values.text("wait") {
+        _ if values.has("no-wait") => 0,
+        Some(wait) => parse_seconds(wait, "--wait")?,
+        None => DEFAULT_WAIT_S,
+    };
     Ok(up::Options {
         repo: values.text("repo").unwrap_or(".").to_owned(),
         session: text("session"),

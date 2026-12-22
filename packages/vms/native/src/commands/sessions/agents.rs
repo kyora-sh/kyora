@@ -210,37 +210,42 @@ pub fn exists(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// a directory's names, sorted
+pub fn listing(dir: &str) -> std::io::Result<Vec<String>> {
+    let mut names = fs::read_dir(dir)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect::<std::io::Result<Vec<String>>>()?;
+    names.sort();
+    Ok(names)
+}
+
 /// a directory's names, sorted; none when it can't be read
 pub fn names(dir: &str) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
-        .collect();
-    names.sort();
-    names
+    listing(dir).unwrap_or_default()
 }
 
-/// every file under `dir`, relative to it
-pub fn walk(dir: &str) -> Vec<String> {
+/// every file under `dir`, relative to it; a directory that can't be read has none
+pub fn walk(dir: &str) -> std::io::Result<Vec<String>> {
     let mut found = Vec::new();
-    walk_into(dir, "", &mut found);
-    found
+    walk_into(dir, "", &mut found)?;
+    Ok(found)
 }
 
-fn walk_into(dir: &str, prefix: &str, found: &mut Vec<String>) {
+fn walk_into(dir: &str, prefix: &str, found: &mut Vec<String>) -> std::io::Result<()> {
     for name in names(&join(dir, prefix)) {
         let rel = if prefix.is_empty() {
             name
         } else {
             format!("{prefix}/{name}")
         };
-        match fs::symlink_metadata(join(dir, &rel)) {
-            Ok(stats) if stats.is_dir() => walk_into(dir, &rel, found),
-            Ok(stats) if stats.is_file() => found.push(rel),
-            _ => {}
+        let stats = fs::symlink_metadata(join(dir, &rel))?;
+        if stats.is_dir() {
+            walk_into(dir, &rel, found)?;
+        } else if stats.is_file() {
+            found.push(rel);
         }
     }
+    Ok(())
 }
 
 pub fn real(path: &str) -> Option<String> {
@@ -360,7 +365,7 @@ pub fn restore(
 
 /// a conversation's directory, its transcripts changed like the main one
 fn copy_extra(from: &str, to: &str, change: impl Fn(String) -> String) -> Result<()> {
-    for rel in walk(from) {
+    for rel in walk(from)? {
         let source = join(from, &rel);
         let contents = if is_transcript(&rel) {
             change(read_text(&source)?).into_bytes()

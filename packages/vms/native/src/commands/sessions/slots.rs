@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
-use super::agents::{Agent, env, home, names, read_text, sha256, write_atomic};
+use super::agents::{Agent, env, home, listing, names, read_text, sha256, write_atomic};
 use super::paths::join;
 use crate::core::output::{Error, Result};
 use crate::core::units::now_ms;
@@ -54,8 +54,14 @@ pub fn read(provider: Agent, name: &str) -> Result<Option<Slot>> {
     else {
         return Ok(None);
     };
+    if !meta.is_object() {
+        let id = provider.id();
+        return Err(Error::failed(format!(
+            "slot {id}/{name}: slot.json is no object"
+        )));
+    }
     let mut files = BTreeMap::new();
-    for file in names(&dir) {
+    for file in listing(&dir)? {
         if file != "slot.json" && !file.ends_with(".tmp") {
             let contents = read_text(&join(&dir, &file))?;
             files.insert(file, contents);
@@ -104,7 +110,7 @@ pub fn mark_cloud_owned(provider: Agent, name: &str, fingerprint: &str) -> Resul
 /// the broker let go of it: kyora-switch's again. A slot that is gone needs no clearing.
 pub fn clear_cloud_owned(provider: Agent, name: &str) -> Result<()> {
     let dir = dir(provider, name)?;
-    if !super::agents::exists(&join(&dir, "slot.json")) {
+    if !std::path::Path::new(&join(&dir, "slot.json")).exists() {
         return Ok(());
     }
     rewrite_meta(&dir, |meta| {

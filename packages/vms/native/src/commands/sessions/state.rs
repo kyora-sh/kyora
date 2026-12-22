@@ -18,8 +18,9 @@ impl State {
         self.opt(field).unwrap_or_default()
     }
 
+    /// a text that is there and not empty
     pub fn opt(&self, field: &str) -> Option<&str> {
-        self.0.get(field)?.as_str()
+        self.0.get(field)?.as_str().filter(|text| !text.is_empty())
     }
 
     /// a text inside an object, such as the transcript's `file` in `local`

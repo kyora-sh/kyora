@@ -133,7 +133,8 @@ impl RemoteState {
 
     /// the current export generation, None before the first
     pub fn export(&self) -> Option<u64> {
-        self.text("export")?.parse().ok()
+        let generation = self.number("export")?;
+        (generation >= 0.0 && generation.fract() == 0.0).then_some(generation as u64)
     }
 
     fn word(&self, key: &str) -> &str {
@@ -245,6 +246,14 @@ mod tests {
             literal(help, "export const SESSION_HELP = `"),
             super::super::HELP
         );
+    }
+
+    #[test]
+    fn generations_are_whole_numbers() {
+        let export = |text: &str| RemoteState::parse(&format!("export={text}")).export();
+        assert_eq!(export("2.0"), Some(2));
+        assert_eq!(export(""), None);
+        assert_eq!(export("-1"), None);
     }
 
     #[test]

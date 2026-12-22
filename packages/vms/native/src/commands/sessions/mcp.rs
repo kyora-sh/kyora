@@ -59,7 +59,7 @@ fn pattern(text: &str) -> Regex {
 /// what a token looks like on a command line: the common prefixes, a bearer, a JWT
 static SECRET_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(gh[pousr]_[A-Za-z0-9]{8,}|github_pat_|glpat-|sk-[A-Za-z0-9_-]{8,}|sk_live_|rk_live_|xox[abprs]-|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|lin_api_|Bearer\s+\S{6,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})",
+        r"(gh[pousr]_[A-Za-z0-9]{8,}|github_pat_|glpat-|sk-[A-Za-z0-9_-]{8,}|sk_live_|rk_live_|xox[abprs]-|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|lin_api_|Bearer[\s\x{a0}]+\S{6,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})",
     )
 });
 /// a flag or assignment whose value is a secret
@@ -177,11 +177,16 @@ pub fn portable(
         }
         let mut server = server.clone();
         for field in ["env", "headers"] {
-            let Some(values) = server.get(field).and_then(Value::as_object) else {
-                continue;
+            let values = match server.get(field) {
+                Some(Value::Object(values)) => values.clone(),
+                Some(Value::Array(values)) => (0..)
+                    .map(|at: usize| at.to_string())
+                    .zip(values.iter().cloned())
+                    .collect(),
+                _ => continue,
             };
             let (clean, literal): (Map<String, Value>, Map<String, Value>) =
-                values.clone().into_iter().partition(|(_, value)| {
+                values.into_iter().partition(|(_, value)| {
                     value.as_str().is_some_and(|value| VARIABLE.is_match(value))
                 });
             if !literal.is_empty() {
@@ -265,6 +270,23 @@ mod tests {
         ] {
             assert_eq!(secret(fine), None, "{fine:?}");
         }
+    }
+
+    #[test]
+    fn values_of_their_own_stay_here_whatever_holds_them() {
+        let config = json!({ "mcpServers": {
+            "a": { "command": "npx", "headers": ["literal"], "env": { "K": "literal", "T": "${T}" } },
+            "b": { "command": "npx", "args": ["Bearer\u{a0}sample-value"] },
+        } });
+        let user = json!({ "enableAllProjectMcpServers": true });
+        let approval = Approval::new(user.as_object(), None, None);
+        let mut dropped = Vec::new();
+        let kept = portable(config.as_object(), "/repo", &mut dropped, &approval);
+        assert_eq!(
+            Value::from(kept),
+            json!({ "a": { "command": "npx", "headers": {}, "env": { "T": "${T}" } } })
+        );
+        assert_eq!(dropped.len(), 3, "{dropped:?}");
     }
 
     #[test]

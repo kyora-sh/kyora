@@ -11,13 +11,12 @@ use crate::core::units::relative_time;
 
 pub async fn status(api: &Api, name: Option<&str>, repo: Option<&str>, json: bool) -> Result<i32> {
     let state = state::resolve(name, repo)?;
-    let mut newer = Vec::new();
     let mut cloud = Value::Null;
-    if is_cloud_session(api, &state).await? {
+    let is_cloud = is_cloud_session(api, &state).await?;
+    if is_cloud {
         cloud = cloud::get_session(api, state.text("id"))
             .await
             .unwrap_or_else(|error| json!({ "error": error.to_string() }));
-        newer = behind(&cloud::list_credentials(api).await.unwrap_or_default());
     }
     let remote = if state.is_driven_from_cloud() {
         remote_state(api, state.sandbox()).await
@@ -26,6 +25,11 @@ pub async fn status(api: &Api, name: Option<&str>, repo: Option<&str>, json: boo
     };
     let resumed_here = is_resumed_here(&state);
     let rotated = rotated(&state);
+    let newer = if is_cloud {
+        behind(&cloud::list_credentials(api).await.unwrap_or_default())
+    } else {
+        Vec::new()
+    };
     if json {
         print_json(&json!({
             "session": state.0,
@@ -156,7 +160,6 @@ pub async fn attach(api: &Api, name: Option<&str>, repo: Option<&str>, raw: bool
     let name = state.name();
     let exec = state
         .opt("exec")
-        .filter(|exec| !exec.is_empty())
         .ok_or_else(|| Error::failed(format!("{name} has no running command to attach to")))?;
     let interrupt = Interrupt::new();
     note(format_args!(

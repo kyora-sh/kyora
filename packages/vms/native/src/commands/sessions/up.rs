@@ -427,7 +427,7 @@ impl Trip<'_> {
             "repo": top,
             "agent": agent.id(),
             "agentSession": local.id,
-            "local": { "id": local.id, "file": local.file, "extra": local.extra, "hash": sha256(std::fs::read(&local.file)?) },
+            "local": { "id": local.id, "file": local.file, "extra": local.extra, "hash": std::fs::read(&local.file).ok().map(sha256) },
             "remoteFiles": { "file": file, "extra": extra },
             "map": { "local": map.local, "remote": map.remote },
             "mode": mode,

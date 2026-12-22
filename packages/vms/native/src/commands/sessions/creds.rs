@@ -157,7 +157,8 @@ pub async fn sync(api: &Api, options: &Sync) -> Result<i32> {
     };
     if let Some((kind, name)) = &options.stdin {
         let text = stdin_text().await?;
-        let value = text.trim();
+        // PowerShell starts what it pipes with a byte order mark
+        let value = text.trim_start_matches('\u{feff}').trim();
         if value.is_empty() {
             return Err(Error::failed(
                 "nothing on stdin: pipe the token in, e.g. `claude setup-token | kyora session creds sync --setup-token --name ci`",
@@ -315,7 +316,7 @@ pub async fn give_back(
         let local = slots::read(provider, name)?;
         let returned = cloud::return_credential(api, provider, name).await?;
         let credential = &returned["credential"];
-        let value = returned["value"].as_str().unwrap_or_default();
+        let value = returned["value"].as_str();
         state::remember_return(&key, credential["version"].clone())?;
         let file = match provider {
             Agent::Claude => "credentials.json",
@@ -331,7 +332,8 @@ pub async fn give_back(
                 .and_then(Value::as_str)
                 .is_some_and(|uploaded| !uploaded.is_empty() && uploaded != here);
             if credential["kind"] != "oauth"
-                || local.files.get(file).is_some_and(|text| text == value)
+                || value
+                    .is_some_and(|value| local.files.get(file).is_some_and(|text| text == value))
             {
                 state::forget_upload(&key)?;
                 (false, "the slot already holds it")
@@ -342,6 +344,8 @@ pub async fn give_back(
                     "the local login changed while in use by kyora cloud; log in again, or use --force to keep the cloud login",
                 )
             } else {
+                let value = value
+                    .ok_or_else(|| Error::failed("kyora cloud returned no login to write back"))?;
                 slots::write_back(provider, name, file, value)?;
                 state::forget_upload(&key)?;
                 (true, "the slot holds the latest cloud login")

@@ -7,6 +7,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::claude::cut;
+use super::jsonl::lenient;
 use crate::commands::vms::stream::{self, Command, Lines, Offsets};
 use crate::core::client::{Api, detail, pause};
 use crate::core::output::{Error, Result, note, print};
@@ -144,7 +145,7 @@ fn joined(lines: Vec<String>) -> Option<String> {
 /// One line of Claude Code's stream-json as text for a person, or None for one with nothing to
 /// show. What it doesn't know (another agent's text) comes out as it is.
 fn render(line: &str) -> Option<String> {
-    let event: Value = serde_json::from_str(line).unwrap_or_default();
+    let event = lenient(line).unwrap_or_default();
     let Some(kind) = event["type"].as_str() else {
         return Some(line.to_owned());
     };
@@ -371,6 +372,7 @@ mod tests {
         assert_eq!(shown("plain"), "plain");
         assert_eq!(shown(r#"{"no":"type"}"#), r#"{"no":"type"}"#);
         assert_eq!(shown(r#"{"type":"other"}"#), "(nothing)");
+        assert_eq!(shown(r#"{"type":"other","text":"\ud83d"}"#), "(nothing)");
         assert_eq!(
             shown(r#"{"type":"system","subtype":"init","session_id":"s"}"#),
             "── s ·"

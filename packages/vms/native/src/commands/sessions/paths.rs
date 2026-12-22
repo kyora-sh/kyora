@@ -91,7 +91,11 @@ pub fn rebase(path: &str, from: &str, to: &str) -> Option<String> {
 
 /// joined and normalised as Node's path.join does it
 pub fn join(base: &str, rel: &str) -> String {
-    normal(&format!("{base}/{rel}"))
+    if base.is_empty() {
+        normal(rel)
+    } else {
+        normal(&format!("{base}/{rel}"))
+    }
 }
 
 fn normal(path: &str) -> String {
