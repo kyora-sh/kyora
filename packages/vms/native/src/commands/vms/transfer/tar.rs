@@ -415,10 +415,7 @@ mod tests {
             (long, 1, 1_700_000_000)
         );
         let link = reader.next().unwrap().unwrap();
-        assert_eq!(
-            (link.kind, link.link, link.mtime),
-            (Kind::Symlink, up, -5)
-        );
+        assert_eq!((link.kind, link.link, link.mtime), (Kind::Symlink, up, -5));
         assert_eq!(reader.next().unwrap().unwrap().size, 10 << 30);
     }
 

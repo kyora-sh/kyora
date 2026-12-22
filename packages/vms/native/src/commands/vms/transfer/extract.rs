@@ -287,7 +287,11 @@ pub fn extract(
     rename: &mut dyn FnMut(&str) -> String,
     check: Option<&Check>,
 ) -> std::result::Result<Extracted, Failure> {
-    let check = || check.map_or(Ok(()), |check| check()).map_err(Failure::Other);
+    let check = || {
+        check
+            .map_or(Ok(()), |check| check())
+            .map_err(Failure::Other)
+    };
     let local = |call| move |error| Failure::Other(failed(call, dest)(error));
     check()?;
     std::fs::create_dir_all(dest).map_err(local("mkdir"))?;
@@ -359,7 +363,10 @@ mod tests {
             ("bin/tool", Kind::File, 0o6777, "#!/bin/sh\n"),
             ("data.txt", Kind::File, 0o666, "d"),
         ];
-        assert_eq!(unpack(&entries, dir.path()).written, ["bin/tool", "data.txt"]);
+        assert_eq!(
+            unpack(&entries, dir.path()).written,
+            ["bin/tool", "data.txt"]
+        );
         assert_eq!(mode(&dir.path().join("bin/tool")), 0o755);
         assert_eq!(mode(&dir.path().join("data.txt")), 0o644);
     }

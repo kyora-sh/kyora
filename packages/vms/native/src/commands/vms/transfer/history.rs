@@ -1,4 +1,5 @@
 use super::pack::{Entry, GitOptions, Listing, Mode, git, git_command};
+use crate::commands::vms::stream::{Command, collect, timeout_grace};
 use crate::core::client::Api;
 use crate::core::config::env;
 use crate::core::output::{Error, Result};
@@ -104,9 +105,13 @@ fn clean_remote_url(raw: &str) -> Option<String> {
         }
         let url = Url::parse(url).ok()?;
         let host = url.host_str().filter(|host| !host.is_empty())?;
-        let git = scheme == "ssh" && url.username() == "git" && url.password().unwrap_or("").is_empty();
+        let git =
+            scheme == "ssh" && url.username() == "git" && url.password().unwrap_or("").is_empty();
         let user = if git { "git@" } else { "" };
-        let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
+        let port = url
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
         format!("{scheme}://{user}{host}{port}{}", url.path())
     } else {
         // a remote helper (ext::, fd::) or a local path
@@ -150,17 +155,13 @@ fn count(n: usize, what: &str) -> String {
 }
 
 /// stdout of a git command that has to work
-async fn git_out(
-    args: &[&str],
-    cwd: &Path,
-    what: &str,
-    options: GitOptions<'_>,
-) -> Result<String> {
+async fn git_out(args: &[&str], cwd: &Path, what: &str, options: GitOptions<'_>) -> Result<String> {
     let done = git(args, cwd, options).await?;
     if done.ok {
         return Ok(done.stdout);
     }
-    let said = first_line(&done.stderr).map_or_else(|| format!("git {} failed", args[0]), str::to_owned);
+    let said =
+        first_line(&done.stderr).map_or_else(|| format!("git {} failed", args[0]), str::to_owned);
     Err(refused(format_args!("{what} failed: {said}")))
 }
 
@@ -279,7 +280,9 @@ impl Index {
             }
         }
         let tagged = git_out(&["ls-files", "-z", "-t"], top, "reading the index", options).await?;
-        let skipped = tagged.split('\0').filter_map(|entry| entry.strip_prefix("S "));
+        let skipped = tagged
+            .split('\0')
+            .filter_map(|entry| entry.strip_prefix("S "));
         index.skip = skipped.map(str::to_owned).collect();
         Ok(index)
     }
@@ -330,7 +333,12 @@ async fn within_depth(
     depth: u64,
     options: GitOptions<'_>,
 ) -> Result<Parents> {
-    const WALK: [&str; 4] = ["--no-replace-objects", "rev-list", "--parents", "--topo-order"];
+    const WALK: [&str; 4] = [
+        "--no-replace-objects",
+        "rev-list",
+        "--parents",
+        "--topo-order",
+    ];
     let args = [&WALK[..], &[head]].concat();
     let mut kept = Parents::new();
     let mut distance = HashMap::from([(head.to_owned(), 0)]);
@@ -341,10 +349,17 @@ async fn within_depth(
             return !open.is_empty();
         };
         open.remove(&commit);
-        if let Some(steps) = distance.get(&commit).copied().filter(|steps| *steps < depth) {
+        if let Some(steps) = distance
+            .get(&commit)
+            .copied()
+            .filter(|steps| *steps < depth)
+        {
             let parents: Vec<String> = ids.collect();
             for parent in &parents {
-                if distance.get(parent).is_some_and(|known| *known <= steps + 1) {
+                if distance
+                    .get(parent)
+                    .is_some_and(|known| *known <= steps + 1)
+                {
                     continue;
                 }
                 distance.insert(parent.clone(), steps + 1);
@@ -375,8 +390,9 @@ impl Selection {
         options: GitOptions<'_>,
     ) -> Result<Self> {
         let find = async |path| {
-            let found = git_out(&["rev-parse", "--git-path", path], top, "finding the repo", options);
-            Ok::<_, Error>(super::fs::resolve(top, found.await?.trim()))
+            let args = ["rev-parse", "--git-path", path];
+            let found = git_out(&args, top, "finding the repo", options).await?;
+            Ok::<_, Error>(super::fs::resolve(top, found.trim()))
         };
         let objects = find("objects").await?;
         let source_cut = std::fs::read_to_string(find("shallow").await?).unwrap_or_default();
@@ -419,7 +435,9 @@ impl Selection {
         let (mut orphaned, mut split) = (Vec::new(), Vec::new());
         if bounded {
             let reached = reach(&commits, &shallow, [Some(head), base].into_iter().flatten());
-            let lost = commits.keys().filter(|commit| !reached.contains(commit.as_str()));
+            let lost = commits
+                .keys()
+                .filter(|commit| !reached.contains(commit.as_str()));
             orphaned = lost.cloned().collect();
             let halves = shallow.iter().map(|commit| {
                 let (cut, kept) = commits[commit].iter().cloned().partition(outside);
@@ -469,7 +487,9 @@ fn longest(head: &str, commits: &Parents) -> u64 {
     let mut level = vec![head];
     let mut steps = 0;
     loop {
-        let parents = (level.iter()).filter_map(|commit| commits.get(*commit)).flatten();
+        let parents = (level.iter())
+            .filter_map(|commit| commits.get(*commit))
+            .flatten();
         let next: Vec<&str> = parents
             .map(String::as_str)
             .filter(|parent| commits.contains_key(*parent) && seen.insert(parent))
@@ -515,7 +535,9 @@ async fn cannot_cut(
         ),
         None => format!("the history would be cut so that {missing}"),
     };
-    let depth = depth.unwrap_or(0).max(longest(head, &selection.commits) + 1);
+    let depth = depth
+        .unwrap_or(0)
+        .max(longest(head, &selection.commits) + 1);
     let sha = base.map(|base| base.sha.as_str());
     let wider = Selection::new(top, head, sha, Some(depth), options).await?;
     let fix = if wider.orphaned.is_empty() {
@@ -525,7 +547,10 @@ async fn cannot_cut(
     } else {
         "Send".to_owned()
     };
-    let flag = base.map_or_else(|| "--git".to_owned(), |base| format!("--git-base {}", base.rev));
+    let flag = base.map_or_else(
+        || "--git".to_owned(),
+        |base| format!("--git-base {}", base.rev),
+    );
     Ok(Error::failed(format!(
         "{flag}: {why}. {fix} all of HEAD's history with --git"
     )))
@@ -542,7 +567,12 @@ fn too_big(what: &str, bytes: u64, most: u64, verb: &str) -> Error {
 /// The objects' size on disk says early when all of HEAD's history could not fit, before any of it is copied. Twice the
 /// limit, since loose objects weigh more there than in a pack; the bundle itself is held to the limit exactly.
 async fn refuse_early(top: &Path, head: &str, most: u64, options: GitOptions<'_>) -> Result<()> {
-    let usage = git(&["rev-list", "--objects", "--disk-usage", head], top, options).await?;
+    let usage = git(
+        &["rev-list", "--objects", "--disk-usage", head],
+        top,
+        options,
+    )
+    .await?;
     let bytes = usage.stdout.trim().parse::<u64>().ok();
     match bytes.filter(|bytes| usage.ok && *bytes > most.saturating_mul(2)) {
         Some(bytes) => Err(too_big("HEAD's history", bytes, most, "is about")),
@@ -614,9 +644,13 @@ async fn verify_bundle(
         .filter_map(|line| line.split(' ').next())
         .filter(|id| !id.is_empty())
         .collect();
-    let (tips, others): (Vec<&str>, Vec<&str>) =
-        targets.into_iter().partition(|id| commits.contains_key(*id));
-    let strays: Vec<&str> = others.into_iter().filter(|id| !blobs.contains(id)).collect();
+    let (tips, others): (Vec<&str>, Vec<&str>) = targets
+        .into_iter()
+        .partition(|id| commits.contains_key(*id));
+    let strays: Vec<&str> = others
+        .into_iter()
+        .filter(|id| !blobs.contains(id))
+        .collect();
     let mut found = Vec::new();
     if !outside.is_empty() {
         let ids: Vec<&str> = outside.iter().map(String::as_str).collect();
@@ -682,7 +716,13 @@ pub async fn prepare(
         cancel,
         ..GitOptions::default()
     };
-    let top = git_out(&["rev-parse", "--show-toplevel"], dir, "finding the repo", mine).await?;
+    let top = git_out(
+        &["rev-parse", "--show-toplevel"],
+        dir,
+        "finding the repo",
+        mine,
+    )
+    .await?;
     let top = Path::new(top.trim());
     if top.canonicalize()? != dir.canonicalize()? {
         return Err(refused(format_args!(
@@ -741,7 +781,9 @@ pub async fn prepare(
         None => Index::read(top, mine).await?,
     };
 
-    let files = tempfile::Builder::new().prefix("kyora-vms-git-").tempdir()?;
+    let files = tempfile::Builder::new()
+        .prefix("kyora-vms-git-")
+        .tempdir()?;
     let tmp = files.path();
     let own = GitOptions {
         cancel,
@@ -749,7 +791,13 @@ pub async fn prepare(
         stdin: None,
     };
     let repo = tmp.join("history.git");
-    init(&repo, &object_format, "making a repository for the history", own).await?;
+    init(
+        &repo,
+        &object_format,
+        "making a repository for the history",
+        own,
+    )
+    .await?;
     let repo_arg = &*repo.to_string_lossy();
     // the source's objects, borrowed rather than copied; the refs and the shallow list decide what gets packed
     std::fs::write(
@@ -763,7 +811,9 @@ pub async fn prepare(
     if let Some(base) = &base {
         refs.insert(base.name.clone(), &base.sha);
     }
-    refs.extend((blobs.iter().enumerate()).map(|(n, blob)| (format!("refs/kyora/index/{n}"), *blob)));
+    refs.extend(
+        (blobs.iter().enumerate()).map(|(n, blob)| (format!("refs/kyora/index/{n}"), *blob)),
+    );
     let updates = lines(refs.iter().map(|(name, id)| format!("update {name} {id}")));
     let stdin = GitOptions {
         stdin: Some(&updates),
@@ -779,7 +829,14 @@ pub async fn prepare(
     std::fs::create_dir(&import)?;
     let bundle = import.join("history.bundle");
     let bundle_arg = &*bundle.to_string_lossy();
-    let args = ["--git-dir", repo_arg, "bundle", "create", bundle_arg, "--all"];
+    let args = [
+        "--git-dir",
+        repo_arg,
+        "bundle",
+        "create",
+        bundle_arg,
+        "--all",
+    ];
     git_out(&args, tmp, "bundling the history", own).await?;
     let bytes = bundle.metadata()?.len();
     if bytes > options.max_bytes {
@@ -794,9 +851,15 @@ pub async fn prepare(
     let commits = verify_bundle(&bundle, &selection, &blobs, &object_format, tmp, own).await?;
 
     let on_branch = branch.iter().map(|branch| format!("{head} {branch}"));
-    let other = base.iter().filter(|base| branch.as_ref() != Some(&base.name));
+    let other = base
+        .iter()
+        .filter(|base| branch.as_ref() != Some(&base.name));
     let sandbox_refs = on_branch.chain(other.map(|base| format!("{} {}", base.sha, base.name)));
-    let paths = |list: &[String]| list.iter().map(|path| format!("{path}\0")).collect::<String>();
+    let paths = |list: &[String]| {
+        list.iter()
+            .map(|path| format!("{path}\0"))
+            .collect::<String>()
+    };
     // `git update-index -z --index-info`: mode SP blob TAB path NUL
     let staged = (index.staged.iter())
         .map(|entry| format!("{} {}\t{}\0", entry.mode, entry.blob, entry.path))
@@ -809,7 +872,10 @@ pub async fn prepare(
         ("unstage", paths(&index.unstaged)),
         ("skip-worktree", paths(&index.skip)),
     ];
-    let mut entries = vec![Entry::read(format!("{IMPORT}/history.bundle"), bundle.clone())?];
+    let mut entries = vec![Entry::read(
+        format!("{IMPORT}/history.bundle"),
+        bundle.clone(),
+    )?];
     for (name, content) in contents {
         let path = import.join(name);
         std::fs::write(&path, content)?;
@@ -859,7 +925,8 @@ impl History {
     /// --json's account of the history that went up
     pub fn event(&self) -> Map<String, Value> {
         let base = self.base.as_ref();
-        let base = base.map(|base| json!({ "rev": base.rev, "commit": base.sha, "ref": base.name }));
+        let base =
+            base.map(|base| json!({ "rev": base.rev, "commit": base.sha, "ref": base.name }));
         let event = json!({
             "bytes": self.bytes,
             "commits": self.commits,

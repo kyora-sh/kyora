@@ -5,9 +5,9 @@ use std::collections::{HashMap, HashSet};
 fn is_unsafe(name: &str) -> bool {
     name.starts_with('/')
         || name.split('/').any(|part| part == "..")
-        || name.chars().any(|c| {
-            matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c <= '\u{1f}'
-        })
+        || name
+            .chars()
+            .any(|c| matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c <= '\u{1f}')
 }
 
 /// `con`, `nul.txt`, `com1 .log`: a device, whatever follows the first dot; `part` is lowercase
@@ -20,8 +20,10 @@ fn is_device(part: &str) -> bool {
             .or(stem.strip_prefix("lpt"))
             .is_some_and(|number| {
                 let mut number = number.chars();
-                matches!(number.next(), Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
-                    && number.next().is_none()
+                matches!(
+                    number.next(),
+                    Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')
+                ) && number.next().is_none()
             }),
     }
 }
@@ -108,10 +110,20 @@ mod tests {
             (entries.iter()).find_map(|(name, directory)| names.fault(name, *directory))
         };
         assert_eq!(
-            first(&[("src/main.rs", false), ("src", true), ("con.rs/console", false)]),
+            first(&[
+                ("src/main.rs", false),
+                ("src", true),
+                ("con.rs/console", false)
+            ]),
             Some("con.rs/console contains a reserved Windows name".into())
         );
-        for fine in ["console.log", "com10", "com", "aux1/nullable.c", "lpt\u{b9}x"] {
+        for fine in [
+            "console.log",
+            "com10",
+            "com",
+            "aux1/nullable.c",
+            "lpt\u{b9}x",
+        ] {
             assert_eq!(first(&[(fine, false)]), None, "{fine}");
         }
         for reserved in ["NUL", "nul.tar.gz", "a/Com1 .txt", "LPT\u{b2}", "a/... /b"] {
@@ -119,7 +131,10 @@ mod tests {
         }
         assert_eq!(
             first(&[("logs/12:30.txt", false)]),
-            Some("logs/12:30.txt is absolute, holds .. or a character no Windows name may hold".into())
+            Some(
+                "logs/12:30.txt is absolute, holds .. or a character no Windows name may hold"
+                    .into()
+            )
         );
         assert_eq!(
             first(&[("src/Readme.md", false), ("src/README.md", false)]),

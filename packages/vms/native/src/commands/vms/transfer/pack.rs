@@ -102,6 +102,7 @@ impl Listing {
     }
 
     /// keeps the entries whose path is wanted
+    #[cfg_attr(not(test), expect(dead_code, reason = "for sessions"))]
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
         Arc::make_mut(&mut self.entries).retain(|entry| keep(&entry.rel));
         self.settle();
@@ -115,8 +116,8 @@ impl Listing {
     /// why a Windows sandbox can't take these files: its agent's own rule, over the whole listing
     pub fn windows_fault(&self) -> Option<String> {
         let mut names = WindowsNames::default();
-        let fault =
-            (self.entries.iter()).find_map(|entry| names.fault(&entry.rel, entry.kind == Kind::Dir))?;
+        let fault = (self.entries.iter())
+            .find_map(|entry| names.fault(&entry.rel, entry.kind == Kind::Dir))?;
         Some(format!("a Windows sandbox can't take these files: {fault}"))
     }
 }
@@ -295,7 +296,13 @@ fn git_entries(dir: &Path, runtime: &Handle) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     let mut repos = vec![(dir.to_owned(), String::new())];
     while let Some((dir, prefix)) = repos.pop() {
-        const LIST: [&str; 5] = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+        const LIST: [&str; 5] = [
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ];
         let listed = runtime.block_on(git(&LIST, &dir, GitOptions::default()))?;
         if !listed.ok {
             return Err(Error::failed(format!(
@@ -397,7 +404,14 @@ pub fn pack<'a>(
             Kind::Dir => {
                 let name = format!("{}/", entry.rel);
                 let mode = entry.mode | 0o700;
-                tar::write_header(out, &Header { name: &name, mode, ..header })?;
+                tar::write_header(
+                    out,
+                    &Header {
+                        name: &name,
+                        mode,
+                        ..header
+                    },
+                )?;
             }
             Kind::Symlink => {
                 let Ok(target) = std::fs::read_link(&entry.abs) else {
@@ -411,7 +425,14 @@ pub fn pack<'a>(
                     ));
                     continue;
                 }
-                tar::write_header(out, &Header { link, mode: 0o777, ..header })?;
+                tar::write_header(
+                    out,
+                    &Header {
+                        link,
+                        mode: 0o777,
+                        ..header
+                    },
+                )?;
             }
             Kind::File => pack_file(entry, out, &mut buffer, warn)?,
             Kind::Hardlink | Kind::Other => {}
@@ -525,9 +546,18 @@ mod tests {
         std::fs::remove_file(root.join("gone.txt")).unwrap();
         let mut listing = list_files(root, true).await.unwrap();
         assert_eq!(listing.mode, Mode::Git);
-        let tracked = [".gitignore", "nested/inner.txt", "src/main.rs", "target/app", "untracked.txt"];
+        let tracked = [
+            ".gitignore",
+            "nested/inner.txt",
+            "src/main.rs",
+            "target/app",
+            "untracked.txt",
+        ];
         assert_eq!(names(&listing), tracked);
-        assert_eq!(names(&list_files(&root.join("src"), true).await.unwrap()), ["main.rs"]);
+        assert_eq!(
+            names(&list_files(&root.join("src"), true).await.unwrap()),
+            ["main.rs"]
+        );
         listing.retain(|path| path.starts_with("src/"));
         assert_eq!((listing.len(), listing.bytes), (1, 12));
         std::fs::write(root.join(".git/HEAD"), "broken").unwrap();
@@ -561,8 +591,13 @@ mod tests {
         let done = extract(&archive[..], &out, &mut str::to_owned, None);
         let done = done.unwrap_or_else(|_| panic!("the archive is whole"));
         assert_eq!(done.written, ["big.bin", "build.sh", "link"]);
-        assert_eq!(std::fs::read(out.join("big.bin")).unwrap().len(), CHUNK + 700);
-        let mode = std::fs::metadata(out.join("build.sh")).unwrap().permissions();
+        assert_eq!(
+            std::fs::read(out.join("big.bin")).unwrap().len(),
+            CHUNK + 700
+        );
+        let mode = std::fs::metadata(out.join("build.sh"))
+            .unwrap()
+            .permissions();
         assert_eq!(mode.mode() & 0o777, 0o755);
 
         let mut entry = listing.entries[1].clone();
@@ -571,6 +606,9 @@ mod tests {
         std::fs::write(root.join("new"), "").unwrap();
         std::fs::rename(root.join("new"), &entry.abs).unwrap();
         let changed = pack([&entry].into_iter(), &mut io::sink(), &warn);
-        assert_eq!(changed.unwrap_err().to_string(), "build.sh changed during upload");
+        assert_eq!(
+            changed.unwrap_err().to_string(),
+            "build.sh changed during upload"
+        );
     }
 }
