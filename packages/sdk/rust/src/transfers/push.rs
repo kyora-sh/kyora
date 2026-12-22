@@ -25,11 +25,16 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{OnceCell, mpsc};
+use tokio::{
+    sync::{OnceCell, RwLock, mpsc},
+    time::Instant,
+};
 
 /// tries an upload gets when something on the way cuts it off
 const ATTEMPTS: u32 = 3;
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// how long a push waits for its uploads to be aborted; the rest goes on behind it
+const ABORT_GRACE: Duration = Duration::from_secs(5);
 /// what the parts in flight may add up to, and how many they are at most by default
 const IN_FLIGHT_BYTES: usize = 256 * 1024 * 1024;
 const IN_FLIGHT: usize = 8;
@@ -179,10 +184,17 @@ pub struct Pushed {
 
 /// uploads that were started and neither completed nor given up
 #[derive(Default)]
-struct Open(Mutex<BTreeSet<String>>);
+struct Open {
+    ids: Mutex<BTreeSet<String>>,
+    /// read by every start under way
+    starting: Arc<RwLock<()>>,
+}
 impl Open {
     fn ids(&self) -> MutexGuard<'_, BTreeSet<String>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.ids.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn any(&self) -> bool {
+        !self.ids().is_empty() || self.starting.try_write().is_err()
     }
 }
 
@@ -191,7 +203,8 @@ struct Push<'a> {
     sandbox: &'a str,
     dest: &'a str,
     archives: &'a [Archive],
-    written: Vec<Arc<AtomicU64>>,
+    /// what the last try of each archive wrote
+    written: Vec<Mutex<Arc<AtomicU64>>>,
     options: &'a PushOptions,
     call: CallOptions,
     pool: OnceCell<Arc<Pool>>,
@@ -229,7 +242,7 @@ impl Transfers<'_> {
             sandbox,
             dest,
             archives,
-            written: archives.iter().map(|_| Arc::default()).collect(),
+            written: archives.iter().map(|_| Mutex::default()).collect(),
             options: &options,
             call: call.clone(),
             pool: OnceCell::new(),
@@ -245,11 +258,14 @@ impl Transfers<'_> {
                 }
             })
             .await;
-        cleanup.finish(result.is_err(), call.deadline).await;
+        let grace = Instant::now() + ABORT_GRACE;
+        let end = call.deadline.map_or(grace, |deadline| deadline.min(grace));
+        let left = result.is_err() || push.open.any();
+        cleanup.finish(left, Some(end)).await;
         let (replies, parts) = result?;
         Ok(Pushed {
             reply: combine(replies),
-            sent: push.written.iter().map(|n| n.load(Ordering::Relaxed)).sum(),
+            sent: push.sent(),
             parts,
         })
     }
@@ -274,7 +290,23 @@ fn unusable(op: &'static str, detail: &str) -> Error {
 }
 
 impl Push<'_> {
-    fn abort_options(call: &CallOptions) -> CallOptions {
+    /// a new one per try: the packer of the last may still be on its way out
+    fn counter(&self, shard: usize) -> Arc<AtomicU64> {
+        let fresh = Arc::<AtomicU64>::default();
+        *self.written[shard]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = fresh.clone();
+        fresh
+    }
+    fn sent(&self) -> u64 {
+        let count = |n: &Mutex<Arc<AtomicU64>>| {
+            let n = n.lock().unwrap_or_else(PoisonError::into_inner);
+            n.load(Ordering::Relaxed)
+        };
+        self.written.iter().map(count).sum()
+    }
+
+    fn detached_options(call: &CallOptions) -> CallOptions {
         CallOptions {
             timeout: Some(START_TIMEOUT),
             headers: call.headers.clone(),
@@ -286,15 +318,20 @@ impl Push<'_> {
     fn cleanup(&self) -> Cleanup {
         let client = self.transfers.0.clone();
         let sandbox = self.sandbox.to_owned();
-        let options = Self::abort_options(&self.call);
+        let options = Self::detached_options(&self.call);
         let open = self.open.clone();
         Cleanup::new(async move {
-            let ids = std::mem::take(&mut *open.ids());
-            join_all(ids.iter().map(|id| {
-                let input = Input::id(&sandbox).path("upload", id.as_str());
-                client.void("abortUpload", input, options.clone())
-            }))
-            .await;
+            let abort = || async {
+                let ids = std::mem::take(&mut *open.ids());
+                join_all(ids.iter().map(|id| {
+                    let input = Input::id(&sandbox).path("upload", id.as_str());
+                    client.void("abortUpload", input, options.clone())
+                }))
+                .await;
+            };
+            abort().await;
+            drop(open.starting.write().await);
+            abort().await;
             Ok(())
         })
     }
@@ -340,9 +377,11 @@ impl Push<'_> {
             };
             if let Some(id) = opened {
                 let input = Input::id(self.sandbox).path("upload", id.as_str());
-                let options = Self::abort_options(&self.call);
-                let _ = (self.transfers.0).void("abortUpload", input, options).await;
-                self.open.ids().remove(&id);
+                let options = Self::detached_options(&self.call);
+                let aborted = (self.transfers.0).void("abortUpload", input, options).await;
+                if aborted.is_ok() {
+                    self.open.ids().remove(&id);
+                }
             }
             self.options.hooks.restart(Some(shard), &error);
             self.pause("createUpload", attempt).await?;
@@ -364,12 +403,10 @@ impl Push<'_> {
         let hooks = &*self.options.hooks;
         let start = || -> BoxFuture<'_, _> { Box::pin(self.start(shard)) };
         let reply = hooks.attempt(Step::Start, &start).await;
-        let started = reply
-            .and_then(|reply| read_start(&reply))
-            .map_err(Failure::Restart)?;
+        let reply = reply.map_err(Failure::Restart)?;
+        *opened = upload_id(&reply).map(str::to_owned);
+        let started = read_start(&reply).map_err(Failure::Restart)?;
         let id = started.upload_id.as_str();
-        self.open.ids().insert(id.into());
-        *opened = Some(id.into());
         hooks.started(&started).map_err(Failure::Final)?;
 
         let parts = (self.send_parts(shard, &started).await).map_err(Failure::Final)?;
@@ -386,13 +423,26 @@ impl Push<'_> {
         Ok((reply, parts.len()))
     }
 
+    /// Goes on when the caller gives up, since the answer names an upload to abort.
     async fn start(&self, shard: usize) -> Result<Value> {
+        const OP: &str = "createUpload";
         let input = Input::id(self.sandbox).json(CreateUploadRequest {
             dest: Some(self.dest.into()),
             content_type: Some(self.archives[shard].content_type.clone()),
         })?;
-        self.request("createUpload", input, Some(START_TIMEOUT))
-            .await
+        let client = self.transfers.0.clone();
+        let options = Self::detached_options(&self.call);
+        let open = self.open.clone();
+        let starting = open.starting.clone().read_owned().await;
+        let start = tokio::spawn(async move {
+            let _starting = starting;
+            let reply: Value = client.json(OP, input, options).await?;
+            if let Some(id) = upload_id(&reply) {
+                open.ids().insert(id.into());
+            }
+            Ok(reply)
+        });
+        start.await.unwrap_or_else(|_| Err(Error::network(OP)))
     }
 
     async fn send_parts(&self, shard: usize, upload: &Started) -> Result<Vec<Value>> {
@@ -406,7 +456,7 @@ impl Push<'_> {
         let pool = pool.await;
         let mut feed = Feed::parts(
             self.archives[shard].packer.clone(),
-            self.written[shard].clone(),
+            self.counter(shard),
             pool.clone(),
             upload.part_size,
         );
@@ -483,13 +533,16 @@ impl Push<'_> {
                 |r, _| async move {
                     let header = r.headers().get("etag").and_then(|v| v.to_str().ok());
                     let header = header.map(str::to_owned);
-                    let body = read(op, r).await?;
-                    let body = serde_json::from_slice::<Value>(&body).unwrap_or_default();
-                    let etag = body["etag"].as_str().map(str::to_owned);
-                    let etag = etag.filter(|s| !s.is_empty()).or(header);
-                    etag.filter(|s| !s.is_empty())
-                        .map(Value::String)
-                        .ok_or_else(|| unusable(op, "the reply carried no etag"))
+                    let body = read(op, r).await;
+                    let named = (body.as_ref().ok())
+                        .and_then(|body| serde_json::from_slice::<Value>(body).ok())
+                        .and_then(|body| body["etag"].as_str().map(str::to_owned));
+                    let etag = named.filter(|s| !s.is_empty()).or(header);
+                    let etag = etag.filter(|s| !s.is_empty()).map(Value::String);
+                    etag.ok_or_else(|| match body {
+                        Ok(_) => unusable(op, "the reply carried no etag"),
+                        Err(error) => error,
+                    })
                 },
             )
             .await;
@@ -521,7 +574,7 @@ impl Push<'_> {
 
     async fn put_archive(&self, shard: usize) -> Result<Value> {
         let archive = &self.archives[shard];
-        let feed = Feed::stream(archive.packer.clone(), self.written[shard].clone());
+        let feed = Feed::stream(archive.packer.clone(), self.counter(shard));
         let (body, mut failure) = watched(futures::stream::unfold(feed, |mut feed| async move {
             let chunk = feed.recv().await?;
             Some((chunk.map_err(|cause| Error::other(cause.to_string())), feed))
@@ -546,10 +599,14 @@ fn watched(
     (Body::stream(body), failure)
 }
 
+fn upload_id(reply: &Value) -> Option<&str> {
+    reply["uploadId"].as_str().filter(|id| !id.is_empty())
+}
+
 fn read_start(reply: &Value) -> Result<Started> {
     let op = "createUpload";
-    let id = reply["uploadId"].as_str().filter(|id| !id.is_empty());
-    let id = id.ok_or_else(|| unusable(op, "the server started no upload (no uploadId)"))?;
+    let id = upload_id(reply)
+        .ok_or_else(|| unusable(op, "the server started no upload (no uploadId)"))?;
     let size = reply["partSize"].as_u64();
     let size = size.filter(|size| (64 * 1024..=256 * 1024 * 1024).contains(size));
     Ok(Started {
