@@ -6,7 +6,7 @@ use crate::providers::agy::{is_reference, same_form};
 use crate::store::{
     self, Backup, Slot, Written, list_slots, read_snapshot, with_lock, write_backup, write_snapshot,
 };
-use crate::types::Snapshot;
+use crate::types::{ProviderId, Snapshot};
 use std::time::Duration;
 
 /// how the live login and the slots stand
@@ -203,6 +203,42 @@ pub fn sync_live(provider: &dyn Provider, timeout: Duration) -> Result<LiveState
 /// [`sync_live`], waiting as long as a load does
 pub fn sync_now(provider: &dyn Provider) -> Result<LiveState> {
     sync_live(provider, store::LOCK_TIMEOUT)
+}
+
+/// agy may rotate the live login while it answers a question about it. The slot that held the login before gets the new
+/// one, which neither its token nor, with two slots of one account, its email finds
+pub fn keep_rotation(provider: &dyn Provider, before: &LiveState) -> Result<()> {
+    let (Some(active), Some(live)) = (&before.active, &before.live) else {
+        return Ok(());
+    };
+    let reference = |login: &Snapshot| is_reference(login.provider, &login.identity);
+    if provider.id() != ProviderId::Agy || reference(active) {
+        return Ok(());
+    }
+    let kept = with_lock(provider.id(), store::READ_TIMEOUT, || {
+        let state = sync_now(provider)?;
+        let now = state.active.filter(|now| {
+            state.live.is_none() && !reference(now) && now.identity.key() == active.identity.key()
+        });
+        let stored = read_snapshot(provider.id(), &live.name)?;
+        let (Some(now), Some(stored)) = (now, stored) else {
+            return Ok(());
+        };
+        if grant_fingerprint(provider, &stored) != grant_fingerprint(provider, active) {
+            return Ok(());
+        }
+        // a rotation can't be told from a new sign-in to the same account, so what the slot held stays recoverable
+        write_backup(&stored, Backup::Sync)?;
+        let written = Written {
+            live: grant_fingerprint(provider, &now),
+            renewed_from: None,
+        };
+        write_snapshot(&live.name, &now, written)
+    });
+    match kept {
+        Err(error) if error.kind == Kind::SwitchBusy => Ok(()),
+        kept => kept,
+    }
 }
 
 /// the live login is the very grant a slot kyora cloud's broker owns: said once per read

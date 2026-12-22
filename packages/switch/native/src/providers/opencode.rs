@@ -134,12 +134,12 @@ impl Provider for Opencode {
         Ok(None)
     }
 
-    fn quota(&self, snapshot: &Snapshot, _slot: Option<&str>) -> Quota {
+    fn quota(&self, snapshot: &Snapshot, _slot: Option<&str>) -> Result<Quota> {
         let auth = snapshot.document(AUTH).unwrap_or_default();
         let key = auth
             .get("opencode-go")
             .and_then(|entry| text(entry.get("key")));
-        key.and_then(opencode_usage).into()
+        Ok(key.and_then(opencode_usage).into())
     }
 
     fn grant(&self, _snapshot: &Snapshot) -> Option<String> {

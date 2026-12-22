@@ -108,10 +108,20 @@ fn run_provider(provider: &'static dyn Provider, args: &[String], flags: &Flags)
         }
         "clear" | "signout" => slots::clear(provider, flags.force),
         "tokens" => not_native(&format!("{id} tokens")),
+        "team" if provider.id() == ProviderId::Muse => {
+            let name = named(1, "team needs a slot name")?;
+            slots::team(provider, name, args.get(2).map(String::as_str))
+        }
         "team" => die("team is a muse command"),
         "web-login" | "web-logout" => {
-            named(1, &format!("{command} needs a slot name"))?;
-            die(format!("{command} is not available for {id}"))
+            let name = named(1, &format!("{command} needs a slot name"))?;
+            if !provider.web_session() {
+                return die(format!("{command} is not available for {id}"));
+            }
+            if command == "web-login" {
+                return not_native(&format!("{id} web-login"));
+            }
+            slots::web_logout(provider, name)
         }
         _ => die(format!(
             "unknown {id} command \"{command}\"; run `{} --help`",
@@ -167,10 +177,7 @@ pub fn run(argv: &[String]) -> Result<()> {
         yes: values.has("yes"),
     };
     if let Some(id) = provider {
-        return match providers::by_id(id) {
-            Some(provider) => run_provider(provider, &positionals[1..], &flags),
-            None => not_native(id.name()),
-        };
+        return run_provider(providers::by_id(id), &positionals[1..], &flags);
     }
     match head {
         "help" => {
@@ -178,11 +185,6 @@ pub fn run(argv: &[String]) -> Result<()> {
             Ok(())
         }
         "tokens" => not_native(head),
-        "status" | "usage" | "refresh" | "sync" | "doctor"
-            if PROVIDERS.len() < ProviderId::ALL.len() =>
-        {
-            not_native(head)
-        }
         "status" => status::status(flags.json),
         "usage" => usage::usage(&PROVIDERS, flags.json, flags.refresh, false),
         "refresh" => usage::usage(&PROVIDERS, flags.json, true, false),
