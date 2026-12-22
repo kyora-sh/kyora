@@ -4,6 +4,9 @@ import { tmpdir, userInfo } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
 import { command, NO_BUNFIG, UNDER_NATIVE } from "./command"
 
+/** what a change leaves beside the slots: the file it held flock(2) on, which Windows does not have */
+export const LOCK_FILE = process.platform === "win32" ? [] : [".switch.lock"]
+
 export type ProviderId = "claude" | "codex" | "opencode" | "muse" | "grok" | "agy"
 
 export interface Result {

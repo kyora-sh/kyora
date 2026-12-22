@@ -3,12 +3,9 @@ import { chmodSync, mkdirSync, readdirSync } from "node:fs"
 import { PROGRAM } from "./support/command"
 import { holdFlock, holdSlots } from "./support/flock"
 import { cloudOwned, codexAuth, codexLive, codexTokens, fingerprint, logIntoCodex, putCodexSlot } from "./support/login"
-import { useMachine } from "./support/machine"
+import { LOCK_FILE, useMachine } from "./support/machine"
 
 const m = useMachine()
-
-/** what a change leaves beside the slots: the file it held flock(2) on, which Windows does not have */
-const LOCK_FILE = process.platform === "win32" ? [] : [".switch.lock"]
 
 const listed = async (provider = "codex") => JSON.parse((await m.run(provider, "list", "--json")).out) as Record<string, unknown>[]
 

@@ -702,7 +702,7 @@ describe("a session that can't start", () => {
     linkLogin()
     await refused(["--name", "New"], "--name New: lowercase letters, digits, . _ - (at most 48)")
     await refused(["--session", "../../etc"], "--session ../../etc: a Claude Code session id is a UUID")
-    await refused(["--session", "1a2b3c4d-1111-4222-8333-944455556666"], `no Claude Code session 1a2b3c4d-1111-4222-8333-944455556666 under ${projects}`)
+    await refused(["--session", "1a2b3c4d-1111-4222-8333-944455556666"], `no Claude Code session 1a2b3c4d-1111-4222-8333-944455556666 under ${asGit(projects)}`)
     await refused(["--agent", "codex"], `no Codex session for ${asGit(repo)} under ${asGit(join(home, ".codex/sessions"))}`)
     const elsewhere = join(root, "elsewhere")
     await conversation({ cwd: elsewhere, id: "1a2b3c4d-1111-4222-8333-944455556666" })
@@ -837,7 +837,7 @@ describe("stopping a session", () => {
     await write(slotFile("key", "auth.json", "codex"), "", '{"OPENAI_API_KEY":"key"}')
     await program("codex", `if [ "$1" = --version ]; then echo "codex-cli 0.50.0"; exit 0; fi\necho '{"type":"event_msg"}' >> "$HOME/$KYORA_SESSION_FILE"`)
     const { session } = await kyoraJson(["detach", "cx", "--agent", "codex", "--unsafe-copy-credentials", "key", "--prompt", "go on"])
-    expect(session).toMatchObject({ agent: "codex", agentSession: SESSION, local: { file: rollout(SESSION), extra: null }, remoteFiles: { file: `.codex/sessions/2026/12/02/rollout-2026-12-02T01-02-03-${SESSION}.jsonl`, extra: null } })
+    expect(session).toMatchObject({ agent: "codex", agentSession: SESSION, local: { file: asGit(rollout(SESSION)), extra: null }, remoteFiles: { file: `.codex/sessions/2026/12/02/rollout-2026-12-02T01-02-03-${SESSION}.jsonl`, extra: null } })
     expect(setup().cmd.slice(5)).toEqual(["codex", "@openai/codex", "0.50.0", ""])
     expect(supervisor().cmd.slice(4)).toEqual(["codex", "exec", "resume", SESSION, "--json", "--dangerously-bypass-approvals-and-sandbox", "go on"])
     expect(await text(join(vmHome(session.sandbox), ".codex/auth.json"))).toBe('{"OPENAI_API_KEY":"key"}')
@@ -845,7 +845,7 @@ describe("stopping a session", () => {
     const [, context] = (await text(rollout(SESSION))).split("\n")
     await write(rollout(SESSION), "", `${line}\n{"here":true}\n`)
     const { conversation } = await kyoraJson(["back"])
-    expect(conversation).toMatchObject({ kind: "forked", from: SESSION, file: rollout(conversation.id) })
+    expect(conversation).toMatchObject({ kind: "forked", from: SESSION, file: asGit(rollout(conversation.id)) })
     expect(conversation.id).toMatch(FORK)
     expect(conversation.id).not.toBe(SESSION)
     expect(await text(rollout(SESSION))).toBe(`${line}\n{"here":true}\n`)
@@ -881,9 +881,9 @@ describe("the sessions this laptop knows", () => {
     // one name in two repos: each finds its own
     const other = join(root, "other")
     await makeRepo(other)
-    await saveState(state("one", { repo: other, sandbox: "sb_other" }))
+    await saveState(state("one", { repo: asGit(other), sandbox: "sb_other" }))
     const found = async (args: string[], cwd: string) => (({ repo, sandbox }) => ({ repo, sandbox }))((await kyora(["session", "status", "one", ...args, "--json"], { cwd }).then((result) => JSON.parse(result.stdout))).session)
-    const [mine, others] = [{ repo, sandbox: "sb_none" }, { repo: other, sandbox: "sb_other" }]
+    const [mine, others] = [{ repo: asGit(repo), sandbox: "sb_none" }, { repo: asGit(other), sandbox: "sb_other" }]
     expect(await Promise.all([found([], repo), found([], other), found(["--repo", repo], other), found(["--repo", other], home)])).toEqual([mine, others, mine, others])
     expect(await named(["one"], home)).toMatch(/^\[kyora\] session one exists in 2 repos \(.+, .+\); run this from the one you mean, or pass --repo\n$/)
   })

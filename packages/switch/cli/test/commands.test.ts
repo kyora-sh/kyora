@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { credentials } from "./support/claude"
 import { PROGRAM } from "./support/command"
 import { cloudOwned, fingerprint, jwt } from "./support/login"
-import { useMachine } from "./support/machine"
+import { LOCK_FILE, useMachine } from "./support/machine"
 import { startVendor, type Vendor } from "./support/vendor"
 
 const m = useMachine()
@@ -271,11 +271,12 @@ test("load, save, clear, rename and rm through three providers, and what they le
   // a backup of each login a load or clear replaced, and nothing only its owner may not read
   const files = { claude: ["account.json", "credentials.json", "slot.json"], codex: ["auth.json", "slot.json"], opencode: ["auth.json", "slot.json"] }
   const holds = (provider: keyof typeof files, ...dirs: string[]) => dirs.flatMap((dir) => files[provider].map((file) => `${dir}/${file} 600`))
+  const locks = (provider: string) => LOCK_FILE.map((file) => `${provider}/${file} 600`)
   expect(tree(m.slot())).toEqual([
     ...holds("claude", "backups/claude/<0>", "backups/claude/<1>"), ...holds("codex", "backups/codex/<0>"), ...holds("opencode", "backups/opencode/<0>", "backups/opencode/<1>"),
-    "claude/.switch.lock 600", ...holds("claude", "claude/cloud", "claude/copy", "claude/work"),
-    "codex/.switch.lock 600", ...holds("codex", "codex/home", "codex/spare", "codex/work"),
-    "opencode/.switch.lock 600", ...holds("opencode", "opencode/home", "opencode/mirror", "opencode/work"),
+    ...locks("claude"), ...holds("claude", "claude/cloud", "claude/copy", "claude/work"),
+    ...locks("codex"), ...holds("codex", "codex/home", "codex/spare", "codex/work"),
+    ...locks("opencode"), ...holds("opencode", "opencode/home", "opencode/mirror", "opencode/work"),
     "settings.json 600", "switch-history.gaps.jsonl 600", "switch-history.jsonl 600",
   ])
 }, 20_000)
