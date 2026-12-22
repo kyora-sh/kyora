@@ -555,7 +555,7 @@ describe("kyora vms run", () => {
     const result = await cli(["run", "--out", "target", "--to", to, "--", "true"], { cwd: repo, env: env() })
 
     expect(result.code).toBe(125)
-    expect(result.stderr).toContain("refused 6 unsafe entries")
+    expect(result.stderr).toContain("refused 7 unsafe entries")
     expect(await Bun.file(join(to, "ok.txt")).text()).toBe("fine")
     expect((await stat(join(to, "ok.txt"))).mode & 0o7777).toBe(0o755)
     expect(await readlink(join(to, "inner"))).toBe("ok.txt")
@@ -564,6 +564,8 @@ describe("kyora vms run", () => {
     expect(await Bun.file(join(root, "escape.txt")).exists()).toBe(false)
     expect(await lstat(join(to, "evil")).catch(() => null)).toBeNull()
     expect(await lstat(join(to, "abs-link")).catch(() => null)).toBeNull()
+    expect(await readlink(join(to, "deep/up"))).toBe("..")
+    expect(await lstat(join(to, "through")).catch(() => null)).toBeNull()
     expect(vmd.destroyed).toHaveLength(1)
   })
 })
