@@ -180,7 +180,7 @@ async function checkOwnHistory(top: string, base: string | undefined, options: S
   for (let name = base?.split(/[~^:]/)[0]; name; name = name.slice(0, Math.max(name.lastIndexOf("@{"), 0))) names.push(name)
   for (const name of names) {
     // the one git takes when several refs have the name; nothing for a commit id or an entry of a reflog
-    const found = await git(["-c", "core.warnAmbiguousRefs=false", "rev-parse", "--symbolic-full-name", name], top, options)
+    const found = await git(["-c", "core.warnAmbiguousRefs=false", "rev-parse", "--verify", "--symbolic-full-name", name], top, options)
     const ref = found.stdout.trim()
     if (!found.ok || !ref || ref.startsWith("refs/")) continue
     if (ref.includes("/") || (await outside(join(gitDir, ref))) || (await outside(join(common, ref)))) throw astray(name, ref)

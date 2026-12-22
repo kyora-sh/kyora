@@ -132,6 +132,11 @@ describe("whose history --git sends", () => {
     await rm(join(dir, ".git"))
     await write(dir, ".git", `gitdir: ${join(other, ".git/worktrees/wt")}\n`)
     expect(await refused(dir)).toContain("does not have it as a worktree")
+    // nor when that worktree names no directory at all
+    await rm(join(dir, ".git"))
+    await symlink(join(other, ".git/worktrees/wt"), join(dir, ".git"))
+    await writeFile(join(other, ".git/worktrees/wt/gitdir"), "")
+    expect(await refused(dir)).toContain("does not have it as a worktree")
 
     const own = await repoOf("own", { "a.txt": "a\n" })
     await write(own, ".git/commondir", `${join(other, ".git")}\n`)
@@ -287,6 +292,8 @@ describe("what --git reads", () => {
       ["tag", "topic", first],
       ["update-ref", "ORIG_HEAD", first],
     ]) sh(["git", ...args], repo)
+    await write(repo, "docs/page", "1\n")
+    expect(await refused(repo, ["--git-base", "docs/page"])).toContain("--git-base docs/page: not a commit")
     const bases = ["origin", "@{u}", "@{-1}", "HEAD@{1}", "topic", "ORIG_HEAD", "HEAD~1", first.slice(0, 9)]
     const results = await Promise.all(bases.map((base) => cli(["run", "--git", "--git-base", base, "--", "true"], { cwd: repo, env: env() })))
     for (const [at, result] of results.entries()) {
