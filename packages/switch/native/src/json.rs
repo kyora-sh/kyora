@@ -169,7 +169,11 @@ pub fn pretty(value: &impl Serialize) -> String {
 
 /// a string that is there and not empty
 pub fn text(value: Option<&Value>) -> Option<&str> {
-    value?.as_str().filter(|text| !text.is_empty())
+    filled(value?.as_str())
+}
+
+pub fn filled(text: Option<&str>) -> Option<&str> {
+    text.filter(|text| !text.is_empty())
 }
 
 /// one object from fields that may be missing, which are left out

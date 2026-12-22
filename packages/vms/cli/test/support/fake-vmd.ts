@@ -89,6 +89,8 @@ export interface FakeOptions {
   ttyKeepaliveMs?: number
   /** answer every computer action with this error */
   computerFailure?: { status: number; error: string; message: string }
+  /** the base64 of an action's image, instead of FAKE_PNG's */
+  computerImage?: string
   /** answer POST /v1/sandboxes with this error instead */
   defaultTtlSeconds?: number
   maxTtlSeconds?: number
@@ -630,7 +632,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     if (action.action === "cursor_position") content.push({ type: "text", text: "X=640,Y=400" })
     else if (action.action === "info") content.push({ type: "text", text: "a desktop on :1, 1280x800" })
     else if (action.action !== "screenshot" && action.action !== "zoom") content.push({ type: "text", text: "OK" })
-    if (shot) content.push({ type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from(FAKE_PNG).toString("base64") } })
+    if (shot) content.push({ type: "image", source: { type: "base64", media_type: "image/png", data: vmd.options.computerImage ?? Buffer.from(FAKE_PNG).toString("base64") } })
     return Response.json({
       action: action.action,
       content,

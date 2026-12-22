@@ -477,7 +477,7 @@ pub fn retried<T>(mut io: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 }
 
 /// hands `data` to our own stdout or stderr. A closed pipe drops it: that must not keep a sandbox from being destroyed.
-fn write_out(stream: Stream, mut data: &[u8]) {
+pub fn write_out(stream: Stream, mut data: &[u8]) {
     let mut out: Box<dyn Write> = match stream {
         Stream::Stdout => Box::new(io::stdout().lock()),
         Stream::Stderr => Box::new(io::stderr().lock()),

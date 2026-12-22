@@ -1,9 +1,11 @@
+use crate::date;
 use crate::env;
 use crate::error::{Error, Kind, Result};
 use crate::fsx;
 use crate::json::{self, Object, Value};
 use crate::lock::{lock_dir, lock_file};
 use crate::types::{Identity, ProviderId, Snapshot};
+use jiff::SignedDuration;
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -395,6 +397,6 @@ pub fn write_backup(snapshot: &Snapshot, kind: Backup) -> Result<PathBuf> {
 
 /// `Date.toISOString`
 pub fn iso(ms: f64) -> String {
-    let at = jiff::Timestamp::from_millisecond(ms as i64).unwrap_or_default();
+    let at = date::EPOCH.saturating_add(SignedDuration::from_millis(ms as i64));
     at.strftime("%Y-%m-%dT%H:%M:%S.%3fZ").to_string()
 }
