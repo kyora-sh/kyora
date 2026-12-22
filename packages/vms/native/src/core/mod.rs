@@ -1,4 +1,9 @@
 pub mod args;
+pub mod client;
+pub mod config;
+pub mod credentials;
+pub mod interrupt;
 pub mod names;
 pub mod output;
+pub mod units;
 pub mod update;
