@@ -5,7 +5,7 @@ use super::client::{
 use super::names::{friendly_name, resolve_destructive, valid_name};
 use super::net::{self, NetworkWait};
 use super::output::{Error, Result, note};
-use super::units::{env_ms, format_duration, json_number, relative_time};
+use super::units::{LONGEST, env_ms, format_duration, json_number, relative_time};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
@@ -248,7 +248,7 @@ impl Api {
             .wait_in_line(
                 &path,
                 wait,
-                started + Duration::from_secs(wait) + grace,
+                started + Duration::from_secs(wait).min(LONGEST) + grace,
                 options,
             )
             .await;
