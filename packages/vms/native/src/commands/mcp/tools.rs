@@ -90,8 +90,8 @@ impl Context {
     pub async fn within<T>(
         &self,
         limit: Duration,
-        work: impl AsyncFnOnce(CancellationToken) -> Result<T>,
-    ) -> Result<T> {
+        work: impl AsyncFnOnce(CancellationToken) -> Answer<T>,
+    ) -> Answer<T> {
         let token = self.cancel.child_token();
         let timer = async {
             sleep(limit).await;
@@ -103,8 +103,8 @@ impl Context {
             never = timer => match never {},
         };
         match done {
-            Err(Error::Interrupted) if !self.cancel.is_cancelled() => {
-                Err(Error::failed("The operation timed out."))
+            Err(Refusal::Failed(Error::Interrupted)) if !self.cancel.is_cancelled() => {
+                Err(Error::failed("The operation timed out.").into())
             }
             done => done,
         }

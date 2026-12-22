@@ -37,8 +37,8 @@ fn bucket(args: &Args) -> Answer<&str> {
 }
 
 async fn quick<T>(context: &Context, work: impl Future<Output = Result<T>>) -> Answer<T> {
-    let work = async |cancel: CancellationToken| until_cancelled(Some(&cancel), work).await;
-    Ok(context.within(QUICK, work).await?)
+    let work = async |cancel: CancellationToken| Ok(until_cancelled(Some(&cancel), work).await?);
+    context.within(QUICK, work).await
 }
 
 pub async fn buckets(context: &Context) -> Answer {
@@ -73,9 +73,9 @@ pub async fn put(args: &Args, context: &Context) -> Answer {
     let (storage, bucket, key) = (storage(context), bucket(args)?, args.required("key"));
     let put = async |cancel: CancellationToken| {
         let cancel = Some(&cancel);
-        storage.put(bucket, key, &data, Some(kind), cancel).await
+        Ok(storage.put(bucket, key, &data, Some(kind), cancel).await?)
     };
-    Ok(context.within(TRANSFER, put).await?)
+    context.within(TRANSFER, put).await
 }
 
 async fn next_part(response: &mut Response) -> Result<Option<bytes::Bytes>> {
@@ -109,7 +109,12 @@ async fn save(response: &mut Response, path: &Path) -> Result<u64> {
 
 /// Downloads next to `path` and then takes its place, so that a download that fails leaves what is there. The path is checked again before
 /// each step: it may have changed during the request.
-async fn download(context: &Context, response: &mut Response, path: &Path) -> Answer<u64> {
+async fn download(
+    context: &Context,
+    response: &mut Response,
+    path: &Path,
+    cancel: &CancellationToken,
+) -> Answer<u64> {
     let name = format!(".kyora-{}", uuid::Uuid::new_v4());
     let temporary = path.with_file_name(name);
     let check = |path: &Path| local(&context.cwd, &path.to_string_lossy());
@@ -124,23 +129,16 @@ async fn download(context: &Context, response: &mut Response, path: &Path) -> An
         })?;
         Ok(size)
     };
-    let done = until_cut_off(&context.cancel, steps).await;
+    let done = tokio::select! {
+        () = cancel.cancelled() => Err(Error::Interrupted.into()),
+        done = steps => done,
+    };
     if done.is_err()
         && let Ok(temporary) = check(&temporary)
     {
         let _ = remove_file(temporary).await;
     }
     done
-}
-
-async fn until_cut_off<T>(
-    cancel: &CancellationToken,
-    work: impl Future<Output = Answer<T>>,
-) -> Answer<T> {
-    tokio::select! {
-        () = cancel.cancelled() => Err(Error::Interrupted.into()),
-        done = work => done,
-    }
 }
 
 /// a download as text, unless it is too long or no text
@@ -176,15 +174,18 @@ pub async fn get(args: &Args, context: &Context) -> Answer {
         None => None,
     };
     let (storage, bucket, key) = (storage(context), bucket(args)?, args.required("key"));
-    let cancel = Some(&context.cancel);
-    let mut response = until_cancelled(cancel, storage.get(bucket, key)).await?;
-    if let Some(path) = path {
-        let size = download(context, &mut response, &path).await?;
-        return Ok(json!({ "key": key, "file": path.to_string_lossy(), "size": size }));
-    }
-    let limit = args.whole("max_bytes").unwrap_or(100_000);
-    let (size, content) = until_cancelled(cancel, text(&mut response, key, limit)).await?;
-    Ok(json!({ "key": key, "size": size, "content": content }))
+    let get = async |cancel: CancellationToken| {
+        let mut response = until_cancelled(Some(&cancel), storage.get(bucket, key)).await?;
+        if let Some(path) = &path {
+            let size = download(context, &mut response, path, &cancel).await?;
+            return Ok(json!({ "key": key, "file": path.to_string_lossy(), "size": size }));
+        }
+        let limit = args.whole("max_bytes").unwrap_or(100_000);
+        let text = text(&mut response, key, limit);
+        let (size, content) = until_cancelled(Some(&cancel), text).await?;
+        Ok(json!({ "key": key, "size": size, "content": content }))
+    };
+    context.within(TRANSFER, get).await
 }
 
 pub async fn remove(args: &Args, context: &Context) -> Answer {

@@ -6,7 +6,9 @@ use super::tools::{Answer, Args, Context, input, lifetime, refuse};
 use crate::commands::vms::exec::{WORK, remote_path};
 use crate::commands::vms::options::{egress_allow, locked_image, preset};
 use crate::commands::vms::stream::{self, Command, Deadline, Options, Stream};
-use crate::commands::vms::transfer::{self, Check, PullOptions, Pulled, UploadOptions};
+use crate::commands::vms::transfer::{
+    self, Check, Listing, PullOptions, Pulled, Pushed, UploadOptions,
+};
 use crate::core::names::{id_of, resolve_target, valid_name};
 use crate::core::output::{Error, Result, note};
 use crate::core::sandboxes::{CreateOptions, Spec};
@@ -199,7 +201,7 @@ fn pulled(pulled: Pulled, to: &Path) -> Value {
 }
 
 /// downloads each path; one that fails says so and does not stop the rest
-async fn pull_all(context: &Context, id: &str, paths: &[String], to: &Path) -> Result<Vec<Value>> {
+async fn pull_all(context: &Context, id: &str, paths: &[String], to: &Path) -> Answer<Vec<Value>> {
     let (cwd, target) = (context.cwd.clone(), to.to_string_lossy().into_owned());
     let check: Check = Arc::new(move || {
         local(&cwd, &target)
@@ -217,7 +219,7 @@ async fn pull_all(context: &Context, id: &str, paths: &[String], to: &Path) -> R
             answers.push(
                 match transfer::pull(&context.api, id, path, to, &options).await {
                     Ok(done) => pulled(done, to),
-                    Err(error) if cancel.is_cancelled() => return Err(error),
+                    Err(error) if cancel.is_cancelled() => return Err(error.into()),
                     Err(error) => json!({ "path": path, "error": error.to_string() }),
                 },
             );
@@ -225,6 +227,15 @@ async fn pull_all(context: &Context, id: &str, paths: &[String], to: &Path) -> R
         Ok(answers)
     };
     context.within(TRANSFER, pulls).await
+}
+
+async fn upload(context: &Context, id: &str, listing: &Listing, dest: &str) -> Answer<Pushed> {
+    let push = async |cancel: CancellationToken| {
+        let options = UploadOptions::default();
+        let cancel = Some(&cancel);
+        Ok(transfer::push(&context.api, id, listing, dest, &options, cancel, None).await?)
+    };
+    context.within(TRANSFER, push).await
 }
 
 fn remote_paths(paths: &[&str]) -> Answer<Vec<String>> {
@@ -247,12 +258,7 @@ pub async fn run(args: &Args, context: &Context) -> Answer {
     let id = id_of(&sandbox);
 
     let steps = async {
-        let push = async |cancel: CancellationToken| {
-            let options = UploadOptions::default();
-            let cancel = Some(&cancel);
-            transfer::push(&context.api, id, &listing, WORK, &options, cancel, None).await
-        };
-        let pushed = context.within(TRANSFER, push).await?;
+        let pushed = upload(context, id, &listing, WORK).await?;
         let done = execute(args, context, id, command).await?;
         let downloads = if outs.is_empty() {
             None
@@ -291,7 +297,7 @@ pub async fn run(args: &Args, context: &Context) -> Answer {
         }
     };
     let steps = async {
-        let done: Result<Value> = steps.await;
+        let done: Answer = steps.await;
         ended.cancel();
         done
     };
@@ -300,7 +306,7 @@ pub async fn run(args: &Args, context: &Context) -> Answer {
     if !is_kept && !is_destroyed.get() {
         destroy(context, id).await;
     }
-    Ok(done?)
+    done
 }
 
 pub async fn push(args: &Args, context: &Context) -> Answer {
@@ -310,12 +316,7 @@ pub async fn push(args: &Args, context: &Context) -> Answer {
     let dir = local(&context.cwd, args.text("dir").unwrap_or("."))?;
     let use_git = args.value("git") != false;
     let listing = project_files(context, &dir, use_git).await?;
-    let push = async |cancel: CancellationToken| {
-        let options = UploadOptions::default();
-        let cancel = Some(&cancel);
-        transfer::push(&context.api, &id, &listing, &dest, &options, cancel, None).await
-    };
-    let pushed = context.within(TRANSFER, push).await?;
+    let pushed = upload(context, &id, &listing, &dest).await?;
     let entries = pushed.entries.unwrap_or(listing.len() as u64);
     let warnings = pushed.warnings;
     let answer = object([

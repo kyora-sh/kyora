@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
-import { realpath, rm } from "node:fs/promises"
+import { realpath, rm, truncate } from "node:fs/promises"
+import { join } from "node:path"
 import { kyoraTools } from "../src/mcp-tools"
 import { startFakeCloud, type FakeCloud } from "./support/fake-cloud"
 import { startFakePlatform, TOKEN, type FakeVmd } from "./support/fake-vmd"
-import { cliCommand, KYORA_ENTRY, platformEnv, tempDir, write } from "./support/fixtures"
+import { cliCommand, KYORA_ENTRY, platformEnv, tempDir, waitFor, write } from "./support/fixtures"
 
 setDefaultTimeout(60_000)
 let cloud: FakeCloud
@@ -29,10 +30,17 @@ test("the native kyora has the same tools, written the same", async () => {
   expect(native).toBe(`${JSON.stringify(tools, null, 2)}\n`)
 })
 
+function serve(url: string) {
+  const env = Object.entries(platformEnv(url)).filter(([, value]) => value !== undefined)
+  return Bun.spawn([...cliCommand(KYORA_ENTRY), "mcp"], { cwd: root, env: Object.fromEntries(env) as Record<string, string>, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+}
+
+const call = (name: string, args: object) => `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })}\n`
+const CANCEL = `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } })}\n`
+
 /** sends one request at a time, and returns all of stdout and stderr once the server has ended */
 async function talk(url: string, requests: object[]) {
-  const env = Object.entries(platformEnv(url)).filter(([, value]) => value !== undefined)
-  const proc = Bun.spawn([...cliCommand(KYORA_ENTRY), "mcp"], { cwd: root, env: Object.fromEntries(env) as Record<string, string>, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+  const proc = serve(url)
   const errors = new Response(proc.stderr).text()
   let stdout = ""
   let next = 0
@@ -55,8 +63,7 @@ test("a call and its cancel sent together: nothing is asked, and nothing is answ
   const requests: string[] = []
   const server = Bun.serve({ port: 0, fetch: (request) => (requests.push(new URL(request.url).pathname), Response.json({ login: "ada" })) })
   try {
-    const env = Object.entries(platformEnv(`http://127.0.0.1:${server.port}`)).filter(([, value]) => value !== undefined)
-    const proc = Bun.spawn([...cliCommand(KYORA_ENTRY), "mcp"], { cwd: root, env: Object.fromEntries(env) as Record<string, string>, stdin: "pipe", stdout: "pipe", stderr: "ignore" })
+    const proc = serve(`http://127.0.0.1:${server.port}`)
     const lines = [1, 2, 3].flatMap((id) => [
       { jsonrpc: "2.0", id, method: "tools/call", params: { name: "whoami" } },
       { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } },
@@ -68,6 +75,86 @@ test("a call and its cancel sent together: nothing is asked, and nothing is answ
     expect(requests).toEqual([])
   } finally {
     await server.stop(true)
+  }
+})
+
+test("a publish cancelled during its upload deletes what it uploaded and does not switch the page", async () => {
+  const held = Promise.withResolvers<null>()
+  const own = startFakeCloud()
+  try {
+    own.respond = (request, url) => request.method === "PUT" && url.pathname.endsWith("index.html") ? held.promise : null
+    await write(root, "two/a.txt", "a")
+    await write(root, "two/index.html", "<h1>two</h1>")
+    const proc = serve(own.url)
+    proc.stdin.write(call("publish", { path: "two", name: "two-files" }))
+    await proc.stdin.flush()
+    await waitFor(() => own.objects.size === 1 && own.requests.filter((line) => line.startsWith("PUT ")).length === 2, 10_000, "both uploads")
+    proc.stdin.write(CANCEL)
+    await proc.stdin.flush()
+    await waitFor(() => own.objects.size === 0, 10_000, "the deletion")
+    proc.stdin.end()
+    expect(await new Response(proc.stdout).text()).toBe("")
+    expect(await proc.exited).toBe(0)
+    expect(own.pages.size).toBe(0)
+    expect(own.requests).not.toContain("POST /v1/pages")
+  } finally {
+    held.resolve(null)
+    own.stop()
+  }
+})
+
+test("a large upload cancelled between its parts is aborted", async () => {
+  const held = Promise.withResolvers<null>()
+  const own = startFakeCloud()
+  const seen: string[] = []
+  try {
+    own.respond = async (request, url) => {
+      const part = url.searchParams.get("partNumber")
+      if (!url.searchParams.has("uploads") && !url.searchParams.has("uploadId")) return null
+      seen.push(`${request.method} ${part ?? ""}`.trim())
+      if (request.method === "POST") return Response.json({ uploadId: "up-1", maxPartBytes: 1_000_000, maxParts: 100 })
+      if (request.method === "DELETE") return new Response(null, { status: 204 })
+      await request.arrayBuffer()
+      return part === "2" ? held.promise : Response.json({ partNumber: Number(part), etag: `etag-${part}` })
+    }
+    await write(root, "large.bin", "")
+    await truncate(join(root, "large.bin"), 90_000_001)
+    const proc = serve(own.url)
+    proc.stdin.write(call("storage_put", { bucket: "assets", key: "large", file: "large.bin" }))
+    await proc.stdin.flush()
+    await waitFor(() => seen.includes("PUT 2"), 10_000, "the second part")
+    proc.stdin.write(CANCEL)
+    await proc.stdin.flush()
+    await waitFor(() => seen.includes("DELETE"), 10_000, "the abort")
+    proc.stdin.end()
+    expect(await new Response(proc.stdout).text()).toBe("")
+    expect(await proc.exited).toBe(0)
+    expect(seen).toEqual(["POST", "PUT 1", "PUT 2", "DELETE"])
+  } finally {
+    held.resolve(null)
+    own.stop()
+  }
+})
+
+test("a create still unanswered when stdin ends: its VM is destroyed before the server ends", async () => {
+  const held = Promise.withResolvers<null>()
+  const slow = await startFakePlatform({ intercept: (route) => route === "POST /v1/sandboxes" ? held.promise : null })
+  try {
+    const proc = serve(slow.url)
+    proc.stdin.write(call("vms_create", { name: "late-box" }))
+    await proc.stdin.flush()
+    await waitFor(() => slow.requests.includes("POST /v1/sandboxes"), 10_000, "the create")
+    proc.stdin.end()
+    await Bun.sleep(300)
+    expect(slow.destroyed).toEqual([])
+    held.resolve(null)
+    expect(JSON.parse(await new Response(proc.stdout).text())).toMatchObject({ id: 1, result: { content: [{ text: "the MCP client went away" }], isError: true } })
+    expect(await proc.exited).toBe(0)
+    expect(slow.destroyed).toHaveLength(1)
+    expect(slow.sandboxes.size).toBe(0)
+  } finally {
+    held.resolve(null)
+    await slow.stop()
   }
 })
 

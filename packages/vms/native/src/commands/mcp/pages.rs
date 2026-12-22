@@ -18,9 +18,9 @@ pub async fn publish(args: &Args, context: &Context) -> Answer {
             spa: args.is_on("spa"),
             cancel: Some(&cancel),
         };
-        pages.publish(options).await
+        Ok(json!(pages.publish(options).await?))
     };
-    Ok(json!(context.within(TRANSFER, publish).await?))
+    context.within(TRANSFER, publish).await
 }
 
 pub async fn list(context: &Context) -> Answer {
