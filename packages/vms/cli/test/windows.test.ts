@@ -79,7 +79,7 @@ test("a Windows push refuses case collisions across all shards before sending pa
     await write(root, "src/README.md", "one\n")
     sh(["git", "init", "-q"], root)
     sh(["git", "config", "core.ignorecase", "false"], root)
-    sh(["git", "add", "src/Readme.md", "src/README.md"], root)
+    sh(["git", "update-index", "--add", "src/Readme.md", "src/README.md"], root)
     const env = platformEnv(cloud.url)
     const id = (await cli(["create"], { cwd: root, env })).stdout.trim()
     const push = (shards: number) => cli(["push", id, root, "--shards", String(shards), "--json"], { cwd: root, env })
