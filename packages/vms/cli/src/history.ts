@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
 import { ApiError, type ExecRequest, type VmsClient } from "./api"
@@ -107,14 +107,14 @@ export function cleanRemoteUrl(raw: string): string | null {
     } catch {
       return null
     }
-    if (!parsed.hostname || parsed.hostname.startsWith("-")) return null
+    if (!parsed.hostname || /^-|%/.test(parsed.hostname)) return null
     const user = protocol === "ssh" && parsed.username === "git" && !parsed.password ? "git@" : ""
     return clean(`${protocol}://${user}${parsed.hostname}${parsed.port ? `:${parsed.port}` : ""}${parsed.pathname}`)
   }
   // a remote helper (ext::, fd::, …) or a local path
   if (url.includes("::") || url.startsWith("/") || url.startsWith(".")) return null
   // scp-like: [user@]host:path, no slash before the colon; a host of one letter is a Windows drive
-  const scp = /^(?:([^@/:]+)@)?([^-@/:][^@/:]+):([^?#]+)/.exec(url)
+  const scp = /^(?:([^@/:]+)@)?([^-@/:\\][^@/:\\]+):([^?#]+)/.exec(url)
   if (!scp) return null
   const [, user, host, path] = scp
   return clean(`${user === "git" ? "git@" : ""}${host}:${path}`)
@@ -141,10 +141,11 @@ async function gitOut(args: string[], cwd: string, what: string, options?: Spawn
 
 /**
  * The history that goes up is this directory's own. A git dir that is not its `.git` has to name it, as git makes
- * the ones it puts elsewhere: a linked worktree's names the worktree's .git, a submodule's names its work tree. Its
- * refs and index are in it, not behind links; a config, or a directory such as hooks, may be shared.
+ * the ones it puts elsewhere: a linked worktree's names the worktree's .git, a submodule's names its work tree. What
+ * git reads HEAD, the index, the refs and the base from is in the git dir (a name is looked up there before refs/),
+ * with no directory behind a link, and a symbolic ref names one under refs/, as git writes them.
  */
-async function checkOwnHistory(top: string, options: SpawnOptions): Promise<void> {
+async function checkOwnHistory(top: string, base: string | undefined, options: SpawnOptions): Promise<void> {
   const real = (path: string) => realpath(path).catch(() => null)
   const where = async (args: string[], cwd: string) => realpath(resolve(cwd, (await gitOut(args, cwd, "finding the repo", options)).replace(/\r?\n$/, "")))
   const root = await realpath(top)
@@ -160,24 +161,31 @@ async function checkOwnHistory(top: string, options: SpawnOptions): Promise<void
     throw new HistoryError(`--git: the history of ${root} is in ${gitDir}, which does not name it as its work tree, so it is not sent; if it belongs there, say so in it with git config core.worktree ${JSON.stringify(root)}`)
   }
 
-  for (const dir of new Set([gitDir, common])) {
-    const refs = ["refs", "reftable"]
-    const links = async (at: string, recursive = false) =>
-      (await readdir(at, { withFileTypes: true, recursive }).catch(() => [])).filter((entry) => entry.isSymbolicLink()).map((entry) => join(entry.parentPath, entry.name))
-    const outside = async (link: string) => {
-      const target = await real(link)
-      return target !== null && ![gitDir, common].some((own) => (target + sep).startsWith(own + sep)) ? target : null
-    }
-    for (const link of await links(dir)) {
-      const name = link.slice(dir.length + 1).toLowerCase()
-      const target = await outside(link)
-      if (target && name !== "config" && (refs.includes(name) || !(await lstat(target)).isDirectory())) throw linked(link)
-    }
-    for (const name of refs) for (const link of await links(join(dir, name), true)) if (await outside(link)) throw linked(link)
+  const linked = (link: string) => new HistoryError(`--git: ${link} is a link that leads out of the git directory, so the history is not sent`)
+  const outside = async (path: string) => {
+    const target = await real(path)
+    return target !== null && ![gitDir, common].some((dir) => (target + sep).startsWith(dir + sep))
   }
+  const name = base?.split(/[~^:]|@\{/)[0] ?? "HEAD"
+  for (const dir of new Set([gitDir, common])) {
+    for (const file of ["HEAD", "index", "packed-refs", name]) if (await outside(join(dir, file))) throw linked(join(dir, file))
+    for (const refs of ["refs", "logs", "reftable"].map((refs) => join(dir, refs))) for (const link of await linksIn(refs)) {
+      if ((await outside(link)) || (await stat(link).catch(() => null))?.isDirectory()) throw linked(link)
+    }
+  }
+  const targets = [await gitOut(["for-each-ref", "--format=%(symref)"], top, "reading the refs", options)]
+  for (const ref of ["HEAD", name]) targets.push((await git(["symbolic-ref", "--quiet", ref], top, options)).stdout)
+  const astray = targets.join("\n").split("\n").find((ref) => ref && !ref.startsWith("refs/"))
+  if (astray) throw new HistoryError(`--git: a ref in ${common} leads to ${astray}, which is not under refs/, so the history is not sent`)
 }
 
-const linked = (link: string) => new HistoryError(`--git: ${link} is a link that leads out of the git directory, so the history is not sent`)
+/** the symlinks in a directory and below it, or the directory itself when it is one */
+async function linksIn(dir: string): Promise<string[]> {
+  const stats = await lstat(dir).catch(() => null)
+  if (!stats?.isDirectory()) return stats?.isSymbolicLink() ? [dir] : []
+  const entries = await readdir(dir, { withFileTypes: true, recursive: true })
+  return entries.filter((entry) => entry.isSymbolicLink()).map((entry) => join(entry.parentPath, entry.name))
+}
 
 /** the commit `rev` names, or null */
 async function commitOf(rev: string, cwd: string, options?: SpawnOptions): Promise<string | null> {
@@ -234,7 +242,7 @@ export async function prepareHistory(dir: string, listing: Listing, options: His
     throw new HistoryError(`--git: .git goes at the top of the upload, so the directory must be the repo's top level (${top}), not ${dir}`)
   }
   const mine = { signal }
-  await checkOwnHistory(top, mine)
+  await checkOwnHistory(top, options.base, mine)
   const head = options.at ? await commitOf(options.at.commit, top, mine) : await commitOf("HEAD", top, mine)
   if (!head) throw new HistoryError(`--git: ${top} has no commits yet, so there is no history to send`)
   const branch = options.at ? options.at.branch : (await git(["symbolic-ref", "--quiet", "HEAD"], top, mine)).stdout.trim() || null

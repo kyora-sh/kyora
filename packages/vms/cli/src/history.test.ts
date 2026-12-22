@@ -30,6 +30,8 @@ describe("cleanRemoteUrl", () => {
       ["ssh://-x/acme/widgets.git", null],
       ["C:/src/widgets", null],
       ["C:\\src\\widgets", null],
+      ["\\\\server\\C:\\widgets", null],
+      ["ssh://%2dx/acme/widgets.git", null],
       // what git would read as host "user", with the token in the path: an @ left over means no origin
       [`user:${SECRETS.token}@github.com:acme/widgets.git`, null],
       [`https://github.com/${SECRETS.token}@acme/widgets.git`, null],

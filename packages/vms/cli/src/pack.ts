@@ -102,10 +102,15 @@ async function packMode(dir: string, useGit: boolean): Promise<Listing["mode"]> 
   )
 }
 
-const PATH_SEPARATOR = process.platform === "win32" ? /[\\/]/ : "/"
-
-/** a path git itself never puts in an index: one that leaves the directory, or is in a .git */
-const unusable = (path: string) => path.split(PATH_SEPARATOR).some((part) => ["", ".", "..", ".git"].includes(part.toLowerCase()))
+/**
+ * A path git itself never puts in an index: one that leaves the directory, or is in a .git. Windows has more names for
+ * those: it drops dots and spaces at the end, and has short ones.
+ */
+export function unusable(path: string, windows = process.platform === "win32"): boolean {
+  if (windows && /[\\:]/.test(path)) return true
+  const names = windows ? /^([. ]*|\.git[. ]*|git~\d+[. ]*)$/i : /^(|\.|\.\.|\.git)$/i
+  return path.split("/").some((part) => names.test(part))
+}
 
 /**
  * Which of `paths` the repo at `dir` ignores, those in nested repos and submodules too. Exit 1 is for none of them;
@@ -151,7 +156,8 @@ async function gitEntries(dir: string): Promise<GitEntry[]> {
     const path = listed.slice(2).replace(/\/+$/, "")
     if (!path || seen.has(path)) continue
     seen.add(path)
-    if (unusable(path)) throw new Error(`${dir}: git's index names ${JSON.stringify(path)}, which is no path for a file in it; nothing was uploaded`)
+    const untracked = listed.startsWith("?")
+    if (!untracked && unusable(path)) throw new Error(`${dir}: git's index names ${JSON.stringify(path)}, which is no path for a file in it; nothing was uploaded`)
     // behind a symlink that took a directory's place it is deleted, as git status says
     if (!(await inDirectory(path))) continue
     const abs = join(dir, path)
@@ -162,7 +168,7 @@ async function gitEntries(dir: string): Promise<GitEntry[]> {
       for (const entry of await gitEntries(abs)) nested.push({ ...entry, rel: `${path}/${entry.rel}` })
       continue
     }
-    out.push({ rel: path, abs, stats, untracked: listed.startsWith("?") })
+    out.push({ rel: path, abs, stats, untracked })
   }
   const ignored = await ignoredPaths(dir, nested.filter((entry) => entry.untracked).map((entry) => entry.rel))
   for (const entry of nested) if (!entry.untracked || !ignored.has(entry.rel)) out.push(entry)

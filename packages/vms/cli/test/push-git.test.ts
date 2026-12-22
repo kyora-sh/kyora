@@ -192,6 +192,30 @@ describe("whose history --git sends", () => {
       await symlink(join(other, ".git", name), path)
       expect(await refused(repo)).toContain(`${name} is a link that leads out of the git directory`)
     }
+    const head = join(other, ".git/refs/heads/main")
+    const layouts: [string, (git: string) => Promise<unknown>, string, string[]?][] = [
+      ["linked-directory", async (git) => {
+        await mkdir(join(git, "d"))
+        await symlink(head, join(git, "d/main"))
+        await rm(join(git, "refs/heads"), { recursive: true })
+        await symlink("../d", join(git, "refs/heads"))
+      }, "refs/heads is a link"],
+      ["symbolic-ref", async (git) => {
+        await symlink(join(other, ".git"), join(git, "x"))
+        await writeFile(join(git, "refs/heads/main"), "ref: x/refs/heads/main\n")
+      }, "leads to x/refs/heads/main, which is not under refs/"],
+      ["base-link", async (git) => symlink(join(other, ".git/refs/heads"), join(git, "origin")), "origin/main is a link", ["--git-base", "origin/main~0"]],
+      ["base-symbolic-ref", async (git) => {
+        await symlink(join(other, ".git"), join(git, "x"))
+        await write(git, "origin/main", "ref: x/refs/heads/main\n")
+      }, "leads to x/refs/heads/main, which is not under refs/", ["--git-base", "origin/main"]],
+    ]
+    for (const [name, arrange, reason, args] of layouts) {
+      const repo = await repoOf(name, { "a.txt": "a\n" })
+      await write(repo, ".git/objects/info/alternates", `${join(other, ".git/objects")}\n`)
+      await arrange(join(repo, ".git"))
+      expect(await refused(repo, args)).toContain(reason)
+    }
     // links that stay inside, and hooks or a config kept elsewhere, are fine
     const repo = await repoOf("shared", { "a.txt": "a\n" })
     await symlink("main", join(repo, ".git/refs/heads/same"))
