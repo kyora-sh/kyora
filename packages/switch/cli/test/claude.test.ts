@@ -74,6 +74,23 @@ test("a load swaps the credentials and the account, and nothing else of Claude C
   expect(readdirSync(m.env.CLAUDE_CONFIG_DIR!).sort()).toEqual([".claude.json", ".credentials.json", "policy-limits.json", "remote-settings.json"])
 })
 
+test("a load writes every number in .claude.json back as JavaScript does", async () => {
+  let seed = 7
+  const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below
+  const numbers = [
+    "1797936261978.40625", "9007199254740993", "-9007199254740993", "12345678901234567890", "1e16", "1e20", "1e21", "1.5e300", "0.000001", "0.0000001", "5e-324", "-0", "2.50", "100.0",
+    // file times, ties between two shortest spellings, and prices
+    ...Array.from({ length: 1000 }, () => `${1797936261978 + random(1e9)}.${String(random(1e6)).padStart(6, "0")}`),
+    ...Array.from({ length: 1000 }, () => `${1797936261978 + random(1e9)}${String((2 * random(16) + 1) / 32).slice(1)}`),
+    ...Array.from({ length: 1000 }, () => `${random(100)}.${String(random(1e9)).padStart(9, "0")}`),
+  ]
+  m.write(claudeConfig(m), `{"numStartups":42,"numbers":[${numbers.join(",")}]}`)
+  putClaudeSlot(m, "work", "work@acme.dev", "work")
+  expect((await m.run("claude", "load", "work")).code).toBe(0)
+  const { oauthAccount } = JSON.parse(account("work@acme.dev"))
+  expect(m.read(claudeConfig(m))).toBe(pretty({ numStartups: 42, numbers: JSON.parse(`[${numbers.join(",")}]`), oauthAccount }))
+})
+
 test("a load onto a machine Claude Code never ran on makes both files, private to the user", async () => {
   putClaudeSlot(m, "work", "work@acme.dev", "work")
   expect((await m.run("claude", "load", "work")).code).toBe(0)
