@@ -1,7 +1,7 @@
 use super::client::ApiError;
 use serde::Serialize;
 use std::fmt::{self, Display};
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::sync::OnceLock;
 
 /// kyora's own failures, kept apart from the remote command's codes (like `docker run`)
@@ -67,18 +67,20 @@ pub fn table(rows: &[Vec<String>]) {
     }
 }
 
-/// one line from the terminal, the question on stderr; an end of input is an empty answer
+/// one line from the terminal, the question on stderr; Ctrl-D is no answer, never an empty one
 pub async fn prompt(question: &str) -> Result<String> {
     let _ = write!(io::stderr(), "{question}");
-    let answer = tokio::task::spawn_blocking(|| {
-        let mut answer = String::new();
-        io::stdin().read_line(&mut answer).map(|_| answer)
-    });
-    Ok(answer
+    tokio::task::spawn_blocking(|| read_answer(io::stdin().lock()))
         .await
-        .unwrap_or_else(|error| Err(io::Error::other(error)))?
-        .trim()
-        .to_owned())
+        .unwrap_or_else(|error| Err(io::Error::other(error).into()))
+}
+
+fn read_answer(mut input: impl BufRead) -> Result<String> {
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 {
+        return Err(Error::failed("Aborted with Ctrl+D"));
+    }
+    Ok(answer.trim().to_owned())
 }
 
 #[derive(Debug)]
@@ -161,5 +163,19 @@ impl std::error::Error for Error {}
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         Self::Failed(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_end_of_input_is_not_an_empty_answer() {
+        let answer = |typed: &[u8]| read_answer(typed).map_err(|error| error.to_string());
+        assert_eq!(answer(b""), Err("Aborted with Ctrl+D".into()));
+        assert_eq!(answer(b"\n"), Ok(String::new()));
+        assert_eq!(answer(b" yes\r\nmore"), Ok("yes".into()));
+        assert_eq!(answer(b"y"), Ok("y".into()));
     }
 }
