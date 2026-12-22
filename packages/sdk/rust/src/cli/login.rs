@@ -62,8 +62,7 @@ pub enum DevicePoll {
 }
 
 #[non_exhaustive]
-#[derive(Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, PartialEq)]
 pub struct DeviceGrant {
     pub token: String,
     pub login: Option<String>,
@@ -123,12 +122,30 @@ impl DeviceLogin {
         };
         if answer["error"] == "slow_down" {
             let text = answer.to_string();
-            return waiting(Error::response(&self.0, OP, 200, None, text.as_bytes()));
+            let error = Error::response(&self.0, OP, 200, None, text.as_bytes());
+            return match error.refused {
+                true => Err(error),
+                false => Ok(DevicePoll::SlowDown),
+            };
         }
-        match serde_json::from_value::<DeviceGrant>(answer) {
-            Ok(grant) if !grant.token.is_empty() => Ok(DevicePoll::Approved(grant)),
-            _ => Err(Error::bad(OP, 200)),
-        }
+        let grant = DeviceGrant::read(&answer).ok_or_else(|| Error::bad(OP, 200))?;
+        Ok(DevicePoll::Approved(grant))
+    }
+}
+
+impl DeviceGrant {
+    /// Only the token has to be there: a login does not fail over the rest.
+    fn read(answer: &Value) -> Option<Self> {
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        let org = &answer["org"];
+        let org = text(&org["id"]).zip(text(&org["login"]));
+        Some(Self {
+            token: text(&answer["token"]).filter(|token| !token.is_empty())?,
+            login: text(&answer["login"]),
+            expires_at: text(&answer["expiresAt"]),
+            org: org.map(|(id, login)| OrgRef { id, login }),
+            actor: text(&answer["actor"]),
+        })
     }
 }
 
@@ -147,8 +164,8 @@ fn waiting(error: Error) -> Result<DevicePoll> {
                 DevicePoll::Expired { message }
             })
         }
-        200 | 410 | 428 | 429 if error.refused => Err(error),
-        200 | 410 | 429 => Ok(DevicePoll::SlowDown),
+        410 | 428 | 429 if error.refused => Err(error),
+        410 | 429 => Ok(DevicePoll::SlowDown),
         428 => Ok(DevicePoll::Pending),
         _ => Err(error),
     }

@@ -172,6 +172,25 @@ async fn an_approved_login_carries_its_token() {
 }
 
 #[tokio::test]
+async fn a_login_needs_only_the_token_of_its_answer() {
+    let page = Reply {
+        status: 200,
+        body: b"<html>".to_vec(),
+        ..Default::default()
+    };
+    let odd = json!({"token": "kyora_x", "login": 7, "org": {"id": "o1"}});
+    let server = Script::new([page, Reply::json(200, odd)]).await;
+    let login = server.fake.client().device_login();
+    let error = login.poll("dev", call()).await.unwrap_err();
+    assert_eq!((error.status, error.code.as_str()), (200, "bad_response"));
+    let DevicePoll::Approved(grant) = login.poll("dev", call()).await.unwrap() else {
+        panic!("not approved");
+    };
+    assert_eq!(grant.token, "kyora_x");
+    assert_eq!((grant.login, grant.org), (None, None));
+}
+
+#[tokio::test]
 async fn orgs_nodes_and_images() {
     let server = Script::json([
         json!({"orgs": [{"id": "o1", "login": "acme", "name": null, "role": "admin", "vmsAccess": true}]}),
