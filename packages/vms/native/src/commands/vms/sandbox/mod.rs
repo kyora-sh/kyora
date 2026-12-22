@@ -25,6 +25,7 @@ pub use top::top;
 use super::transfer::file_error;
 use crate::core::output::Result;
 use crate::core::units::plain;
+use kyora_switch::json::lossy;
 use serde_json::Value;
 use std::path::Path;
 
@@ -42,20 +43,20 @@ fn is(value: &Value, name: &str) -> bool {
 }
 
 /// a field as JavaScript puts it into a string, also when the server left it out
-fn shown(value: &Value, name: &str) -> String {
+pub fn shown(value: &Value, name: &str) -> String {
     value
         .get(name)
         .map_or_else(|| "undefined".to_owned(), plain)
 }
 
 /// what an answer lists under `name`, nothing when it left that out
-fn rows(answer: &Value, name: &str) -> Vec<Value> {
+pub fn rows(answer: &Value, name: &str) -> Vec<Value> {
     answer[name].as_array().cloned().unwrap_or_default()
 }
 
 /// as JavaScript counts a string's length
 fn width(text: &str) -> usize {
-    text.encode_utf16().count()
+    lossy(text).encode_utf16().count()
 }
 
 fn padded(text: &str, to: usize) -> String {

@@ -13,7 +13,7 @@ use crate::types::ProviderId;
 use regex_lite::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
-use std::fs::{self, Metadata};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -123,42 +123,78 @@ pub struct Scan {
     pub skipped: i64,
 }
 
-#[cfg(unix)]
-fn times(info: &Metadata) -> String {
-    use std::os::unix::fs::MetadataExt;
-    let ms = |seconds: i64, nanos: i64| json::number(seconds as f64 * 1000.0 + nanos as f64 / 1e6);
-    format!(
-        "{}:{}",
-        ms(info.mtime(), info.mtime_nsec()),
-        ms(info.ctime(), info.ctime_nsec())
-    )
+/// a time in ms, with the rounding of Node's `mtimeMs` and `ctimeMs`
+fn ms(seconds: i64, nanos: i64) -> String {
+    json::number(seconds as f64 * 1000.0 + nanos as f64 / 1e6)
 }
 
-#[cfg(not(unix))]
-fn times(info: &Metadata) -> String {
-    let changed = info
-        .modified()
-        .ok()
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
-    let changed = changed.map_or(0.0, |at| at.as_nanos() as f64 / 1e6);
-    format!("{0}:{0}", json::number(changed))
+/// a file's size, when its content changed and when anything of it did
+#[cfg(unix)]
+fn stat(path: &Path) -> std::io::Result<(u64, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let info = fs::metadata(path)?;
+    let modified = ms(info.mtime(), info.mtime_nsec());
+    let changed = ms(info.ctime(), info.ctime_nsec());
+    Ok((info.len(), format!("{modified}:{changed}")))
+}
+
+/// a file's size, when its content changed and when anything of it did, which the standard library doesn't tell yet
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn stat(path: &Path) -> std::io::Result<(u64, String)> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_READ_ATTRIBUTES, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .open(path)?;
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the handle is open for the whole call, and `info` is as large as the size says
+    let told = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if told == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let size = file.metadata()?.len();
+    Ok((
+        size,
+        format!(
+            "{}:{}",
+            filetime(info.LastWriteTime),
+            filetime(info.ChangeTime)
+        ),
+    ))
+}
+
+/// Windows' time, in steps of 100 ns since 1601, in ms since 1970
+#[cfg(any(windows, test))]
+fn filetime(ticks: i64) -> String {
+    let ticks = ticks - 116_444_736_000_000_000;
+    ms(
+        ticks.div_euclid(10_000_000),
+        ticks.rem_euclid(10_000_000) * 100,
+    )
 }
 
 /// what a cached count was taken from: size and times, and for SQLite those of its write-ahead log as well
 fn signature(path: &Path, database: bool) -> std::io::Result<(String, u64)> {
-    let main = fs::metadata(path)?;
+    let (size, times) = stat(path)?;
     let mut log = path.as_os_str().to_owned();
     log.push("-wal");
     let log = if database {
-        fs::metadata(log).ok()
+        stat(Path::new(&log)).ok()
     } else {
         None
     };
-    let log = log.map_or_else(
-        || "0:0:0".into(),
-        |log| format!("{}:{}", log.len(), times(&log)),
-    );
-    Ok((format!("{}:{}:{log}", main.len(), times(&main)), main.len()))
+    let log = log.map_or_else(|| "0:0:0".into(), |(size, times)| format!("{size}:{times}"));
+    Ok((format!("{size}:{times}:{log}"), size))
 }
 
 fn walk(dir: &Path, extension: &str, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -372,4 +408,21 @@ pub fn scan(db: &Connection, provider: ProviderId, scan: &mut Scan) -> Result<()
         [name],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_file_times_print_as_in_typescript() {
+        for (ticks, ms) in [
+            (134_424_144_000_000_000, "1797940800000"),
+            (134_424_144_000_007_919, "1797940800000.792"),
+            (134_424_144_000_015_838, "1797940800001.5837"),
+            (134_424_144_000_055_433, "1797940800005.5432"),
+        ] {
+            assert_eq!(filetime(ticks), ms);
+        }
+    }
 }

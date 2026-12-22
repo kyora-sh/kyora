@@ -2,13 +2,13 @@ use super::{make_parent, plain, rows, shown};
 use crate::commands::vms::stream::{Stream, write_out};
 use crate::commands::vms::transfer::file_error;
 use crate::core::args::{Opt, Values, flag, parse, text};
-use crate::core::client::{ApiError, detail, encode};
+use crate::core::client::{self, ApiError, detail, encode};
 use crate::core::config::{self, env};
 use crate::core::output::{Error, Result, note, print, print_json, println};
 use crate::core::units::{fixed, js_number};
 use form_urlencoded::Serializer;
 use futures::TryStreamExt;
-use kyora_switch::json::{number, stringify};
+use kyora_switch::json::{compact, number};
 use reqwest::{Body, Method, RequestBuilder, Response};
 use serde_json::{Map, Value, json};
 use std::io::SeekFrom;
@@ -87,11 +87,17 @@ impl Data {
     }
 }
 
+/// one list of a listing's page; an answer without it doesn't say that there is nothing
+fn listed(page: &Value, name: &str) -> Result<Vec<Value>> {
+    let list = page[name].as_array().cloned();
+    list.ok_or_else(|| refused("incomplete listing", "bad_response"))
+}
+
 async fn read(response: Response) -> Result<Value> {
-    response.json().await.map_err(|error| {
+    client::body(response).await.map_err(|error| {
         Error::failed(format!(
             "storage: the answer could not be read ({})",
-            detail(&error)
+            detail(&*error)
         ))
     })
 }
@@ -132,7 +138,7 @@ impl Storage {
         if status.is_success() {
             return Ok(response);
         }
-        let problem: Value = response.json().await.unwrap_or_default();
+        let problem: Value = client::body(response).await.unwrap_or_default();
         let message = problem["message"]
             .as_str()
             .map_or_else(|| format!("HTTP {}", status.as_u16()), str::to_owned);
@@ -144,15 +150,19 @@ impl Storage {
         .into())
     }
 
-    pub async fn json(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+    pub async fn call(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
         let request = self.request(method, path);
         let request = match body {
             Some(body) => request
                 .header("content-type", "application/json")
-                .body(stringify(&body, 0)),
+                .body(compact(&body)),
             None => request,
         };
-        read(self.send(request).await?).await
+        self.send(request).await
+    }
+
+    pub async fn json(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        read(self.call(method, path, body).await?).await
     }
 
     fn object(bucket: &str, key: &str) -> Result<String> {
@@ -281,8 +291,8 @@ impl Storage {
             }
             let path = format!("/v1/storage/buckets/{bucket}/o?{}", query.finish());
             let page = self.json(Method::GET, &path, None).await?;
-            objects.extend(rows(&page, "objects"));
-            prefixes.extend(rows(&page, "prefixes"));
+            objects.extend(listed(&page, "objects")?);
+            prefixes.extend(listed(&page, "prefixes")?);
             cursor = super::text(&page, "cursor").map(str::to_owned);
             if cursor.is_none() || limit.is_some_and(|limit| objects.len() as u64 >= limit) {
                 return Ok(json!({ "objects": objects, "prefixes": prefixes }));

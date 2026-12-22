@@ -7,7 +7,7 @@ use crate::providers::grok;
 use crate::providers::muse::config_dir;
 use crate::types::{ProviderId, Snapshot, scrub};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path, is_separator};
 
 /// what a CLI's data collection is set to, read only from local files and the environment: whether the
 /// account's interactions may train models (`opted-out`, `opted-in`), and whether the CLI sends telemetry
@@ -40,8 +40,12 @@ fn settings(path: &Path) -> Option<Object> {
 /// a path as `status` prints it, the home directory as `~`
 fn shown(path: &Path) -> String {
     let path = path.display().to_string();
-    match path.strip_prefix(&format!("{}/", env::home().display())) {
-        Some(rest) => format!("~/{rest}"),
+    let home = env::home().display().to_string();
+    let rest = path
+        .strip_prefix(&home)
+        .and_then(|rest| rest.strip_prefix(is_separator));
+    match rest {
+        Some(rest) => format!("~/{}", rest.replace(MAIN_SEPARATOR, "/")),
         None => path,
     }
 }

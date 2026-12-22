@@ -1,6 +1,6 @@
 mod build;
 mod chunks;
-mod js;
+pub mod js;
 mod kyora_yml;
 mod push;
 pub mod refs;
@@ -16,7 +16,7 @@ use crate::core::interrupt::Interrupt;
 use crate::core::output::{Error, FAILED, Result, json, note, println};
 use crate::core::units::{fixed, format_bytes, format_duration, plain, quoted};
 use build::{Built, Failure};
-use kyora_switch::json::{number, stringify};
+use kyora_switch::json::{compact, number};
 use kyora_yml::sorted_unique;
 use push::{PushOptions, image_path, push};
 use refs::{Image, find_version, is_account_image_name, is_image_id, is_image_ref, newest};
@@ -629,7 +629,7 @@ impl Call<'_> {
                 if is_accepted(build) {
                     println(format_args!("{machine}: build accepted"));
                 } else {
-                    println(format_args!("{machine}: {}", stringify(&build["error"], 0)));
+                    println(format_args!("{machine}: {}", compact(&build["error"])));
                 }
             }
         }

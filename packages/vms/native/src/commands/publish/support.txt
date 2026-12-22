@@ -1,0 +1,5 @@
+usage:
+  kyora support new --subject TEXT --category general|billing|spend_limit|abuse|bug --message TEXT
+  kyora support ls [--json]
+  kyora support show <id> [--before CURSOR] [--json]
+  kyora support reply <id> --message TEXT [--json]

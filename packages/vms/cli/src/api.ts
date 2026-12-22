@@ -819,6 +819,7 @@ export class VmsClient {
   private detected: Kind | null = null
   /** @internal */
   hasAnswered = false
+  private onlyNewConnections = false
   /** when an exec of ours last delivered its exit, by sandbox: a 409 exec_busy right after it is that exec's slot, still being freed */
   private readonly exited = new Map<string, number>()
 
@@ -848,6 +849,16 @@ export class VmsClient {
     if (known) return known
     await this.health()
     return this.detected!
+  }
+
+  /**
+   * From now on every request opens a connection of its own. After a stream broke, any other open
+   * connection may be dead too without a word, and a request on it would wait for its whole timeout.
+   * Bun does it; Node takes a pooled connection all the same, but keeps an idle one only for seconds.
+   * @internal
+   */
+  useOnlyNewConnections(): void {
+    this.onlyNewConnections = true
   }
 
   /**
@@ -897,7 +908,8 @@ export class VmsClient {
       headers["content-type"] = options.contentType ?? "application/octet-stream"
       body = options.body
     }
-    if (options.fresh) headers.connection = "close"
+    const fresh = options.fresh || this.onlyNewConnections
+    if (fresh) headers.connection = "close"
     // aborted only while waiting for the response to start; cleared once it has
     const start = options.headersTimeout ? new AbortController() : null
     const startTimer = start ? setTimeout(() => start.abort(new DOMException("no answer", "TimeoutError")), options.headersTimeout) : undefined
@@ -912,7 +924,7 @@ export class VmsClient {
         // a redirect would carry the bearer key to wherever it points
         redirect: "manual",
         signal: signals.length > 0 ? anySignal(signals) : undefined,
-        ...(options.fresh ? { keepalive: false } : {}),
+        ...(fresh ? { keepalive: false } : {}),
         // Node's fetch refuses a stream body without it
         ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
       } as RequestInit)
@@ -1182,8 +1194,8 @@ export class VmsClient {
     }
   }
 
-  async get(id: string, signal?: AbortSignal): Promise<Sandbox> {
-    const response = await this.send(`get ${id}`, "GET", sandboxPath(id), { timeout: TIMEOUTS.short, ...(signal ? { signal } : {}) })
+  async get(id: string, signal?: AbortSignal, { fresh }: Pick<SendOptions, "fresh"> = {}): Promise<Sandbox> {
+    const response = await this.send(`get ${id}`, "GET", sandboxPath(id), { timeout: TIMEOUTS.short, fresh, ...(signal ? { signal } : {}) })
     return (await response.json()) as Sandbox
   }
 

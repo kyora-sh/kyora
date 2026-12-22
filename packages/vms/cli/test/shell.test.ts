@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { realpath, rm } from "node:fs/promises"
-import { connect, createServer, type AddressInfo, type Socket } from "node:net"
 import { KEY, startFakePlatform, startFakeVmd, type FakeVmd } from "./support/fake-vmd"
 import { baseEnv, cli, cliCommand, platformEnv, tempDir, UNDER_NATIVE, waitFor } from "./support/fixtures"
 import { stripDenoLineClears, terminal } from "./support/terminal"
 import { refuseListings } from "./support/shell"
+import { startSilentProxy } from "./support/silent-proxy"
 
 setDefaultTimeout(30_000)
 
@@ -81,13 +81,17 @@ describe("kyora vms shell (the command)", () => {
       const script = `
 import os, pty, sys, termios, time, json, select, signal
 sig = getattr(signal, sys.argv[1])
+# the CLI starts once its terminal's modes are read
+go, start = os.pipe()
 pid, fd = pty.fork()
 if pid == 0:
+    os.read(go, 1)
     os.execvpe(sys.argv[2], sys.argv[2:], os.environ)
 def modes():
     attrs = termios.tcgetattr(fd)
     return {"echo": bool(attrs[3] & termios.ECHO), "icanon": bool(attrs[3] & termios.ICANON), "isig": bool(attrs[3] & termios.ISIG), "opost": bool(attrs[1] & termios.OPOST)}
 before = modes()
+os.write(start, b"1")
 seen = b""
 raw = None
 sent = None
@@ -144,13 +148,17 @@ print(json.dumps({"before": before, "raw": raw, "after": modes(), "exit": exited
       // python's pty: the CLI on a terminal of its own; the script reports that terminal's modes before and after
       const script = `
 import os, pty, sys, termios, time, json, select
+# the CLI starts once its terminal's modes are read
+go, start = os.pipe()
 pid, fd = pty.fork()
 if pid == 0:
+    os.read(go, 1)
     os.execvpe(sys.argv[1], sys.argv[1:], os.environ)
 def modes():
     attrs = termios.tcgetattr(fd)
     return {"echo": bool(attrs[3] & termios.ECHO), "icanon": bool(attrs[3] & termios.ICANON), "isig": bool(attrs[3] & termios.ISIG), "opost": bool(attrs[1] & termios.OPOST), "icrnl": bool(attrs[0] & termios.ICRNL)}
 before = modes()
+os.write(start, b"1")
 seen = b""
 deadline = time.time() + 15
 raw = None
@@ -241,35 +249,6 @@ const waking = { status: 503, error: "waking", message: "the sandbox is waking" 
 
 const redraw = "\x1b[H\x1b[2J"
 
-/** a proxy whose open connections can go silent: they carry nothing more and stay open, unless the server closes them */
-async function startSilentProxy(target: string) {
-  const { hostname, port } = new URL(target)
-  const open = new Set<Socket>()
-  const silent = new Set<Socket>()
-  const server = createServer((client) => {
-    const upstream = connect(Number(port), hostname)
-    open.add(client)
-    for (const [from, to] of [[client, upstream], [upstream, client]] as const) {
-      from.on("data", (chunk) => void (silent.has(client) || to.write(chunk)))
-      from.on("error", () => {})
-      from.on("close", () => void to.end())
-    }
-    client.on("close", () => void open.delete(client))
-  })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    silence() {
-      for (const socket of open) silent.add(socket)
-      return open.size
-    },
-    stop() {
-      for (const socket of open) socket.destroy()
-      server.close()
-    },
-  }
-}
-
 for (const kind of ["vmd", "platform"] as const) {
   async function setup(name?: string) {
     const start = kind === "vmd" ? startFakeVmd : startFakePlatform
@@ -353,8 +332,9 @@ for (const kind of ["vmd", "platform"] as const) {
       expect(vmd.tty.sessions.size).toBe(1)
     })
 
-    // the TypeScript CLI still waits here, for the listing's 30 s timeout
-    test.skipIf(!UNDER_NATIVE)("a reattach does not wait for an idle connection that went silent in the same break", async () => {
+    // Node and Deno take an idle connection from the pool all the same; Node keeps one only for seconds
+    const POOLED = !UNDER_NATIVE && Boolean(process.env.KYORA_TEST_RUNTIME)
+    test.skipIf(POOLED)("a reattach does not wait for an idle connection that went silent in the same break", async () => {
       const { vmd, id, run } = await setup()
       const proxy = await startSilentProxy(vmd.url)
       try {
@@ -368,6 +348,28 @@ for (const kind of ["vmd", "platform"] as const) {
         vmd.tty.cut()
         await waitFor(() => /no (such )?sandbox/.test(io.output), 10_000, "the refusal")
         expect(await io.done).toBe(125)
+      } finally {
+        proxy.stop()
+      }
+    })
+
+    test.skipIf(POOLED)("a reattach does not wait for the connection of a refused one that went silent", async () => {
+      const { vmd, run } = await setup()
+      const proxy = await startSilentProxy(vmd.url)
+      try {
+        const io = run([], { KYORA_VMS_URL: proxy.url, KYORA_VMS_REATTACH_BASE_MS: "500" })
+        await io.see(redraw)
+        let refusals = 0
+        vmd.tty.refuseAttach = { ...waking, get status() { return refusals++, waking.status } }
+        vmd.tty.cut()
+        await waitFor(() => refusals > 0, 10_000, "a refusal")
+        // the next attempt is a second away: the refusal is read, and its connection idle
+        await Bun.sleep(300)
+        proxy.silence()
+        vmd.tty.refuseAttach = null
+        await waitFor(() => vmd.tty.attaches.length === 2, 5_000, "the reattach")
+        io.type("\r~.")
+        expect(await io.done).toBe(0)
       } finally {
         proxy.stop()
       }

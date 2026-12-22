@@ -88,7 +88,7 @@ fn remove(path: &str) -> Result<()> {
 }
 
 fn read(path: &str) -> Option<Map<String, Value>> {
-    serde_json::from_str(&read_text(path).ok()?).ok()
+    kyora_switch::json::read(read_text(path).ok()?.as_bytes()).ok()
 }
 
 /// the names of the state files, those named by the session alone moved to where they belong now

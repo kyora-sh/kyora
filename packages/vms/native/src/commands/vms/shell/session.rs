@@ -2,7 +2,7 @@ use super::clipboard::ClipboardFilter;
 use super::keys::Escapes;
 use super::terminal::{Input, Raw, Screen, Signals, is_terminal, line, size};
 use crate::commands::groups::Group;
-use crate::core::client::{Api, ApiError, Kind, Request, SHORT, api_error, sandbox_path};
+use crate::core::client::{Api, ApiError, Kind, SHORT, api_error, sandbox_path};
 use crate::core::net::Policy;
 use crate::core::output::{Error, FAILED, Result};
 use crate::core::units::{format_duration, now_ms};
@@ -49,6 +49,18 @@ pub struct Options {
     pub clipboard: bool,
 }
 
+/// what opens the terminal, with connections of its own
+fn client(api: &Api) -> Result<Client> {
+    Client::new(ClientOptions {
+        base_url: api.url.clone(),
+        token: api.key.clone(),
+        user_agent: concat!("kyora-vms/", env!("CARGO_PKG_VERSION")).into(),
+        retry: None,
+        ..ClientOptions::default()
+    })
+    .map_err(|error| Error::failed(error.to_string()))
+}
+
 /// A terminal in the sandbox: a tmux session that lives in the guest and outlives the connection. A dropped one is attached again, and
 /// tmux redraws the screen. `~.` after Enter lets go of it, as in ssh, and so does a signal; the exit code is then 128 and its number.
 pub async fn open(api: &Api, id: &str, options: &Options) -> Result<i32> {
@@ -61,14 +73,7 @@ pub async fn open(api: &Api, id: &str, options: &Options) -> Result<i32> {
         );
         return Ok(FAILED);
     }
-    let client = Client::new(ClientOptions {
-        base_url: api.url.clone(),
-        token: api.key.clone(),
-        user_agent: concat!("kyora-vms/", env!("CARGO_PKG_VERSION")).into(),
-        retry: None,
-        ..ClientOptions::default()
-    })
-    .map_err(|error| Error::failed(error.to_string()))?;
+    let client = client(api)?;
     let mut signals = Signals::listen();
     let mut ready = pin!(prepare(api, id, options));
     loop {
@@ -291,6 +296,11 @@ impl Shell<'_> {
                 Outcome::Left => return self.leave(),
                 Outcome::Broken(broken) => broken,
             };
+            // any other connection may have gone silent in the same break, and would take a request's whole timeout to show it
+            self.api.use_only_new_connections();
+            if let Ok(client) = client(self.api) {
+                self.client = client;
+            }
             if let Some(refusal) = refusal {
                 return self.refused(&refusal);
             }
@@ -307,9 +317,7 @@ impl Shell<'_> {
             delay = delay.saturating_mul(2).min(policy.max_delay);
             if !remaining().is_zero() {
                 let (api, id) = (self.api, self.id);
-                // an idle connection may have gone silent in the same break, and would take the request's whole timeout to show it
-                let listing = api.tty_sessions_with(id, false, Request::fresh);
-                let listing = timeout(remaining(), listing);
+                let listing = timeout(remaining(), api.tty_sessions(id, false));
                 if let Some(Ok(listed)) = self.unless_left(listing).await
                     && let Some(code) = self.gone(listed)
                 {
