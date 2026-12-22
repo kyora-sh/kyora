@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { chmod, copyFile, link, lstat, mkdir, open, realpath, rename, symlink, unlink, utimes } from "node:fs/promises"
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path"
+import { dirname, isAbsolute, join, posix, relative, sep } from "node:path"
 import { readTar, TarError, type TarEntry } from "./tar"
 
 export interface ExtractResult {
@@ -18,9 +18,13 @@ export interface ExtractResult {
 
 class Unsafe extends Error {}
 
+const WINDOWS = process.platform === "win32"
+
 /** posix member name → clean relative path; null for absolute paths and any `..` */
-function cleanName(name: string): string | null {
+export function cleanName(name: string, windows = WINDOWS): string | null {
   if (name.startsWith("/") || name.includes("\0")) return null
+  // no file name on Windows has these
+  if (windows && /[\\:]/.test(name)) return null
   const parts = name.split("/").filter((part) => part !== "" && part !== ".")
   if (parts.includes("..")) return null
   return parts.join("/")
@@ -44,6 +48,25 @@ class Extractor {
   private inside(path: string): boolean {
     const rel = relative(this.root, path)
     return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  }
+
+  /**
+   * Whether a link target stays inside. Every name before a `..` has to be a real directory: not a link,
+   * and not a name that is not there yet.
+   */
+  private async staysInside(parent: string, target: string): Promise<boolean> {
+    let at = parent
+    let real = true
+    for (const part of target.split("/").filter((part) => part !== "" && part !== ".")) {
+      if (part === "..") {
+        at = dirname(at)
+        if (!real || !this.inside(at)) return false
+      } else {
+        at = join(at, part)
+        real &&= (await lstat(at).catch(() => null))?.isDirectory() ?? false
+      }
+    }
+    return true
   }
 
   /** the real directory for `parts`, creating what is missing one level at a time */
@@ -109,8 +132,9 @@ class Extractor {
     if (entry.type === "symlink") {
       const link = entry.linkname
       if (!link || isAbsolute(link)) throw new Unsafe(`symlink to absolute path ${link}`)
-      const logical = posix.normalize(posix.join(posix.dirname(name), link))
-      if (logical === ".." || logical.startsWith("../") || !this.inside(resolve(parent, link))) {
+      const path = WINDOWS ? link.replaceAll("\\", "/") : link
+      const logical = posix.normalize(posix.join(posix.dirname(name), path))
+      if ((WINDOWS && link.includes(":")) || logical === ".." || logical.startsWith("../") || !(await this.staysInside(parent, path))) {
         throw new Unsafe(`symlink to ${link} leads outside the destination`)
       }
       await this.replace(target, (path) => symlink(link, path))
