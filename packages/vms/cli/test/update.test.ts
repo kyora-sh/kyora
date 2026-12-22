@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { chmod, copyFile, mkdir, readdir, rm } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { dirname, join, sep } from "node:path"
 import { cliCommand, KYORA_ENTRY, sh, tempDir, UNDER_NATIVE, waitFor, WINDOWS, windowsTool, write } from "./support/fixtures"
 import { terminal } from "./support/terminal"
 
@@ -125,7 +125,7 @@ describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
     await write(root, "app/package.json", "{}")
     const { code, stderr } = await run(program, ["update"])
     expect(code).toBe(125)
-    expect(stderr).toMatch(/^\[kyora\] this kyora is a dependency of .*[\\/]app: update it there\n$/)
+    expect(stderr).toMatch(new RegExp(`^\\[kyora\\] this kyora is a dependency of .*\\${sep}app: update it there\n$`))
   })
 
   test("only a loopback server can stand in for the releases", async () => {

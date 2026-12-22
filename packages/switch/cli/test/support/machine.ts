@@ -108,8 +108,7 @@ export class Machine {
     return existsSync(isAbsolute(path) ? path : this.at(path))
   }
 
-  mode(path: string): number {
-    const info = statSync(isAbsolute(path) ? path : this.at(path))
+  mode(path: string, info = statSync(isAbsolute(path) ? path : this.at(path))): number {
     // Windows has no modes: what is private elsewhere counts as that
     if (process.platform === "win32") return info.isDirectory() ? 0o700 : 0o600
     return info.mode & 0o777

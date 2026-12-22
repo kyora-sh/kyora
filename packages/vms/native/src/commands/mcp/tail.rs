@@ -45,6 +45,10 @@ impl Tail {
         }
     }
 
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
     pub fn is_truncated(&self) -> bool {
         self.total > self.limit as u64
     }

@@ -1,2 +1,1 @@
 # test files the native kyora cannot pass yet, and why: CI runs all others against it
-test/mcp.test.ts # kyora mcp is not in the native build yet

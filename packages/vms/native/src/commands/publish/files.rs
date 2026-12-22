@@ -27,7 +27,7 @@ const SKIP: [&str; 10] = [
     ".kube",
 ];
 
-fn is_private(name: &str) -> bool {
+pub fn is_private(name: &str) -> bool {
     let name = name.to_lowercase();
     SKIP.contains(&&*name) || name == ".env" || name.starts_with(".env.")
 }
@@ -35,7 +35,7 @@ fn is_private(name: &str) -> bool {
 const HTML: &str = "text/html; charset=utf-8";
 
 /// a file's content type by its extension; anything unknown is plain bytes
-fn content_type(key: &str) -> &'static str {
+pub fn content_type(key: &str) -> &'static str {
     let name = key.rsplit('/').next().unwrap_or_default();
     let extension = name.rsplit_once('.').map(|(_, end)| end.to_lowercase());
     match extension.as_deref().unwrap_or_default() {

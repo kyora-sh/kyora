@@ -37,7 +37,7 @@ async function refused(dir: string, args: string[] = ["--git"]): Promise<string>
   const result = await cli(["run", ...args, "--", "true"], { cwd: dir, env: env() })
   expect(result.code).toBe(125)
   expect(vmd.created).toHaveLength(before)
-  return WINDOWS ? result.stderr.replaceAll("\\", "/") : result.stderr
+  return result.stderr
 }
 
 /** the sandbox's git sees what git sees here */
@@ -197,7 +197,7 @@ describe("whose history --git sends", () => {
       const path = join(repo, ".git", name)
       await rm(path, { recursive: true })
       await symlink(join(other, ".git", name), path)
-      expect(await refused(repo)).toContain(`${name} is a link that leads out of the git directory`)
+      expect(await refused(repo)).toContain(`${join(name)} is a link that leads out of the git directory`)
     }
     const head = join(other, ".git/refs/heads/main")
     const layouts: [string, (git: string) => Promise<unknown>, string, string[]?][] = [
@@ -206,7 +206,7 @@ describe("whose history --git sends", () => {
         await symlink(head, join(git, "d/main"))
         await rm(join(git, "refs/heads"), { recursive: true })
         await symlink("../d", join(git, "refs/heads"))
-      }, "refs/heads is a link"],
+      }, `${join("refs/heads")} is a link`],
       ["symbolic-ref", async (git) => {
         await symlink(join(other, ".git"), join(git, "x"))
         await writeFile(join(git, "refs/heads/main"), "ref: x/refs/heads/main\n")
