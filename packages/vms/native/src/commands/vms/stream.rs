@@ -402,20 +402,20 @@ fn no_exit() -> String {
 }
 
 /// what a command that kyora runs for itself printed
-#[expect(dead_code, reason = "for the git history's setup and image builds")]
 #[derive(Debug)]
 pub struct Collected {
     pub code: i32,
     /// false when the stream ended without the command's exit
+    #[expect(dead_code, reason = "for image builds")]
     pub exited: bool,
     pub error: Option<String>,
+    #[expect(dead_code, reason = "for image builds")]
     pub stdout: String,
     pub stderr: String,
 }
 
 /// runs a plain command for kyora itself and keeps its output instead of showing it. It may be dropped at any await, for a limit or a
 /// Ctrl-C of the caller's: that kills the command.
-#[expect(dead_code, reason = "for the git history's setup and image builds")]
 pub async fn collect(api: &Api, id: &str, mut command: Command) -> Result<Collected> {
     let mut response = send(api, id, &mut command, None).await?;
     let mut lines = Lines::default();
