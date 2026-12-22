@@ -37,12 +37,6 @@ pub fn die<T>(message: impl Into<String>) -> Result<T> {
     Err(Error::new(message))
 }
 
-/// a part of the TypeScript CLI this build has not got yet
-fn not_native<T>(words: &str) -> Result<T> {
-    eprintln!("[kyora] kyora switch {words} is not in this native build yet");
-    std::process::exit(125);
-}
-
 /// the flags a command takes
 struct Flags {
     json: bool,
@@ -117,11 +111,11 @@ fn run_provider(provider: &'static dyn Provider, args: &[String], flags: &Flags)
         "team" => die("team is a muse command"),
         "web-login" | "web-logout" => {
             let name = named(1, &format!("{command} needs a slot name"))?;
-            if !provider.web_session() {
+            let Some(site) = provider.web_session() else {
                 return die(format!("{command} is not available for {id}"));
-            }
+            };
             if command == "web-login" {
-                return not_native(&format!("{id} web-login"));
+                return slots::web_login(provider, site, name);
             }
             slots::web_logout(provider, name)
         }

@@ -30,6 +30,7 @@ test/round-four.test.ts
 test/run-network.test.ts
 test/run.test.ts
 test/sandbox-ended.test.ts
+test/sessions.test.ts
 test/sharded.test.ts
 test/shares.test.ts
 test/shell.test.ts

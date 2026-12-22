@@ -1,5 +1,6 @@
 use super::die;
 use crate::backoff::record_renewal;
+use crate::browser;
 use crate::data_collection::data_collection;
 use crate::env::{self, note, println};
 use crate::error::{Error, Result};
@@ -13,7 +14,7 @@ use crate::store::{
 };
 use crate::sync::{grant_fingerprint, keep_rotation, sync_live, sync_now, take_back, warn_owned};
 use crate::types::{ProviderId, Snapshot, scrub};
-use crate::web_session;
+use crate::web_session::{self, Site};
 use std::io::{BufRead, IsTerminal};
 
 pub const CLOUD_TAG: &str = "  (kyora cloud)";
@@ -99,7 +100,7 @@ pub fn save(provider: &dyn Provider, name: &str, force: bool) -> Result<()> {
                     "\"{name}\" uses a different Antigravity login format. Save under a new slot name to keep both."
                 ));
             }
-            if provider.web_session()
+            if provider.web_session().is_some()
                 && previous.identity.key() != snapshot.identity.key()
                 && web_session::delete(id, name)?
             {
@@ -401,7 +402,7 @@ pub fn remove(provider: &dyn Provider, name: &str, yes: bool) -> Result<()> {
     }
     let removed = with_lock(id, LOCK_TIMEOUT, || {
         let current = existing(provider, name)?;
-        if provider.web_session() {
+        if provider.web_session().is_some() {
             web_session::delete(id, name)?;
         }
         store::remove_slot(id, name)?;
@@ -428,7 +429,7 @@ pub fn rename(provider: &dyn Provider, from: &str, to: &str) -> Result<()> {
         if read_slot(id, check_name(to)?)?.is_some() {
             return die(format!("{} slot \"{to}\" already exists", id.name()));
         }
-        if !provider.web_session() {
+        if provider.web_session().is_none() {
             return store::rename_slot(id, from, to);
         }
         web_session::rename(id, from, to)?;
@@ -468,6 +469,32 @@ pub fn team(provider: &dyn Provider, name: &str, team: Option<&str>) -> Result<(
             format!("muse \"{name}\" reads usage for team {team}")
         }
     });
+    Ok(())
+}
+
+/// a browser session for a slot, logged in by hand in a throwaway profile
+pub fn web_login(provider: &dyn Provider, site: &Site, name: &str) -> Result<()> {
+    let id = provider.id();
+    existing(provider, name)?;
+    let browser = browser::find().ok_or_else(|| Error::new(browser::NO_BROWSER))?;
+    note(format!(
+        "opening {} with a fresh, temporary profile",
+        browser.display()
+    ));
+    let session = browser::log_in(site, &browser)?;
+    let place = with_lock(id, LOCK_TIMEOUT, || {
+        if read_slot(id, name)?.is_none() {
+            return die(format!(
+                "{} slot \"{name}\" was removed during the login; nothing saved",
+                id.name()
+            ));
+        }
+        web_session::write(id, name, &session)
+    })?;
+    println(format!(
+        "{} \"{name}\" web session saved: {place}",
+        id.name()
+    ));
     Ok(())
 }
 
