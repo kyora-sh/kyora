@@ -2,7 +2,7 @@ use super::{make_parent, plain, rows, shown};
 use crate::commands::vms::stream::{Stream, write_out};
 use crate::commands::vms::transfer::file_error;
 use crate::core::args::{Opt, Values, flag, parse, text};
-use crate::core::client::{self, ApiError, detail, encode};
+use crate::core::client::{self, ApiError, detail, encode, until_cancelled};
 use crate::core::config::{self, env};
 use crate::core::output::{Error, Result, note, print, print_json, println};
 use crate::core::units::{fixed, js_number};
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 
 /// the largest PUT that kyora cloud takes in one; what is larger goes in parts
 const SINGLE_PUT: u64 = 90 * 1000 * 1000;
@@ -202,27 +203,30 @@ impl Storage {
         read(self.send(typed(request, kind)).await?).await
     }
 
-    /// `data` in one PUT, or in parts when it is larger than one may be
+    /// `data` in one PUT, or in parts when it is larger than one may be; a cancelled upload is aborted
     pub async fn put(
         &self,
         bucket: &str,
         key: &str,
         data: &Data,
         kind: Option<&str>,
+        cancel: Option<&CancellationToken>,
     ) -> Result<Value> {
         let path = Self::object(bucket, key)?;
         let kind = kind.filter(|kind| !kind.is_empty());
         if data.size() <= SINGLE_PUT {
-            return self.put_part(&path, data, (0, data.size()), kind).await;
+            let put = self.put_part(&path, data, (0, data.size()), kind);
+            return until_cancelled(cancel, put).await;
         }
         let start = self.request(Method::POST, &format!("{path}?uploads"));
-        let started = read(self.send(typed(start, kind)).await?).await?;
+        let start = async { read(self.send(typed(start, kind)).await?).await };
+        let started = until_cancelled(cancel, start).await?;
         let upload = started["uploadId"]
             .as_str()
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| refused("missing upload ID", "bad_response"))?;
         let path = format!("{path}?uploadId={}", encode(upload));
-        let stored = self.put_parts(&path, data, &started).await;
+        let stored = until_cancelled(cancel, self.put_parts(&path, data, &started)).await;
         if stored.is_err() {
             let abort = self.request(Method::DELETE, &path).timeout(ABORT_TIMEOUT);
             let _ = self.send(abort).await;
@@ -615,7 +619,7 @@ impl Run {
         let kind = self.values.text("content-type").or(by_name);
         let stored = self
             .storage
-            .put(bucket_arg(bucket, "put")?, key, &data, kind)
+            .put(bucket_arg(bucket, "put")?, key, &data, kind, None)
             .await?;
         if self.json {
             print_json(&stored);

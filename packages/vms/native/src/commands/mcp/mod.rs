@@ -3,8 +3,12 @@
 mod account;
 mod deploys;
 mod domains;
+mod files;
+mod machines;
+mod pages;
 mod schema;
 mod server;
+mod storage;
 mod tail;
 mod tools;
 
@@ -24,6 +28,8 @@ const HELP: &str = include_str!("help.txt");
 
 /// the most a shutdown waits for calls to clean up after themselves, such as destroying their VMs
 const SHUTDOWN: Duration = Duration::from_secs(30);
+/// the same while a create is unanswered: longer than its own timeout, so that the VM it makes is destroyed
+const SHUTDOWN_CREATING: Duration = Duration::from_secs(150);
 /// how long the last answers may take to be read
 const LAST_ANSWERS: Duration = Duration::from_secs(5);
 
@@ -115,7 +121,13 @@ async fn serve() -> Result<i32> {
             Some(frame) = calls.next() => send(frame),
         }
     }
-    let deadline = Instant::now() + SHUTDOWN;
+    let is_creating = machines::creates_in_flight() > 0;
+    let wait = if is_creating {
+        SHUTDOWN_CREATING
+    } else {
+        SHUTDOWN
+    };
+    let deadline = Instant::now() + wait;
     server.cancel_all(GONE);
     while let Ok(Some(frame)) = timeout_at(deadline, calls.next()).await {
         send(frame);
