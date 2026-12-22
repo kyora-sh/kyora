@@ -160,10 +160,19 @@ async fn unpack(
     let to = to.to_owned();
     let _dropped = EndOnDrop(stop.clone());
     let mut gave_up = false;
+    let ended = stop.clone();
+    let check: Check = Arc::new(move || {
+        check.as_ref().map_or(Ok(()), |check| check())?;
+        // what already arrived is not unpacked any more either
+        if ended.is_cancelled() {
+            return Err(Error::Interrupted);
+        }
+        Ok(())
+    });
     let mut work = tokio::task::spawn_blocking(move || {
         let archive =
             Decompressor::new(body).map_err(|error| Failure::Archive(TarError::Read(error)))?;
-        extract(archive, &to, &mut rename, check.as_ref())
+        extract(archive, &to, &mut rename, Some(&check))
     });
     let result = tokio::select! {
         biased;
@@ -512,33 +521,44 @@ pub async fn extract_tar(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tar;
     use super::*;
 
     #[tokio::test]
-    async fn a_dropped_pull_ends_the_extraction_that_reads_it() {
-        let alive = Arc::new(());
+    async fn a_dropped_pull_writes_nothing_more() {
+        let mut archive = Vec::new();
+        for name in ["a", "b"] {
+            let header = tar::Header {
+                name,
+                kind: tar::Kind::File,
+                link: "",
+                mode: 0o644,
+                size: 0,
+                mtime: 0,
+            };
+            tar::write_header(&mut archive, &header).unwrap();
+        }
+        tar::write_end(&mut archive).unwrap();
+        let (dropped, wait) = std::sync::mpsc::channel::<()>();
+        let (wait, alive) = (Mutex::new(wait), Arc::new(()));
         let held = alive.clone();
         let check: Check = Arc::new(move || {
-            let _ = &held;
+            let _ = (&held, lock(&wait).recv());
             Ok(())
         });
-        let stop = kyora::CancellationToken::new();
-        let ended = stop.clone();
-        let body = futures::stream::pending().take_until(async move { ended.cancelled().await });
+        let body = Box::pin(futures::stream::iter([Ok(archive.into())]));
         let dir = tempfile::tempdir().unwrap();
+        let stop = kyora::CancellationToken::new();
         let name = |name: &str| name.to_owned();
         let never = std::future::pending();
-        let pull = unpack(Box::pin(body), dir.path(), name, Some(check), &stop, never);
+        let pull = unpack(body, dir.path(), name, Some(check), &stop, never);
         let short = Duration::from_millis(50);
         assert!(tokio::time::timeout(short, pull).await.is_err());
-        let gone = async {
-            while Arc::strong_count(&alive) > 1 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(5), gone)
-            .await
-            .unwrap();
+        drop(dropped);
+        while Arc::strong_count(&alive) > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
