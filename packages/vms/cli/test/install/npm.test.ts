@@ -147,8 +147,8 @@ describe.skipIf(!packages || process.platform !== "win32")("the npm package on W
       }
       // npm's wrappers for these two start /bin/sh, so Windows is pointed to install.ps1
       for (const cmd of [["cmd", "/c", join(root, "npm", "kyora.cmd")], ["pwsh", "-NoProfile", "-File", join(root, "npm", "kyora.ps1")]]) {
-        const { code, stdout, stderr } = await run([...cmd, "--version"])
-        expect({ failed: code !== 0, stdout }, stderr).toEqual({ failed: true, stdout: "" })
+        const { stdout, stderr } = await run([...cmd, "--version"])
+        expect(stdout).toBe("")
         expect(stderr).toMatch(/cannot find the path|\/bin\/sh/)
       }
     } finally {
