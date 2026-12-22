@@ -9,5 +9,6 @@ test/login-hosts.test.ts
 test/orgs.test.ts
 test/output-exit.test.ts
 test/regions.test.ts
+test/sessions.test.ts
 test/update.test.ts
 test/usage.test.ts

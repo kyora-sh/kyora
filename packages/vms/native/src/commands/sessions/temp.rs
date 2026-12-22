@@ -1,32 +1,25 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use super::paths;
 use crate::core::output::Result;
 
-/// a directory of this command's own, only this user's to read, gone when it is dropped
-pub struct TempDir(PathBuf);
+/// a directory of this command's own, only this user's to read (a login may pass through), gone when it is dropped
+pub struct TempDir(tempfile::TempDir);
 
 impl TempDir {
     pub fn new(prefix: &str) -> Result<Self> {
-        let path = std::env::temp_dir().join(format!("{prefix}{}", uuid::Uuid::new_v4().simple()));
-        let mut dir = fs::DirBuilder::new();
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(prefix);
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
-        dir.create(&path)?;
-        Ok(Self(path))
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        Ok(Self(builder.tempdir()?))
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
+        self.0.path()
     }
 
     pub fn join(&self, rel: &str) -> String {
-        super::paths::join(&self.0.to_string_lossy(), rel)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        paths::join(&self.path().to_string_lossy(), rel)
     }
 }

@@ -134,7 +134,16 @@ pub async fn push_files(
     }
     let listing = transfer::list_files(tmp.path(), false).await?;
     let token = interrupt.map(Interrupt::token);
-    transfer::push(api, id, &listing, dest, &UploadOptions::default(), token, None).await?;
+    transfer::push(
+        api,
+        id,
+        &listing,
+        dest,
+        &UploadOptions::default(),
+        token,
+        None,
+    )
+    .await?;
     Ok(())
 }
 
