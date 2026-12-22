@@ -213,6 +213,7 @@ pub struct Ctx {
     pub json: bool,
     /// `kyora vms` alone in a terminal, which lists the sandboxes
     pub bare: bool,
+    pub networks: Vec<options::PrivateNetwork>,
     pub config: Config,
     pub api: Api,
 }
@@ -271,7 +272,12 @@ pub async fn main(args: &[String]) -> Result<i32> {
         verb => verb,
     };
     let (positionals, tail) = sandbox_args(verb, positionals.collect(), tail);
-    let unknown = || usage(format!("unknown command \"{raw}\"; run `kyora vms --help`"));
+    let unknown = || {
+        usage(format!(
+            "unknown command \"{raw}\"; run `{} --help`",
+            Group::Vms.command()
+        ))
+    };
     let allowed = flags(verb).ok_or_else(unknown)?;
     if let Some(name) = values
         .names()
@@ -289,10 +295,14 @@ pub async fn main(args: &[String]) -> Result<i32> {
     let config = config::load()?;
     if bare && config.key.is_none() {
         help::vms()?;
-        note("run kyora vms login to get started");
+        note(format_args!(
+            "run {} login to get started",
+            Group::Vms.command()
+        ));
         return Ok(0);
     }
     let ctx = Ctx {
+        networks: options::private_networks(&values)?,
         verb: verb.to_owned(),
         json: values.has("json"),
         values,

@@ -685,24 +685,29 @@ pub async fn usage_report(ctx: &Ctx) -> Result<i32> {
         print_line(&report);
         return Ok(0);
     }
-    let money = |usd: &Value| format!("${}", fixed(usd.as_f64().unwrap_or(0.0), 2));
+    // an amount the server left out must not read as zero
+    let money = |usd: &Value| {
+        usd.as_f64()
+            .map(|usd| format!("${}", fixed(usd, 2)))
+            .ok_or_else(|| Error::failed("account usage: the server's report is incomplete"))
+    };
     let login = report["account"]["login"].as_str().unwrap_or_default();
     let period = report["period"]["id"].as_str().unwrap_or_default();
     println(format_args!(
         "{login}, {period}: {} estimated at list prices",
-        money(&report["totalUsd"])
+        money(&report["totalUsd"])?
     ));
     let limit = &report["spendLimit"];
     if limit["enabled"] == true && !limit["limitUsd"].is_null() {
         let left = if limit["remainingUsd"].is_null() {
             String::new()
         } else {
-            format!(", {} left", money(&limit["remainingUsd"]))
+            format!(", {} left", money(&limit["remainingUsd"])?)
         };
         let period = limit["period"].as_str().unwrap_or_default();
         println(format_args!(
             "Monthly spend limit ({period}): {}{left}. Contact support@kyora.sh to raise it.",
-            money(&limit["limitUsd"])
+            money(&limit["limitUsd"])?
         ));
     } else if limit.is_object() {
         println("Monthly spend limit: off");

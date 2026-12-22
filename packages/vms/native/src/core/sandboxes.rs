@@ -230,7 +230,8 @@ impl Api {
                 .await?
         };
         let status = response.status().as_u16();
-        let body = read_json("create sandbox", response).await?;
+        // not tied to Ctrl-C: it holds the id of a sandbox that runs
+        let body = read_json("create sandbox", response, None).await?;
         let Some((id, ahead)) = ticket(status, &body) else {
             return Ok(body);
         };
@@ -281,8 +282,10 @@ impl Api {
             }
             let carried = response
                 .headers()
-                .get("idempotency-key")
-                .is_some_and(|carried| carried.as_bytes() == key.as_bytes());
+                .get_all("idempotency-key")
+                .iter()
+                .map(|carried| carried.as_bytes())
+                .eq([key.as_bytes()]);
             let error = api_error("create sandbox", response, Kind::Platform, true).await;
             if error.is_final()
                 || !carried
@@ -357,7 +360,7 @@ impl Api {
             };
             failures = 0;
             let status = response.status().as_u16();
-            let body = read_json("create sandbox", response).await?;
+            let body = read_json("create sandbox", response, options.cancel).await?;
             match (ticket(status, &body), options.on_queued) {
                 (None, _) => return Ok(body),
                 (Some((_, ahead)), Some(on_queued)) => on_queued(ahead),
@@ -392,22 +395,15 @@ impl Api {
         action: &str,
         path: &str,
         field: &str,
-        query: &str,
+        filter: &[(&str, String)],
     ) -> Result<Vec<Value>> {
         let mut rows = Vec::new();
         let mut cursors: Vec<String> = Vec::new();
         loop {
-            let cursor = cursors
-                .last()
-                .map(|cursor| format!("cursor={}", encode(cursor)));
-            let query = [
-                Some(query.to_owned()).filter(|query| !query.is_empty()),
-                cursor,
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("&");
+            let cursor = cursors.last().map(|cursor| ("cursor", cursor.clone()));
+            let query = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(filter.iter().cloned().chain(cursor))
+                .finish();
             let path = if query.is_empty() {
                 path.to_owned()
             } else {
@@ -441,22 +437,17 @@ impl Api {
     }
 
     pub async fn list(&self) -> Result<Vec<Value>> {
-        self.pages("list sandboxes", "/v1/sandboxes", "sandboxes", "")
+        self.pages("list sandboxes", "/v1/sandboxes", "sandboxes", &[])
             .await
     }
 
     pub async fn list_labelled(&self, labels: &[(&str, &str)]) -> Result<Vec<Value>> {
-        let query: Vec<String> = labels
+        let filter: Vec<(&str, String)> = labels
             .iter()
-            .map(|(key, value)| format!("label={}", encode(&format!("{key}={value}"))))
+            .map(|(key, value)| ("label", format!("{key}={value}")))
             .collect();
         let mut sandboxes = self
-            .pages(
-                "list sandboxes",
-                "/v1/sandboxes",
-                "sandboxes",
-                &query.join("&"),
-            )
+            .pages("list sandboxes", "/v1/sandboxes", "sandboxes", &filter)
             .await?;
         sandboxes.retain(|sandbox| {
             labels.iter().all(|(key, value)| {

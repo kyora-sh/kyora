@@ -64,25 +64,36 @@ pub fn origin_of(url: &str) -> String {
 
 /// an environment variable, trimmed; None when it is unset or blank
 pub fn env(name: &str) -> Option<String> {
-    let value = std::env::var_os(name)?.to_string_lossy().trim().to_owned();
+    let value = trim(&std::env::var_os(name)?.to_string_lossy()).to_owned();
     (!value.is_empty()).then_some(value)
 }
 
-pub fn home() -> PathBuf {
-    std::env::home_dir().unwrap_or_default()
+/// trimmed as JavaScript trims, which takes a byte order mark for a space
+fn trim(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
-fn config_base() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(|| home().join(".config"), PathBuf::from)
+fn config_base() -> Result<PathBuf> {
+    let dir = |name: &str| {
+        std::env::var_os(name)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(base) = dir("XDG_CONFIG_HOME") {
+        return Ok(base);
+    }
+    let home = dir("HOME")
+        .or_else(std::env::home_dir)
+        .filter(|home| !home.as_os_str().is_empty())
+        .ok_or_else(|| Error::failed("cannot find your home directory; set HOME"))?;
+    Ok(home.join(".config"))
 }
 
 /// KEY=VALUE lines; `#` comments, an optional `export ` and matching quotes are allowed
 fn parse_env_file(text: &str) -> HashMap<String, String> {
     let mut values = HashMap::new();
     for raw in text.lines() {
-        let line = raw.trim();
+        let line = trim(raw);
         let line = line
             .strip_prefix("export")
             .filter(|rest| rest.starts_with(char::is_whitespace))
@@ -93,23 +104,23 @@ fn parse_env_file(text: &str) -> HashMap<String, String> {
         else {
             continue;
         };
-        let value = value.trim();
+        let value = trim(value);
         let unquoted = ['"', '\'']
             .iter()
             .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote));
-        values.insert(name.trim().to_owned(), unquoted.unwrap_or(value).to_owned());
+        values.insert(trim(name).to_owned(), unquoted.unwrap_or(value).to_owned());
     }
     values
 }
 
-fn read_env_file(path: &Path) -> Option<HashMap<String, String>> {
-    path.is_file()
-        .then(|| {
-            fs::read(path)
-                .ok()
-                .map(|text| parse_env_file(&String::from_utf8_lossy(&text)))
-        })
-        .flatten()
+/// no settings when there is no such file; one that cannot be read stops the command, since it may say where a key goes
+fn read_env_file(path: &Path) -> Result<HashMap<String, String>> {
+    if !path.is_file() {
+        return Ok(HashMap::new());
+    }
+    let text = fs::read(path)
+        .map_err(|error| Error::failed(format!("cannot read {}: {error}", path.display())))?;
+    Ok(parse_env_file(&String::from_utf8_lossy(&text)))
 }
 
 /// `what` names the value in errors: "KYORA_VMS_URL from ~/.config/kyora-vms/env", "--url"
@@ -132,23 +143,23 @@ struct Setting {
 /// The shell's environment wins over the config file, which wins over a stored login. A value a checkout's own .env planted is
 /// refused: the directory about to be uploaded must never pick the server our key goes to, or whose account our code lands in.
 pub fn load() -> Result<Config> {
-    let file = config_base().join("kyora-vms").join("env");
-    let stored = read_env_file(&file).unwrap_or_default();
+    let base = config_base()?;
+    let file = base.join("kyora-vms").join("env");
+    let stored = read_env_file(&file)?;
     let cwd = std::env::current_dir().unwrap_or_default();
 
     let from_env = |name: &str| -> Result<Option<Setting>> {
         let Some(value) = env(name) else {
             return Ok(None);
         };
-        let planted = DOTENV_FILES.iter().map(|file| cwd.join(file)).find(|path| {
-            read_env_file(path).is_some_and(|values| values.get(name) == Some(&value))
-        });
-        if let Some(path) = planted {
-            return Err(Error::failed(format!(
-                "refusing {name} from {}: a checkout must not choose where your key goes; set it in your shell or {}",
-                path.display(),
-                file.display()
-            )));
+        for path in DOTENV_FILES.iter().map(|file| cwd.join(file)) {
+            if read_env_file(&path)?.get(name) == Some(&value) {
+                return Err(Error::failed(format!(
+                    "refusing {name} from {}: a checkout must not choose where your key goes; set it in your shell or {}",
+                    path.display(),
+                    file.display()
+                )));
+            }
         }
         Ok(Some(Setting {
             value,
@@ -156,7 +167,7 @@ pub fn load() -> Result<Config> {
         }))
     };
     let from_file = |name: &str| {
-        let value = stored.get(name)?.trim();
+        let value = trim(stored.get(name)?);
         (!value.is_empty()).then(|| Setting {
             value: value.to_owned(),
             source: file.display().to_string(),
@@ -188,7 +199,7 @@ pub fn load() -> Result<Config> {
         &format!("KYORA_VMS_URL from {}", picked.source),
     )?;
 
-    let credentials = Store::new(config_base().join("kyora").join("credentials.json"));
+    let credentials = Store::new(base.join("kyora").join("credentials.json"));
     let mut org = None;
     if key.is_none()
         && let Some(login) = credentials.login(&url)?.stored

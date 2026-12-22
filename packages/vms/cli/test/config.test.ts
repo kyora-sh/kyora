@@ -60,6 +60,21 @@ test("nothing configured is kyora cloud, not logged in", async () => {
   }
 })
 
+test("an env file saved with a byte order mark still says where the key goes", async () => {
+  await write(home, ".config/kyora-vms/env", "\uFEFFKYORA_VMS_URL=" + vmd.url + "\nKYORA_VMS_KEY=" + KEY + "\n")
+  expect(await health()).toMatchObject({ url: vmd.url, key: { accepted: true } })
+})
+
+// root reads any file
+test.skipIf(process.getuid?.() === 0)("an env file that can't be read stops the command: the key must not go to the default server", async () => {
+  await ownersEnvFile()
+  await chmod(join(home, ".config/kyora-vms/env"), 0)
+  const result = await run(["logout", "--json"], { KYORA_VMS_KEY: KEY })
+  expect(result.code).toBe(125)
+  expect(result.stdout).toBe("")
+  expect(result.stderr).toContain(join(home, ".config/kyora-vms/env"))
+})
+
 test("a kvms_ key on its own still goes where it always went", async () => {
   expect((await logout({ KYORA_VMS_KEY: KEY })).url).toBe("https://vms.kyora.sh")
   await write(home, ".config/kyora-vms/env", "KYORA_VMS_KEY=" + KEY + "\n")

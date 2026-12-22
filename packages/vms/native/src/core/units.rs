@@ -18,6 +18,14 @@ pub fn js_number(text: &str) -> f64 {
     if text.is_empty() {
         return 0.0;
     }
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        if let Some(digits) = text.to_ascii_lowercase().strip_prefix(prefix) {
+            let digits = Some(digits).filter(|digits| !digits.starts_with('+'));
+            return digits
+                .and_then(|digits| u64::from_str_radix(digits, radix).ok())
+                .map_or(f64::NAN, |value| value as f64);
+        }
+    }
     if text.contains(|c: char| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E')) {
         f64::NAN
     } else {

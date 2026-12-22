@@ -2,7 +2,7 @@ use super::config::{Config, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, is_cloud, ori
 use super::output::{Error, Result};
 use super::units::parse_time;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
-use reqwest::{Body, Method, Response, StatusCode};
+use reqwest::{Body, Method, Response};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::io::ErrorKind;
@@ -610,12 +610,9 @@ impl<'a> Request<'a> {
     }
 
     pub async fn json<T: DeserializeOwned>(self) -> Result<T> {
-        let action = self.action.clone();
+        let (action, cancel) = (self.action.clone(), self.cancel);
         let response = self.send().await?;
-        Ok(response
-            .json()
-            .await
-            .map_err(|error| unread(&action, error))?)
+        read_json(&action, response, cancel).await
     }
 
     pub async fn send(mut self) -> Result<Response> {
@@ -624,17 +621,7 @@ impl<'a> Request<'a> {
         }
         let mut deadline: Option<Instant> = None;
         for attempt in 1.. {
-            let late = || {
-                Error::from(ApiError::new(
-                    format!("{}: reset retry deadline exceeded", self.action),
-                    0,
-                    None,
-                ))
-            };
             let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            if left.is_some_and(|left| left.is_zero()) {
-                return Err(late());
-            }
             let error = match self.send_once(left).await {
                 Err(Error::Api(error)) if error.is_reset() && attempt < RESET_TRIES => error,
                 answer => return answer,
@@ -645,10 +632,14 @@ impl<'a> Request<'a> {
                 return Err(Error::Api(error));
             }
             pause(wait, self.cancel).await?;
+            if Instant::now() >= deadline {
+                return Err(Error::Api(error));
+            }
         }
         unreachable!("the last attempt returns")
     }
 
+    /// `left` is what remains for the retries of a restarting server: it bounds the wait for an answer, not a body that is arriving
     async fn send_once(&mut self, left: Option<Duration>) -> Result<Response> {
         let api = self.api;
         let action = &self.action;
@@ -680,13 +671,16 @@ impl<'a> Request<'a> {
         if self.fresh {
             request = request.header("connection", "close");
         }
-        let timeout = [self.timeout, left].into_iter().flatten().min();
+        let timeout = self
+            .timeout
+            .map(|timeout| left.map_or(timeout, |left| timeout.min(left)));
+        let limit = [self.headers_timeout, left].into_iter().flatten().min();
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
 
         let answer = async {
-            match self.headers_timeout {
+            match limit {
                 Some(limit) => tokio::time::timeout(limit, request.send())
                     .await
                     .map_err(|_| limit),
@@ -700,28 +694,33 @@ impl<'a> Request<'a> {
             },
             None => answer.await,
         };
-        let (detail, transport) = match answer {
-            Ok(Ok(response)) => {
+        let waited = match &answer {
+            Ok(Err(error)) if error.is_timeout() => timeout,
+            Err(limit) => Some(*limit),
+            _ => None,
+        };
+        let (detail, transport) = match (answer, waited) {
+            (Ok(Ok(response)), _) => {
                 api.answered.store(true, Ordering::Relaxed);
                 return self.check(response).await;
             }
-            Ok(Err(error)) if error.is_timeout() => (
+            (_, Some(waited)) if left == Some(waited) => {
+                let message = format!("{action}: reset retry deadline exceeded");
+                return Err(ApiError::new(message, 0, None).into());
+            }
+            (Ok(Err(error)), None) => (detail(&error), transport_code(&error)),
+            (_, waited) => (
                 format!(
                     "no answer after {}s",
-                    timeout.unwrap_or_default().as_secs_f64()
+                    waited.unwrap_or_default().as_secs_f64()
                 ),
                 None,
             ),
-            Err(limit) => (format!("no answer after {}s", limit.as_secs_f64()), None),
-            Ok(Err(error)) => (detail(&error), transport_code(&error)),
         };
+        let message = format!("{action}: can't reach {} ({detail})", api.url);
         Err(ApiError {
             transport,
-            ..ApiError::new(
-                format!("{action}: can't reach {} ({detail})", api.url),
-                0,
-                None,
-            )
+            ..ApiError::new(message, 0, None)
         }
         .into())
     }
@@ -752,15 +751,25 @@ impl<'a> Request<'a> {
     }
 }
 
-/// an answer's body; a 204 has none
-pub async fn read_json(action: &str, response: Response) -> Result<Value> {
-    if response.status() == StatusCode::NO_CONTENT {
-        return Ok(Value::Null);
+/// an answer's body, which a cancelled call does not wait for
+pub async fn read_json<T: DeserializeOwned>(
+    action: &str,
+    response: Response,
+    cancel: Option<&CancellationToken>,
+) -> Result<T> {
+    let body = async {
+        response
+            .json()
+            .await
+            .map_err(|error| Error::from(unread(action, error)))
+    };
+    match cancel {
+        Some(cancel) => tokio::select! {
+            () = cancel.cancelled() => Err(Error::Interrupted),
+            body = body => body,
+        },
+        None => body.await,
     }
-    Ok(response
-        .json()
-        .await
-        .map_err(|error| unread(action, error))?)
 }
 
 /// whether a stored token's `expiresAt` leaves it usable for another minute

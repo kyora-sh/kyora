@@ -1,0 +1,62 @@
+import { expect, test } from "bun:test"
+import { waitFor } from "./support/fixtures"
+import { notes, useScenarios } from "./support/scenario"
+
+const scenario = useScenarios()
+
+test("Ctrl-C while the answer from the line is still arriving takes the create out of line", async () => {
+  let polling = false
+  const { server, spawn } = await scenario({
+    queueAhead: 1,
+    intercept: (route) => {
+      if (!route.startsWith("GET /v1/queue/")) return null
+      polling = true
+      return new Response(new ReadableStream({ start: (controller) => controller.enqueue(new TextEncoder().encode("{")) }), { status: 202 })
+    },
+  })
+  const running = spawn("create")
+  await waitFor(() => polling, 10_000, "the first poll")
+  await Bun.sleep(200)
+  running.proc.kill("SIGINT")
+  const { code, stdout } = await running.done
+  expect({ code, stdout }).toEqual({ code: 130, stdout: "" })
+  expect(server.requests.filter((route) => route.startsWith("DELETE /v1/queue/"))).toHaveLength(1)
+})
+
+test("a create answered without a sandbox fails, and destroys nothing", async () => {
+  const { server, vms } = await scenario({ intercept: (route) => (route === "POST /v1/sandboxes" ? new Response(null, { status: 204 }) : null) })
+  for (const args of [["create", "--json"], ["create", "--no-share"]]) {
+    const { code, stdout } = await vms(...args)
+    expect({ code, stdout }).toEqual({ code: 125, stdout: "" })
+  }
+  expect(server.requests.filter((route) => route.startsWith("DELETE "))).toEqual([])
+})
+
+test("options of a create are checked before anything is sent", async () => {
+  const { server, vms } = await scenario()
+  const first = async (...args: string[]) => notes((await vms("create", ...args)).stderr)[0]
+  expect(await first("--allow", "*.run.app")).toBe("egressAllow takes exact hostnames or *.suffix below a public suffix, not IPs or bare TLDs")
+  expect(await first("--private-network", "net_x:bad", "--wait", "soon")).toBe("--private-network takes <id|name>[:<IPv4 address>]")
+  expect(await first("--private-network", "net_x:bad", "one", "two")).toBe("--private-network takes <id|name>[:<IPv4 address>]")
+  expect(server.requests).toEqual([])
+  expect((await vms("create", "--cpus", "0x10")).code).toBe(0)
+  expect(server.created[0]).toMatchObject({ vcpus: 16 })
+})
+
+test("labels are sent as a form encodes them", async () => {
+  const searches: string[] = []
+  const { vms } = await scenario({
+    intercept: (route, request) => {
+      if (route === "GET /v1/sandboxes") searches.push(new URL(request.url).search)
+      return null
+    },
+  })
+  expect((await vms("ls", "--label", "project=a b!~", "--label", "team=ä&c")).code).toBe(0)
+  expect(searches).toEqual(["?label=project%3Da+b%21%7E&label=team%3D%C3%A4%26c"])
+})
+
+test("a usage report without a total is an error, never zero dollars", async () => {
+  const { vms } = await scenario({ intercept: (route) => (route === "GET /v1/usage" ? Response.json({ account: { login: "acme" }, period: { id: "2026-10" }, totalUsd: null }) : null) })
+  const { code, stdout } = await vms("usage")
+  expect({ code, stdout }).toEqual({ code: 125, stdout: "" })
+})

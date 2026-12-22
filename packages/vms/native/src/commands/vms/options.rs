@@ -197,7 +197,8 @@ fn egress_host(raw: &str) -> Option<String> {
     }
     // a wildcard over a bare public suffix would cover everyone's names below it
     let registrable = |host: &str| psl::domain_str(host).is_some();
-    if host != "blob.core.windows.net" && !registrable(&host) {
+    let covers_a_suffix = wildcard && !registrable(&format!("probe.{host}"));
+    if host != "blob.core.windows.net" && (!registrable(&host) || covers_a_suffix) {
         return None;
     }
     Some(if wildcard { format!("*.{host}") } else { host })
@@ -424,36 +425,40 @@ fn add_system(spec: &mut Spec, values: &Values, with_image: bool) -> Result<()> 
     Ok(())
 }
 
-/// every --private-network of a create, checked for shape before anything is asked
-fn private_networks(values: &Values) -> Result<Vec<(&str, Option<&str>)>> {
-    let refused = || usage("--private-network takes <id|name>[:<IPv4 address>]");
-    let parse = |value: &'_ String| -> Result<(usize, bool)> {
-        let (name, ip) = value
-            .split_once(':')
-            .map_or((value.as_str(), None), |(name, ip)| (name, Some(ip)));
-        let valid =
-            !name.is_empty() && ip.is_none_or(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok());
-        if valid {
-            Ok((name.len(), ip.is_some()))
-        } else {
-            Err(refused())
-        }
+/// one --private-network: its id or name, and the address asked for in it
+pub struct PrivateNetwork {
+    name: String,
+    ip: Option<String>,
+}
+
+/// every --private-network, checked for shape before the verb runs
+pub fn private_networks(values: &Values) -> Result<Vec<PrivateNetwork>> {
+    let parse = |value: &String| {
+        let (name, ip) = match value.split_once(':') {
+            Some((name, ip)) => (name, Some(ip.parse::<std::net::Ipv4Addr>().ok()?)),
+            None => (value.as_str(), None),
+        };
+        (!name.is_empty()).then(|| PrivateNetwork {
+            name: name.to_owned(),
+            ip: ip.map(|ip| ip.to_string()),
+        })
     };
     values
         .list("private-network")
         .unwrap_or_default()
         .iter()
-        .map(|value| parse(value).map(|(end, ip)| (&value[..end], ip.then(|| &value[end + 1..]))))
+        .map(|value| {
+            parse(value).ok_or_else(|| usage("--private-network takes <id|name>[:<IPv4 address>]"))
+        })
         .collect()
 }
 
 /// the create's options with its private networks looked up by name, one listing however many there are
 pub async fn create_spec(ctx: &Ctx) -> Result<Spec> {
-    let networks = private_networks(&ctx.values)?;
     let mut spec = sandbox_spec(&ctx.values, true)?;
     let mut listed: Option<Vec<Value>> = None;
     let mut joined = Vec::new();
-    for (name, ip) in networks {
+    for PrivateNetwork { name, ip } in &ctx.networks {
         let id = if name.starts_with("net_") {
             name.to_owned()
         } else {
@@ -463,7 +468,7 @@ pub async fn create_spec(ctx: &Ctx) -> Result<Spec> {
             let found = listed
                 .iter()
                 .flatten()
-                .find(|network| network["name"] == name)
+                .find(|network| network["name"] == *name)
                 .and_then(|network| network["id"].as_str());
             found
                 .ok_or_else(|| {
@@ -531,6 +536,8 @@ mod tests {
             ("bücher.example", Some("xn--bcher-kva.example")),
             ("blob.core.windows.net", Some("blob.core.windows.net")),
             ("*.co.uk", None),
+            ("*.run.app", None),
+            ("run.app", Some("run.app")),
             ("github.io", None),
             ("com", None),
             ("127.0.0.1", None),
