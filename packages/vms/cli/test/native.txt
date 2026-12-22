@@ -12,6 +12,7 @@ test/exec-gone.test.ts
 test/exec-history.test.ts
 test/exec-retry.test.ts
 test/final-refusal.test.ts
+test/half-emoji.test.ts
 test/help.test.ts
 test/history.test.ts
 test/image-build.test.ts

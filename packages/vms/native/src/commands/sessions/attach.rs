@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+use kyora_switch::json;
 use reqwest::Response;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -30,7 +31,7 @@ impl Events {
     async fn next(&mut self) -> Result<Option<Value>> {
         loop {
             while let Some(line) = self.lines.next() {
-                if let Ok(event) = serde_json::from_slice(line) {
+                if let Ok(event) = json::read(line) {
                     return Ok(Some(event));
                 }
             }
@@ -245,7 +246,9 @@ impl Follower {
             "stdout" | "stderr" => {
                 let bytes = match event["b64"].as_str() {
                     Some(text) => base64_decoded(text),
-                    None => event["data"].as_str().unwrap_or_default().into(),
+                    None => json::lossy(event["data"].as_str().unwrap_or_default())
+                        .into_owned()
+                        .into_bytes(),
                 };
                 *self.offset(stream) += bytes.len() as u64;
                 if stream == "stderr" {
@@ -365,7 +368,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
-    async fn a_reattach_goes_on_after_output_without_padding() {
+    async fn a_reattach_goes_on_after_what_it_has() {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
         let api = Api::with(&url, Some("kvms_test"));
@@ -373,6 +376,7 @@ mod tests {
             let mut asked = Vec::new();
             for event in [
                 r#"{"type":"stdout","b64":"aGVsbG8"}"#,
+                r#"{"type":"stdout","data":"\ud83d"}"#,
                 r#"{"type":"exit","code":0}"#,
             ] {
                 let (mut socket, _) = server.accept().await.unwrap();
@@ -389,7 +393,7 @@ mod tests {
         let token = CancellationToken::new();
         let (end, asked) = tokio::join!(follow(&api, "sb_1", "ex_1", true, &token), serve);
         assert!(matches!(end, End::Exit(Some(0))));
-        assert_eq!(asked, ["0,0", "5,0"]);
+        assert_eq!(asked, ["0,0", "5,0", "8,0"]);
     }
 
     #[test]

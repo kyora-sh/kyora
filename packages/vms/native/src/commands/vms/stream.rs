@@ -2,7 +2,7 @@ use crate::core::client::{Api, ApiError, SHORT, detail, encode, sandbox_path};
 use crate::core::net::{self, NetworkWait, Policy};
 use crate::core::output::{Error, FAILED, Result, note};
 use crate::core::units::{base64_decoded, env_ms, format_bytes, format_duration};
-use kyora_switch::json::stringify;
+use kyora_switch::json;
 use reqwest::{Method, Response};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -380,7 +380,7 @@ impl Lines {
 }
 
 fn parse_event(line: &str) -> Option<Value> {
-    serde_json::from_str(line).ok()
+    json::parse(line)
 }
 
 fn payload(event: &mut Value) -> Vec<u8> {
@@ -388,7 +388,7 @@ fn payload(event: &mut Value) -> Vec<u8> {
         return base64_decoded(encoded);
     }
     match event["data"].take() {
-        Value::String(data) => data.into_bytes(),
+        Value::String(data) => json::lossy(&data).into_owned().into_bytes(),
         _ => Vec::new(),
     }
 }
@@ -491,7 +491,7 @@ pub fn write_out(stream: Stream, mut data: &[u8]) {
 
 /// one line of --json's events
 pub fn write_event(event: &impl Serialize) {
-    let line = stringify(event, 0);
+    let line = json::compact(event);
     write_out(Stream::Stdout, format!("{line}\n").as_bytes());
 }
 
@@ -1207,7 +1207,7 @@ impl Relay<'_> {
         if let Some(history) = &self.history {
             event.insert("historyId".into(), history.as_str().into());
         }
-        Some(stringify(&event, 0))
+        Some(json::compact(&event))
     }
 
     /// output the sandbox no longer holds: said, and skipped
