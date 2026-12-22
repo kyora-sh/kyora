@@ -205,6 +205,7 @@ pub fn is_whole(dir: &str, generation: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::agents::walk;
     use super::super::temp::TempDir;
     use super::*;
 
@@ -247,6 +248,19 @@ mod tests {
             literal(help, "export const SESSION_HELP = `"),
             super::super::HELP
         );
+    }
+
+    /// a Windows checkout can turn line endings into CRLF, which bash in a VM can't run
+    #[test]
+    fn embedded_files_keep_their_line_endings() {
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let mut embedded = walk(src).unwrap();
+        embedded.retain(|rel| rel.ends_with(".sh") || rel.ends_with(".txt"));
+        assert!(embedded.len() >= 6, "{embedded:?}");
+        for rel in embedded {
+            let text = read_text(&join(src, &rel)).unwrap();
+            assert!(!text.contains('\r'), "{rel}");
+        }
     }
 
     #[test]
