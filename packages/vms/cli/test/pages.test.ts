@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { mkdir, rm, symlink, truncate, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { startFakeCloud, type FakeCloud } from "./support/fake-cloud"
-import { cli, KYORA_ENTRY, platformEnv, tempDir, write } from "./support/fixtures"
+import { cli, cliCommand, KYORA_ENTRY, platformEnv, tempDir, write } from "./support/fixtures"
 
 setDefaultTimeout(30_000)
 
@@ -244,6 +244,15 @@ describe("pages", () => {
     await expect(publish({ source: big, name: "big" })).rejects.toThrow("a page takes at most that")
     await expect(publish({ source: join(root, "nothing"), name: "nope" })).rejects.toThrow("no such file or directory")
     expect(cloud.requests.filter((line) => line.startsWith("PUT "))).toEqual([])
+  })
+
+  test("a tree may be deeper than the number of files that may be open", async () => {
+    await write(root, `deep/${"d/".repeat(300)}index.html`, "<h1>deep</h1>")
+    const env = Object.fromEntries(Object.entries(platformEnv(cloud.url)).filter(([, value]) => value !== undefined)) as Record<string, string>
+    const command = [...cliCommand(KYORA_ENTRY), "pages", "publish", "deep", "--name", "deep"]
+    const child = Bun.spawn(["sh", "-c", 'ulimit -n 200; exec "$@"', "sh", ...command], { cwd: root, env, stdout: "ignore", stderr: "pipe" })
+    expect(await new Response(child.stderr).text()).toContain("deep: 1 file,")
+    expect(await child.exited).toBe(0)
   })
 
   test("rm releases the name and deletes its files; --keep-files keeps them", async () => {
