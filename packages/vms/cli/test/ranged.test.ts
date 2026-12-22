@@ -38,12 +38,12 @@ async function pull(mode: "ordered" | "retry" | "200" | "404" | "500" | "long" |
     try {
       await file.truncate(total)
       const broken = mode === "broken"
-      await file.write(block({ name: "out", size: broken ? window / 2 : length, mtime: 0, mode: 0o644, type: "file" }))
+      await file.write(block({ name: "out", size: broken ? 512 : length, mtime: 0, mode: 0o644, type: "file" }))
       for (let i = 0; i <= last; i++) {
         const poison = path === first && i > 0 && mode !== "200" && mode !== "404"
         await file.write(Buffer.from([poison ? 255 : i + 1]), 0, 1, i * window + 512)
       }
-      if (broken) await file.write(Buffer.alloc(512, 97), 0, 512, window / 2 + 512)
+      if (broken) await file.write(Buffer.alloc(512, 97), 0, 512, 1024)
     } finally {
       await file.close()
     }
