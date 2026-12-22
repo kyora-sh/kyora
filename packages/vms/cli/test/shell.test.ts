@@ -205,11 +205,9 @@ async function startSilentProxy(target: string) {
     for (const [from, to] of [[client, upstream], [upstream, client]] as const) {
       from.on("data", (chunk) => void (silent.has(client) || to.write(chunk)))
       from.on("error", () => {})
-      from.on("close", () => {
-        open.delete(client)
-        to.destroy()
-      })
+      from.on("close", () => void to.end())
     }
+    client.on("close", () => void open.delete(client))
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   return {
