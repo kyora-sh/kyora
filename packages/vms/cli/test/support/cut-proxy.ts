@@ -44,7 +44,8 @@ function drain(socket: Socket<Side>): void {
 /**
  * A TCP proxy in front of a fake server that can cut every connection through it at
  * once, the way a network that goes away (or a restarting host behind a tunnel) does:
- * mid-request or mid-response, with no HTTP answer at all.
+ * mid-request or mid-response, with no HTTP answer at all. With `holdFirst` the first
+ * connection's answer stops after exactly `after` bytes until `until`.
  */
 export function startCutProxy(target: string, holdFirst?: { after: number; until: Promise<void>; onClose: () => void }): CutProxy {
   const { hostname, port } = new URL(target)
@@ -81,6 +82,7 @@ export function startCutProxy(target: string, holdFirst?: { after: number; until
         proxy.connections++
         const hold = proxy.connections === 1 ? holdFirst : undefined
         let received = 0
+        let held: Uint8Array[] | null = null
         client.data = { peer: null, pending: [], early: [], onClose: hold?.onClose }
         open.add(client)
         void Bun.connect<Side>({
@@ -95,11 +97,19 @@ export function startCutProxy(target: string, holdFirst?: { after: number; until
               client.data.early = []
             },
             data: (upstream, chunk) => {
-              if (upstream.data.peer) send(upstream.data.peer, new Uint8Array(chunk))
-              if (hold && received < hold.after && (received += chunk.length) >= hold.after) {
+              if (held) return void held.push(new Uint8Array(chunk))
+              const room = hold && received < hold.after ? hold.after - received : Infinity
+              received += chunk.length
+              if (upstream.data.peer) send(upstream.data.peer, new Uint8Array(chunk.subarray(0, room)))
+              if (hold && chunk.length >= room) {
+                held = [new Uint8Array(chunk.subarray(room))]
                 upstream.pause()
                 void hold.until.then(() => {
-                  if (open.has(upstream)) upstream.resume()
+                  const late = held!
+                  held = null
+                  if (!open.has(upstream)) return
+                  for (const part of late) if (upstream.data.peer && part.length > 0) send(upstream.data.peer, part)
+                  upstream.resume()
                 })
               }
             },
