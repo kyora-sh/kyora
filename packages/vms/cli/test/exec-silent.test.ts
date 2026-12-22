@@ -65,7 +65,8 @@ for (const verb of ["exec", "run", "run --out"]) {
     clearInterval(pings)
     output.enqueue(line({ type: "stdout", data: "last words\n" }))
     await waitFor(() => child.stdout().includes("last words"), 10_000, "the output")
-    proxy.silence()
+    const connections = proxy.silence()
+    if (verb === "exec") expect(connections).toBe(1)
     expect(attaches).toBe(0)
     const silent = Date.now()
     const { code, stdout } = await child.done
