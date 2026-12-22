@@ -1,6 +1,6 @@
 use super::vms::{Ctx, options::is_org, usage};
 use crate::core::browser;
-use crate::core::client::{Api, ApiError, Kind, SHORT, api_error, encode, is_live};
+use crate::core::client::{self, Api, ApiError, Kind, SHORT, api_error, encode, is_live};
 use crate::core::config::{Config, DEFAULT_URL, check_url, dashboard_origin, is_cloud, origin_of};
 use crate::core::credentials::{Login, active, login_origins, orgs, text, tokens_of};
 use crate::core::output::{Error, Result, note, print_json, println};
@@ -71,7 +71,7 @@ async fn device_start(api: &Api, org: Option<&str>) -> Result<Device> {
         .timeout(SHORT)
         .send()
         .await?;
-    let start: Value = response.json().await.unwrap_or_default();
+    let start: Value = client::body(response).await.unwrap_or_default();
     let field = |name: &str| start[name].as_str().map(str::to_owned);
     let (Some(code), Some(user_code), Some(verify_url)) =
         (field("deviceCode"), field("userCode"), field("verifyUrl"))
@@ -116,7 +116,7 @@ async fn device_poll(api: &Api, code: &str) -> Result<Poll> {
             Poll::Pending
         });
     }
-    let body: Value = response.json().await.unwrap_or_default();
+    let body: Value = client::body(response).await.unwrap_or_default();
     let field = |name: &str| body[name].as_str().map(str::to_owned);
     if body["error"] == "slow_down" {
         if body["retryable"] == false {

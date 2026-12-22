@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
 
-use kyora_switch::json::stringify;
+use kyora_switch::json;
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
@@ -50,7 +50,7 @@ pub fn read(provider: Agent, name: &str) -> Result<Option<Slot>> {
     let dir = dir(provider, name)?;
     let Some(meta) = read_text(&join(&dir, "slot.json"))
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|text| json::parse(&text))
     else {
         return Ok(None);
     };
@@ -81,14 +81,14 @@ pub fn read(provider: Agent, name: &str) -> Result<Option<Slot>> {
 /// slot.json with `change` applied and every other field kept
 fn rewrite_meta(dir: &str, change: impl FnOnce(&mut Map<String, Value>)) -> Result<()> {
     let path = join(dir, "slot.json");
-    let mut meta: Map<String, Value> = serde_json::from_str(&read_text(&path)?)
+    let mut meta: Map<String, Value> = json::read(read_text(&path)?.as_bytes())
         .map_err(|error| Error::failed(error.to_string()))?;
     change(&mut meta);
     write_atomic(&path, pretty(&meta))
 }
 
 pub fn pretty(value: &impl serde::Serialize) -> String {
-    format!("{}\n", stringify(value, 2))
+    format!("{}\n", json::pretty(value))
 }
 
 pub fn mark_cloud_owned(provider: Agent, name: &str, fingerprint: &str) -> Result<()> {

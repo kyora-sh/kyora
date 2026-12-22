@@ -30,7 +30,7 @@ impl Events {
     async fn next(&mut self) -> Result<Option<Value>> {
         loop {
             while let Some(line) = self.lines.next() {
-                if let Ok(event) = serde_json::from_slice(line) {
+                if let Ok(event) = kyora_switch::json::read(line) {
                     return Ok(Some(event));
                 }
             }

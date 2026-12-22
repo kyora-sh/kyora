@@ -1,5 +1,5 @@
 use super::output::{Error, Result};
-use kyora_switch::json::stringify;
+use kyora_switch::json::compact;
 use serde_json::Value;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,7 +18,7 @@ pub fn quoted(text: &str) -> String {
 pub fn plain(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
-        value => stringify(value, 0),
+        value => compact(value),
     }
 }
 
