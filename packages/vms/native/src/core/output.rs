@@ -1,9 +1,13 @@
+use super::client::ApiError;
+use serde::Serialize;
 use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::sync::OnceLock;
 
 /// kyora's own failures, kept apart from the remote command's codes (like `docker run`)
 pub const FAILED: i32 = 125;
+/// the requested image is unavailable on the reachable fleet
+const IMAGE_UNAVAILABLE: i32 = 123;
 
 static NOTE_NAME: OnceLock<&'static str> = OnceLock::new();
 
@@ -27,23 +31,72 @@ pub fn println(text: impl Display) {
     print(format_args!("{text}\n"));
 }
 
+/// one compact line
+pub fn json(value: &impl Serialize) {
+    println(serde_json::to_string(value).unwrap_or_default());
+}
+
+/// one pretty-printed document, for the commands that are not event streams
+pub fn print_json(value: &impl Serialize) {
+    println(serde_json::to_string_pretty(value).unwrap_or_default());
+}
+
+/// columns padded to their widest cell, counted as JavaScript counts a string's length
+pub fn table(rows: &[Vec<String>]) {
+    let width = |cell: &str| cell.encode_utf16().count();
+    let columns = rows.first().map_or(0, Vec::len);
+    let widths: Vec<usize> = (0..columns)
+        .map(|column| {
+            rows.iter()
+                .map(|row| width(&row[column]))
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    for row in rows {
+        let cells: Vec<String> = row
+            .iter()
+            .zip(&widths)
+            .map(|(cell, most)| format!("{cell}{}", " ".repeat(most - width(cell))))
+            .collect();
+        println(cells.join("  ").trim_end());
+    }
+}
+
+/// one line from the terminal, the question on stderr; an end of input is an empty answer
+pub async fn prompt(question: &str) -> Result<String> {
+    let _ = write!(io::stderr(), "{question}");
+    let answer = tokio::task::spawn_blocking(|| {
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer).map(|_| answer)
+    });
+    Ok(answer
+        .await
+        .unwrap_or_else(|error| Err(io::Error::other(error)))?
+        .trim()
+        .to_owned())
+}
+
 #[derive(Debug)]
 pub enum Error {
     /// a command used wrongly: the message, then where its usage is
     Usage {
         message: String,
-        help: &'static str,
+        help: String,
     },
+    Api(Box<ApiError>),
+    /// a signal ended the call; [`Interrupt::code`](super::interrupt::Interrupt::code) has the exit code
+    Interrupted,
     Failed(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
-    pub fn usage(help: &'static str, message: impl Into<String>) -> Self {
+    pub fn usage(help: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Usage {
             message: message.into(),
-            help,
+            help: help.into(),
         }
     }
 
@@ -55,8 +108,26 @@ impl Error {
         Self::Failed(format!("{command} is not in this native build yet"))
     }
 
+    pub fn api(&self) -> Option<&ApiError> {
+        match self {
+            Self::Api(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    pub fn status(&self) -> Option<u16> {
+        self.api().map(|error| error.status)
+    }
+
     pub fn exit_code(&self) -> i32 {
-        FAILED
+        if self
+            .api()
+            .is_some_and(|error| error.is("image_unavailable"))
+        {
+            IMAGE_UNAVAILABLE
+        } else {
+            FAILED
+        }
     }
 
     pub fn report(&self) {
@@ -71,6 +142,8 @@ impl Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage { message, .. } | Self::Failed(message) => f.write_str(message),
+            Self::Api(error) => f.write_str(&error.message),
+            Self::Interrupted => f.write_str("interrupted"),
         }
     }
 }
