@@ -1,7 +1,6 @@
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use base64::Engine;
 use reqwest::Response;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -11,7 +10,7 @@ use super::jsonl::lenient;
 use crate::commands::vms::stream::{self, Command, Lines, Offsets};
 use crate::core::client::{Api, detail, pause};
 use crate::core::output::{Error, Result, note, print};
-use crate::core::units::fixed;
+use crate::core::units::{base64_decoded, fixed};
 
 /// a response's events, one JSON object a line
 struct Events {
@@ -245,9 +244,7 @@ impl Follower {
         match stream {
             "stdout" | "stderr" => {
                 let bytes = match event["b64"].as_str() {
-                    Some(text) => base64::engine::general_purpose::STANDARD
-                        .decode(text)
-                        .unwrap_or_default(),
+                    Some(text) => base64_decoded(text),
                     None => event["data"].as_str().unwrap_or_default().into(),
                 };
                 *self.offset(stream) += bytes.len() as u64;
@@ -365,6 +362,35 @@ pub async fn follow(api: &Api, id: &str, exec: &str, raw: bool, token: &Cancella
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn a_reattach_goes_on_after_output_without_padding() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let api = Api::with(&url, Some("kvms_test"));
+        let serve = async {
+            let mut asked = Vec::new();
+            for event in [
+                r#"{"type":"stdout","b64":"aGVsbG8"}"#,
+                r#"{"type":"exit","code":0}"#,
+            ] {
+                let (mut socket, _) = server.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let length = socket.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..length]);
+                let from = request.split_once("from=").unwrap().1;
+                asked.push(from.split(' ').next().unwrap().to_owned());
+                let reply = format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{event}\n");
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+            asked
+        };
+        let token = CancellationToken::new();
+        let (end, asked) = tokio::join!(follow(&api, "sb_1", "ex_1", true, &token), serve);
+        assert!(matches!(end, End::Exit(Some(0))));
+        assert_eq!(asked, ["0,0", "5,0"]);
+    }
 
     #[test]
     fn events_read_like_a_conversation() {
