@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 use super::temp::TempDir;
+use crate::commands::vms::transfer::LOCAL_ONLY;
 use crate::core::output::{Error, Result};
 
 /// A session's history lives on its own branch, `kyora/<name>`. Going up, the working tree becomes
@@ -67,7 +68,19 @@ pub fn finish(command: &mut Command) -> Ran {
     }
 }
 
+/// git on what the repository holds
+fn local(args: &[&str], dir: &str) -> Command {
+    let mut command = command(args, dir);
+    command.envs(LOCAL_ONLY);
+    command
+}
+
 pub fn git(args: &[&str], dir: &str) -> Ran {
+    finish(&mut local(args, dir))
+}
+
+/// git that may use a transport: to push to origin, and to fetch from a bundle
+pub fn git_remote(args: &[&str], dir: &str) -> Ran {
     finish(&mut command(args, dir))
 }
 
@@ -163,7 +176,7 @@ pub fn snapshot(top: &str, message: &str, leave_out: &[String]) -> Result<Snapsh
     .map(|(_, prefix)| prefix)
     .collect();
     let aside = |args: &[&str], what: &str| {
-        let mut command = command(&[&QUIET, args].concat(), top);
+        let mut command = local(&[&QUIET, args].concat(), top);
         for name in REDIRECTS {
             command.env_remove(name);
         }
@@ -250,16 +263,18 @@ pub fn import(top: &str, bundle: &str, name: &str) -> Result<Value> {
         &branch
     };
     let fetched = "fetching the session's commits from the bundle";
-    run(
-        &[
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-write-fetch-head",
-            bundle,
-            &format!("+{source}:{holding}"),
-        ],
-        top,
+    let refspec = format!("+{source}:{holding}");
+    let fetch = [
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        bundle,
+        &refspec,
+    ];
+    checked(
+        git_remote(&[&QUIET[..], &fetch].concat(), top),
+        &fetch,
         fetched,
     )?;
     let tip = rev_parse(top, &holding)
@@ -332,5 +347,47 @@ pub fn describe(import: &Value, name: &str) -> String {
                 "{why}; the VM's {commits} are at {holding} ({commit}). Merge them with: git merge {holding}"
             )
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_asks_for_a_transport_fetches_what_a_partial_clone_lacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let ran = |args: &[&str], dir: &str| {
+            let ran = run(args, dir, "arranging").unwrap_or_else(|_| panic!("git {args:?}"));
+            ran.trim().to_owned()
+        };
+        let origin = format!("{root}/origin");
+        ran(&["init", "--quiet", "-b", "main", &origin], root);
+        fs::write(format!("{origin}/a.txt"), "a\n").unwrap();
+        ran(&["config", "uploadpack.allowFilter", "true"], &origin);
+        ran(
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+            &origin,
+        );
+        let made = snapshot(&origin, "first", &[]).unwrap();
+        ran(&["update-ref", "refs/heads/main", &made.commit], &origin);
+
+        let url = format!("file://{origin}");
+        let clone = [
+            "clone",
+            "--quiet",
+            "--no-checkout",
+            "--filter=blob:none",
+            &url,
+            "clone",
+        ];
+        assert!(!git(&clone, root).ok);
+        assert!(git_remote(&clone, root).ok);
+        let clone = format!("{root}/clone");
+        let read = ["cat-file", "-p", "HEAD:a.txt"];
+        assert!(!git(&read, &clone).ok);
+        assert_eq!(git_remote(&read, &clone).stdout, "a\n");
+        assert!(git(&read, &clone).ok);
     }
 }

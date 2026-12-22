@@ -1,7 +1,7 @@
 mod clipboard;
 mod keys;
 mod session;
-mod terminal;
+pub mod terminal;
 
 use super::exec::remote_path;
 use super::options::{create_spec, parse_env, wait_seconds};
