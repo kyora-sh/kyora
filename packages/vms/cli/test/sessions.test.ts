@@ -178,12 +178,12 @@ describe("a session's round trip", () => {
 
     await write(vmSession(id), "control/stop", "")
     await vmSays(id, "final=done")
-    // grep's 1 is "no match"; a scan that failed is a 2
-    expect(Bun.spawnSync(["grep", "-rl", "sk-ant-", vmd.sandboxes.get(id)!.root]).exitCode).toBe(1)
     const attached = await kyora(["session", "attach", "one"])
     expect(attached.code).toBe(0)
     expect(attached.stdout).toBe(`── ${SESSION} · ${MODEL}\nworking on it\n▸ Bash: bun test\n▸ Todo\n  ✗ exit 1 here\n── done · 3 turns · $0.42\nall done\nplain text\n{"no":"type"}\n`)
     expect(attached.stderr).toBe(`[kyora] attached to one in ${id}; Ctrl-C lets go (the agent runs on)\n[kyora] the session's supervisor ended (exit 0); \`kyora session pull one\` brings its work back\n`)
+    // the supervisor is gone, so no file moves under the scan; 1 is grep's "no match", 2 a scan that failed
+    expect(Bun.spawnSync(["grep", "-rl", "sk-ant-", vmd.sandboxes.get(id)!.root]).exitCode).toBe(1)
     expect((await kyora(["session", "attach", "one", "--raw"])).stdout).toBe(raw)
     // the sandbox kept only the end of it
     vmd.options.keepBytes = 30
