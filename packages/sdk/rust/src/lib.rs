@@ -27,6 +27,8 @@ mod http;
 mod resources;
 mod sandbox;
 mod storage;
+#[cfg(feature = "terminal")]
+pub mod terminal;
 mod transfer;
 #[cfg(feature = "transfer")]
 pub mod transfers;
