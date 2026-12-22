@@ -1,7 +1,7 @@
 import { afterEach, beforeEach } from "bun:test"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { type ExecBody, type FakeVmd, startFakePlatform, startFakeVmd } from "./fake-vmd"
 import { baseEnv, cli, KYORA_ENTRY, platformEnv, sh, spawnCli, write } from "./fixtures"
@@ -61,14 +61,8 @@ export function useSessions(kind: "platform" | "vmd" = "platform") {
   })
 
   afterEach(async () => {
-    // an agent has a process group of its own, which the fake doesn't know of
-    for (const id of vmd.sandboxes.keys()) {
-      const pid = /^pid=(\d+)$/m.exec(await readFile(vmSession(id, "status/state"), "utf8").catch(() => ""))?.[1]
-      try {
-        if (pid) process.kill(-Number(pid), "SIGKILL")
-      } catch {}
-    }
     await vmd.stop()
+    // an agent still at its gate ends once this is gone
     await rm(root, { recursive: true, force: true })
   })
 }
@@ -208,8 +202,16 @@ const vmBin = () => join(root, "vm-bin")
 export const vmHome = (id: string) => join(vmd.work(id), ".home")
 export const vmSession = (id: string, path = "") => join(vmd.sandboxes.get(id)!.root, "tmp", "kyora-session", path)
 
-/** what the VM's image has: an agent that finishes at once, and a sudo that lets the repo be mounted at the laptop's path; never the host's own */
+/** all of the host a VM finds: what the session's scripts and git need, and nothing that installs or signs in */
+const HOST_TOOLS = "awk basename bash cat chmod cp curl cut date dirname env find git grep head id ln ls mkdir mktemp mv printf rm sed seq sh sleep sort tail tar touch tr uname wc xargs".split(" ")
+
+/** what the VM's image has: those tools, an agent that finishes at once, and a sudo that lets the repo be mounted at the laptop's path */
 async function vmPrograms(): Promise<void> {
+  await mkdir(vmBin(), { recursive: true })
+  for (const name of HOST_TOOLS) {
+    const path = Bun.which(name)
+    if (path) await symlink(path, join(vmBin(), name))
+  }
   await agent("true")
   await program("sudo", "exit 0")
   for (const name of ["mountpoint", "npm", "codex"]) await program(name, "exit 1")
@@ -228,7 +230,7 @@ ${script}`,
   )
 export const open = (gate: string) => write(root, gate, "")
 
-/** whatever is sent runs for real, in the fake sandbox's directories instead of /work and /tmp, and finds the VM's programs before the host's */
+/** whatever is sent runs for real, in the fake sandbox's directories instead of /work and /tmp, with only the VM's programs on its PATH */
 function guest(sandbox: { id: string; root: string; work: string }, body: ExecBody): ExecBody {
   execs.push(structuredClone(body))
   if (body.cmd[3] === "kyora-session-setup") roots.set(sandbox.id, body.cmd[4]!)
@@ -240,7 +242,7 @@ function guest(sandbox: { id: string; root: string; work: string }, body: ExecBo
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
       ...body.env,
-      PATH: `${vmBin()}:${process.env.PATH}`,
+      PATH: vmBin(),
       HOME: join(sandbox.work, ".home"),
       KYORA_SESSION_DIR: join(sandbox.root, "tmp", "kyora-session"),
       KYORA_SESSION_WORK: sandbox.work,
@@ -266,11 +268,11 @@ export async function vmSays(id: string, line: string): Promise<string> {
   throw new Error(`the supervisor never said ${line}:\n${last}`)
 }
 
-/** an export as a supervisor lays it out in a sandbox, and the status naming it */
-export async function fakeExport(id: string, generation: number, status: string): Promise<void> {
+/** an export as a supervisor lays it out in a sandbox, with `files` in it, and the status naming it */
+export async function fakeExport(id: string, generation: number, status: string, files: Record<string, string> = {}): Promise<void> {
   const said = `${status}export=${generation}\n`
-  await write(vmSession(id, `export.${generation}`), "state", said)
-  await write(vmSession(id, `export.${generation}`), "manifest", `${Buffer.byteLength(said)} state\n`)
+  const all = Object.entries({ ...files, state: said })
+  for (const [path, contents] of [...all, ["manifest", all.map(([path, contents]) => `${Buffer.byteLength(contents)} ${path}\n`).join("")]] as [string, string][]) await write(vmSession(id, `export.${generation}`), path, contents)
   await write(vmSession(id, "status"), "state", said)
 }
 
