@@ -1,4 +1,4 @@
-import { constants } from "node:fs"
+import { constants, type Stats } from "node:fs"
 import { mkdir, open, readdir, rename, rm } from "node:fs/promises"
 import { createHash, randomUUID } from "node:crypto"
 import { join } from "node:path"
@@ -38,12 +38,20 @@ export function subscriptionPrints(files: Record<string, string>): Record<string
 }
 
 // never waits on a FIFO (or a device) and never follows a link: the file must be a regular one of ours
-const WRITE = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NONBLOCK | constants.O_NOFOLLOW
+const WRITE = constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NONBLOCK | constants.O_NOFOLLOW
 const READ = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
 const MAX_HISTORY = 16 * 1024 * 1024
 const ROTATE_HISTORY = 15 * 1024 * 1024
 const failure = (code: string, message: string) => Object.assign(new Error(message), { code })
 
+function assertRegular(info: Stats): void {
+  if (!info.isFile()) throw failure(info.isFIFO() ? "ENXIO" : "ENOTREG", "not a regular file")
+}
+
+/**
+ * Adds one line. A file that ends inside a line, as a crash leaves it, is set aside whole like one that is
+ * full: a line added there would run into the unfinished one, and neither could be read.
+ */
 async function appendLine(path: string, line: string): Promise<void> {
   await mkdir(rootDir(), { recursive: true, mode: 0o700 })
   const bytes = Buffer.byteLength(line)
@@ -51,14 +59,15 @@ async function appendLine(path: string, line: string): Promise<void> {
   let handle: Awaited<ReturnType<typeof open>> | undefined = await open(path, WRITE, 0o600)
   try {
     const info = await handle.stat()
-    if (!info.isFile()) throw failure("ENOTREG", "not a regular file")
-    if (info.size && info.size + bytes >= ROTATE_HISTORY) {
+    assertRegular(info)
+    const unfinished = info.size > 0 && (await handle.read(Buffer.alloc(1), 0, 1, info.size - 1)).buffer[0] !== 0x0a
+    if (unfinished || (info.size && info.size + bytes >= ROTATE_HISTORY)) {
       await handle.close()
       handle = undefined
       try { await rename(path, `${path}.${randomUUID()}.segment`) }
       catch (error) { if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error }
       handle = await open(path, WRITE, 0o600)
-      if (!(await handle.stat()).isFile()) throw failure("ENOTREG", "not a regular file")
+      assertRegular(await handle.stat())
     }
     const { bytesWritten } = await handle.write(line)
     if (bytesWritten !== bytes) throw failure("EIO", "short write")

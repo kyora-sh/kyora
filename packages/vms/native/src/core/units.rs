@@ -161,7 +161,6 @@ pub fn positive_int(text: &str, flag: &str) -> Result<u64> {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "for the transfers"))]
 pub fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");

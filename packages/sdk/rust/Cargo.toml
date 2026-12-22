@@ -17,6 +17,7 @@ include = ["src/**", "README.md", "LICENSE", "NOTICE"]
 [features]
 cli = []
 transfer = ["dep:tempfile"]
+zstd = ["dep:zstd"]
 
 [dependencies]
 async-stream.workspace = true
@@ -33,6 +34,7 @@ tempfile = { version = "3", optional = true }
 tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
+zstd = { version = "0.13", default-features = false, optional = true }
 
 [lints]
 workspace = true
