@@ -14,8 +14,9 @@ use crate::core::client::{Api, ApiError, SHORT};
 use crate::core::config;
 use crate::core::interrupt::Interrupt;
 use crate::core::output::{Error, FAILED, Result, json, note, println};
-use crate::core::units::{fixed, format_bytes, format_duration, quoted};
+use crate::core::units::{fixed, format_bytes, format_duration, plain, quoted};
 use build::{Built, Failure};
+use kyora_switch::json::number;
 use kyora_yml::sorted_unique;
 use push::{PushOptions, image_path, push};
 use refs::{Image, find_version, is_account_image_name, is_image_id, is_image_ref, newest};
@@ -289,15 +290,15 @@ impl Call<'_> {
             json(&used);
             return Ok(0);
         }
-        let number = |name: &str| used[name].as_f64().unwrap_or_default();
+        let amount = |name: &str| used[name].as_f64().unwrap_or_default();
         println(format_args!(
             "{}: {} stored in {} image(s), {} GB-months so far, ${} at ${}/GB-month",
             used["month"].as_str().unwrap_or_default(),
-            format_bytes(number("storedBytes") as u64),
-            used["images"],
-            fixed(number("gbMonths"), 4),
-            fixed(number("usd"), 4),
-            number("rate")
+            format_bytes(amount("storedBytes") as u64),
+            plain(&used["images"]),
+            fixed(amount("gbMonths"), 4),
+            fixed(amount("usd"), 4),
+            number(amount("rate"))
         ));
         Ok(0)
     }

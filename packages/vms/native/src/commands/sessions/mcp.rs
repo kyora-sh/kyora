@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use super::agents::is_session_id;
 use super::claude::{Settings, local_paths};
+use crate::core::units::plain;
 
 /// which of the project's `.mcp.json` servers this user approved (Claude Code asks before it starts one)
 pub struct Approval {
@@ -147,12 +148,6 @@ fn bare_url(url: &str) -> (String, bool) {
     (bare.to_string(), stripped)
 }
 
-fn text_of(value: &Value) -> String {
-    value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_owned)
-}
-
 /// The servers that go to the VM: those this user approved, and of them none that start a program
 /// only this laptop has, talk to its localhost, or carry a literal secret. An `env` or `headers`
 /// value goes only as a bare `${VAR}`.
@@ -220,7 +215,7 @@ pub fn portable(
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .map(text_of)
+            .map(plain)
             .collect();
         if let Some(secret) = secret_argument(&args) {
             drop(format!(
@@ -228,7 +223,7 @@ pub fn portable(
             ));
             continue;
         }
-        let command = server.get("command").map(text_of);
+        let command = server.get("command").map(plain);
         let path = command
             .iter()
             .chain(&args)

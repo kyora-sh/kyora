@@ -1,4 +1,6 @@
 use super::output::{Error, Result};
+use kyora_switch::json::stringify;
+use serde_json::Value;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> i64 {
@@ -9,7 +11,15 @@ pub fn now_ms() -> i64 {
 
 /// a string as JSON.stringify writes it, as messages quote what they were given
 pub fn quoted(text: &str) -> String {
-    serde_json::Value::from(text).to_string()
+    Value::from(text).to_string()
+}
+
+/// a value as JavaScript puts it into a string
+pub fn plain(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        value => stringify(value, 0),
+    }
 }
 
 /// base64 as Buffer.from takes it: in either alphabet, over at the first `=`, and with every other character skipped
@@ -56,8 +66,8 @@ pub fn js_number(text: &str) -> f64 {
     }
 }
 
-/// a number as JSON.stringify writes it: a whole one has no fraction
-pub fn json_number(value: f64) -> serde_json::Value {
+/// a number for a JSON document, a whole one as an integer; as text it is `kyora_switch::json::number`'s
+pub fn json_number(value: f64) -> Value {
     if value.fract() == 0.0 && value.abs() < 9e15 {
         (value as i64).into()
     } else {
@@ -329,6 +339,23 @@ mod tests {
         }
         for text in ["", "h", "10x", "1h 30m", "1..5h"] {
             assert!(parse_seconds(text, "--ttl").is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_servers_number_reads_as_javascript_prints_it() {
+        for (json, text) in [
+            ("2.0", "2"),
+            ("1.5", "1.5"),
+            ("-0.0", "0"),
+            ("1e16", "10000000000000000"),
+            ("0.0000001", "1e-7"),
+            ("1797936261978.40625", "1797936261978.4062"),
+            ("9007199254740993", "9007199254740992"),
+            ("\"2.0\"", "2.0"),
+            ("null", "null"),
+        ] {
+            assert_eq!(plain(&serde_json::from_str(json).unwrap()), text, "{json}");
         }
     }
 

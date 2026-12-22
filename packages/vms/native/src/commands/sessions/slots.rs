@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
 
+use kyora_switch::json::stringify;
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
@@ -87,10 +88,7 @@ fn rewrite_meta(dir: &str, change: impl FnOnce(&mut Map<String, Value>)) -> Resu
 }
 
 pub fn pretty(value: &impl serde::Serialize) -> String {
-    format!(
-        "{}\n",
-        serde_json::to_string_pretty(value).unwrap_or_default()
-    )
+    format!("{}\n", stringify(value, 2))
 }
 
 pub fn mark_cloud_owned(provider: Agent, name: &str, fingerprint: &str) -> Result<()> {

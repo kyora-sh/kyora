@@ -4,6 +4,7 @@ use crate::core::client::Api;
 use crate::core::names::is_full_id;
 use crate::core::output::{Error, Result, print, println};
 use crate::core::units::now_ms;
+use kyora_switch::json::stringify;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -109,7 +110,7 @@ async fn names(api: &Api, key: &str) -> Result<Vec<String>> {
     }
     let names: Vec<String> = api.list().await?.iter().filter_map(candidate).collect();
     let staging = path.with_extension(format!("json.{}", Uuid::new_v4()));
-    let entry = json!({ "at": now_ms(), "names": names }).to_string();
+    let entry = stringify(&json!({ "at": now_ms(), "names": names }), 0);
     let written = replace(&path, &staging, entry.as_bytes()).await;
     if written.is_err() {
         let _ = tokio::fs::remove_file(&staging).await;

@@ -1,5 +1,6 @@
 use super::config::{DEFAULT_URL, LEGACY_CLOUD_URL, is_cloud, origin_of};
 use super::output::{Result, note};
+use kyora_switch::json::stringify;
 use serde_json::{Map, Value};
 use std::fmt;
 use std::fs;
@@ -166,7 +167,7 @@ impl Store {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&temp)?;
-        let text = serde_json::to_string_pretty(logins).unwrap_or_default();
+        let text = stringify(logins, 2);
         let written = file
             .write_all(format!("{text}\n").as_bytes())
             .and_then(|()| fs::rename(&temp, &self.0));

@@ -15,7 +15,8 @@ use crate::core::names::{
 };
 use crate::core::output::{Error, Result, note, print_json, println, prompt, table};
 use crate::core::sandboxes::{CreateOptions, Spec};
-use crate::core::units::{format_ms, json_number, now_ms};
+use crate::core::units::{format_ms, now_ms, plain};
+use kyora_switch::json::number;
 use reqwest::Method;
 use serde_json::{Value, json};
 use session::{Options, Window};
@@ -152,7 +153,7 @@ async fn list_sessions(api: &Api, id: &str, as_json: bool) -> Result<i32> {
             .collect();
         rows.push(vec![
             session["name"].as_str().unwrap_or_default().to_owned(),
-            session["windows"].to_string(),
+            plain(&session["windows"]),
             match session["attached"].as_u64() {
                 Some(attached) if attached > 0 => format!("{attached} attached"),
                 _ => "detached".into(),
@@ -242,13 +243,13 @@ async fn select(api: &Api, input: Option<&str>) -> Result<Value> {
         _ => {}
     }
     for (at, sandbox) in sandboxes.iter().enumerate() {
-        let memory = json_number(sandbox["memoryMb"].as_f64().unwrap_or(0.0) / 1024.0);
+        let memory = number(sandbox["memoryMb"].as_f64().unwrap_or(0.0) / 1024.0);
         note(format_args!(
             "{}) {}  {}  {}/{memory}G",
             at + 1,
             label_of(sandbox),
             id_of(sandbox),
-            sandbox["vcpus"]
+            plain(&sandbox["vcpus"])
         ));
     }
     let answer = prompt("attach to [1]: ").await?;
