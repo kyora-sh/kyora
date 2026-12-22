@@ -49,11 +49,16 @@ pub fn make_dir(path: &Path) -> Result<()> {
 }
 
 /// options for a file only its owner can read
+#[cfg(unix)]
 pub fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, PRIVATE_FILE);
     options
+}
+
+#[cfg(not(unix))]
+pub fn private_options() -> OpenOptions {
+    OpenOptions::new()
 }
 
 #[cfg(unix)]
