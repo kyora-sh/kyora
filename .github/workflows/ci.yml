@@ -418,10 +418,10 @@ jobs:
 
   ci-ok:
     if: ${{ always() }}
-    needs: [ts, native, native-build, cli-native, native-pack, cli-install, cli-npm, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
+    needs: [ts, native, native-build, cli-native, cli-native-windows, native-pack, cli-install, cli-npm, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['native-pack'].result == 'success' && needs['cli-install'].result == 'success' && needs['cli-npm'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
+          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['cli-native-windows'].result == 'success' && needs['native-pack'].result == 'success' && needs['cli-install'].result == 'success' && needs['cli-npm'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
         run: test "$CHECKS_PASSED" = true
