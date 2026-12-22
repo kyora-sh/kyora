@@ -41,6 +41,8 @@ struct Cloud {
     directs: Mutex<Vec<(Vec<u8>, bool)>>,
     in_flight: AtomicUsize,
     most_in_flight: AtomicUsize,
+    /// the upload whose start is answered late
+    slow_start: AtomicUsize,
     fault: Fault,
 }
 
@@ -53,6 +55,7 @@ impl Cloud {
             directs: Mutex::default(),
             in_flight: AtomicUsize::new(0),
             most_in_flight: AtomicUsize::new(0),
+            slow_start: AtomicUsize::new(usize::MAX),
             fault,
         });
         let answer = cloud.clone();
@@ -92,14 +95,22 @@ impl Cloud {
             ("POST", ["uploads"]) => {
                 let body: Value = serde_json::from_slice(&request.body).unwrap();
                 assert_eq!(body["dest"], "/work");
-                let mut uploads = self.uploads.lock().unwrap();
-                uploads.push(Upload {
-                    content_type: body["contentType"].as_str().unwrap().into(),
-                    status: "open",
-                    ..Default::default()
-                });
-                let id = (uploads.len() - 1).to_string();
-                Reply::json(201, json!({"uploadId": id, "partSize": self.part_size}))
+                let id = {
+                    let mut uploads = self.uploads.lock().unwrap();
+                    uploads.push(Upload {
+                        content_type: body["contentType"].as_str().unwrap().into(),
+                        status: "open",
+                        ..Default::default()
+                    });
+                    uploads.len() - 1
+                };
+                if id == self.slow_start.load(SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Reply::json(
+                    201,
+                    json!({"uploadId": id.to_string(), "partSize": self.part_size}),
+                )
             }
             ("PUT", ["uploads", id, "parts", n]) => {
                 let now = self.in_flight.fetch_add(1, SeqCst) + 1;
@@ -294,6 +305,8 @@ async fn a_refused_part_stops_every_shard_and_aborts_its_upload() {
             .then(|| Reply::json(400, json!({"error": "storage_rejected", "message": "no"})))
     };
     let (cloud, fake) = Cloud::start(MIB, Box::new(fault)).await;
+    // this one starts after another was refused
+    cloud.slow_start.store(2, SeqCst);
     let archives = [0, 1, 2].map(|seed| archive(data(40 * MIB, seed)));
     let client = fake.client();
     let error = push(&client, &archives, Default::default())
@@ -301,8 +314,7 @@ async fn a_refused_part_stops_every_shard_and_aborts_its_upload() {
         .unwrap_err();
     assert_eq!((error.status, error.detail()), (400, "no"));
     assert_eq!(error.message, "uploadPart: no");
-    let statuses = cloud.statuses();
-    assert!(!statuses.is_empty() && statuses.iter().all(|s| *s == "aborted"));
+    assert_eq!(cloud.statuses(), ["aborted"; 3]);
     let requests = cloud.requests.lock().unwrap();
     assert!(!requests.iter().any(|r| r.ends_with("complete")));
 }
@@ -311,6 +323,7 @@ async fn a_refused_part_stops_every_shard_and_aborts_its_upload() {
 async fn a_cut_off_start_or_complete_packs_that_shard_again_as_a_new_upload() {
     let fault = |line: &str, tries| match line {
         "POST uploads" if tries == 1 => Some(Reply::json(502, json!({}))),
+        "DELETE uploads/0" if tries == 1 => Some(Reply::json(502, json!({}))),
         "POST uploads/0/complete" => Some(Reply {
             status: 200,
             body: b"{}".into(),
@@ -398,6 +411,79 @@ async fn cancelling_or_dropping_a_push_aborts_every_upload() {
             cloud.all_aborted(2).await;
         }
     }
+}
+
+#[tokio::test]
+async fn a_packer_stops_inside_a_part_nobody_wants_any_more() {
+    let (_cloud, fake) = Cloud::plain(64 * MIB).await;
+    let call = CallOptions::default();
+    let token = call.cancel.clone();
+    let (stopped, stop) = tokio::sync::oneshot::channel();
+    let stopped = Mutex::new(Some(stopped));
+    let archives = [Archive::new("application/zstd", move |feed| {
+        let end = loop {
+            if let Err(error) = feed.write_all(b"slow") {
+                break error;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let _ = stopped.lock().unwrap().take().unwrap().send(end.kind());
+        Err(end)
+    })];
+    let options = PushOptions {
+        call,
+        ..Default::default()
+    };
+    let client = fake.client();
+    let cancel = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        token.cancel();
+    };
+    let (pushed, ()) = tokio::join!(push(&client, &archives, options), cancel);
+    assert_eq!(pushed.unwrap_err().code, "cancelled");
+    let end = timeout(Duration::from_secs(5), stop).await.unwrap();
+    assert_eq!(end.unwrap(), io::ErrorKind::BrokenPipe);
+}
+
+#[tokio::test]
+async fn an_upload_the_client_cannot_use_is_aborted_before_the_next() {
+    let fault = |line: &str, tries| match line {
+        "POST uploads" if tries == 1 => {
+            let odd = json!({"uploadId": "odd", "partSize": 1});
+            Some(Reply::json(201, odd))
+        }
+        "DELETE uploads/odd" => Some(Reply::json(200, json!({}))),
+        _ => None,
+    };
+    let (cloud, fake) = Cloud::start(MIB, Box::new(fault)).await;
+    let client = fake.client();
+    let pushed = push(&client, &[archive(data(9, 1))], Default::default()).await;
+    assert_eq!(pushed.unwrap().sent, 9);
+    let requests = cloud.requests.lock().unwrap();
+    assert!(requests.iter().any(|r| r == "DELETE uploads/odd"));
+}
+
+#[tokio::test]
+async fn a_stored_part_counts_though_its_answer_broke_off() {
+    let fault = |line: &str, _| match line {
+        "PUT uploads/0/parts/1" => Some(Reply {
+            headers: vec![("etag", "e1".into())],
+            cut: Some(1),
+            ..Reply::json(200, json!({"n": 1}))
+        }),
+        "POST uploads/0/complete" => {
+            let done = json!({"bytes": 9, "entries": 1, "durationMs": 1});
+            Some(Reply::json(200, done))
+        }
+        _ => None,
+    };
+    let (cloud, fake) = Cloud::start(MIB, Box::new(fault)).await;
+    let client = fake.client();
+    let pushed = push(&client, &[archive(data(9, 1))], Default::default()).await;
+    assert_eq!(pushed.unwrap().parts, Some(1));
+    let requests = cloud.requests.lock().unwrap();
+    let puts = requests.iter().filter(|r| r.starts_with("PUT")).count();
+    assert_eq!(puts, 1);
 }
 
 #[tokio::test]
@@ -540,12 +626,18 @@ fn a_push_and_a_pull_from_blocking_code() {
     let mut current = tokio::runtime::Builder::new_current_thread();
     let mut threads = tokio::runtime::Builder::new_multi_thread();
     for builder in [&mut current, &mut threads] {
-        let runtime = builder.enable_all().build().unwrap();
+        // one blocking thread is enough: a packer waiting for a slot does not take it
+        let builder = builder.enable_all().max_blocking_threads(1);
+        let runtime = builder.build().unwrap();
         let (cloud, fake) = runtime.block_on(Cloud::plain(5 * MIB));
         let body = data(11 * MIB, 6);
         let client = fake.client();
         let archives = [archive(body.clone())];
-        let push = push(&client, &archives, Default::default());
+        let options = PushOptions {
+            parts_in_flight: Some(1),
+            ..Default::default()
+        };
+        let push = push(&client, &archives, options);
         assert_eq!(runtime.block_on(push).unwrap().parts, Some(3));
         assert!(cloud.uploads.lock().unwrap()[0].object == body);
 
@@ -754,4 +846,72 @@ async fn the_caller_can_decline_the_ranges() {
     assert!(!download.ranged);
     let read: Vec<_> = download.body.try_collect().await.unwrap();
     assert!(read.concat() == stored.data);
+}
+
+/// reads until the download ends, which it has to within a few seconds
+async fn drain(mut body: ByteStream) -> Result<usize> {
+    timeout(Duration::from_secs(5), async {
+        let mut read = 0;
+        while let Some(chunk) = body.try_next().await? {
+            read += chunk.len();
+        }
+        Ok(read)
+    })
+    .await
+    .expect("the download hangs")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_or_expired_download_ends_whatever_it_waits_for() {
+    let failing = Stored::with(20 * MIB, "/v1/transfers/t1", |_, _| {
+        Some(Reply::json(503, json!({})))
+    });
+    let working = Stored::new(40 * MIB);
+    let paths = ["/work/out".to_owned()];
+    for (stored, expires) in [
+        (&failing, false),
+        (&failing, true),
+        (&working, false),
+        (&working, true),
+    ] {
+        let fake = stored.clone().serve().await;
+        let client = fake.client();
+        let mut call = CallOptions::default();
+        let token = call.cancel.clone();
+        call.timeout = expires.then_some(Duration::from_millis(1500));
+        let options = DownloadOptions {
+            call,
+            ..Default::default()
+        };
+        let mut download = pull(&client, &paths, options).await.unwrap();
+        assert!(download.ranged);
+        // with every window here, or one waiting for its next try
+        download.body.try_next().await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(if expires { 1600 } else { 300 })).await;
+        if !expires {
+            token.cancel();
+        }
+        let error = drain(download.body).await.unwrap_err();
+        assert_eq!(error.code, if expires { "timeout" } else { "cancelled" });
+    }
+}
+
+#[tokio::test]
+async fn cancelling_does_not_wait_for_the_caller_to_choose() {
+    let stored = Stored::new(20 * MIB);
+    let fake = stored.serve().await;
+    let call = CallOptions::default();
+    let token = call.cancel.clone();
+    let options = DownloadOptions {
+        use_ranges: Some(Arc::new(move || {
+            token.cancel();
+            Box::pin(std::future::pending())
+        })),
+        call,
+        ..Default::default()
+    };
+    let client = fake.client();
+    let paths = ["/work/out".to_owned()];
+    let download = timeout(Duration::from_secs(5), pull(&client, &paths, options));
+    assert_eq!(download.await.unwrap().err().unwrap().code, "cancelled");
 }

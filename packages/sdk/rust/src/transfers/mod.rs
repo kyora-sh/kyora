@@ -35,3 +35,19 @@ fn again(error: &Error, attempt: u32) -> Option<Duration> {
     let worth = error.unanswered() || error.status >= 500 || matches!(error.status, 408 | 429);
     (worth && !error.refused && attempt < RETRIES).then(|| Duration::from_millis(500 << attempt))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_whose_body_never_came_is_not_tried_again() {
+        let lost = Error::timeout("uploadPart");
+        assert!(again(&lost, 0).is_some() && again(&lost, RETRIES).is_none());
+        let refused = Error {
+            incomplete_body: true,
+            ..lost
+        };
+        assert!(again(&refused, 0).is_none() && !refused.cut_off());
+    }
+}
