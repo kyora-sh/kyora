@@ -80,9 +80,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -p kyora-cli --check
-      - run: cargo clippy -p kyora-cli --all-targets --locked -- -D warnings
-      - run: cargo test -p kyora-cli --locked
+      - run: cargo fmt -p kyora-cli -p kyora-switch --check
+      - run: cargo clippy -p kyora-cli -p kyora-switch --all-targets --locked -- -D warnings
+      - run: cargo test -p kyora-cli -p kyora-switch --locked
 
   native-build:
     name: native build (${{ matrix.target }})
@@ -112,9 +112,9 @@ jobs:
           key: ${{ matrix.target }}
       # windows has code of its own, which no other job compiles
       - if: runner.os == 'Windows'
-        run: cargo clippy -p kyora-cli --all-targets --locked --target ${{ matrix.target }} -- -D warnings
+        run: cargo clippy -p kyora-cli -p kyora-switch --all-targets --locked --target ${{ matrix.target }} -- -D warnings
       - if: runner.os == 'Windows'
-        run: cargo test -p kyora-cli --locked --target ${{ matrix.target }}
+        run: cargo test -p kyora-cli -p kyora-switch --locked --target ${{ matrix.target }}
       - run: cargo build -p kyora-cli --release --locked --target ${{ matrix.target }}
       - name: Archive
         shell: bash
