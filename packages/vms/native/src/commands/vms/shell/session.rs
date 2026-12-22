@@ -2,7 +2,7 @@ use super::clipboard::ClipboardFilter;
 use super::keys::Escapes;
 use super::terminal::{Input, Raw, Screen, Signals, is_terminal, line, size};
 use crate::commands::groups::Group;
-use crate::core::client::{Api, ApiError, Kind, SHORT, api_error, sandbox_path};
+use crate::core::client::{Api, ApiError, Kind, Request, SHORT, api_error, sandbox_path};
 use crate::core::net::Policy;
 use crate::core::output::{Error, FAILED, Result};
 use crate::core::units::{format_duration, now_ms};
@@ -307,7 +307,9 @@ impl Shell<'_> {
             delay = delay.saturating_mul(2).min(policy.max_delay);
             if !remaining().is_zero() {
                 let (api, id) = (self.api, self.id);
-                let listing = timeout(remaining(), api.tty_sessions(id, false));
+                // an idle connection may have gone silent in the same break, and would take the request's whole timeout to show it
+                let listing = api.tty_sessions_with(id, false, Request::fresh);
+                let listing = timeout(remaining(), listing);
                 if let Some(Ok(listed)) = self.unless_left(listing).await
                     && let Some(code) = self.gone(listed)
                 {
