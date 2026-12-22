@@ -159,7 +159,9 @@ fn replace(target: &Path, make: impl FnOnce(&Path) -> Outcome) -> Outcome {
     let done =
         make(&path).and_then(|()| move_over(&path, target, |from, to| std::fs::rename(from, to)));
     // still there after a failure, and after a move onto a hard link of the same file
-    let _ = std::fs::remove_file(&path);
+    if let Ok(left) = std::fs::symlink_metadata(&path) {
+        let _ = remove(&path, &left);
+    }
     done
 }
 
@@ -202,7 +204,7 @@ fn remove(path: &Path, found: &std::fs::Metadata) -> io::Result<()> {
             return std::fs::remove_dir(path);
         }
         let mut permissions = found.permissions();
-        if found.is_file() && permissions.readonly() {
+        if permissions.readonly() {
             permissions.set_readonly(false);
             std::fs::set_permissions(path, permissions)?;
         }
@@ -693,6 +695,39 @@ mod windows_tests {
         done.unwrap_or_else(|_| panic!("the archive is whole"))
     }
 
+    fn junction(at: &Path, to: &Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([at, to])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    #[test]
+    fn a_read_only_file_and_a_junction_are_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, other) = (dir.path().join("out"), dir.path().join("other"));
+        for dir in [&out, &other] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(other.join("kept"), "kept").unwrap();
+        junction(&out.join("junction"), &other);
+        std::fs::write(out.join("file"), "old").unwrap();
+        let mut permissions = std::fs::metadata(out.join("file")).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(out.join("file"), permissions).unwrap();
+
+        let entries = [("file", Kind::File, ""), ("junction", Kind::File, "")];
+        let done = unpack(&entries, &out);
+        assert_eq!((done.written.len(), done.failed), (2, Vec::new()));
+        for name in ["file", "junction"] {
+            assert_eq!(std::fs::read(out.join(name)).unwrap(), b"", "{name}");
+        }
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+        assert_eq!(std::fs::read(other.join("kept")).unwrap(), b"kept");
+    }
+
     #[test]
     fn a_junction_is_treated_as_a_link() {
         let dir = tempfile::tempdir().unwrap();
@@ -700,12 +735,7 @@ mod windows_tests {
         for dir in [&out, &outside] {
             std::fs::create_dir(dir).unwrap();
         }
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .args([out.join("junction"), outside.clone()])
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
+        junction(&out.join("junction"), &outside);
         let done = unpack(&[("junction/file", Kind::File, "")], &out);
         assert_eq!((done.written.len(), done.refused.len()), (0, 1));
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
