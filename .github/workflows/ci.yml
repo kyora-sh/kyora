@@ -15,13 +15,14 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# Linux jobs (the Rust jobs, the native CLI's x64 build, ts, the TypeScript CLIs and SDK, and python, the Python SDK) run on a fresh kyora VM (kyora-2x4-apac: 2 vCPU / 4 GB, in apac only). Fork pull
+# Linux jobs (the Rust jobs, the native CLI's x64 build, ts, the TypeScript CLIs and SDK, and python, the Python SDK) run on a fresh kyora VM (kyora-2x4: 2 vCPU / 4 GB, in
+# whichever region has room); go-sdk stays on kyora-2x4-apac so that region keeps a check of its own. Fork pull
 # requests stay on GitHub-hosted runners, so they never wait for a runner that won't come. macOS, Windows and arm64 Linux have
 # no kyora runner and stay on GitHub's, as does the ci-ok gate (one shell test, no VM needed).
 
 jobs:
   ts:
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,7 +68,7 @@ jobs:
           bun test test/
 
   native:
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,7 +85,7 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
-            runner: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+            runner: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
           - target: x86_64-apple-darwin
@@ -189,7 +190,7 @@ jobs:
     strategy:
       matrix:
         python: ["3.10", "3.13"]
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
     timeout-minutes: 30
     defaults:
       run:
@@ -213,10 +214,22 @@ jobs:
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy -p kyora --all-targets --locked -- -D warnings
+      - run: cargo clippy -p kyora --all-targets --all-features --locked -- -D warnings
       - run: cargo test -p kyora --locked
+      - run: cargo test -p kyora --all-features --locked
+
+  rust-sdk-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy -p kyora --all-targets --all-features --locked -- -D warnings
+      - run: cargo test -p kyora --all-features --locked
 
   rust-sdk:
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -229,10 +242,12 @@ jobs:
       - run: bun test packages/sdk/rust/scripts/generate.test.ts
       - run: cargo fmt -p kyora --check
       - run: cargo clippy -p kyora --all-targets --locked -- -D warnings
+      - run: cargo clippy -p kyora --all-targets --all-features --locked -- -D warnings
       - run: cargo build -p kyora --locked
       - run: cargo test -p kyora --locked
+      - run: cargo test -p kyora --all-features --locked
       - run: cargo test -p kyora --locked --example sdk-conformance
-      - run: cargo doc -p kyora --locked --no-deps
+      - run: cargo doc -p kyora --all-features --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -240,7 +255,7 @@ jobs:
     strategy:
       matrix:
         java: ["17", "25"]
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
     timeout-minutes: 30
     defaults:
       run:
@@ -299,7 +314,7 @@ jobs:
             adapter: uv run --directory ../python --locked conformance/adapter.py
           - sdk: python-sync
             adapter: uv run --directory ../python --locked conformance/adapter.py --sync
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -338,15 +353,15 @@ jobs:
   lint:
     uses: ./.github/workflows/ts-lint.yml
     with:
-      runner: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4-apac' }}
+      runner: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
       args: .
 
   ci-ok:
     if: ${{ always() }}
-    needs: [ts, cli-runtimes, native, native-build, cli-native, native-pack, lint, python, conformance, rust-sdk, rust-sdk-macos, java-sdk, go-sdk]
+    needs: [ts, cli-runtimes, native, native-build, cli-native, native-pack, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs['cli-runtimes'].result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['native-pack'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
+          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs['cli-runtimes'].result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['native-pack'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
         run: test "$CHECKS_PASSED" = true
