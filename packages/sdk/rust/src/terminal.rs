@@ -11,7 +11,7 @@ use futures::{
     stream::{SplitSink, SplitStream},
 };
 use reqwest::{Response, StatusCode, Upgraded, header};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{fmt, time::Duration};
 use tokio_tungstenite::{
@@ -39,28 +39,27 @@ impl Client {
     }
 }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TerminalInfo {
-    pub name: String,
-    pub windows: u64,
-    /// clients attached right now
-    pub attached: u64,
-    pub created_at: Option<f64>,
-    /// when it last printed something, in milliseconds
-    pub activity_at: Option<f64>,
-    /// something runs in it
-    pub busy: bool,
-    pub running: Option<Vec<String>>,
-}
+answers! {
+    #[derive(Debug)]
+    pub struct TerminalInfo {
+        pub name: String,
+        pub windows: u64,
+        /// clients attached right now
+        pub attached: u64,
+        pub created_at: Option<f64>,
+        /// when it last printed something, in milliseconds
+        pub activity_at: Option<f64>,
+        /// something runs in it
+        pub busy: bool,
+        pub running: Option<Vec<String>>,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct TerminalCreated {
-    pub name: String,
-    pub created: bool,
-    pub window: Option<String>,
+    #[derive(Debug)]
+    pub struct TerminalCreated {
+        pub name: String,
+        pub created: bool,
+        pub window: Option<String>,
+    }
 }
 
 #[derive(Debug, Default)]
@@ -85,7 +84,7 @@ impl Terminals<'_> {
     ) -> Result<Vec<TerminalInfo>> {
         #[derive(Deserialize)]
         struct List {
-            #[serde(default)]
+            #[serde(default, deserialize_with = "crate::answers::loose")]
             sessions: Vec<TerminalInfo>,
         }
         let input = Input::id(sandbox).query("passive", passive.then_some("1"));
