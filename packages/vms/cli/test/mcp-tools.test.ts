@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
-import { realpath, rm, truncate } from "node:fs/promises"
+import { readdir, readFile, realpath, rm, truncate } from "node:fs/promises"
 import { join } from "node:path"
 import { kyoraTools } from "../src/mcp-tools"
 import { startFakeCloud, type FakeCloud } from "./support/fake-cloud"
@@ -132,6 +132,28 @@ test("a large upload cancelled between its parts is aborted", async () => {
     expect(seen).toEqual(["POST", "PUT 1", "PUT 2", "DELETE"])
   } finally {
     held.resolve(null)
+    own.stop()
+  }
+})
+
+test("a download cancelled halfway leaves the file that was there, and nothing beside it", async () => {
+  const own = startFakeCloud()
+  try {
+    own.respond = (_, url) => url.pathname.endsWith("/a.txt") ? new Response(new ReadableStream({ start: (out) => out.enqueue(new Uint8Array(100_000).fill(97)) })) : null
+    await write(root, "got/a.txt", "before")
+    const proc = serve(own.url)
+    proc.stdin.write(call("storage_get", { bucket: "assets", key: "a.txt", file: "got/a.txt" }))
+    await proc.stdin.flush()
+    const files = () => readdir(join(root, "got"))
+    for (const end = Date.now() + 10_000; (await files()).length < 2 && Date.now() < end; ) await Bun.sleep(2)
+    expect(await files()).toHaveLength(2)
+    proc.stdin.write(CANCEL)
+    proc.stdin.end()
+    expect(await new Response(proc.stdout).text()).toBe("")
+    expect(await proc.exited).toBe(0)
+    expect(await files()).toEqual(["a.txt"])
+    expect(await readFile(join(root, "got/a.txt"), "utf8")).toBe("before")
+  } finally {
     own.stop()
   }
 })

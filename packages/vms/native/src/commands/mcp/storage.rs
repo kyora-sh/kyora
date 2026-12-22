@@ -85,8 +85,9 @@ async fn next_part(response: &mut Response) -> Result<Option<bytes::Bytes>> {
     })
 }
 
-/// writes a download to a new file that only this account can read; how many bytes it had
-async fn save(response: &mut Response, path: &Path) -> Result<u64> {
+/// Writes a download to a new file that only this account can read; how many bytes it had. A cancel ends the wait for the server, never a
+/// step on the disk: the file is as it will stay once this returns.
+async fn save(response: &mut Response, path: &Path, cancel: &CancellationToken) -> Result<u64> {
     if let Some(parent) = path.parent() {
         create_dir_all(parent)
             .await
@@ -97,13 +98,19 @@ async fn save(response: &mut Response, path: &Path) -> Result<u64> {
     #[cfg(unix)]
     options.mode(0o600);
     let mut file = options.open(path).await.map_err(file_error("open", path))?;
-    let mut size = 0;
-    while let Some(part) = next_part(response).await? {
-        let written = file.write_all(&part).await;
-        written.map_err(file_error("write", path))?;
-        size += part.len() as u64;
-    }
-    file.flush().await.map_err(file_error("write", path))?;
+    let copy = async {
+        let mut size = 0;
+        while let Some(part) = until_cancelled(Some(cancel), next_part(response)).await? {
+            let written = file.write_all(&part).await;
+            written.map_err(file_error("write", path))?;
+            size += part.len() as u64;
+        }
+        Ok(size)
+    };
+    let copied = copy.await;
+    let flushed = file.flush().await.map_err(file_error("write", path));
+    let size = copied?;
+    flushed?;
     Ok(size)
 }
 
@@ -120,8 +127,10 @@ async fn download(
     let check = |path: &Path| local(&context.cwd, &path.to_string_lossy());
     let steps = async {
         check(path)?;
-        let size = save(response, &check(&temporary)?).await?;
-        context.go_on()?;
+        let size = save(response, &check(&temporary)?, cancel).await?;
+        if cancel.is_cancelled() {
+            return Err(Error::Interrupted.into());
+        }
         let (from, to) = (check(&temporary)?, check(path)?);
         rename(&from, &to).await.map_err(|error| {
             let failed = file_error("rename", &from)(error);
@@ -129,10 +138,7 @@ async fn download(
         })?;
         Ok(size)
     };
-    let done = tokio::select! {
-        () = cancel.cancelled() => Err(Error::Interrupted.into()),
-        done = steps => done,
-    };
+    let done = steps.await;
     if done.is_err()
         && let Ok(temporary) = check(&temporary)
     {
