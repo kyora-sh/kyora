@@ -96,6 +96,8 @@ describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
   })
 
   test("an npm, pnpm or bun install is updated by its package manager", async () => {
+    // the stubs alone: a real manager on this machine must never run
+    const PATH = join(root, "path")
     for (const [path, command] of [
       ["lib/node_modules/kyora/node_modules/@kyora-sh/cli-x/bin/kyora", "npm i -g kyora@latest"],
       ["pnpm/global/5/.pnpm/@kyora-sh+cli-x@1.0.0/node_modules/@kyora-sh/cli-x/bin/kyora", "pnpm add -g kyora@latest"],
@@ -103,10 +105,15 @@ describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
     ] as const) {
       const program = await install(path)
       const [manager] = command.split(" ")
-      expect(await run(program, ["update"])).toEqual({ code: 125, stdout: "", stderr: `[kyora] ${command}\n[kyora] ${manager} is not on PATH; update with: ${command}\n` })
+      expect(await run(program, ["update"], { PATH })).toEqual({ code: 125, stdout: "", stderr: `[kyora] ${command}\n[kyora] ${manager} is not on PATH; update with: ${command}\n` })
       await write(root, `path/${manager}`, `#!/bin/sh\necho "${manager} $*"\nexit 3\n`, 0o755)
-      expect(await run(program, ["update"])).toEqual({ code: 3, stdout: `${command}\n`, stderr: `[kyora] ${command}\n` })
+      expect(await run(program, ["update"], { PATH })).toEqual({ code: 3, stdout: `${command}\n`, stderr: `[kyora] ${command}\n` })
     }
+  })
+
+  test("a kyora in pnpm's store, which a project may share, is left to the person", async () => {
+    const program = await install("pnpm/store/v11/links/@kyora-sh/cli-x/1.0.0/5f0c/node_modules/@kyora-sh/cli-x/bin/kyora")
+    expect(await run(program, ["update"])).toEqual({ code: 125, stdout: "", stderr: "[kyora] this kyora is in pnpm's store: update it with pnpm add -g kyora@latest, or in the project that uses it\n" })
   })
 
   test("a project's own kyora is left to the project", async () => {

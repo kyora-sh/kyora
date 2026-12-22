@@ -79,6 +79,9 @@ pub async fn main(args: &[String]) -> Result<i32> {
             "this kyora is a dependency of {}: update it there",
             dir.display()
         ))),
+        Install::Store => Err(Error::failed(
+            "this kyora is in pnpm's store: update it with pnpm add -g kyora@latest, or in the project that uses it",
+        )),
     }
 }
 
@@ -88,6 +91,8 @@ enum Install {
     Script,
     Global([&'static str; 4]),
     Project(PathBuf),
+    /// pnpm's store, which global installs and projects both link to
+    Store,
 }
 
 impl Install {
@@ -109,10 +114,10 @@ impl Install {
         if within(&["install", "global", "node_modules"]).is_some() {
             return Self::Global(["bun", "add", "-g", "kyora@latest"]);
         }
-        // pnpm's global packages may live in its store, linked from there
-        if within(&["pnpm", "global"]).is_some()
-            || (parts.contains(&"pnpm") && parts.contains(&"links"))
-        {
+        if parts.contains(&"pnpm") && parts.contains(&"links") {
+            return Self::Store;
+        }
+        if within(&["pnpm", "global"]).is_some() {
             return Self::Global(["pnpm", "add", "-g", "kyora@latest"]);
         }
         // npm's global folder holds packages only; a project has its manifest next to node_modules
@@ -323,7 +328,7 @@ fn replace(program: &Path, binary: &[u8]) -> std::io::Result<()> {
     let swapped = write_program(&fresh, binary).and_then(|()| {
         // windows renames a running program but does not overwrite it
         if cfg!(windows) {
-            let old = program.with_file_name("kyora.old.exe");
+            let old = program.with_file_name(".kyora-update-old.exe");
             let _ = fs::remove_file(&old);
             fs::rename(program, &old)?;
             return fs::rename(&fresh, program).inspect_err(|_| {
@@ -475,7 +480,6 @@ mod tests {
     fn the_path_tells_how_kyora_was_installed() {
         let npm = Install::Global(["npm", "i", "-g", "kyora@latest"]);
         let pnpm = Install::Global(["pnpm", "add", "-g", "kyora@latest"]);
-        let store = Install::Global(["pnpm", "add", "-g", "kyora@latest"]);
         let bun = Install::Global(["bun", "add", "-g", "kyora@latest"]);
         for (path, expected) in [
             ("/home/a/.local/bin/kyora", Install::Script),
@@ -490,7 +494,7 @@ mod tests {
             ),
             (
                 "/home/a/.local/share/pnpm/store/v11/links/@kyora-sh/cli-linux-x64/0.7.1/5f0c/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
-                store,
+                Install::Store,
             ),
             (
                 "/home/a/.bun/install/global/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
