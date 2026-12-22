@@ -158,7 +158,8 @@ pub async fn sync(api: &Api, options: &Sync) -> Result<i32> {
     if let Some((kind, name)) = &options.stdin {
         let text = stdin_text().await?;
         // PowerShell starts what it pipes with a byte order mark
-        let value = text.trim_matches(|letter: char| letter.is_whitespace() || letter == '\u{feff}');
+        let value =
+            text.trim_matches(|letter: char| letter.is_whitespace() || letter == '\u{feff}');
         if value.is_empty() {
             return Err(Error::failed(
                 "nothing on stdin: pipe the token in, e.g. `claude setup-token | kyora session creds sync --setup-token --name ci`",
