@@ -2,6 +2,7 @@ import { ApiError, errorCode, finalRefusal, UploadReplyError, type VmsClient } f
 import type { ReattachPolicy } from "./exec"
 import { pause } from "./multipart"
 import { note } from "./output"
+import { anySignal } from "./signals"
 import { formatMs } from "./units"
 
 const dns = new Set(["ENOTFOUND", "EAI_AGAIN", "DNS_ENOTFOUND", "DNS_EAI_AGAIN", "DNS_EAI_NONAME", "DNS_ENODATA", "DNS_ESERVFAIL", "DNSLookupFailed", "FailedToResolveHost"])
@@ -34,7 +35,7 @@ export class NetworkWait {
     if (left <= 0) return
     const stop = AbortSignal.timeout(Math.min(5_000, left))
     try {
-      await this.api.health(signal ? AbortSignal.any([signal, stop]) : stop, { fresh: true })
+      await this.api.health(signal ? anySignal([signal, stop]) : stop, { fresh: true })
     } catch (error) {
       if (signal?.aborted || (error instanceof ApiError && !error.status && WAIT.has(errorCode(error) ?? ""))) throw error
     }
