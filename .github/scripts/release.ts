@@ -5,7 +5,7 @@
 //   crates-publish   the same crates: cargo publish, then tag
 //   go-preflight     the Go SDK when its module tag is missing: check the module path and major version, build and vet
 //   go-publish       tag HEAD and request the version from the Go module proxy
-//   sdk-version-sync sets the Python, Rust and Java SDK versions from @kyora-sh/sdk, run by version-packages
+//   sdk-version-sync sets the Python, Rust and Java SDK versions from @kyora-sh/sdk and the native CLI's from kyora, run by version-packages
 //   pypi-preflight   the Python SDK, when PyPI lacks its version's wheel or sdist: uv build, twine check
 //   pypi-build       the same: the missing files into packages/sdk/python/dist for the publish action, built from the
 //                    commit an interrupted upload came from
@@ -455,10 +455,13 @@ async function sdkVersionSync() {
   await Bun.write(pyproject, withPyprojectVersion(await Bun.file(pyproject).text(), python))
   await Bun.write(uvLock, withLockVersion(await Bun.file(uvLock).text(), PYPI_NAME, python))
   await Bun.write(manifest, withCargoVersion(await Bun.file(manifest).text(), ts))
-  await Bun.write(cargoLock, withCargoLockVersion(await Bun.file(cargoLock).text(), RUST_NAME, ts))
+  const cli = (await Bun.file(join(root, "packages/vms/cli/package.json")).json()).version
+  const cliManifest = join(root, "packages/vms/native/Cargo.toml")
+  await Bun.write(cliManifest, withCargoVersion(await Bun.file(cliManifest).text(), cli))
+  await Bun.write(cargoLock, withCargoLockVersion(withCargoLockVersion(await Bun.file(cargoLock).text(), RUST_NAME, ts), "kyora-cli", cli))
   await Bun.write(POM, withPomVersion(await Bun.file(POM).text(), ts))
   await Bun.write(javaReadme, withJavaReadmeVersion(await Bun.file(javaReadme).text(), ts))
-  console.log(`${PYPI_NAME}: ${python}, ${RUST_NAME}: ${ts}, kyora-sdk: ${ts} (@kyora-sh/sdk ${ts})`)
+  console.log(`${PYPI_NAME}: ${python}, ${RUST_NAME}: ${ts}, kyora-sdk: ${ts} (@kyora-sh/sdk ${ts}), kyora-cli: ${cli} (kyora ${cli})`)
 }
 
 export function checkSdkVersion(sdk: "python" | "rust" | "java", version: string, ts: string) {

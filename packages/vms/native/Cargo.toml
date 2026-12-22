@@ -1,0 +1,29 @@
+[package]
+name = "kyora-cli"
+description = "The kyora CLI as one native binary"
+version = "0.7.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage = "https://kyora.sh"
+publish = false
+
+[[bin]]
+name = "kyora"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+reqwest.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true
