@@ -137,11 +137,11 @@ fn normal(path: &str) -> String {
 /// `path` relative to `root`: empty when it is `root`, None when it is not inside it
 pub fn relative(root: &str, path: &str) -> Option<String> {
     let (root, path) = (normal(root), normal(path));
-    if path == root {
-        return Some(String::new());
+    let (start, rest) = path.split_at_checked(root.len())?;
+    if start != root && !(cfg!(windows) && start.eq_ignore_ascii_case(&root)) {
+        return None;
     }
-    let rest = path.strip_prefix(&root)?;
-    if root == "/" {
+    if rest.is_empty() || root == "/" {
         return Some(rest.to_owned());
     }
     rest.strip_prefix('/').map(str::to_owned)
@@ -207,15 +207,26 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_paths_move_to_the_vm_and_back() {
-        let repo = r"C:\me\repo";
-        for path in [r"C:\me\repo\src\a.rs", "C:/me/repo/src/a.rs"] {
-            let there = rebase(path, repo, REMOTE_WORK);
-            assert_eq!(there.as_deref(), Some("/work/src/a.rs"));
+        let repo = r"C:\my code\repo";
+        for (local, remote) in [
+            (repo, "/work"),
+            (r"C:\my code\repo\src\a.rs", "/work/src/a.rs"),
+            (r"C:\my code\repo\my docs\a b.md", "/work/my docs/a b.md"),
+        ] {
+            let there = |path: &str| rebase(path, repo, REMOTE_WORK);
+            for path in [local, &local.replace('\\', "/"), &local.replace("C:", "c:")] {
+                assert_eq!(there(path).as_deref(), Some(remote), "{path}");
+            }
+            let back = rebase(remote, REMOTE_WORK, repo);
+            assert_eq!(back.as_deref(), Some(local));
         }
-        let back = rebase("/work/src/a.rs", REMOTE_WORK, repo);
-        assert_eq!(back.as_deref(), Some(r"C:\me\repo\src\a.rs"));
-        assert_eq!(rebase(repo, repo, REMOTE_WORK).as_deref(), Some("/work"));
-        assert_eq!(rebase(r"C:\me\repo2\a.rs", repo, REMOTE_WORK), None);
+        for path in [
+            r"C:\my code\repo2\a.rs",
+            r"D:\my code\repo\a.rs",
+            r"C:\my code",
+        ] {
+            assert_eq!(rebase(path, repo, REMOTE_WORK), None);
+        }
     }
 
     #[test]
