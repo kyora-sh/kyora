@@ -14,7 +14,7 @@ test("a pull that breaks off for good keeps the local file, one that arrives rep
   await write(cwd, "results/out", "mine")
   env.KYORA_VMS_REATTACH_WINDOW_MS = "300"
 
-  let sent = 1024
+  let sent = tar.stdout.indexOf("new new ") + 1024
   let downloads = 0
   server.options.intercept = (route) => {
     if (route !== `GET /v1/sandboxes/${ID}/files`) return null

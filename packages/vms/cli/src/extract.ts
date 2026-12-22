@@ -79,12 +79,7 @@ class Extractor {
     const path = join(dirname(target), `.kyora-${randomUUID()}`)
     try {
       await make(path)
-      await rename(path, target).catch(async (error) => {
-        // Windows moves nothing over a read-only file
-        if (process.platform !== "win32") throw error
-        await unlink(target)
-        await rename(path, target)
-      })
+      await moveOver(path, target)
     } finally {
       // still there after a failure, and after a move onto a hard link of the same file
       await unlink(path).catch(() => {})
@@ -147,6 +142,31 @@ class Extractor {
     }
     await chmod(path, mode)
     if (entry.mtime > 0) await utimes(path, entry.mtime, entry.mtime).catch(() => {})
+  }
+}
+
+/**
+ * Moves `path` over `target`. Windows refuses that when a read-only file or a link to a directory is
+ * there: it steps aside then, and comes back if the move fails again.
+ */
+export async function moveOver(path: string, target: string, move: typeof rename = rename): Promise<void> {
+  try {
+    await move(path, target)
+  } catch (refused) {
+    const aside = `${path}-old`
+    await move(target, aside).catch(() => {
+      throw refused
+    })
+    try {
+      await move(path, target)
+    } catch (error) {
+      await move(aside, target)
+      throw error
+    }
+    await unlink(aside).catch(async () => {
+      await chmod(aside, 0o600)
+      await unlink(aside)
+    })
   }
 }
 

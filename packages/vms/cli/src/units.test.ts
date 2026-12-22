@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { lstat, mkdir, readdir, readlink, rm, stat, symlink } from "node:fs/promises"
+import { lstat, mkdir, readdir, readlink, rename, rm, stat, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { parseEnvFile } from "./config"
 import { exitCodeOf } from "./exec"
-import { extractTar, linkOrCopy } from "./extract"
+import { extractTar, linkOrCopy, moveOver } from "./extract"
 import { listFiles, uploadBody } from "./pack"
 import { END_OF_ARCHIVE, headerBlocks, padding, readTar, TarTruncated, type TarHeader } from "./tar"
 import { makeRepo, tempDir, write } from "../test/support/fixtures"
@@ -253,6 +253,22 @@ describe("safe extraction", () => {
     expect((await stat(join(root, "copy"))).mode & 0o777).toBe(0o755)
     expect(await Bun.file(join(root, "copy")).text()).toBe("#!/bin/sh\n")
     expect((await stat(join(root, "copy"))).ino).not.toBe((await stat(join(root, "tool"))).ino)
+  })
+
+  test("what a move cannot replace steps aside, and comes back when that does not help either", async () => {
+    const [fresh, target] = [join(root, "fresh"), join(root, "target")]
+    const refusing = (times: number) => async (from: Parameters<typeof rename>[0], to: Parameters<typeof rename>[1]) => {
+      if (to === target && times-- > 0) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" })
+      await rename(from, to)
+    }
+    await write(root, "fresh", "new")
+    await write(root, "target", "mine")
+    await expect(moveOver(fresh, target, refusing(2))).rejects.toThrow("not permitted")
+    expect(await Bun.file(target).text()).toBe("mine")
+    expect((await readdir(root)).sort()).toEqual(["fresh", "target"])
+    await moveOver(fresh, target, refusing(1))
+    expect(await Bun.file(target).text()).toBe("new")
+    expect(await readdir(root)).toEqual(["target"])
   })
 
   test("a truncated archive is an error, not a silent partial success", async () => {
