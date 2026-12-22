@@ -2,7 +2,7 @@ use super::client::{
     Api, ApiError, Kind, LONG, RESET_MAX_WAIT, SHORT, api_error, encode, ended_in_words, pause,
     read_json, sandbox_path,
 };
-use super::names::{friendly_name, resolve_destructive, valid_name};
+use super::names::{friendly_name, known_id, resolve_destructive, valid_name};
 use super::net::{self, NetworkWait};
 use super::output::{Error, Result, note};
 use super::units::{LONGEST, env_ms, format_duration, plain, relative_time};
@@ -150,6 +150,7 @@ impl Api {
                     if error.is("name_taken") && !spec.contains_key("name") && attempt < 5 => {}
                 Err(error) => return Err(error),
                 Ok(sandbox) => {
+                    known_id("create sandbox", &sandbox)?;
                     for warning in sandbox["warnings"]
                         .as_array()
                         .into_iter()

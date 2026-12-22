@@ -11,7 +11,8 @@ use crate::core::args::Values;
 use crate::core::client::{Api, SHORT, encode, sandbox_path};
 use crate::core::interrupt::Interrupt;
 use crate::core::names::{
-    id_of, is_full_id, label_of, resolve_destructive, resolve_listed, resolve_target, valid_name,
+    id_of, is_full_id, known_id, label_of, resolve_destructive, resolve_listed, resolve_target,
+    valid_name,
 };
 use crate::core::output::{Error, Result, note, print_json, println, prompt, table};
 use crate::core::sandboxes::{CreateOptions, Spec};
@@ -219,12 +220,20 @@ async fn enter(ctx: &Ctx, sandbox: &Value, window: Option<Window>) -> Result<i32
 
 /// the sandbox that was named, or the only one there is, or the one picked from a list
 async fn select(api: &Api, input: Option<&str>) -> Result<Value> {
-    if let Some(input) = input
-        && (is_full_id(input) || valid_name(input).is_ok())
-    {
-        return api.get(input).await;
-    }
-    let mut sandboxes = api.list().await?;
+    let (action, sandbox) = match input {
+        Some(input) if is_full_id(input) || valid_name(input).is_ok() => {
+            (format!("get {input}"), api.get(input).await?)
+        }
+        _ => (
+            "list sandboxes".into(),
+            pick(api.list().await?, input).await?,
+        ),
+    };
+    known_id(&action, &sandbox)?;
+    Ok(sandbox)
+}
+
+async fn pick(mut sandboxes: Vec<Value>, input: Option<&str>) -> Result<Value> {
     if let Some(input) = input {
         return resolve_listed(&sandboxes, input).cloned();
     }
