@@ -9,7 +9,7 @@ use crate::core::units::{
     disk_gb, js_number, json_number, memory_mb, parse_seconds, positive_int, quoted,
 };
 use reqwest::{Method, Url};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::path::Path;
 
 const LOCK_FILE: &str = "kyora.image.lock";
@@ -218,6 +218,34 @@ pub fn egress_allow(hosts: &[String]) -> Result<Value> {
         }
     }
     Ok(allowed.into())
+}
+
+/// the command's environment from every `--env`: NAME=value, or NAME for the value it has here; None without one
+#[cfg_attr(not(test), expect(dead_code, reason = "for exec, run and shell"))]
+pub fn parse_env(values: &Values) -> Result<Option<Map<String, Value>>> {
+    let Some(pairs) = values.list("env") else {
+        return Ok(None);
+    };
+    let mut env = Map::new();
+    for pair in pairs {
+        let (name, value) = pair
+            .split_once('=')
+            .map_or((pair.as_str(), None), |(name, value)| (name, Some(value)));
+        let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+        if !name.bytes().all(is_word) || name.bytes().next().is_none_or(|b| b.is_ascii_digit()) {
+            let pair = quoted(pair);
+            return Err(usage(format!("--env {pair}: expected NAME=value or NAME")));
+        }
+        let value = match value {
+            Some(value) => value.to_owned(),
+            None => std::env::var_os(name)
+                .ok_or_else(|| usage(format!("--env {name}: ${name} is not set here")))?
+                .to_string_lossy()
+                .into_owned(),
+        };
+        env.insert(name.to_owned(), value.into());
+    }
+    Ok(Some(env))
 }
 
 fn system_name(os: &str) -> &'static str {
@@ -523,6 +551,33 @@ pub fn wait_seconds(values: &Values) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_pairs_keep_their_order_and_the_last_value() {
+        let env = |pairs: &[&str]| {
+            let args: Vec<String> = pairs.iter().map(|pair| format!("--env={pair}")).collect();
+            let options = [crate::core::args::text("env").multiple()];
+            let parsed = crate::core::args::parse(&args, &options, false).unwrap();
+            parse_env(&parsed.values)
+                .map(|env| env.map(|env| Value::from(env).to_string()))
+                .map_err(|error| error.to_string())
+        };
+        let path = json!({ "PATH": std::env::var("PATH").unwrap() }).to_string();
+        assert_eq!(env(&[]), Ok(None));
+        assert_eq!(env(&["PATH"]), Ok(Some(path)));
+        assert_eq!(
+            env(&["B=1", "_a2=x=y", "B=", "C=ä b"]),
+            Ok(Some(r#"{"B":"","_a2":"x=y","C":"ä b"}"#.into()))
+        );
+        for pair in ["=x", "", "2A=1", "A-B=1", "Ä=1"] {
+            let refused = format!("--env {}: expected NAME=value or NAME", quoted(pair));
+            assert_eq!(env(&[pair]), Err(refused));
+        }
+        assert_eq!(
+            env(&["KYORA_TEST_UNSET"]),
+            Err("--env KYORA_TEST_UNSET: $KYORA_TEST_UNSET is not set here".into())
+        );
+    }
 
     #[test]
     fn egress_hosts_follow_the_shared_rules() {
