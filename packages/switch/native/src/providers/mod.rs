@@ -10,6 +10,7 @@ use crate::process::run;
 use crate::quota::Quota;
 use crate::renewal::Renewal;
 use crate::types::{ProviderId, Snapshot};
+use crate::web_session::Site;
 use std::any::Any;
 use std::collections::{BTreeMap, HashSet};
 
@@ -41,9 +42,9 @@ pub trait Provider: Sync {
     fn quota_hint(&self) -> Option<&'static str> {
         None
     }
-    /// whether it can use the browser session `web-login` keeps for a slot
-    fn web_session(&self) -> bool {
-        false
+    /// the site whose browser session, which `web-login` keeps for a slot, it can use
+    fn web_session(&self) -> Option<&'static Site> {
+        None
     }
     /// when the access token expires
     fn expiry(&self, _snapshot: &Snapshot) -> Option<f64> {

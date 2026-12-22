@@ -488,7 +488,6 @@ pub async fn pull(
 }
 
 /// Unpacks a response that is a tar (or a zstd one) into `to`, with the rules `pull` has for what is unsafe.
-#[expect(dead_code, reason = "for sessions")]
 pub async fn extract_tar(
     response: Response,
     to: &Path,

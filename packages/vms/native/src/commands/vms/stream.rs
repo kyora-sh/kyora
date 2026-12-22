@@ -406,7 +406,6 @@ pub struct Collected {
     #[expect(dead_code, reason = "for image builds")]
     pub exited: bool,
     pub error: Option<String>,
-    #[expect(dead_code, reason = "for image builds")]
     pub stdout: String,
     pub stderr: String,
 }

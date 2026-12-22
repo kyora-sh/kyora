@@ -384,8 +384,7 @@ pub enum MuseAuth<'a> {
 }
 
 fn muse_portal(path: &str, auth: &MuseAuth) -> Result<Option<Value>, Refused> {
-    let base = vendor_url("KYORA_MUSE_USAGE_URL", PORTAL.origin);
-    let Ok(url) = Url::parse(&base).and_then(|base| base.join(path)) else {
+    let Some(url) = PORTAL.url(path) else {
         return Ok(None);
     };
     let headers = match auth {

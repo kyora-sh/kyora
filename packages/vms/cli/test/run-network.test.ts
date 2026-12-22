@@ -269,6 +269,8 @@ for (const phase of ["download", "exec"] as const) {
     })
     await waitOffline(child)
     if (phase === "exec") {
+      // the note comes just before the wait: a stop in between would start the whole wait after the expiry
+      await Bun.sleep(500)
       process.kill(child.proc.pid, "SIGSTOP")
       try {
         await waitFor(() => Date.now() >= expires, 3000, "VM expiry")
