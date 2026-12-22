@@ -1,4 +1,5 @@
 import { ApiError, finalRefusal, type Part } from "./api"
+import { anySignal } from "./signals"
 
 /**
  * Reads exactly `buffer.length` bytes (fewer only at the end of the stream) into
@@ -184,7 +185,7 @@ export async function sendParts(sink: PartSink, body: ReadableStream<Uint8Array>
   const retries = options.retries ?? 3
   const sleep = options.sleep ?? pause
   const stop = new AbortController()
-  const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal
+  const signal = options.signal ? anySignal([options.signal, stop.signal]) : stop.signal
   const reader = body.getReader()
   const source = new PartReader(reader)
   const running = new Set<Promise<void>>()

@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test"
-import { UNDER_DENO, UNDER_NATIVE, waitFor } from "./support/fixtures"
+import { UNDER_DENO, waitFor } from "./support/fixtures"
 import { notes, useScenarios } from "./support/scenario"
 import { terminal } from "./support/terminal"
 
 const scenario = useScenarios()
-const UNDER_NODE = !UNDER_NATIVE && !UNDER_DENO && Boolean(process.env.KYORA_TEST_RUNTIME)
 
 test("Ctrl-C while an answer from the line is still arriving takes the create out of line", async () => {
   for (const status of [202, 403]) {
@@ -57,8 +56,7 @@ test("the deadline of a restarting server's retries covers an error still arrivi
   expect(await stalledListing(403)).toContain("403")
 }, 45_000)
 
-// the TypeScript CLI on Node never times out a body that stalls: Node collects the AbortSignal.any that holds the timeout
-test.skipIf(UNDER_NODE)("the deadline of a restarting server's retries covers a listing still arriving", async () => {
+test("the deadline of a restarting server's retries covers a listing still arriving", async () => {
   expect(await stalledListing(200)).not.toContain("403")
 }, 45_000)
 

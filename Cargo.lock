@@ -788,6 +788,7 @@ dependencies = [
 name = "kyora-cli"
 version = "0.7.1"
 dependencies = [
+ "base64 0.22.1",
  "crossterm",
  "crossterm_winapi",
  "flate2",
@@ -806,6 +807,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tar",
+ "tempfile",
  "tokio",
  "tokio-util",
  "uuid",

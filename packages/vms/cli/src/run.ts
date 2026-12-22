@@ -9,6 +9,7 @@ import { NetworkUnavailable, NetworkWait } from "./network"
 import { pause } from "./multipart"
 import { failureCode, FAILED, json, note, queueNotes, regionNote, summarizeList } from "./output"
 import { listFiles } from "./pack"
+import { anySignal } from "./signals"
 import { pull, push, pushShape, transient, windowsFault, WORK, type PullResult, type PushOptions } from "./transfer"
 import { formatBytes, formatMs } from "./units"
 
@@ -309,7 +310,7 @@ export async function run(api: VmsClient, options: RunOptions): Promise<number> 
 
     // once kyora gave up on the command, --out gets what the grace allows, no more: the machine may be out of reach
     const late = outcome.expired ? AbortSignal.timeout(timeoutGraceMs()) : null
-    const pulling = late ? AbortSignal.any([interrupt.signal, late]) : interrupt.signal
+    const pulling = late ? anySignal([interrupt.signal, late]) : interrupt.signal
     // one --out that ran out of retries on the network: the rest would only wait out the same window each
     let unreachable = false
     for (const out of outcome.notStarted ? [] : options.outs) {

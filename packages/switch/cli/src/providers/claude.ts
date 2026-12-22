@@ -1,4 +1,4 @@
-import { claudeAccessToken, claudeOauthUsage, type LiveUsage } from "@kyora-sh/usage"
+import { claudeAccessToken, claudeOauthUsage, type LiveUsage, vendorUrl } from "@kyora-sh/usage"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -12,7 +12,7 @@ const CREDENTIALS_FILE = "credentials.json"
 const ACCOUNT_FILE = "account.json"
 const ACCOUNT_KEY = "oauthAccount"
 
-const tokenUrl = () => process.env.KYORA_CLAUDE_TOKEN_URL ?? "https://platform.claude.com/v1/oauth/token"
+const tokenUrl = () => vendorUrl("KYORA_CLAUDE_TOKEN_URL", "https://platform.claude.com/v1/oauth/token")
 const clientId = () => process.env.KYORA_CLAUDE_CLIENT_ID ?? "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
 export function claudeDir(): string {
