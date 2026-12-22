@@ -9,6 +9,7 @@ test/login-hosts.test.ts
 test/multipart.test.ts
 test/orgs.test.ts
 test/output-exit.test.ts
+test/pull-replace.test.ts
 test/ranged.test.ts
 test/regions.test.ts
 test/reset-retry.test.ts
