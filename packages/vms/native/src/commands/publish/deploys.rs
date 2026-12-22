@@ -392,7 +392,8 @@ impl Run {
             }
         }
         let path = format!("/{}", encode(project));
-        let answer = self.ask(Method::DELETE, &path, None).await?;
+        let request = self.request(Method::DELETE, &path).timeout(SHORT);
+        let answer: Value = request.json().await?;
         if self.json {
             print_json(&answer);
         } else {
