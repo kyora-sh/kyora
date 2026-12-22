@@ -127,10 +127,8 @@ fn pid_of(marker: &str) -> Option<i32> {
 pub fn lock_dir(path: &Path, timeout: Duration, busy: Busy) -> Result<DirLock> {
     let end = Instant::now() + timeout;
     let marker = format!("{}-{}", std::process::id(), env::uuid());
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!("-{}", &env::uuid()[..6]));
     let candidate = DirLock {
-        path: name.into(),
+        path: fsx::beside(path, &format!("-{}", &env::uuid()[..6])),
         marker,
     };
     fsx::make_dir(&candidate.path)?;

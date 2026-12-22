@@ -630,7 +630,8 @@ fn slot_renewal(
 fn describe_quota(quota: &LiveUsage) -> String {
     let left = pad(&format!("{}% left", quota.remaining), 9);
     let windows = quota.windows.iter().map(|window| {
-        let resets = window.resets_at.map_or_else(String::new, |at| {
+        let resets = window.resets_at.filter(|at| *at != 0.0);
+        let resets = resets.map_or_else(String::new, |at| {
             let wait = at - now();
             let wait = if wait <= 0.0 {
                 "now".into()

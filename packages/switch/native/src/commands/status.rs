@@ -1,10 +1,10 @@
 use crate::data_collection::{DataCollection, data_collection};
 use crate::env::{self, note, pad, println};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::json::{self, Value};
 use crate::providers::{PROVIDERS, Provider, Sessions, running_sessions};
 use crate::store::{READ_TIMEOUT, Slot, list_slots, root};
-use crate::sync::{sync_live, sync_now, take_back, warn_owned};
+use crate::sync::{LiveState, sync_live, sync_now, take_back, warn_owned};
 use crate::types::{Identity, scrub};
 
 const COLUMN: usize = 8;
@@ -122,8 +122,16 @@ pub fn status(json: bool) -> Result<()> {
 pub fn sync(providers: &[&dyn Provider]) -> Result<()> {
     for provider in providers {
         let name = pad(provider.id().name(), COLUMN);
-        match sync_line(*provider) {
-            Ok(line) => println(format!("{name} {line}")),
+        match sync_now(*provider) {
+            Ok(state) => {
+                println(format!("{name} {}", sync_line(*provider, &state)));
+                if state.skipped.is_some() {
+                    note(format!(
+                        "{} uses the same login locally and may be signed out",
+                        provider.label()
+                    ));
+                }
+            }
             Err(error) if providers.len() == 1 => return Err(error),
             Err(error) => {
                 env::fail();
@@ -134,11 +142,10 @@ pub fn sync(providers: &[&dyn Provider]) -> Result<()> {
     Ok(())
 }
 
-fn sync_line(provider: &dyn Provider) -> Result<String, Error> {
-    let state = sync_now(provider)?;
+fn sync_line(provider: &dyn Provider, state: &LiveState) -> String {
     let (program, id) = (env::program(), provider.id().name());
     let Some(active) = &state.active else {
-        return Ok("not logged in: nothing to sync".into());
+        return "not logged in: nothing to sync".into();
     };
     let account = active.identity.describe();
     if !state.ambiguous.is_empty() {
@@ -148,27 +155,23 @@ fn sync_line(provider: &dyn Provider) -> Result<String, Error> {
             .map(|name| format!("\"{name}\""))
             .collect();
         let names = names.join(", ");
-        return Ok(format!(
+        return format!(
             "{account} has the email of {names} and the token of none: not synced; `{program} {id} save <slot>` picks one"
-        ));
+        );
     }
     if let Some(name) = &state.skipped {
-        note(format!(
-            "{} uses the same login locally and may be signed out",
-            provider.label()
-        ));
-        return Ok(format!(
+        return format!(
             "skipped \"{name}\": in use by kyora cloud; {}",
             take_back(name)
-        ));
+        );
     }
     if let Some(name) = &state.synced {
-        return Ok(format!("synced \"{name}\": {account}"));
+        return format!("synced \"{name}\": {account}");
     }
     let Some(live) = state.live.as_ref().map(|slot| slot.name.as_str()) else {
-        return Ok(format!("{account} is in no slot; save it first"));
+        return format!("{account} is in no slot; save it first");
     };
-    Ok(if state.spent {
+    if state.spent {
         format!(
             "kept \"{live}\": it holds a renewal of the live login's spent token; `{program} {id} load {live}` puts it live"
         )
@@ -178,7 +181,7 @@ fn sync_line(provider: &dyn Provider) -> Result<String, Error> {
         )
     } else {
         format!("already current: {account}")
-    })
+    }
 }
 
 pub fn doctor() -> Result<()> {

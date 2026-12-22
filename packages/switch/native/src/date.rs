@@ -16,7 +16,9 @@ pub fn parse(text: &str) -> Option<f64> {
     } else if let Ok(at) = text.parse::<DateTime>() {
         local(at)?
     } else {
-        rfc2822::parse(text).ok()?.timestamp()
+        // a weekday that is not the date's is no reason to refuse it
+        let http = rfc2822::DateTimeParser::new().relaxed_weekday(true);
+        http.parse_timestamp(text).ok()?
     };
     Some(at.as_millisecond() as f64)
 }
@@ -35,6 +37,7 @@ mod tests {
             ),
             ("2026-01-02", Some(1_767_312_000_000.0)),
             ("Fri, 02 Jan 2026 03:04:05 GMT", Some(1_767_323_045_000.0)),
+            ("Thu, 02 Jan 2026 03:04:05 GMT", Some(1_767_323_045_000.0)),
             ("soon", None),
             ("", None),
         ] {
