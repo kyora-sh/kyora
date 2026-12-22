@@ -4,6 +4,8 @@ mod pages;
 mod support;
 
 pub use deploys::{Unlinked, cut_off, linked_project, listed, main as deploys};
+pub use files::{content_type, is_private};
+pub use pages::{Pages, Publish, check_name};
 pub use support::main as support;
 
 use crate::core::output::Result;

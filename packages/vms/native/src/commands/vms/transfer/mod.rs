@@ -8,18 +8,14 @@ mod sdk;
 mod tar;
 mod windows_names;
 
+pub use extract::Check;
 pub use fs::failed as file_error;
-pub use pack::{LOCAL_ONLY, Listing, id as file_id, list_files, open as open_unlinked};
-pub use pull::{PullOptions, Pulled, pull};
-pub use push::{UploadOptions, push};
-pub use sdk::is_transient;
-#[expect(unused_imports, reason = "for sessions and mcp")]
-pub use {
-    extract::Check,
-    pack::{Git, GitOptions, git},
-    pull::extract_tar,
-    push::Pushed,
+pub use pack::{
+    GitOptions, LOCAL_ONLY, Listing, git, id as file_id, list_files, open as open_unlinked,
 };
+pub use pull::{PullOptions, Pulled, extract_tar, pull};
+pub use push::{Pushed, UploadOptions, push};
+pub use sdk::is_transient;
 
 use super::exec::{WORK, remote_path};
 use super::{Ctx, usage};

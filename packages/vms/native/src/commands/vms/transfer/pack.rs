@@ -81,14 +81,17 @@ pub struct Listing {
     pub entries: Arc<Vec<Entry>>,
     /// file bytes before compression
     pub bytes: u64,
+    /// files in git's index that are behind a symlink, and so left out of the entries
+    pub behind_links: Vec<PathBuf>,
 }
 
 impl Listing {
-    fn new(mode: Mode, entries: Vec<Entry>) -> Self {
+    fn new(mode: Mode, entries: Vec<Entry>, behind_links: Vec<PathBuf>) -> Self {
         let mut listing = Self {
             mode,
             entries: Arc::new(entries),
             bytes: 0,
+            behind_links,
         };
         listing.settle();
         listing
@@ -365,7 +368,7 @@ struct Repo {
 /// Tracked plus untracked-but-not-ignored files, exactly what `git status` would consider part of the worktree. Submodules
 /// and nested repos show up as a single directory entry, so those are listed with their own git; what is untracked there is
 /// held to the ignore rules of the repos around it as well.
-fn git_entries(dir: &Path, runtime: &Handle) -> Result<Vec<Entry>> {
+fn git_entries(dir: &Path, runtime: &Handle) -> Result<(Vec<Entry>, Vec<PathBuf>)> {
     const LIST: [&str; 6] = [
         "ls-files",
         "-z",
@@ -374,7 +377,7 @@ fn git_entries(dir: &Path, runtime: &Handle) -> Result<Vec<Entry>> {
         "--others",
         "--exclude-standard",
     ];
-    let mut entries = Vec::new();
+    let (mut entries, mut behind_links) = (Vec::new(), Vec::new());
     // each with what is untracked, the file or a repo it is in, and the repo that has it so
     let mut untracked: Vec<(Entry, String, usize)> = Vec::new();
     let mut repos = vec![Repo {
@@ -413,6 +416,7 @@ fn git_entries(dir: &Path, runtime: &Handle) -> Result<Vec<Entry>> {
             }
             // behind a symlink that took a directory's place it is deleted, as git status says
             if !in_directory(&dir, path, &mut known) {
+                behind_links.extend(Some(dir.join(path)).filter(|path| exists(path)));
                 continue;
             }
             // gone from the worktree but still in the index
@@ -471,7 +475,7 @@ fn git_entries(dir: &Path, runtime: &Handle) -> Result<Vec<Entry>> {
     }
     untracked.retain(|(_, path, _)| !ignored.contains(path));
     entries.extend(untracked.into_iter().map(|(entry, ..)| entry));
-    Ok(entries)
+    Ok((entries, behind_links))
 }
 
 fn git_failed(command: &str, dir: &Path, done: &Git, runtime: &Handle) -> Error {
@@ -540,12 +544,12 @@ pub async fn list_files(dir: &Path, git: bool) -> Result<Listing> {
     let mode = pack_mode(dir, git).await?;
     let (dir, runtime) = (dir.to_owned(), Handle::current());
     let listed = tokio::task::spawn_blocking(move || {
-        let mut entries = match mode {
-            Mode::Git => git_entries(&dir, &runtime),
-            Mode::Walk => walk_entries(&dir),
-        }?;
+        let (mut entries, behind_links) = match mode {
+            Mode::Git => git_entries(&dir, &runtime)?,
+            Mode::Walk => (walk_entries(&dir)?, Vec::new()),
+        };
         read_links(&mut entries);
-        Ok(Listing::new(mode, entries))
+        Ok(Listing::new(mode, entries, behind_links))
     });
     listed
         .await

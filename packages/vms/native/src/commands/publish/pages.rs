@@ -3,8 +3,8 @@ use crate::commands::vms::sandbox::storage::{Data, Storage, is_bucket};
 use crate::commands::vms::sandbox::{rows, shown};
 use crate::commands::vms::transfer::local;
 use crate::core::args::{Opt, flag, parse, text};
-use crate::core::client::{Api, ApiError, Request, SHORT, encode};
-use crate::core::config;
+use crate::core::client::{Api, ApiError, Request, SHORT, encode, until_cancelled};
+use crate::core::config::{self, Config};
 use crate::core::output::{Error, Result, note, print, print_json, println};
 use crate::core::units::format_bytes;
 use futures::future::join_all;
@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 const DEFAULT_BUCKET: &str = "pages";
 const IN_FLIGHT: usize = 8;
@@ -84,7 +85,7 @@ fn is_name(name: &str) -> bool {
         && !name.ends_with('-')
 }
 
-fn check_name(name: &str) -> Result<()> {
+pub fn check_name(name: &str) -> Result<()> {
     if is_name(name) {
         return Ok(());
     }
@@ -147,6 +148,13 @@ async fn in_parallel<T>(items: &[T], each: impl AsyncFn(&T) -> Result<()>) -> Re
     join_all(workers).await.into_iter().collect()
 }
 
+fn go_on(cancel: Option<&CancellationToken>) -> Result<()> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(Error::Interrupted);
+    }
+    Ok(())
+}
+
 fn field<'a>(page: &'a Value, name: &str) -> &'a str {
     page[name].as_str().unwrap_or_default()
 }
@@ -160,23 +168,25 @@ fn files_in_words(count: usize) -> String {
 }
 
 #[derive(Default)]
-struct Publish<'a> {
-    source: &'a str,
-    name: Option<&'a str>,
-    bucket: Option<&'a str>,
-    public: bool,
-    spa: bool,
+pub struct Publish<'a> {
+    pub source: &'a str,
+    pub name: Option<&'a str>,
+    pub bucket: Option<&'a str>,
+    pub public: bool,
+    pub spa: bool,
+    /// stops it until the page is switched over; the files uploaded by then are deleted
+    pub cancel: Option<&'a CancellationToken>,
 }
 
 #[derive(Serialize)]
-struct Deleted {
+pub struct Deleted {
     bucket: String,
     prefix: String,
     deleted: usize,
 }
 
 #[derive(Serialize)]
-struct Published {
+pub struct Published {
     page: Value,
     files: usize,
     bytes: u64,
@@ -185,25 +195,24 @@ struct Published {
 }
 
 #[derive(Serialize)]
-struct Removed {
+pub struct Removed {
     name: String,
     removed: bool,
     files: Option<Deleted>,
 }
 
-struct Pages {
+pub struct Pages {
     api: Api,
     storage: Storage,
 }
 
 impl Pages {
-    fn new() -> Result<Self> {
-        let config = config::load()?;
+    pub fn new(config: &Config) -> Result<Self> {
         let key = config.key.as_deref().ok_or_else(|| {
             Error::failed("pages: not logged in; run kyora login, or set KYORA_TOKEN")
         })?;
         Ok(Self {
-            api: Api::new(&config),
+            api: Api::new(config),
             storage: Storage::new(&config.url, key),
         })
     }
@@ -215,7 +224,7 @@ impl Pages {
             .no_hint()
     }
 
-    async fn list(&self) -> Result<Vec<Value>> {
+    pub async fn list(&self) -> Result<Vec<Value>> {
         let answer: Value = self.request("list pages", Method::GET, "").json().await?;
         let is_page =
             |page: &Value| !field(page, "bucket").is_empty() && page["prefix"].is_string();
@@ -241,7 +250,7 @@ impl Pages {
         self.ask(format!("page {name}"), Method::GET, &path).await
     }
 
-    async fn login(&self, name: &str) -> Result<Value> {
+    pub async fn login(&self, name: &str) -> Result<Value> {
         let path = format!("/{}/login", encode(name));
         self.ask(format!("sign in to {name}"), Method::POST, &path)
             .await
@@ -328,8 +337,15 @@ impl Pages {
         }
     }
 
-    async fn upload(&self, bucket: &str, prefix: &str, files: &[PageFile]) -> Result<()> {
+    async fn upload(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        files: &[PageFile],
+        cancel: Option<&CancellationToken>,
+    ) -> Result<()> {
         let put = async |file: &PageFile| {
+            go_on(cancel)?;
             let listed = file.clone();
             let bytes = tokio::task::spawn_blocking(move || listed.read())
                 .await
@@ -337,11 +353,12 @@ impl Pages {
             let key = format!("{prefix}{}", file.key);
             let data = Data::Bytes(bytes);
             self.storage
-                .put(bucket, &key, &data, Some(file.kind))
+                .put(bucket, &key, &data, Some(file.kind), cancel)
                 .await
                 .map(drop)
         };
-        in_parallel(files, put).await
+        in_parallel(files, put).await?;
+        go_on(cancel)
     }
 
     async fn discard(&self, bucket: &str, prefix: &str) {
@@ -354,13 +371,15 @@ impl Pages {
 
     /// Uploads to a fresh prefix, points the page at it, then deletes what it was served from before. A publish that fails before
     /// the switch deletes its own upload, and the page keeps serving what it served.
-    async fn publish(&self, options: Publish<'_>) -> Result<Published> {
+    pub async fn publish(&self, options: Publish<'_>) -> Result<Published> {
         let bucket = options.bucket.unwrap_or(DEFAULT_BUCKET);
+        check_bucket(bucket)?;
         let source = options.source.to_owned();
         let files = tokio::task::spawn_blocking(move || page_files(&source))
             .await
             .unwrap_or_else(|error| Err(Error::failed(error.to_string())))?;
         let bytes = files.iter().map(|file| file.size).sum();
+        options.name.map_or(Ok(()), check_name)?;
         let previous = match options.name {
             Some(name) => match self.page(name).await {
                 Err(error) if error.status() == Some(404) => None,
@@ -368,14 +387,15 @@ impl Pages {
             },
             None => None,
         };
-        self.ensure_bucket(bucket).await?;
+        until_cancelled(options.cancel, self.ensure_bucket(bucket)).await?;
         let prefix = &format!("{}/{}/", options.name.unwrap_or(UNNAMED), publish_id());
         note(format_args!(
             "uploading {} ({}) to {bucket}/{prefix}",
             files_in_words(files.len()),
             format_bytes(bytes)
         ));
-        if let Err(error) = self.upload(bucket, prefix, &files).await {
+        let uploaded = self.upload(bucket, prefix, &files, options.cancel).await;
+        if let Err(error) = uploaded {
             self.discard(bucket, prefix).await;
             return Err(error);
         }
@@ -437,8 +457,15 @@ impl Pages {
     }
 
     /// releases the name, then deletes the page's files unless they are to be kept
-    async fn remove(&self, name: &str, keep_files: bool) -> Result<Removed> {
+    pub async fn remove(
+        &self,
+        name: &str,
+        keep_files: bool,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Removed> {
+        check_name(name)?;
         let page = self.page(name).await?;
+        go_on(cancel)?;
         let name = shown(&page, "name");
         let path = format!("/{}", encode(&name));
         self.request(format!("remove page {name}"), Method::DELETE, &path)
@@ -501,7 +528,7 @@ pub async fn main(args: &[String]) -> Result<i32> {
         check_name(target)?;
     }
     let is_json = values.has("json");
-    let pages = Pages::new()?;
+    let pages = Pages::new(&config::load()?)?;
 
     match name {
         "publish" => {
@@ -511,6 +538,7 @@ pub async fn main(args: &[String]) -> Result<i32> {
                 bucket: values.text("bucket"),
                 public: values.has("public"),
                 spa: values.has("spa"),
+                cancel: None,
             };
             let published = pages.publish(options).await?;
             if is_json {
@@ -568,7 +596,7 @@ pub async fn main(args: &[String]) -> Result<i32> {
             ));
         }
         "rm" => {
-            let removed = pages.remove(target, values.has("keep-files")).await?;
+            let removed = pages.remove(target, values.has("keep-files"), None).await?;
             if is_json {
                 print_json(&removed);
                 return Ok(0);
