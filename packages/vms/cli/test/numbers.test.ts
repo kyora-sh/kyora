@@ -36,6 +36,14 @@ describe("a server's JSON is printed as JSON.stringify prints it", () => {
     expect(result).toEqual({ code: 0, stdout: `${printed(body, indent)}\n`, stderr: "" })
   })
 
+  test("top", async () => {
+    const vm = `{"id":"${ID}","name":"otter","region":"eu","vcpus":2.0,"memoryMb":2048.0,"diskGb":1e16,"sample":null,"n":${NUMBERS},${KEYS}}`
+    const { kyora } = await scenario({ intercept: () => raw(`{"account":"a","at":1.0,"sandboxes":[${vm}]}`) })
+    const rates = { cpuPercent: null, memoryUsedMb: null, netRxPerSecond: null, netTxPerSecond: null }
+    const result = await kyora("top", "--json")
+    expect(result).toEqual({ code: 0, stdout: `${JSON.stringify([{ ...JSON.parse(vm), ...rates }], null, 2)}\n`, stderr: "" })
+  })
+
   test("exec's first event, with the history id of the answer", async () => {
     const history = "r_AbCdEfGh-_123456"
     const started = `{"type":"started","id":"${"a".repeat(32)}","resumable":true,"n":${NUMBERS},${KEYS}}`
@@ -65,18 +73,19 @@ describe("a server's JSON is printed as JSON.stringify prints it", () => {
 })
 
 describe("a server's number inside text", () => {
-  const sandbox = `{"id":"${ID}","name":"otter","status":"running","network":"none","vcpus":2.0,"memoryMb":2048.0,"diskGb":1e16,"expiresAt":null,"createdAt":"2026-12-01T00:00:00.000Z"}`
+  const sandbox = `{"id":"${ID}","name":"otter","region":"eu","sample":null,"status":"running","network":"none","vcpus":2.0,"memoryMb":2048.0,"diskGb":1e16,"expiresAt":null,"createdAt":"2026-12-01T00:00:00.000Z"}`
 
   test("in tables and messages", async () => {
     const answers: Record<string, string> = {
-      "GET /v1/sandboxes": `{"sandboxes":[${sandbox}]}`,
+      "GET /v1/sandboxes": `{"account":"a","at":1.0,"sandboxes":[${sandbox}]}`,
       [`PATCH /v1/sandboxes/${ID}`]: sandbox,
       [`GET /v1/sandboxes/${ID}`]: sandbox,
       [`POST /v1/sandboxes/${ID}/computer`]: `{"content":[],"cursor":{"x":640.0,"y":0.0000015}}`,
+      "POST /v1/images/build": `{"builds":[{"machine":"m1","accepted":false,"error":{"b":1e16,"2":2.0}}]}`,
       "GET /v1/images/usage": `{"month":"2026-12","storedBytes":1.0,"gbMonths":0.00005,"usd":0.03125,"images":3.0,"rate":1797936261978.40625}`,
       "GET /v1/usage": `{"storage":{"month":"2026-12","meteredThrough":null,"total":{"usd":0.125},"regions":[{"region":"eu","gbMonths":0.0625,"classA":9007199254740993,"classB":12.0,"usd":0.375}],"cap":{"usedBytes":999.5,"bytes":5e9}}}`,
     }
-    const { vms } = await scenario({
+    const { vms, kyora } = await scenario({
       respond: (request, url) => {
         const body = answers[`${request.method} ${url.pathname}`]
         return body === undefined ? null : raw(body)
@@ -88,9 +97,12 @@ describe("a server's number inside text", () => {
       return result.stdout
     }
     expect(await said("ls")).toMatch(/ 2\/2G +none /)
+    const top = await kyora("top")
+    expect(top.stdout, top.stderr).toMatch(/ 1 VMs \| 2 vCPUs \|[^]* 2c\/2\.0G /)
     expect(await said("resize", ID, "--disk", "40G")).toBe(`${ID}: 10000000000000000G disk\n`)
     expect(await said("computer", ID, "cursor_position")).toBe("640 0.0000015\n")
     expect(await said("image", "usage")).toBe("2026-12: 1 B stored in 3 image(s), 0.0001 GB-months so far, $0.0313 at $1797936261978.4062/GB-month\n")
+    expect(await vms("images", "build", "full", "--all")).toEqual({ code: 125, stdout: 'm1: {"2":2,"b":10000000000000000}\n', stderr: "" })
     expect(await said("storage", "usage")).toBe(
       "storage, 2026-12 (no usage recorded yet): $0.13\n  eu\t0.063 GB-months\t9007199254740992 writes and lists\t12 reads\t$0.38\ncap: 999.5 B of 5.0 GB\n",
     )
@@ -139,10 +151,11 @@ describe("images", () => {
 
   test("a refused value is shown as JSON.stringify writes it", async () => {
     const wrong = `["jq",1.0,1e16,1e-7,-0.0,1797936261978.40625,9007199254740993,{"b":1,"2":0.000001}]`
-    await write(imagesRoot, "kyora.image.json", `{"name":"platform","base":2.0,"apt":${wrong},"node":24.0,"build":{"timeout":1e7}}`)
+    await write(imagesRoot, "kyora.image.json", `{"name":3.0,"base":2.0,"apt":${wrong},"node":24.0,"build":{"timeout":1e7}}`)
     const { code, stderr } = await cli(["image", "build"], { cwd: imagesRoot, env: imagesEnv() })
     expect(code).toBe(2)
     for (const [at, value] of (JSON.parse(wrong) as unknown[]).entries()) if (at > 0) expect(stderr).toContain(`apt[${at}]: must be a package name, or name=version: ${JSON.stringify(value)}\n`)
+    expect(stderr).toMatch(/name: must be .*: 3\n/)
     expect(stderr).toMatch(/base: must name .*: 2\n/)
     expect(stderr).toMatch(/node: must be .*: 24\n/)
   })

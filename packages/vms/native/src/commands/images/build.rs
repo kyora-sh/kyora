@@ -10,7 +10,7 @@ use crate::core::names::id_of;
 use crate::core::output::{Error, FAILED, Result, note};
 use crate::core::sandboxes::CreateOptions;
 use crate::core::units::{format_bytes, format_duration, json_number, plain};
-use kyora_switch::json::stringify;
+use kyora_switch::json::{number, stringify};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -310,8 +310,8 @@ impl Build<'_> {
             place
                 .map(|place| format!(" in {place}"))
                 .unwrap_or_default(),
-            build.vcpus,
-            build.memory_mb / 1024.0,
+            plain(&build.vcpus),
+            number(build.memory_mb / 1024.0),
             build.disk_gb,
             build.network
         ));

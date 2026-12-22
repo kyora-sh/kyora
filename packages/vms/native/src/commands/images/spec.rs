@@ -235,7 +235,7 @@ pub fn check(raw: &Value, path: &str, name: Option<&str>) -> Result<Spec, Proble
         .or_else(|| raw.get("name").cloned())
         .unwrap_or_default();
     match name.as_str().filter(|name| is_account_image_name(name)) {
-        None => problems.add("name", format!("must be 1-64 lowercase letters, digits and dashes, a letter first (or pass --name): {name}")),
+        None => problems.add("name", format!("must be 1-64 lowercase letters, digits and dashes, a letter first (or pass --name): {}", stringify(&name, 0))),
         Some(name) if is_reserved(name) => problems.add("name", format!("{name} is a kyora image's own name (--image {name} boots it); give yours another")),
         Some(_) => {}
     }
