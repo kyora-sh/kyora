@@ -645,6 +645,7 @@ impl Client {
         let mut attempt = 1;
         loop {
             let next = request.try_clone();
+            let refused = AtomicBool::new(false);
             let result = options
                 .guard(id, async {
                     let send = self.http.execute(request);
@@ -679,6 +680,7 @@ impl Client {
                     if status.is_redirection() {
                         return Err(Error::bad(id, status.as_u16()));
                     }
+                    refused.store(true, Ordering::Relaxed);
                     let after = response
                         .headers()
                         .get("retry-after")
@@ -707,10 +709,13 @@ impl Client {
                     Err(error)
                 })
                 .await;
-            let err = match result {
+            let mut err = match result {
                 Ok(v) => return Ok(v),
                 Err(e) => e,
             };
+            if matches!(mode, ResponseMode::Standard) && err.code == "timeout" {
+                err.incomplete_body |= refused.into_inner();
+            }
             let Some(replay) = next else { return Err(err) };
             let wait = err
                 .retry_after_ms
