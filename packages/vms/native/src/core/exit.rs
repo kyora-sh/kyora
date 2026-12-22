@@ -18,15 +18,21 @@ pub fn exit(code: i32) -> ! {
     std::process::abort()
 }
 
-/// A Ctrl-C that no command listens for ends the process by `exit` too, with the code Windows gives it.
-/// A listener comes later than this one and is asked first.
+/// A Ctrl-C, a Ctrl-Break or a closed console that no command listens for ends the process by `exit` too, with the
+/// code Windows gives it. A listener comes later than this one and is asked first.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub fn on_ctrl_c() {
     use windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT;
-    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
-    unsafe extern "system" fn end(_event: u32) -> windows_sys::core::BOOL {
-        exit(STATUS_CONTROL_C_EXIT)
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler,
+    };
+    unsafe extern "system" fn end(event: u32) -> windows_sys::core::BOOL {
+        match event {
+            CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT => exit(STATUS_CONTROL_C_EXIT),
+            // a service gets the log-off of any user, and may outlive it
+            _ => 0,
+        }
     }
     // SAFETY: the handler is a function of this program, there as long as the process is
     unsafe { SetConsoleCtrlHandler(Some(end), 1) };
