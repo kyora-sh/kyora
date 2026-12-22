@@ -34,8 +34,10 @@ function feed(exitAt = Infinity, guest = false, quietAt = Infinity) {
         const now = Date.now()
         const over = now - opened >= exitAt
         if (over || now - opened >= quietAt) stop()
-        if (!over) pinged = now
-        held.enqueue(line(over ? exit : ping(++seq, guest)))
+        if (over) return held.enqueue(line(exit))
+        if (now - opened >= quietAt) return
+        pinged = now
+        held.enqueue(line(ping(++seq, guest)))
       }, 20)
       timers.add(timer)
     },
