@@ -80,9 +80,11 @@ impl Signals {
 
     async fn next(&mut self) -> (&'static str, i32) {
         async fn wait(signal: &mut Option<tokio::signal::unix::Signal>) {
-            match signal {
-                Some(signal) if signal.recv().await.is_some() => {}
-                _ => std::future::pending().await,
+            let Some(signal) = signal else {
+                return std::future::pending().await;
+            };
+            if signal.recv().await.is_none() {
+                std::future::pending().await
             }
         }
         tokio::select! {
@@ -118,9 +120,11 @@ impl Signals {
     }
 
     async fn next(&mut self) -> (&'static str, i32) {
-        match &mut self.0 {
-            Some(signal) if signal.recv().await.is_some() => ("SIGINT", 2),
-            _ => std::future::pending().await,
+        if let Some(signal) = &mut self.0
+            && signal.recv().await.is_some()
+        {
+            return ("SIGINT", 2);
         }
+        std::future::pending().await
     }
 }

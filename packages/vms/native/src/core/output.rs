@@ -82,7 +82,7 @@ pub enum Error {
     /// a command used wrongly: the message, then where its usage is
     Usage {
         message: String,
-        help: &'static str,
+        help: String,
     },
     Api(Box<ApiError>),
     /// a signal ended the call; [`Interrupt::code`](super::interrupt::Interrupt::code) has the exit code
@@ -93,10 +93,10 @@ pub enum Error {
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
-    pub fn usage(help: &'static str, message: impl Into<String>) -> Self {
+    pub fn usage(help: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Usage {
             message: message.into(),
-            help,
+            help: help.into(),
         }
     }
 

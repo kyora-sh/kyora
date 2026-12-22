@@ -6,6 +6,7 @@ pub mod sandbox;
 mod shell;
 mod transfer;
 
+use super::groups::Group;
 use super::{account, help, images};
 use crate::core::args::{self, Opt, Values, flag, text};
 use crate::core::client::Api;
@@ -207,6 +208,7 @@ pub struct Ctx {
     pub values: Values,
     pub positionals: Vec<String>,
     /// what follows `--`: the remote command, or a computer action's arguments
+    #[expect(dead_code, reason = "read by exec, run, new, shell and computer")]
     pub tail: Option<Vec<String>>,
     pub json: bool,
     /// `kyora vms` alone in a terminal, which lists the sandboxes
@@ -222,7 +224,7 @@ impl Ctx {
 }
 
 pub fn usage(message: impl Into<String>) -> Error {
-    Error::usage("kyora vms", message)
+    Error::usage(Group::Vms.command(), message)
 }
 
 /// `kyora vms …`, which `kyora-vms …` also is

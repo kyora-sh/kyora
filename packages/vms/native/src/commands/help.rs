@@ -1,3 +1,4 @@
+use super::groups::Group;
 use crate::core::output::{self, Result};
 
 pub fn kyora() -> Result<i32> {
@@ -6,7 +7,11 @@ pub fn kyora() -> Result<i32> {
 }
 
 pub fn vms() -> Result<i32> {
-    output::print(include_str!("help/vms.txt"));
+    output::print(format_args!(
+        "{}: {}",
+        Group::Vms.command(),
+        include_str!("help/vms.txt")
+    ));
     Ok(0)
 }
 

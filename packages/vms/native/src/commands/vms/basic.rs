@@ -115,7 +115,7 @@ async fn open_desktop(api: &Api, mut sandbox: Value, as_json: bool) -> Result<i3
                 None
             };
             note(gone.unwrap_or_else(|| format!("{id} is running, its desktop is not open: try kyora vms desktop {id}, or end it with kyora vms rm {id}")));
-            interrupt.code().map_or(Err(error), Ok)
+            interrupt.code().ok_or(error)
         }
     }
 }
