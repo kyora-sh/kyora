@@ -200,10 +200,10 @@ jobs:
       # update.test.ts copies the binary about, which cli-native does
       - name: CLI tests
         working-directory: packages/vms/cli
-        run: bun test $(grep -v update.test.ts test/native.txt)
+        run: bun test $(comm -23 <(ls test/*.test.ts | sort) <({ sed 's/ *#.*//' test/native-not-yet.txt; echo test/update.test.ts; } | sort))
       - name: Switch tests
         working-directory: packages/switch/cli
-        run: bun test $(cat test/native.txt)
+        run: bun test $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
 
   python:
     strategy:
