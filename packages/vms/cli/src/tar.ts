@@ -225,6 +225,9 @@ function parsePax(data: Uint8Array): Record<string, string> {
   return records
 }
 
+/** names and attributes take a few KiB; the whole of such a header is held in memory */
+const META_MAX = 1024 * 1024
+
 export interface TarItem {
   entry: TarEntry
   /** the entry's data as it streams in; whatever the consumer leaves is skipped */
@@ -249,6 +252,7 @@ export async function* readTar(stream: ReadableStream<Uint8Array>): AsyncGenerat
       const size = readNumber(block.subarray(124, 136))
       const pad = (BLOCK - (size % BLOCK)) % BLOCK
       const meta = async () => {
+        if (size > META_MAX) throw new TarError("the archive has a header that is too large")
         const data = size === 0 ? new Uint8Array() : await reader.exact(size)
         if (!data) throw new TarTruncated("archive is truncated")
         await reader.skip(pad)

@@ -3,7 +3,7 @@ import { lstat, mkdir, readdir, readlink, rename, rm, stat, symlink } from "node
 import { join } from "node:path"
 import { parseEnvFile } from "./config"
 import { exitCodeOf } from "./exec"
-import { extractTar, linkOrCopy, moveOver } from "./extract"
+import { cleanName, extractTar, linkOrCopy, moveOver } from "./extract"
 import { listFiles, uploadBody } from "./pack"
 import { END_OF_ARCHIVE, headerBlocks, padding, readTar, TarTruncated, type TarHeader } from "./tar"
 import { makeRepo, tempDir, write } from "../test/support/fixtures"
@@ -136,6 +136,12 @@ describe("tar", () => {
     }
   })
 
+  test("a header that describes the next one has a limit", async () => {
+    const header = (size: number) => new Blob(headerBlocks({ name: "x", type: "other", typeflag: "x", mode: 0o644, size, mtime: 0 })).stream()
+    await expect(readTar(header(1024 * 1024 + 1)).next()).rejects.toThrow("too large")
+    await expect(readTar(header(1024 * 1024)).next()).rejects.toThrow("truncated")
+  })
+
   test("reads what the system tar writes, long names included", async () => {
     const src = join(root, "src")
     const long = `${"deep-directory/".repeat(10)}file.txt`
@@ -203,6 +209,34 @@ describe("safe extraction", () => {
     expect(await Bun.file(join(root, "out/b/escaped.txt")).text()).toBe("evil")
     expect(await Bun.file(join(root, "escaped.txt")).exists()).toBe(false)
     expect(await Bun.file(join(outside, "escaped.txt")).exists()).toBe(false)
+  })
+
+  test("link targets pass through real directories only", async () => {
+    const link = (name: string, linkname: string) => ({ header: { name, type: "symlink" as const, linkname, mode: 0o777, size: 0, mtime: 0 } })
+    const up = link("a/s", "..")
+    const through = link("l", "a/s/../t")
+    const deeper = [file("b/c/f", "x"), link("k", "b"), link("l", "k/c/../t"), link("a/l", "../k/../t")]
+    for (const [at, entries, refused] of [
+      ["one", [up, through], ["l"]],
+      ["two", [through, up], ["l"]],
+      ["three", deeper, ["l", "a/l"]],
+    ] as const) {
+      const result = await extractTar(archive([...entries]), join(root, at))
+      expect(result.refused.map((entry) => entry.split(" ")[0])).toEqual([...refused])
+      for (const name of refused) expect(await lstat(join(root, at, name)).catch(() => null)).toBeNull()
+    }
+    const inside = [link("lib/so", "so.1"), file("pkg/cli.js", "js"), link("bin/x/cli", "../../pkg/cli.js"), link("top", "./bin/x/../../pkg/"), link("current", "releases/1")]
+    const result = await extractTar(archive(inside), join(root, "inside"))
+    expect([result.written.length, result.refused, result.failed]).toEqual([5, [], []])
+    expect(await Bun.file(join(root, "inside/top/cli.js")).text()).toBe("js")
+  })
+
+  test("names Windows cannot hold are refused there", () => {
+    for (const name of ["..\\x", "a\\..\\..\\x", "C:x", "C:\\x", "a:stream"]) {
+      expect(cleanName(name, true)).toBeNull()
+      expect(cleanName(name, false)).toBe(name)
+    }
+    expect(cleanName("./a//b", true)).toBe("a/b")
   })
 
   test("replaces an existing file or symlink instead of writing through it", async () => {
