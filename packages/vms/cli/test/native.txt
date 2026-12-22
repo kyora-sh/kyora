@@ -4,6 +4,7 @@ test/capacity.test.ts
 test/computer.test.ts
 test/config.test.ts
 test/core.test.ts
+test/deploys.test.ts
 test/desktop.test.ts
 test/domains.test.ts
 test/exec-gone.test.ts
@@ -19,6 +20,7 @@ test/macos.test.ts
 test/multipart.test.ts
 test/orgs.test.ts
 test/output-exit.test.ts
+test/pages.test.ts
 test/ports.test.ts
 test/pull-replace.test.ts
 test/ranged.test.ts
@@ -36,6 +38,7 @@ test/shares.test.ts
 test/shell.test.ts
 test/snapshots.test.ts
 test/storage.test.ts
+test/support.test.ts
 test/tokens.test.ts
 test/update.test.ts
 test/usage.test.ts

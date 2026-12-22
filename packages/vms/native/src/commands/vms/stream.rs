@@ -123,7 +123,7 @@ impl Offsets {
 
 /// a command's `exit` event
 #[derive(Debug)]
-pub struct Exit(Value);
+pub struct Exit(pub Value);
 
 impl Exit {
     pub fn timed_out(&self) -> bool {

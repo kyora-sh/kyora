@@ -1,6 +1,6 @@
 mod build;
 mod chunks;
-mod js;
+pub mod js;
 mod kyora_yml;
 mod push;
 pub mod refs;

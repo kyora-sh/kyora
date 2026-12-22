@@ -1,0 +1,19 @@
+kyora publish: a directory or a file as a static page (kyora cloud)
+
+  kyora publish <dir|file> [--name N] [--public] [--spa] [--bucket B]
+                             upload it and serve it at its own URL, which it prints. Private: only you,
+                             signed in, can open it; --public for everyone. --name asks for that name
+                             (else kyora makes one from the directory's); publishing to it again puts the
+                             new files live at once and deletes the old ones. --spa serves index.html
+                             for paths with no file; --bucket is where the files go (default pages,
+                             made in your default region if missing)
+  kyora pages ls             your pages
+  kyora pages show <name>    one page: its URL, bucket and prefix
+  kyora pages rm <name> [--keep-files]
+                             release the name (30-day cooldown for other accounts) and delete its files
+  kyora pages login <name>   a link, good for 60 seconds, that signs your browser in to a private page
+
+A single file is published under its own name, with an index.html that redirects to it (unless it is
+index.html). Check the directory first. Symlinks, .git, .env files and common credential files are skipped.
+At most 2000 files and 500 MB per publish. Serve a public page on your own domain with
+`kyora vms domain add <hostname> --page <name>`. --json for JSON.

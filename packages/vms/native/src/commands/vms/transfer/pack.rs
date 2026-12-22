@@ -148,12 +148,12 @@ fn mode(stats: &Metadata) -> u32 {
 }
 
 #[cfg(unix)]
-fn id(stats: &Metadata) -> (u64, u64) {
+pub fn id(stats: &Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     (stats.dev(), stats.ino())
 }
 #[cfg(windows)]
-fn id(stats: &Metadata) -> (u64, u64) {
+pub fn id(stats: &Metadata) -> (u64, u64) {
     use std::os::windows::fs::MetadataExt;
     (stats.creation_time(), 0)
 }
@@ -375,7 +375,7 @@ pub async fn list_files(dir: &Path, git: bool) -> Result<Listing> {
 }
 
 /// a file swapped for a symlink since it was listed is not followed
-fn open(path: &Path) -> io::Result<File> {
+pub fn open(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

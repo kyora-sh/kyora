@@ -56,14 +56,14 @@ fn plain(value: &Value) -> String {
 }
 
 /// a field the same way, also when the server left it out
-fn shown(value: &Value, name: &str) -> String {
+pub fn shown(value: &Value, name: &str) -> String {
     value
         .get(name)
         .map_or_else(|| "undefined".to_owned(), plain)
 }
 
 /// what an answer lists under `name`, nothing when it left that out
-fn rows(answer: &Value, name: &str) -> Vec<Value> {
+pub fn rows(answer: &Value, name: &str) -> Vec<Value> {
     answer[name].as_array().cloned().unwrap_or_default()
 }
 
