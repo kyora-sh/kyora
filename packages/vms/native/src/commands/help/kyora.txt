@@ -25,5 +25,6 @@ usage:
 
   kyora login [--url URL] [--org ORG] | logout | whoami | org ls | org use <org>|personal
                                                        your kyora cloud account (the same as kyora vms login…)
+  kyora update [--check]                               install the newest version, or only say whether there is one
 
 kyora-vms is deprecated: kyora-vms <args> is kyora vms <args>.

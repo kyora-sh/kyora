@@ -2,7 +2,7 @@ import { afterEach, beforeEach, test } from "bun:test"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
-import { command, NO_BUNFIG, UNDER_NATIVE } from "./command"
+import { command, NO_BUNFIG } from "./command"
 
 /** what a change leaves beside the slots: the file it held flock(2) on, which Windows does not have */
 export const LOCK_FILE = process.platform === "win32" ? [] : [".switch.lock"]
@@ -27,10 +27,10 @@ const VENDOR_URLS = [
 ]
 
 /**
- * the Keychain exists on macOS only: the TypeScript CLI is told it runs there, a native binary has to. One that
- * bypassed the fake `security` would reach the login keychain of whoever runs the tests, so natively this is for CI's Macs
+ * the Keychain exists on macOS only. A kyora that bypassed the fake `security` would reach the login keychain of
+ * whoever runs the tests, so this is for CI's Macs
  */
-export const NO_KEYCHAIN = UNDER_NATIVE && !(process.platform === "darwin" && process.env.CI === "true")
+export const NO_KEYCHAIN = !(process.platform === "darwin" && process.env.CI === "true")
 export const keychainTest = test.skipIf(NO_KEYCHAIN)
 
 /** a throwaway machine per test: its own HOME, login locations, slot store, and a PATH with nothing but fake tools */
@@ -68,7 +68,6 @@ export class Machine {
       this.env.FAKE_KEYCHAIN = this.at("keychain.json")
       this.env.FAKE_KEYCHAIN_LOG = this.at("keychain.log")
       this.tool("security", `exec "${process.execPath}" --no-env-file --config=${NO_BUNFIG} "${join(import.meta.dir, "fake-security.ts")}" "$@"`)
-      this.write("darwin.ts", 'Object.defineProperty(process, "platform", { value: "darwin" })\n')
     }
   }
 
@@ -147,7 +146,7 @@ export class Machine {
 
   spawn(args: string[], options: { env?: Env; cwd?: string; stdin?: string } = {}) {
     const env = Object.fromEntries(Object.entries({ ...this.env, ...options.env }).filter(([, value]) => value !== undefined)) as Record<string, string>
-    const proc = Bun.spawn([...command(this.keychain && process.platform !== "darwin" ? this.at("darwin.ts") : undefined), ...args], {
+    const proc = Bun.spawn([...command(), ...args], {
       cwd: options.cwd ?? this.env.HOME,
       env,
       stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),

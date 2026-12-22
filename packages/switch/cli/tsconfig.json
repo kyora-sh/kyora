@@ -6,6 +6,6 @@
     "module": "ESNext",
     "moduleResolution": "bundler"
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"],
+  "include": ["test/**/*.ts"],
   "exclude": ["node_modules"]
 }

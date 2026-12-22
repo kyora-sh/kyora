@@ -5,6 +5,8 @@ import {
   cargoVersion,
   checkGoModule,
   checkSdkVersion,
+  cliPending,
+  cliTag,
   crateTag,
   goTag,
   lockVersion,
@@ -88,6 +90,28 @@ test("a tagged version counts as published while npm does not show it yet", () =
     expect(npmPublished(state, true)).toBe(true)
     expect(npmPublished(state, false)).toBe(false)
   }
+})
+
+test("the CLI's packages publish platforms first, and a version from before the native CLI is left alone", () => {
+  const platforms = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "win32-x64"].map((platform) => `@kyora-sh/cli-${platform}`)
+  expect(cliPending({})).toEqual([...platforms, "kyora"])
+  expect(cliPending({ [platforms[0]!]: true, [platforms[3]!]: true })).toEqual([platforms[1]!, platforms[2]!, platforms[4]!, "kyora"])
+  expect(cliPending({ ...Object.fromEntries(platforms.map((name) => [name, true])), kyora: true })).toEqual([])
+  expect(cliPending({ kyora: true })).toBeUndefined()
+  expect(cliTag("0.9.0")).toBe("cli-v0.9.0")
+})
+
+const workflow = async (name: string) => Bun.YAML.parse(await Bun.file(join(import.meta.dir, "../workflows", name)).text()) as { on: Record<string, unknown>; jobs: Record<string, { if?: string; needs?: string | string[]; steps?: Array<{ id?: string; if?: string; run?: string }> }> }
+
+test("the CLI publishes only with KYORA_PUBLISH_CLI, and only from the release pull request's merge", async () => {
+  const { on, jobs } = await workflow("release.yml")
+  expect(on).toEqual({ push: { branches: ["main"] }, workflow_dispatch: null })
+  const gate = "vars.KYORA_PUBLISH_CLI == 'true'"
+  const runs = Object.entries(jobs).flatMap(([job, { steps = [] }]) => steps.filter((step) => step.run?.includes("release.ts cli-")).map((step) => [job, step] as const))
+  expect(runs.map(([job, step]) => [job, step.run!.split(" ").at(2)])).toEqual([["preflight", "cli-preflight"], ["cli", "cli-publish"]])
+  expect(runs[0]![1].if).toBe(`${gate} && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore: release (#')`)
+  for (const job of ["cli-build", "cli"]) expect(jobs[job]!.if).toBe(`${gate} && needs.preflight.outputs.cli == '1'`)
+  expect(Object.keys((await workflow("cli-build.yml")).on)).toEqual(["workflow_call"])
 })
 
 const root = join(import.meta.dir, "../..")

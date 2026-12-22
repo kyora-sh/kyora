@@ -2,10 +2,10 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { build } from "./support/builder"
-import { cli, KYORA_ENTRY, write } from "./support/fixtures"
+import { cli, write } from "./support/fixtures"
 import { env as imagesEnv, root as imagesRoot, seed, useImages } from "./support/images"
 import { ID, useScenarios } from "./support/scenario"
-import { cloud, env, home, kyora, linkLogin, login, slotFile, uploadsPath, useSessions, vmd } from "./support/sessions"
+import { cloud, home, kyora, linkLogin, login, slotFile, uploadsPath, useSessions, vmd } from "./support/sessions"
 
 setDefaultTimeout(60_000)
 
@@ -183,21 +183,10 @@ test("a login file keeps the fields it does not know as they were", async () => 
   expect(await readFile(join(cwd, path), "utf8")).toBe(`${printed(`{"https://other.example":${other}}`, 2)}\n`)
 })
 
-describe("files the TypeScript CLI and the one under test share", () => {
+describe("files of kyora session and kyora switch", () => {
   useSessions()
 
-  const typescript = async (args: string[]) => {
-    const defined = Object.entries(env()).filter(([, value]) => value !== undefined)
-    const child = Bun.spawn([process.execPath, "--no-env-file", KYORA_ENTRY, ...args], { cwd: home, env: Object.fromEntries(defined) as Record<string, string>, stdout: "pipe", stderr: "pipe" })
-    const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
-    return { code: await child.exited, stdout, stderr }
-  }
-  const tested = (args: string[]) => kyora(args, { cwd: home })
-
-  test.each([
-    ["TypeScript first", typescript, tested],
-    ["TypeScript second", tested, typescript],
-  ])("%s", async (_name, first, second) => {
+  test("numbers are written as JSON.stringify writes them, and read back as the same", async () => {
     const tie = 1797936261978.40625
     linkLogin("work", { version: tie - 1 })
     cloud.returned = () => login("B")
@@ -205,29 +194,28 @@ describe("files the TypeScript CLI and the one under test share", () => {
     const file = slotFile("work", "slot.json")
     await write(file, "", meta)
     await write(slotFile("work", "credentials.json"), "", login("A"))
-    const creds = async (run: typeof first, ...args: string[]) => {
-      const result = await run(["session", "creds", ...args])
+    const creds = async (...args: string[]) => {
+      const result = await kyora(["session", "creds", ...args], { cwd: home })
       expect(result.code, result.stderr).toBe(0)
       return result
     }
 
-    await creds(first, "sync", "--slot", "work")
+    await creds("sync", "--slot", "work")
     const { cloudOwned } = JSON.parse(await readFile(file, "utf8"))
     expect(await readFile(file, "utf8")).toBe(`${JSON.stringify({ ...JSON.parse(meta), cloudOwned }, null, 2)}\n`)
     expect(await readFile(uploadsPath(), "utf8")).toContain('"version": 1797936261978.4062\n')
-    expect((await creds(second, "sync", "--slot", "work")).stdout).toBe("claude/work: kyora cloud has this very login already; nothing sent\n")
+    expect((await creds("sync", "--slot", "work")).stdout).toBe("claude/work: kyora cloud has this very login already; nothing sent\n")
 
-    await creds(second, "return", "--slot", "work")
+    await creds("return", "--slot", "work")
     const returned = join(home, ".local/state/kyora/returned.json")
     expect(await readFile(returned, "utf8")).toBe('{\n  "claude/work": 1797936261978.4062\n}\n')
     const { updatedAt } = JSON.parse(await readFile(file, "utf8"))
     expect(await readFile(file, "utf8")).toBe(`${JSON.stringify({ ...JSON.parse(meta), updatedAt }, null, 2)}\n`)
 
     const newer = "[kyora] claude/work: a newer login is available in kyora cloud; run `kyora session creds return --slot work` again\n"
-    expect((await creds(first, "list")).stderr).toBe("")
+    expect((await creds("list")).stderr).toBe("")
     cloud.credentials.get("claude/work")!.version = tie + 2 ** -12
-    expect((await creds(first, "list")).stderr).toBe(newer)
-    expect((await creds(second, "list")).stderr).toBe(newer)
+    expect((await creds("list")).stderr).toBe(newer)
     expect(vmd.unauthorized).toBe(0)
   })
 })

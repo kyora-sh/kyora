@@ -1,6 +1,9 @@
 // Release steps for .github/workflows/release.yml.
 //   npm-preflight    public workspace packages whose version is not on npm: build, pack, check, npm publish --dry-run
 //   npm-publish      the same packages: pack, publish with provenance for public sources, tag and create a GitHub release
+//   cli-preflight    npm's kyora and its platform packages, when one of them, the tag or the GitHub release is missing
+//   cli-publish      the same: npm publish the packed tarballs, platforms first, then tag cli-v<version> and create the
+//                    GitHub release with the archives, SHA256SUMS and the install scripts
 //   crates-preflight publishable crates whose version is not on crates.io: cargo publish --dry-run
 //   crates-publish   the same crates: cargo publish, then tag
 //   go-preflight     the Go SDK when its module tag is missing: check the module path and major version, build and vet
@@ -19,7 +22,8 @@
 import { $ } from "bun"
 import { appendFile, mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
+import { platformPackages, tarballName } from "../../packages/vms/native/scripts/pack"
 
 const root = join(import.meta.dir, "../..")
 $.cwd(root)
@@ -97,12 +101,15 @@ async function npmState(name: string, version: string) {
   })
 }
 
-/** public packages whose version is not on npm, or is but has no tag or GitHub release yet (a run that stopped after publishing) */
+const CLI_NAME = "kyora"
+const CLI_DIR = join(root, "packages/vms/cli")
+
+/** public packages other than the CLI whose version is not on npm, or is but has no tag or GitHub release yet (a run that stopped after publishing) */
 async function pendingPackages(): Promise<Pkg[]> {
   const pending: Pkg[] = []
   for await (const file of new Bun.Glob("packages/*/*/package.json").scan({ cwd: root })) {
     const pkg = await Bun.file(join(root, file)).json()
-    if (pkg.private) continue
+    if (pkg.private || pkg.name === CLI_NAME) continue
     const state = await npmState(pkg.name, pkg.version)
     const name = `${pkg.name}@${pkg.version}`
     const isTagged = await tagged(name)
@@ -173,7 +180,7 @@ async function npmPreflight() {
 }
 
 /** the CHANGELOG.md section for one version, for the GitHub release */
-async function changelogSection(pkg: Pkg) {
+async function changelogSection(pkg: Pick<Pkg, "dir" | "name" | "version">) {
   const file = Bun.file(join(pkg.dir, "CHANGELOG.md"))
   if (!(await file.exists())) return `${pkg.name}@${pkg.version}`
   const lines = (await file.text()).split("\n")
@@ -187,17 +194,22 @@ async function tagged(name: string) {
   return (await $`git ls-remote --tags origin ${`refs/tags/${name}`}`.quiet().text()).trim() !== ""
 }
 
-async function released(name: string) {
+/** gh finds a draft too, which is what a run that stopped between two uploads leaves behind */
+async function releaseState(name: string) {
   return retry(`gh release view ${name}`, async () => {
-    const view = await $`gh release view ${name} --json tagName`.quiet().nothrow()
-    if (view.exitCode === 0) return true
-    if (/release not found/i.test(view.stderr.toString())) return false
+    const view = await $`gh release view ${name} --json isDraft`.quiet().nothrow()
+    if (view.exitCode === 0) return (JSON.parse(view.stdout.toString()) as { isDraft: boolean }).isDraft ? ("draft" as const) : ("published" as const)
+    if (/release not found/i.test(view.stderr.toString())) return "none" as const
     throw new Error(view.stderr.toString().trim() || `gh release view exited ${view.exitCode}`)
   })
 }
 
+async function released(name: string) {
+  return (await releaseState(name)) !== "none"
+}
+
 /** the commit npm recorded for a version this script published */
-async function npmCommit(pkg: Pkg) {
+async function npmCommit(pkg: Pick<Pkg, "name" | "version">) {
   const name = `${pkg.name}@${pkg.version}`
   const gitHead = await retry(`npm view ${name} gitHead`, () => $`npm view ${name} gitHead --prefer-online`.quiet().text())
   return publishedCommit(name, gitHead.trim(), "npm's gitHead")
@@ -217,14 +229,25 @@ async function crateCommit(crate: Crate) {
 }
 
 /** tags the commit the version was published from (looked up only when the tag is missing), with a GitHub release when given notes */
-async function tag(name: string, commit: () => Promise<string>, version: string, notes?: string) {
+async function tag(name: string, commit: () => Promise<string>, version: string, notes?: string, assets: string[] = []) {
   if (!(await tagged(name))) {
     await $`git tag ${name} ${await commit()}`
     await $`git push origin ${`refs/tags/${name}`}`
   }
   if (notes === undefined || (await released(name))) return
   const flags = prerelease(version) ? ["--prerelease", "--latest=false"] : []
-  await $`gh release create ${name} --title ${name} --notes ${notes} --verify-tag ${flags}`
+  // with files to upload, gh keeps the release a draft until all of them are there
+  await $`gh release create ${name} ${assets} --title ${name} --notes ${notes} --verify-tag ${flags}`
+}
+
+/** publishes one tarball; "ours" when npm took it from this run */
+async function publishTarball(name: string, version: string, tarball: string, policy: ReturnType<typeof releasePolicy>) {
+  return retry(`publish ${name}`, async () => {
+    const publish = await $`NPM_CONFIG_PROVENANCE=${policy.provenance} npm publish ${tarball} --access public ${policy.flag} --tag ${distTag(version)}`.nothrow()
+    const outcome = publishOutcome(publish.exitCode, publish.exitCode === 0 ? undefined : await npmState(name, version))
+    if (outcome === "failed") throw new Error(`npm publish exited ${publish.exitCode}`)
+    return outcome
+  })
 }
 
 async function npmPublish() {
@@ -239,12 +262,7 @@ async function npmPublish() {
   // published by this run's npm publish, so from this commit; anything else is looked up on npm
   const ours = new Set<string>()
   for (const pkg of toPublish) {
-    await retry(`publish ${pkg.name}`, async () => {
-      const publish = await $`NPM_CONFIG_PROVENANCE=${policy.provenance} npm publish ${tarballs.get(pkg.name)!} --access public ${policy.flag} --tag ${distTag(pkg.version)}`.nothrow()
-      const outcome = publishOutcome(publish.exitCode, publish.exitCode === 0 ? undefined : await npmState(pkg.name, pkg.version))
-      if (outcome === "failed") throw new Error(`npm publish exited ${publish.exitCode}`)
-      if (outcome === "ours") ours.add(pkg.name)
-    })
+    if ((await publishTarball(pkg.name, pkg.version, tarballs.get(pkg.name)!, policy)) === "ours") ours.add(pkg.name)
     await summary(`- npm: published ${pkg.name}@${pkg.version}`)
   }
   for (const pkg of pending) await tag(`${pkg.name}@${pkg.version}`, async () => (ours.has(pkg.name) ? commit : npmCommit(pkg)), pkg.version, await changelogSection(pkg))
@@ -256,6 +274,60 @@ async function npmPublish() {
     if (!visible) console.log(`::warning::${pkg.name}@${pkg.version} is published and tagged but not visible on npm yet; npm can take several minutes`)
   }
   if (!pending.length) await summary("- npm: nothing to publish")
+}
+
+/** the CLI's tag, which `kyora update` and the install scripts look for */
+export const cliTag = (version: string) => `cli-v${version}`
+
+/**
+ * The CLI's packages still to publish, in order: kyora last, so whoever gets it finds its platform's package. A kyora on
+ * npm without all of them is a version from before the native CLI, with nothing left to do.
+ */
+export function cliPending(published: Record<string, boolean>): string[] | undefined {
+  const missing = [...platformPackages, CLI_NAME].filter((name) => !published[name])
+  return published[CLI_NAME] && missing.length ? undefined : missing
+}
+
+async function cliState() {
+  const { version } = await Bun.file(join(CLI_DIR, "package.json")).json()
+  const states: Record<string, string> = {}
+  for (const name of [...platformPackages, CLI_NAME]) states[name] = await npmState(name, version)
+  const missing = cliPending(Object.fromEntries(Object.entries(states).map(([name, state]) => [name, state === "published"])))
+  const name = cliTag(version)
+  const release = missing && (await releaseState(name))
+  const unfinished = missing !== undefined && (missing.length > 0 || release !== "published")
+  // one version is one build: what another commit began, only that commit's run finishes
+  const begun = unfinished ? Object.keys(states).find((pkg) => states[pkg] === "published") : undefined
+  const from = begun && (await npmCommit({ name: begun, version }))
+  const elsewhere = from && from !== (await head()) ? from : undefined
+  const pending = unfinished && !elsewhere
+  return { version, name, missing: missing ?? [], isNew: (missing ?? []).filter((pkg) => states[pkg] === "new"), pending, elsewhere, draft: release === "draft" }
+}
+
+async function cliPreflight() {
+  const { version, name, missing, isNew, pending, elsewhere } = await cliState()
+  if (elsewhere) await summary(`- cli: ${version} is half published from ${elsewhere}: re-run the release workflow of that commit to finish it`)
+  else if (!pending) await summary("- cli: nothing to publish")
+  else await summary(`- cli: ${version} ready: ${[...missing, name].join(", ")}${isNew.length ? " (new packages: the first publish needs NPM_TOKEN)" : ""}`)
+  await output("cli", pending ? "1" : "0")
+}
+
+async function cliPublish(archives: string, tarballs: string) {
+  const policy = await repositoryPolicy()
+  const { version, name, missing, isNew, pending, draft } = await cliState()
+  if (!pending) return summary("- cli: nothing to publish")
+  if (isNew.length && !Bun.env.NODE_AUTH_TOKEN) throw new Error(`new packages need NPM_TOKEN for their first publish: ${isNew.join(", ")}`)
+  const files = missing.map((pkg) => [pkg, join(tarballs, tarballName(pkg, version))] as const)
+  for (const [, file] of files) await $`npm publish ${file} --dry-run --access public --tag ${distTag(version)}`
+  for (const [pkg, file] of files) {
+    await publishTarball(pkg, version, file, policy)
+    await summary(`- cli: published ${pkg}@${version}`)
+  }
+  const install = ["install.sh", "install.ps1"].map((script) => join(root, "packages/vms/native", script))
+  const assets = (await readdir(archives)).filter((file) => file.startsWith("kyora-") || file === "SHA256SUMS").map((file) => join(archives, file))
+  if (draft) await $`gh release delete ${name} --yes`
+  await tag(name, head, version, await changelogSection({ dir: CLI_DIR, name: CLI_NAME, version }), [...assets, ...install])
+  await summary(`- cli: released ${name}`)
 }
 
 type Crate = { name: string; version: string; published: boolean }
@@ -754,6 +826,12 @@ async function mavenPublish() {
 const steps: Record<string, () => Promise<unknown>> = {
   "npm-preflight": npmPreflight,
   "npm-publish": npmPublish,
+  "cli-preflight": cliPreflight,
+  "cli-publish": () => {
+    const [archives, tarballs] = Bun.argv.slice(3)
+    if (!archives || !tarballs) throw new Error("usage: bun .github/scripts/release.ts cli-publish <archives dir> <tarballs dir>")
+    return cliPublish(resolve(archives), resolve(tarballs))
+  },
   "crates-preflight": cratesPreflight,
   "crates-publish": cratesPublish,
   "sdk-version-sync": sdkVersionSync,

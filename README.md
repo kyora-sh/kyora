@@ -11,13 +11,27 @@ The kyora CLI runs commands in disposable VMs and lets you reconnect to interact
 
 ## First sandbox
 
-Install with Node.js 22.15 or later or Bun 1.2.19 or later. The command prefers Bun 1.3.3 or later on your `PATH`, then Node.js, then older Bun.
+On macOS or Linux:
 
 ```sh
-npm install -g kyora  # or bun add -g kyora
+curl -fsSL https://kyora.sh/install.sh | sh
 ```
 
-You can also run `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`.
+In PowerShell on Windows (x64):
+
+```powershell
+irm https://kyora.sh/install.ps1 | iex
+```
+
+Both check the download against the release's checksums and put `kyora` in `~/.local/bin`. Set `KYORA_VERSION` to install one version. `kyora update` installs the newest.
+
+npm has the same program:
+
+```sh
+npm install -g kyora  # or pnpm add -g kyora, bun add -g kyora
+```
+
+You can also run `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`. On Windows, npm's `kyora` works in Git Bash only, and not at all when Bun installed it: use the script for PowerShell and cmd.
 
 Run this from a directory you want to upload. Approve the login code in your browser.
 
@@ -47,7 +61,8 @@ For the full command list, see `kyora --help`, `kyora vms --help` or the [docs](
 
 ## Repository layout
 
-- [packages/vms/cli](packages/vms/cli/README.md) contains the kyora CLI.
+- `packages/vms/native` contains the kyora CLI, in Rust.
+- [packages/vms/cli](packages/vms/cli/README.md) contains its npm package and its tests.
 - [packages/switch/cli](packages/switch/cli/README.md) switches coding agent accounts.
 - `packages/sdk/` contains the Go, Java, Python, Rust and TypeScript SDKs.
 - `packages/shared/` contains hostname and usage libraries.

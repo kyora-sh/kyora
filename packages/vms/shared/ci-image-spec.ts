@@ -552,7 +552,7 @@ export async function ciImageKey(spec: CiImageSpec, baseBuildId: string): Promis
 }
 
 /**
- * The spec as a kyora.image.json (packages/vms/cli/src/image-spec.ts) on `base`: its packages as apt, then
+ * The spec as a kyora.image.json (packages/vms/native/src/commands/images/spec.rs) on `base`: its packages as apt, then
  * setup.
  */
 export function toImageJson(spec: CiImageSpec, base: string, options: { name?: string; salt?: string } = {}): KyoraImageJson {

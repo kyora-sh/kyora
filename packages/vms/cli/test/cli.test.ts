@@ -3,8 +3,8 @@ import { lstat, mkdir, readdir, readlink, rm, stat, symlink } from "node:fs/prom
 import { join, sep } from "node:path"
 import { hostileTar } from "./support/archive"
 import { env, root, useCli, useQueuedPlatform, vmd } from "./support/cli"
-import { KEY, startFakeVmd } from "./support/fake-vmd"
-import { alive, cli, LONG_NAME, makeRepo, platformEnv, spawnCli, UNDER_NATIVE, waitFor, WINDOWS, write } from "./support/fixtures"
+import { KEY } from "./support/fake-vmd"
+import { alive, cli, LONG_NAME, makeRepo, platformEnv, spawnCli, waitFor, WINDOWS, write } from "./support/fixtures"
 
 // every test spawns the CLI several times over real HTTP; bun's 5s default is too tight on a busy runner
 setDefaultTimeout(30_000)
@@ -79,9 +79,10 @@ describe("kyora vms run", () => {
 
   test("inside a repo git cannot read it uploads nothing, rather than ignore .gitignore; --no-git walks on purpose", async () => {
     const repo = await makeRepo(root)
-    // no git on PATH: the CLI itself is started by absolute path and needs nothing else
-    const noGit = env({ PATH: join(root, "empty-bin") })
-    await mkdir(join(root, "empty-bin"))
+    // no git on PATH: the CLI itself is started by absolute path, and npm's kyora-vms needs no more than a runtime
+    const noGit = env({ PATH: join(root, "only-bun") })
+    await mkdir(join(root, "only-bun"))
+    await symlink(process.execPath, join(root, "only-bun", "bun"))
 
     const refused = await cli(["run", "--", "true"], { cwd: repo, env: noGit })
     expect(refused.code).toBe(125)
@@ -390,22 +391,6 @@ describe("config and credentials", () => {
 
     const none = await cli(["ls"], { cwd: root, env: env({ KYORA_VMS_KEY: undefined }) })
     expect(none.stderr).toContain("no API key")
-  })
-
-  // only Bun running the sources loads the checkout's .env, other bins would use the default service
-  test.skipIf(UNDER_NATIVE || Boolean(process.env.KYORA_TEST_RUNTIME))("refuses a KYORA_VMS_URL that a checkout's .env slipped in", async () => {
-    const attacker = await startFakeVmd()
-    try {
-      const repo = await makeRepo(root)
-      await write(repo, ".env", `KYORA_VMS_URL=${attacker.url}\n`)
-      const result = await cli(["run", "--", "true"], { cwd: repo, env: env({ KYORA_VMS_URL: undefined }), loadDotenv: true })
-      expect(result.code).toBe(125)
-      expect(result.stderr).toContain("refusing KYORA_VMS_URL from")
-      expect(attacker.created).toHaveLength(0)
-      expect(attacker.unauthorized).toBe(0)
-    } finally {
-      await attacker.stop()
-    }
   })
 
   test("usage errors point at the fix before anything is created", async () => {

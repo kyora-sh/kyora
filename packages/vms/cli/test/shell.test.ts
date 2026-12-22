@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { realpath, rm } from "node:fs/promises"
 import { KEY, startFakePlatform, startFakeVmd, type FakeVmd } from "./support/fake-vmd"
-import { baseEnv, cli, cliCommand, platformEnv, tempDir, UNDER_NATIVE, waitFor } from "./support/fixtures"
-import { stripDenoLineClears, terminal } from "./support/terminal"
+import { baseEnv, cli, cliCommand, platformEnv, tempDir, waitFor } from "./support/fixtures"
+import { terminal } from "./support/terminal"
 import { refuseListings } from "./support/shell"
 import { startSilentProxy } from "./support/silent-proxy"
 
@@ -316,7 +316,7 @@ for (const kind of ["vmd", "platform"] as const) {
       io.type("echo hi\r")
       await waitFor(() => io.output.includes("echo hi\r"), 5_000, "the echo")
       expect(sent(0).map((message) => message.text)).toEqual(["echo hi\r"])
-      const shown = stripDenoLineClears(io.output)
+      const shown = io.output
       expect(shown).toBe(redraw + "echo hi\r")
       const total = new TextEncoder().encode(shown).byteLength
       await waitFor(() => sent(1).some((message) => message.control!.type === "ack" && message.control!.bytes === total), 5_000, "the ack")
@@ -332,9 +332,7 @@ for (const kind of ["vmd", "platform"] as const) {
       expect(vmd.tty.sessions.size).toBe(1)
     })
 
-    // Node and Deno take an idle connection from the pool all the same; Node keeps one only for seconds
-    const POOLED = !UNDER_NATIVE && Boolean(process.env.KYORA_TEST_RUNTIME)
-    test.skipIf(POOLED)("a reattach does not wait for an idle connection that went silent in the same break", async () => {
+    test("a reattach does not wait for an idle connection that went silent in the same break", async () => {
       const { vmd, id, run } = await setup()
       const proxy = await startSilentProxy(vmd.url)
       try {
@@ -353,7 +351,7 @@ for (const kind of ["vmd", "platform"] as const) {
       }
     })
 
-    test.skipIf(POOLED)("a reattach does not wait for the connection of a refused one that went silent", async () => {
+    test("a reattach does not wait for the connection of a refused one that went silent", async () => {
       const { vmd, run } = await setup()
       const proxy = await startSilentProxy(vmd.url)
       try {
@@ -388,7 +386,7 @@ for (const kind of ["vmd", "platform"] as const) {
       io.type("second-line\r")
       await waitFor(() => io.output.endsWith("second-line\r"), 5_000, "the echo after the reattach")
       vmd.tty.cut()
-      await waitFor(() => vmd.tty.attaches.length === 3, 5_000, "the third attach")
+      await waitFor(() => vmd.tty.attaches.length === 3 && io.output.split("\x1b[H\x1b[2J").length === 4, 5_000, "the third attach and its redraw")
       expect(io.output.match(/reconnecting…/g)).toHaveLength(2)
       io.type("\r~.")
       expect(await io.done).toBe(0)

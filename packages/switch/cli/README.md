@@ -4,29 +4,29 @@ Hot-swap Claude Code, Codex, OpenCode, Muse, Grok Build and Antigravity logins. 
 
 ```bash
 claude                        # /login as account 1
-kyora-switch claude save work
+kyora switch claude save work
 
 claude                        # /login as account 2
-kyora-switch claude save private
+kyora switch claude save private
 
-kyora-switch claude load work        # back to account 1
-kyora-switch claude load private     # and back again
+kyora switch claude load work        # back to account 1
+kyora switch claude load private     # and back again
 ```
 
 Codex works the same way, with its own slots:
 
 ```bash
 codex login
-kyora-switch codex save work
-kyora-switch codex load private
+kyora switch codex save work
+kyora switch codex load private
 ```
 
 So does OpenCode, for its subscription logins: OpenCode Go and its pay-as-you-go sibling Zen:
 
 ```bash
 opencode auth login           # pick OpenCode Go, paste the key
-kyora-switch opencode save work
-kyora-switch opencode load private
+kyora switch opencode save work
+kyora switch opencode load private
 ```
 
 Only the Go and Zen entries move. Everything else opencode is logged into: OpenAI, Z.AI, xAI: stays exactly as it is.
@@ -35,18 +35,18 @@ Muse works the same way again:
 
 ```bash
 muse login
-kyora-switch muse save work
-kyora-switch muse load private
+kyora switch muse save work
+kyora switch muse load private
 ```
 
-One exception: `META_API_KEY` always beats the account login in Muse, so while it is set, Muse runs on that key whatever slot is loaded. `save`, `load`, `clear`, `status` and `doctor` say so when it is set; unset it to use slots. `kyora-switch muse usage` reads each slot's five-hour and weekly windows from dev.meta.ai for the login's team. A login in several teams needs its team set once per slot, `kyora-switch muse team work <teamId>` (the id dev.meta.ai shows in `?team_id=`; `unset` clears it), which is kept in the slot's `slot.json`, never in Muse's own files. Where dev.meta.ai does not take the CLI login, or the slot is an API key, usage reads a [web session](#web-sessions) instead, or says to log one in. When `auth.json` and the macOS keychain hold different Muse logins, or the keychain holds one kyora-switch cannot read, kyora-switch follows the keychain, as Muse does on macOS, and `save`, `load`, `clear` and `status` say so.
+One exception: `META_API_KEY` always beats the account login in Muse, so while it is set, Muse runs on that key whatever slot is loaded. `save`, `load`, `clear`, `status` and `doctor` say so when it is set; unset it to use slots. `kyora switch muse usage` reads each slot's five-hour and weekly windows from dev.meta.ai for the login's team. A login in several teams needs its team set once per slot, `kyora switch muse team work <teamId>` (the id dev.meta.ai shows in `?team_id=`; `unset` clears it), which is kept in the slot's `slot.json`, never in Muse's own files. Where dev.meta.ai does not take the CLI login, or the slot is an API key, usage reads a [web session](#web-sessions) instead, or says to log one in. When `auth.json` and the macOS keychain hold different Muse logins, or the keychain holds one kyora switch cannot read, kyora switch follows the keychain, as Muse does on macOS, and `save`, `load`, `clear` and `status` say so.
 
 And Grok Build (`grok`):
 
 ```bash
 grok login
-kyora-switch grok save work
-kyora-switch grok load private
+kyora switch grok save work
+kyora switch grok load private
 ```
 
 The account login in `auth.json` beats `XAI_API_KEY` (and the older `GROK_CODE_XAI_API_KEY`) in grok, so a loaded slot wins over an exported key; only `GROK_AUTH`, an inline login, beats every slot, and `save`, `load`, `clear`, `status` and `doctor` say so while it is set.
@@ -55,44 +55,34 @@ And Antigravity (`agy`), on macOS, where it keeps its login in the keychain:
 
 ```bash
 agy                           # sign in
-kyora-switch agy save work
-kyora-switch agy clear        # sign out here only, then sign in to the next account with agy
-kyora-switch agy save private
-kyora-switch agy load work
+kyora switch agy save work
+kyora switch agy clear        # sign out here only, then sign in to the next account with agy
+kyora switch agy save private
+kyora switch agy load work
 ```
 
 Use `clear`, not `agy logout`, between accounts: a logout may revoke the login you just saved.
 
-Antigravity's terms rule out automated account rotation on consumer plans, so agy slots move only when you run `load` yourself: kyora-switch never switches them on its own. `AGY_LLM_GATEWAY_API_KEY`, `AGY_ADC_AUTH` or `GOOGLE_CLOUD_PROJECT` can make agy sign in some other way, and `save`, `load`, `clear` and `status` say so while one is set.
+Antigravity's terms rule out automated account rotation on consumer plans, so agy slots move only when you run `load` yourself: kyora switch never switches them on its own. `AGY_LLM_GATEWAY_API_KEY`, `AGY_ADC_AUTH` or `GOOGLE_CLOUD_PROJECT` can make agy sign in some other way, and `save`, `load`, `clear` and `status` say so while one is set.
 
 ## Install
 
-Requires [Bun](https://bun.sh) on your PATH. `npx` is not supported.
-
-It ships in the `kyora` CLI as `kyora switch`:
+It ships in the [`kyora` CLI](../../vms/cli/README.md) as `kyora switch`:
 
 ```bash
-bun add -g kyora
+curl -fsSL https://kyora.sh/install.sh | sh
 kyora switch status
 ```
 
-From a checkout: `bun packages/switch/cli/src/index.ts status`.
+From a checkout: `cargo run -p kyora-cli -- switch status`.
 
 Supports macOS and Linux. Windows is untested.
 
 On macOS, Claude credentials are read from the keychain first, falling back to the file when the keychain item is absent. Loading a slot verifies the keychain write and updates the credentials file too. Keychain writes use standard input. A command over 4096 bytes fails before sending the value.
 
-To run from a checkout, add a symlink on your PATH:
-
-```bash
-ln -s "$PWD/packages/switch/cli/src/index.ts" ~/.local/bin/kyora-switch
-```
-
-Or run `bun packages/switch/cli/src/index.ts` directly.
-
 ## Commands
 
-Every provider takes the same verbs, under `kyora-switch claude …`, `kyora-switch codex …`, `kyora-switch opencode …`, `kyora-switch muse …`, `kyora-switch grok …` or `kyora-switch agy …`:
+Every provider takes the same verbs, under `kyora switch claude …`, `kyora switch codex …`, `kyora switch opencode …`, `kyora switch muse …`, `kyora switch grok …` or `kyora switch agy …`:
 
 | command | what it does |
 | --- | --- |
@@ -129,7 +119,7 @@ Slots are namespaced per provider, so `claude/work`, `codex/work`, `opencode/wor
 `usage` shows remaining quota for each saved account:
 
 ```
-$ kyora-switch usage
+$ kyora switch usage
 claude: Claude Code
 * work     you@work.dev · Acme · max
            38% left   session 50% used, resets in 3h 33m · weekly 32% used, resets in 4d · weekly Fable 62% used, resets in 4d
@@ -161,24 +151,24 @@ Claude and Codex usage includes plan and model-specific limits.
 `usage` reads quota live on every run. Kyora calls no token server during this read. agy renews a unified Antigravity login itself. An expired stored login shows as expired, with a hint to run `refresh`:
 
 ```bash
-kyora-switch refresh           # renew the live logins and stale slots, then show usage
-kyora-switch claude refresh    # the same for one CLI
-kyora-switch usage --refresh   # same as refresh
+kyora switch refresh           # renew the live logins and stale slots, then show usage
+kyora switch claude refresh    # the same for one CLI
+kyora switch usage --refresh   # same as refresh
 ```
 
-Refresh updates saved logins for accounts that are not in use locally, and renews the live Claude Code, Grok Build or Antigravity login once its access token runs out (or is inside the margin the CLI renews it at), but only while that CLI is not running: a running CLI renews its own login, and when kyora-switch cannot tell whether it runs, it leaves the login alone. A login whose renewal failed is left alone for an hour, unless you run `refresh` for that CLI alone; one whose refresh token was refused stays refused until you save it again. `--no-renew` is accepted and changes nothing. Expired or revoked logins require signing in again. A unified Antigravity login is never renewed by kyora-switch: agy renews it once it is loaded. An older Antigravity login is renewed for the OAuth client its ID token names; where Google wants that client's secret and none is set in `KYORA_AGY_OAUTH_CLIENT_SECRET`, refresh has agy renew the live login itself by running `agy models`, which sends no prompt; a saved slot that is not live then needs agy run with it loaded. Codex slots generally last around ten days. OpenCode Go keys do not expire; Zen has no quota windows.
+Refresh updates saved logins for accounts that are not in use locally, and renews the live Claude Code, Grok Build or Antigravity login once its access token runs out (or is inside the margin the CLI renews it at), but only while that CLI is not running: a running CLI renews its own login, and when kyora switch cannot tell whether it runs, it leaves the login alone. A login whose renewal failed is left alone for an hour, unless you run `refresh` for that CLI alone; one whose refresh token was refused stays refused until you save it again. `--no-renew` is accepted and changes nothing. Expired or revoked logins require signing in again. A unified Antigravity login is never renewed by kyora switch: agy renews it once it is loaded. An older Antigravity login is renewed for the OAuth client its ID token names; where Google wants that client's secret and none is set in `KYORA_AGY_OAUTH_CLIENT_SECRET`, refresh has agy renew the live login itself by running `agy models`, which sends no prompt; a saved slot that is not live then needs agy run with it loaded. Codex slots generally last around ten days. OpenCode Go keys do not expire; Zen has no quota windows.
 
 ## Web sessions
 
 Some usage pages take only a browser session, not the CLI's login. For those, a slot can keep one:
 
 ```bash
-kyora-switch muse web-login work    # log in by hand in a throwaway browser window
-kyora-switch muse usage             # reads work's windows with that session
-kyora-switch muse web-logout work   # forget it
+kyora switch muse web-login work    # log in by hand in a throwaway browser window
+kyora switch muse usage             # reads work's windows with that session
+kyora switch muse web-logout work   # forget it
 ```
 
-`web-login` opens Google Chrome or Chromium (else Playwright's Chromium, else Edge or Brave; `KYORA_SWITCH_BROWSER` picks one) on a fresh, temporary profile, never your own. You log in there yourself; kyora-switch never types into the page. Once the site answers as logged in, it reads that site's cookies over the DevTools protocol (on a pipe to the browser, never a network port), keeps only the ones the site's own requests carry, closes the browser and deletes the profile. Profiles left behind by a web-login that was killed are deleted by the next one. Firefox cannot hand the session back, so it is not used.
+`web-login` opens Google Chrome or Chromium (else Playwright's Chromium, else Edge or Brave; `KYORA_SWITCH_BROWSER` picks one) on a fresh, temporary profile, never your own. You log in there yourself; kyora switch never types into the page. Once the site answers as logged in, it reads that site's cookies over the DevTools protocol (on a pipe to the browser, never a network port), keeps only the ones the site's own requests carry, closes the browser and deletes the profile. Profiles left behind by a web-login that was killed are deleted by the next one. Firefox cannot hand the session back, so it is not used.
 
 The cookies are kept per slot: in the macOS keychain (`kyora-switch.<provider>-web.<slot>`), elsewhere, or when it is too long for the keychain, in `~/.kyora/switch/web-sessions/<provider>/<slot>.json` (`0600`). They are never printed, never passed on a command line, and never written into the provider's own files or the slot directory, so `save`, `sync` and `kyora session creds sync` never touch them. `rename` moves a slot's session, `rm` deletes it, and saving another account over the slot drops it. A session lasts as long as the site keeps it; once it lapses, usage says `web session expired` and names the `web-login` to run.
 
@@ -189,11 +179,11 @@ Usage tries the slot's account login first and the web session only when the sit
 `tokens` shows the overall total, then one line per tool with its input, output, cache read and cache write. `--detailed` adds the split by saved slot:
 
 ```bash
-kyora-switch tokens
-kyora-switch claude tokens
-kyora-switch tokens --detailed
-kyora-switch tokens --json
-kyora-switch tokens --local     # count only records on this machine, including Codex
+kyora switch tokens
+kyora switch claude tokens
+kyora switch tokens --detailed
+kyora switch tokens --json
+kyora switch tokens --local     # count only records on this machine, including Codex
 ```
 
 | provider | source |
@@ -212,19 +202,19 @@ Local usage is assigned to the slot active when each message was recorded. Earli
 
 Claude Code logs a reply once per content block, each line with the whole reply's usage; `tokens` counts the reply once. Claude Code's own `/stats` (`stats-cache.json`) counts every line and keeps the days whose logs it deleted (`cleanupPeriodDays`), so it reads higher. `tokens` shows that figure under Claude's line, with the day its oldest retained log starts.
 
-Older Codex logs may include estimates. Incomplete session or fork history, unreadable files, malformed records and records over 16 MB make totals **partial**. Running sessions are counted as they stand when read; run `kyora-switch tokens` again for updated totals. Use `kyora-switch tokens --json` to inspect coverage and partial results. Delete `token-cache-v1.sqlite` under `KYORA_SWITCH_DIR` to force a recount.
+Older Codex logs may include estimates. Incomplete session or fork history, unreadable files, malformed records and records over 16 MB make totals **partial**. Running sessions are counted as they stand when read; run `kyora switch tokens` again for updated totals. Use `kyora switch tokens --json` to inspect coverage and partial results. Delete `token-cache-v1.sqlite` under `KYORA_SWITCH_DIR` to force a recount.
 
-Use `kyora-switch tokens --private` to hide account emails. Cloud-owned slots are read without syncing or refreshing their credentials.
+Use `kyora switch tokens --private` to hide account emails. Cloud-owned slots are read without syncing or refreshing their credentials.
 
 ### Tokens over a window
 
 `--since` counts what this machine's logs record from a moment on, by each reply's own timestamp: a session that began earlier counts only its replies inside the window. It reads every tool's local logs, whatever slot was loaded, and needs no stored account.
 
 ```bash
-kyora-switch tokens --since 2026-12-03T08:00:00+02:00                     # until now
-kyora-switch tokens --since 2026-12-03T08:00 --until 2026-12-03T20:00     # local time without an offset
-kyora-switch tokens --since 2026-12-03 --json --prices openrouter
-kyora-switch claude tokens --since 2026-12-03 --project ~/code/app        # one tool, sessions run in that directory or below
+kyora switch tokens --since 2026-12-03T08:00:00+02:00                     # until now
+kyora switch tokens --since 2026-12-03T08:00 --until 2026-12-03T20:00     # local time without an offset
+kyora switch tokens --since 2026-12-03 --json --prices openrouter
+kyora switch claude tokens --since 2026-12-03 --project ~/code/app        # one tool, sessions run in that directory or below
 ```
 
 Times are ISO 8601 with an offset or `Z`, local time without one, or `now`; the window includes `--since` and excludes `--until`. `--json` prints the window, totals, `by_model` (model, provider, harness), `by_hour` (each UTC hour with its active sessions) and `by_session` (an opaque id, harness, `main` or `subagent`, the parent's opaque id, first and last reply), each with input, output, cache read and cache write apart. It holds no prompts, replies, file paths or project names.
@@ -253,7 +243,7 @@ While a slot is in use by kyora cloud:
 `codex logout` and Claude's `/logout` invalidate the saved login. Use `clear` to sign out locally while keeping saved slots usable.
 
 ```bash
-kyora-switch codex clear     # remove the local credentials, nothing else
+kyora switch codex clear     # remove the local credentials, nothing else
 codex login                  # now log in as someone else
 ```
 
@@ -299,7 +289,7 @@ Grok Build logins are shown by account email with their team, or as `key …a1b2
 - the macOS keychain item agy keeps its login in (service `gemini`, account `antigravity-unified`, or `antigravity` for the older form), stored as it is. Settings, conversations and `~/.gemini` files stay untouched. The two forms do not mix: an older slot loads only while agy uses the older form.
 - when agy keeps a unified login anywhere else, the slot holds only a reference to the account, and `load` checks that it is the active one.
 
-Antigravity logins are shown by account email. After loading a unified login, kyora-switch asks `agy login --status` for the account, and puts the previous login back if it is not the slot's. Other Antigravity apps share a unified login, so quit them before a `load` or `clear`. agy renews its own token while it runs and writes it back to the keychain, so `load` and `clear` refuse while agy runs (`--force` goes on anyway; restart agy after). When agy has left a `keyring-marker-*` file, it may be keeping its login in a file instead of the keychain; `status` and `doctor` say so.
+Antigravity logins are shown by account email. After loading a unified login, kyora switch asks `agy login --status` for the account, and puts the previous login back if it is not the slot's. Other Antigravity apps share a unified login, so quit them before a `load` or `clear`. agy renews its own token while it runs and writes it back to the keychain, so `load` and `clear` refuse while agy runs (`--force` goes on anyway; restart agy after). When agy has left a `keyring-marker-*` file, it may be keeping its login in a file instead of the keychain; `status` and `doctor` say so.
 
 ## How hot is "hot"
 
@@ -334,18 +324,15 @@ Slots are plaintext credentials on disk, exactly like the files they came from. 
 
 ## Development
 
+The code is in `packages/switch/native`. The tests here run the kyora that `KYORA_TEST_BIN` names:
+
 ```bash
-bun test
+cargo build -p kyora-cli --locked
+KYORA_TEST_BIN=../../../target/debug/kyora bun test
 bun run check-types
 ```
 
-Tests never touch the real keychain or your real logins: they run against temp directories, and a preload (`src/test-setup.ts`) disables keychain access and points `HOME` and every login location at an empty sandbox before any test starts.
-
-`bun test` also checks that every existing command still prints what the merge base with `origin/main` prints, byte for byte, and leaves the same files behind (bytes and permissions; the new history files, the token cache and timestamps aside), on the same fixture slots, through saves, loads and every provider's clear. It runs whenever `origin/main` is there; `KYORA_SWITCH_DIFF_REQUIRED=1` makes a missing base a failure. Another base:
-
-```bash
-KYORA_SWITCH_DIFF_BASE=origin/main bun test src/differential.test.ts
-```
+Tests never touch the real keychain or your real logins: they run against temp directories, and a preload (`test/support/setup.ts`) disables keychain access and points `HOME` and every login location at an empty sandbox before any test starts.
 
 ## License
 

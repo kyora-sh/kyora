@@ -15,7 +15,16 @@ cargo test -p kyora --locked
 cargo test -p kyora --locked --example sdk-conformance
 ```
 
-The TypeScript CLIs (Bun workspaces under `packages/`, run with turbo):
+The kyora CLI, and its tests, which run whatever KYORA_TEST_BIN names:
+
+```bash
+cargo build -p kyora-cli --locked
+cargo test -p kyora-cli -p kyora-switch --locked
+cd packages/vms/cli && KYORA_TEST_BIN=../../../target/debug/kyora bun test test/deploys.test.ts
+cd packages/switch/cli && KYORA_TEST_BIN=../../../target/debug/kyora bun test test/store.test.ts
+```
+
+The TypeScript packages (Bun workspaces under `packages/`, run with turbo):
 
 ```bash
 bun install --frozen-lockfile
@@ -27,8 +36,8 @@ bunx turbo run test --concurrency=1
 One file, or one test by name, from the package directory:
 
 ```bash
-cd packages/switch/cli && bun test src/store.test.ts
-cd packages/vms/cli && bun test src/config.test.ts -t "login"
+cd packages/shared/usage && bun test src/tokens.test.ts
+cd packages/vms/cli && bun test src/shim.test.ts -t "signals"
 ```
 
 Full builds and test runs are heavy. Run them in CI or a kyora VM (`kyora vms run -- cargo test -p kyora --locked`) rather than on a laptop.
@@ -41,14 +50,15 @@ Use Bun, not Node.js: `bun <file>`, `bun test`, `bun build`, `bun install`, `bun
 
 ```
 packages/sdk/rust         `kyora`, the async Rust API client
-packages/vms/cli          `kyora` (bin; `kyora-vms` is its deprecated alias for `kyora vms`), plus a library export of the API client
-packages/vms/native       the `kyora` CLI as one Rust binary, in progress and not published
+packages/vms/cli          npm's `kyora`, which starts the binary (`kyora-vms` is its deprecated alias for `kyora vms`), and the CLI's tests
+packages/vms/native       the `kyora` CLI as one Rust binary, and the scripts that install it
 packages/vms/shared       wire formats the CLI shares with kyora cloud: image chunks, deploy types, meter counters
 packages/vms/image        the image builder the CLI uploads into a builder VM (`kyora vms image build`, also `kyora image build`)
-packages/switch/cli       `kyora-switch`, also `kyora switch`
+packages/switch/cli       the guide to `kyora switch`, and its tests
+packages/switch/native    `kyora switch`, a Rust library of the CLI
 packages/shared/usage     engine quota state and live usage probing
 packages/shared/hostnames egress hostname rules
 packages/tooling          shared tsconfig
 ```
 
-TypeScript tests sit next to their sources (`src/*.test.ts`) and run against in-process fakes of kyora cloud; none needs a kyora account.
+The TypeScript tests run against in-process fakes of kyora cloud; none needs a kyora account.

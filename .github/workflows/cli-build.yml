@@ -1,0 +1,70 @@
+name: CLI build
+
+# Builds the native CLI for every platform and uploads each archive as the artifact kyora-<target>. It runs only when
+# another workflow calls it, and publishes nothing.
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: Build on GitHub's own runners and without caches
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ${{ (inputs.release || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || 'kyora-2x4' }}
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show && rustup target add ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - if: ${{ !inputs.release }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+      # windows has code of its own, which no other job compiles
+      - if: runner.os == 'Windows'
+        run: cargo clippy -p kyora-cli -p kyora-switch --all-targets --locked --target ${{ matrix.target }} -- -D warnings
+      - if: runner.os == 'Windows' || matrix.target == 'aarch64-apple-darwin'
+        run: cargo test -p kyora-cli -p kyora-switch --locked --target ${{ matrix.target }}
+      - run: cargo build -p kyora-cli --release --locked --target ${{ matrix.target }}
+      - name: Archive
+        shell: bash
+        run: |
+          cd "target/${{ matrix.target }}/release"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./kyora.exe --version
+            7z a "$GITHUB_WORKSPACE/dist/kyora-${{ matrix.target }}.zip" kyora.exe
+          else
+            ./kyora --version
+            tar -czf "$GITHUB_WORKSPACE/dist/kyora-${{ matrix.target }}.tar.gz" kyora
+          fi
+      - if: runner.os == 'Linux'
+        run: |
+          file "target/${{ matrix.target }}/release/kyora"
+          ! readelf -l "target/${{ matrix.target }}/release/kyora" | grep -q INTERP
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyora-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error

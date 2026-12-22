@@ -20,16 +20,8 @@
   },
   "author": "Elia Hilse",
   "homepage": "https://kyora.sh",
-  "main": "./dist/library.js",
-  "types": "./dist/types/cli/src/library.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/types/cli/src/library.d.ts",
-      "import": "./dist/library.js"
-    }
-  },
   "bin": {
-    "kyora-vms": "./dist/index.js",
+    "kyora-vms": "./dist/kyora-vms.js",
     "kyora": "./dist/kyora.js"
   },
   "files": [
@@ -46,19 +38,14 @@
     "node": ">=22.15.0"
   },
   "scripts": {
-    "build": "rm -rf ./dist && bun build ./src/index.ts ./src/kyora.ts --outdir ./dist --target node --minify --splitting && bun scripts/launcher.ts ./dist/index.js ./dist/kyora.js && bun build ./src/library.ts --outdir ./dist --target node --minify && tsc -p tsconfig.library.json",
+    "build": "rm -rf ./dist && bun build ./src/shim.ts --outfile ./dist/kyora.js --target node --minify && cp ./dist/kyora.js ./dist/kyora-vms.js && bun scripts/launcher.ts ./dist/kyora.js ./dist/kyora-vms.js",
     "check-types": "tsrs --noEmit",
-    "test": "bun test",
-    "bench": "bun --no-env-file src/testing/bench-transfers.ts",
-    "dev": "bun --watch src/index.ts",
-    "vms": "bun --no-env-file src/index.ts",
+    "test": "bun test src",
     "prepublishOnly": "bun run build"
   },
   "devDependencies": {
-    "@kyora-sh/hostnames": "workspace:*",
     "@repo/typescript-config": "workspace:*",
     "@types/bun": "1.4.2",
-    "kyora-switch": "workspace:*",
     "typescript": "^5.9.2"
   }
 }

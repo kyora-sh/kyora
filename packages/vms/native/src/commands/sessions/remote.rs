@@ -209,47 +209,6 @@ mod tests {
     use super::super::temp::TempDir;
     use super::*;
 
-    /// a template literal of the TypeScript CLI's, as it reads once evaluated
-    fn literal(source: &str, start: &str) -> String {
-        let source = source.replace("\r\n", "\n");
-        let text = &source[source.find(start).unwrap() + start.len()..];
-        let mut out = String::new();
-        let mut letters = text.chars();
-        loop {
-            match letters.next().unwrap() {
-                '`' => break,
-                '\\' => out.push(letters.next().unwrap()),
-                letter => out.push(letter),
-            }
-        }
-        let constants = [
-            ("REMOTE_WORK", REMOTE_WORK),
-            ("SESSION_DIR", "/tmp/kyora-session"),
-            ("CHECKPOINT_REF", "refs/kyora/checkpoint"),
-            ("CHECKPOINT_EVERY_S", "600"),
-            ("CHECKPOINT_MIN_S", "60"),
-            ("CHECKPOINT_MAX_BYTES", "90000000"),
-            ("EXPORT_KEEP_S", "300"),
-            ("EXPORT_KEEP_MAX", "6"),
-            ("DEFAULT_PERMISSION_MODE", super::super::up::PERMISSION_MODE),
-        ];
-        constants.iter().fold(out, |text, (name, value)| {
-            text.replace(&format!("${{{name}}}"), value)
-        })
-    }
-
-    #[test]
-    fn scripts_and_help_are_the_typescript_clis() {
-        let remote = include_str!("../../../../cli/src/sessions/remote.ts");
-        assert_eq!(literal(remote, "const SETUP = `"), SETUP);
-        assert_eq!(literal(remote, "const SUPERVISOR = `"), SUPERVISOR);
-        let help = include_str!("../../../../cli/src/sessions/cli.ts");
-        assert_eq!(
-            literal(help, "export const SESSION_HELP = `"),
-            super::super::HELP
-        );
-    }
-
     /// a Windows checkout can turn line endings into CRLF, which bash in a VM can't run
     #[test]
     fn embedded_files_keep_their_line_endings() {
