@@ -81,11 +81,10 @@ jobs:
       - run: tar -xzf dist/kyora-${{ matrix.target }}.tar.gz -C dist
       - name: CLI tests
         working-directory: packages/vms/cli
-        run: bun test $(cat test/native.txt)
+        run: bun test $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
       - name: Switch tests
-        if: hashFiles('packages/switch/cli/test/native.txt') != ''
         working-directory: packages/switch/cli
-        run: bun test $(cat test/native.txt)
+        run: bun test $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
 
   # what a release publishes, packed and never published
   native-pack:
