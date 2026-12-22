@@ -1,6 +1,6 @@
 import { afterEach, beforeEach } from "bun:test"
 import { createHash } from "node:crypto"
-import { existsSync } from "node:fs"
+import { existsSync, writeFileSync } from "node:fs"
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
@@ -241,6 +241,12 @@ function guest(sandbox: { id: string; root: string; work: string }, body: ExecBo
   if (body.cmd[3] === "kyora-session-setup") roots.set(sandbox.id, body.cmd[4]!)
   const cwd = body.env?.KYORA_SESSION_CWD
   const at = cwd === undefined ? undefined : [roots.get(sandbox.id) ?? repo, "/work"].map((top) => (cwd === top || cwd.startsWith(`${top}/`) ? sandbox.work + cwd.slice(top.length) : null)).find(Boolean)
+  if (WINDOWS && body.cmd[1] === "-c") {
+    // a script this long does not reach Git's bash whole as an argument
+    const script = join(sandbox.root, `${body.cmd[3]}.sh`)
+    writeFileSync(script, body.cmd[2]!)
+    body = { ...body, cmd: ["bash", script, ...body.cmd.slice(4)] }
+  }
   return {
     ...body,
     env: {

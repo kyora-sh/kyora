@@ -2,7 +2,7 @@ import type { Server } from "bun"
 import { randomBytes } from "node:crypto"
 import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, posix } from "node:path"
+import { basename, join, posix } from "node:path"
 import { fakeTty, type FakeTty } from "./fake-tty"
 import { ACCOUNT_IMAGE_NAME, CHUNK_SIZE, chunkLength, isReservedAccountImageName, MAX_STORED_CHUNK, type ManifestChunk, parseChunkList, SHA256_HEX } from "../../../shared/image-chunks"
 
@@ -414,13 +414,20 @@ function outputEvent(type: "stdout" | "stderr", chunk: Uint8Array): Record<strin
   }
 }
 
-/** rm -rf; Windows refuses for a moment while a program that was just killed still holds the folder */
+/** ends what Git's bash still runs in a folder: a child it forks while taskkill is at work gets away from that */
+function endIn(path: string): void {
+  const script = 'for p in /proc/[0-9]*; do cd -P "$p/cwd" 2>/dev/null && case "$PWD/" in */"$1"/*) kill -9 "${p#/proc/}" ;; esac; done'
+  Bun.spawnSync(["C:\\Program Files\\Git\\usr\\bin\\bash.exe", "-c", script, "end", basename(path)], { stdout: "ignore", stderr: "ignore" })
+}
+
+/** rm -rf; Windows refuses while a program still works in the folder, and for a moment after it was killed */
 export async function removeTree(path: string): Promise<void> {
   for (let left = process.platform === "win32" ? 100 : 0; ; left--) {
     try {
       return await rm(path, { recursive: true, force: true })
     } catch (error) {
       if (left === 0 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error
+      if (left % 20 === 0) endIn(path)
       await Bun.sleep(100)
     }
   }
