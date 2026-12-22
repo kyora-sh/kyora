@@ -29,6 +29,9 @@ tar = { version = "0.4", default-features = false }
 tokio.workspace = true
 tokio-util.workspace = true
 uuid = { workspace = true, features = ["v4"] }
+regex-lite = "0.1"
+unicode-normalization = "0.1"
+base64 = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

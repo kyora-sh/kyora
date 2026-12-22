@@ -1,0 +1,194 @@
+/// Where a session's repo lives on each side. Claude Code keys its sessions by the directory it
+/// was started in, so the VM has the repo at the laptop's own path when it can (same-path);
+/// where it can't, the repo stays at /work and the transcript's `cwd`s are rewritten (mapped).
+#[derive(Clone, Debug)]
+pub struct PathMap {
+    pub local: String,
+    pub remote: String,
+}
+
+impl PathMap {
+    pub fn is_same(&self) -> bool {
+        self.local == self.remote
+    }
+
+    pub fn to_remote(&self, path: &str) -> String {
+        rebase(path, &self.local, &self.remote).unwrap_or_else(|| path.to_owned())
+    }
+
+    /// a VM path back on the laptop, when it is inside the repo
+    pub fn to_local_inside(&self, path: &str) -> Option<String> {
+        let local =
+            rebase(path, &self.remote, &self.local).unwrap_or_else(|| path.to_owned());
+        within(&self.local, &local).then_some(local)
+    }
+}
+
+/// the repo root in the VM; a same-path session bind-mounts it at the laptop's path
+pub const REMOTE_WORK: &str = "/work";
+/// HOME of every exec in the VM
+pub const REMOTE_HOME: &str = "/work/.home";
+
+const PROJECT_NAME_MAX: usize = 200;
+
+/// The directory name Claude Code gives a working directory under `projects/`: every UTF-16 unit
+/// that isn't an ASCII letter or digit becomes `-`; past 200 it is cut there and the path's Java
+/// hash appended in base 36.
+pub fn claude_project_name(cwd: &str) -> String {
+    let name: String = cwd
+        .encode_utf16()
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+            _ => '-',
+        })
+        .collect();
+    if name.len() <= PROJECT_NAME_MAX {
+        return name;
+    }
+    let hash = cwd.encode_utf16().fold(0i32, |hash, unit| {
+        hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+    });
+    format!("{}-{}", &name[..PROJECT_NAME_MAX], base36(hash.unsigned_abs()))
+}
+
+fn base36(mut number: u32) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(char::from_digit(number % 36, 36).unwrap_or('0'));
+        number /= 36;
+        if number == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
+}
+
+/// `path` with `from` swapped for `to` when it is `from` or under it
+pub fn rebase(path: &str, from: &str, to: &str) -> Option<String> {
+    let root = if from.len() > 1 {
+        from.trim_end_matches('/')
+    } else {
+        from
+    };
+    if path == root {
+        return Some(to.to_owned());
+    }
+    let rest = path.strip_prefix(root)?;
+    let rest = if root.ends_with('/') {
+        rest
+    } else {
+        rest.strip_prefix('/')?
+    };
+    Some(if to.ends_with('/') {
+        format!("{to}{rest}")
+    } else {
+        format!("{to}/{rest}")
+    })
+}
+
+/// joined and normalised as Node's path.join does it
+pub fn join(base: &str, rel: &str) -> String {
+    normal(&format!("{base}/{rel}"))
+}
+
+fn normal(path: &str) -> String {
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    };
+    let rooted = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|last| *last != "..") => {
+                parts.pop();
+            }
+            ".." if rooted => {}
+            _ => parts.push(part),
+        }
+    }
+    format!("{}{}", if rooted { "/" } else { "" }, parts.join("/"))
+}
+
+/// `path` relative to `root`: empty when it is `root`, None when it is not inside it
+pub fn relative(root: &str, path: &str) -> Option<String> {
+    let (root, path) = (normal(root), normal(path));
+    if path == root {
+        return Some(String::new());
+    }
+    let rest = path.strip_prefix(&root)?;
+    if root == "/" {
+        return Some(rest.to_owned());
+    }
+    rest.strip_prefix('/').map(str::to_owned)
+}
+
+pub fn within(root: &str, path: &str) -> bool {
+    relative(root, path).is_some()
+}
+
+pub fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+pub fn dirname(path: &str) -> &str {
+    match path.rsplit_once('/') {
+        Some(("", _)) => "/",
+        Some((dir, _)) => dir,
+        None => ".",
+    }
+}
+
+/// the guest's own trees: binding over them would hide what the VM runs on
+const RESERVED: [&str; 14] = [
+    "/work", "/tmp", "/proc", "/sys", "/dev", "/run", "/etc", "/usr", "/bin", "/sbin", "/lib",
+    "/lib64", "/boot", "/var/lib",
+];
+
+/// whether the VM can have the repo at the laptop's path: a sane absolute directory the guest treats like any other
+pub fn is_mountable(path: &str) -> bool {
+    path.starts_with('/')
+        && path != "/"
+        && !path.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+        && !path.split('/').any(|part| part == "." || part == "..")
+        && !RESERVED.iter().any(|reserved| {
+            path.strip_prefix(reserved)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LONG: &str = "-Users-me----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x--il89y7";
+
+    #[test]
+    fn project_names_are_claude_codes() {
+        assert_eq!(claude_project_name("/Users/me/my.app_1"), "-Users-me-my-app-1");
+        let long = format!("/Users/me/{}", "é𝒳x/".repeat(60));
+        assert_eq!(claude_project_name(&long), LONG);
+    }
+
+    #[test]
+    fn paths_move_between_roots() {
+        assert_eq!(rebase("/a/b", "/a/", "/work").as_deref(), Some("/work/b"));
+        assert_eq!(rebase("/a", "/a", "/work").as_deref(), Some("/work"));
+        assert_eq!(rebase("/ab", "/a", "/work"), None);
+        assert_eq!(rebase("/x", "/", "/work").as_deref(), Some("/work/x"));
+        assert_eq!(relative("/a/b", "/a/b/../b/c//d/").as_deref(), Some("c/d"));
+        assert_eq!(relative("/a/b", "/a/bc"), None);
+        assert_eq!(join("/a/", "./b//c/../d"), "/a/b/d");
+    }
+
+    #[test]
+    fn guest_trees_are_never_mounted_over() {
+        assert!(is_mountable("/Users/me/app"));
+        assert!(is_mountable("/workspace"));
+        for path in ["/", "app", "/work/x", "/etc", "/var/lib/x", "/a/../b", "/a\n"] {
+            assert!(!is_mountable(path), "{path}");
+        }
+    }
+}
