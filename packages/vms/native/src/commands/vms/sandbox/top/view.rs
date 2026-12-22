@@ -1,6 +1,6 @@
 use crate::commands::vms::sandbox::{padded, plain};
 use crate::core::units::{fixed, json_number, parse_time};
-use kyora_switch::json::number;
+use kyora_switch::json::{lossy, number};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -347,7 +347,8 @@ fn graph(values: &[Option<f64>], width: usize, height: usize, max: f64) -> Vec<S
 
 /// text of the server's or the keyboard's, one cell for each character
 fn label(text: &str) -> String {
-    text.encode_utf16()
+    lossy(text)
+        .encode_utf16()
         .map(|unit| match u8::try_from(unit) {
             Ok(byte @ 0x20..=0x7e) => char::from(byte),
             _ => '?',
