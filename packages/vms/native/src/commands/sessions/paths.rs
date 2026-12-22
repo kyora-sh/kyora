@@ -70,6 +70,15 @@ fn base36(mut number: u32) -> String {
 
 /// `path` with `from` swapped for `to` when it is `from` or under it
 pub fn rebase(path: &str, from: &str, to: &str) -> Option<String> {
+    // a repo on Windows is spelled with either separator, and the VM's is not
+    if cfg!(windows) {
+        let rel = relative(from, path)?;
+        return Some(match rel.as_str() {
+            "" => to.to_owned(),
+            rel if to.contains('\\') => format!(r"{to}\{}", rel.replace('/', r"\")),
+            rel => format!("{}/{rel}", to.trim_end_matches('/')),
+        });
+    }
     let root = if from.len() > 1 {
         from.trim_end_matches('/')
     } else {
@@ -193,6 +202,20 @@ mod tests {
         assert_eq!(join(dirname(file), "b"), "//host/share/me/b");
         assert_eq!(basename(file), "a.jsonl");
         assert_eq!(join(r"C:\me", "b"), "C:/me/b");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_move_to_the_vm_and_back() {
+        let repo = r"C:\me\repo";
+        for path in [r"C:\me\repo\src\a.rs", "C:/me/repo/src/a.rs"] {
+            let there = rebase(path, repo, REMOTE_WORK);
+            assert_eq!(there.as_deref(), Some("/work/src/a.rs"));
+        }
+        let back = rebase("/work/src/a.rs", REMOTE_WORK, repo);
+        assert_eq!(back.as_deref(), Some(r"C:\me\repo\src\a.rs"));
+        assert_eq!(rebase(repo, repo, REMOTE_WORK).as_deref(), Some("/work"));
+        assert_eq!(rebase(r"C:\me\repo2\a.rs", repo, REMOTE_WORK), None);
     }
 
     #[test]
