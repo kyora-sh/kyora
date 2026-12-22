@@ -129,7 +129,7 @@ test("an exit while the sandbox is being looked at stands, whatever the look say
     controller.enqueue(line(exit))
     await Bun.sleep(70)
     return failure(404, "not_found", `sandbox ${ID} is gone (expired)`)
-  })
+  }, { idle: 1000 })
   expect([result.code, result.stderr, result.gets]).toEqual([3, "", 1])
 })
 
