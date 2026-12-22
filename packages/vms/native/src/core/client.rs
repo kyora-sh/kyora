@@ -582,7 +582,6 @@ impl<'a> Request<'a> {
         self
     }
 
-    #[expect(dead_code, reason = "for uploads and streams")]
     /// bounds the wait for the answer to start; its body may then take as long as it takes
     pub fn headers_timeout(mut self, timeout: Duration) -> Self {
         self.headers_timeout = Some(timeout);

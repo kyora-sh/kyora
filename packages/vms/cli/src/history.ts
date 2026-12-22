@@ -5,6 +5,7 @@ import { ApiError, type ExecRequest, type VmsClient } from "./api"
 import { collectExec, timeoutGraceMs } from "./exec"
 import { git, type Listing, type PackEntry, type SpawnOptions } from "./pack"
 import { spawn } from "./runtime"
+import { anySignal } from "./signals"
 import { formatBytes, formatMs, parseSize } from "./units"
 
 /**
@@ -606,7 +607,7 @@ export async function installHistory(api: VmsClient, id: string, history: Histor
   const limit = AbortSignal.timeout(request.timeoutSeconds! * 1000 + timeoutGraceMs())
   let outcome: Awaited<ReturnType<typeof collectExec>>
   try {
-    outcome = await collectExec(await api.exec(id, request, signal ? AbortSignal.any([signal, limit]) : limit))
+    outcome = await collectExec(await api.exec(id, request, signal ? anySignal([signal, limit]) : limit))
   } catch (error) {
     if (signal?.aborted || !limit.aborted) throw error
     throw new Error(`--git: setting up ${cwd}/.git in the sandbox never finished; gave up on it ${formatMs(timeoutGraceMs())} after its ${formatMs(request.timeoutSeconds! * 1000)} timeout`)

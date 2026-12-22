@@ -14,18 +14,22 @@ name = "kyora"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 flate2 = "1"
 form_urlencoded = "1"
 futures.workspace = true
 gethostname = "1"
 httpdate = "1"
+http = "1"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
+kyora = { path = "../../sdk/rust", features = ["cli", "transfer", "zstd"] }
 psl = "2"
 reqwest.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
+tempfile = "3"
 tokio.workspace = true
 tokio-util.workspace = true
 uuid = { workspace = true, features = ["v4"] }
