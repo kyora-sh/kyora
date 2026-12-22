@@ -2,7 +2,7 @@
 //   bun packages/vms/native/scripts/pack.ts <archives dir> <output dir>
 // Also writes SHA256SUMS next to the archives, which `kyora update` checks a download against.
 import { $ } from "bun"
-import { chmod, copyFile, mkdir, rm } from "node:fs/promises"
+import { chmod, copyFile, mkdir, readFile, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
 const TARGETS = [
@@ -14,11 +14,17 @@ const TARGETS = [
 ]
 
 const cli = join(import.meta.dir, "../../cli")
+const vms = join(import.meta.dir, "../..")
 const [archives, out] = Bun.argv.slice(2).map((dir) => resolve(dir))
 if (!archives || !out) throw new Error("usage: bun pack.ts <archives dir> <output dir>")
 
 const { version, license, author, homepage, repository, publishConfig } = await Bun.file(join(cli, "package.json")).json()
 const sums: string[] = []
+
+// what every binary carries to run in Linux sandboxes, the same bytes whatever system built it
+const found = (pattern: string) => [...new Bun.Glob(pattern).scanSync(vms)].sort()
+const carried = ["image/builder/kyora-image-build", ...found("image/tools/*.py"), ...found("image/rootfs/**/*.sh"), ...found("native/src/**/*.sh")]
+const scripts = await Promise.all(carried.map(async (file) => ({ file, bytes: await readFile(join(vms, file)) })))
 
 for (const { target, os, cpu } of TARGETS) {
   const windows = os === "win32"
@@ -33,6 +39,9 @@ for (const { target, os, cpu } of TARGETS) {
   if (windows) await $`unzip -q ${join(archives, archive)} ${program} -d ${join(dir, "bin")}`
   else await $`tar -xzf ${join(archives, archive)} -C ${join(dir, "bin")} ${program}`
   await chmod(join(dir, "bin", program), 0o755)
+  const binary = await readFile(join(dir, "bin", program))
+  const changed = scripts.filter(({ bytes }) => !binary.includes(bytes)).map(({ file }) => file)
+  if (changed.length > 0) throw new Error(`${archive}: carries these otherwise than the repository has them: ${changed.join(", ")}`)
   for (const file of ["LICENSE", "NOTICE"]) await copyFile(join(cli, file), join(dir, file))
   const manifest = {
     name,

@@ -708,6 +708,7 @@ async fn follow(
                 silent,
             } => (reason, progressed, silent),
         };
+        api.use_only_new_connections();
         let Some(exec) = relay.exec.clone() else {
             // nothing to reattach to: a plain command, or one whose first line never came
             if !silent {

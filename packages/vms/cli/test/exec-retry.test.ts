@@ -215,7 +215,8 @@ test("long breaks say how long and why, even while a reattach hangs", async () =
     let recover = false
     const { spawn, env } = await setup(initial, (_, request) => hanging ? pending(request) : recover ? stream([attached, exit(0)]) : failure(502, "node_offline", "offline"))
     env.KYORA_VMS_REATTACH_WINDOW_MS = "32000"
-    env.KYORA_VMS_REATTACH_BASE_MS = "15"
+    // a hanging reattach gives up after 30 s, when the note is due too: it starts at least a second later
+    env.KYORA_VMS_REATTACH_BASE_MS = hanging ? "2000" : "15"
     const child = spawn(...args)
     await waitFor(() => child.stderr().includes("still reconnecting"), 31_500)
     recover = true
