@@ -1,2 +1,10 @@
+test/burst.test.ts
+test/capacity.test.ts
+test/config.test.ts
+test/core.test.ts
 test/help.test.ts
+test/login-hosts.test.ts
+test/orgs.test.ts
+test/regions.test.ts
 test/update.test.ts
+test/usage.test.ts

@@ -36,6 +36,8 @@ export function hostileTar(): Blob {
     { header: { name: "hard", type: "hardlink", linkname: "../outside/x", mode: 0o644, size: 0, mtime: 0 } },
     { header: { name: "ok.txt", type: "file", mode: 0o4755, size: 4, mtime: 0 }, data: "fine" },
     { header: { name: "inner", type: "symlink", linkname: "ok.txt", mode: 0o777, size: 0, mtime: 0 } },
+    { header: { name: "deep/up", type: "symlink", linkname: "..", mode: 0o777, size: 0, mtime: 0 } },
+    { header: { name: "through", type: "symlink", linkname: "deep/up/../t", mode: 0o777, size: 0, mtime: 0 } },
   ]
   const parts: BlobPart[] = []
   for (const { header, data } of entries) {

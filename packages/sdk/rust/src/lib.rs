@@ -35,6 +35,8 @@ pub mod transfers;
 
 #[rustfmt::skip]
 pub mod wire;
+#[cfg(feature = "zstd")]
+pub mod zstd;
 
 #[cfg(feature = "cli")]
 pub use cause::{Transport, TransportKind};
