@@ -35,7 +35,7 @@
   "scripts": {
     "build": "bun build ./src/index.ts --outdir ./dist --target bun --minify && chmod +x ./dist/index.js",
     "check-types": "tsrs --noEmit",
-    "test": "bun test",
+    "test": "bun test && KYORA_TEST_SWITCH=kyora bun test test/",
     "dev": "bun --watch src/index.ts",
     "switch": "bun src/index.ts",
     "prepublishOnly": "bun run build"

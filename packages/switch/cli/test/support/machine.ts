@@ -87,7 +87,9 @@ export class Machine {
     return readFileSync(path.startsWith("/") ? path : this.at(path), "utf8")
   }
 
-  json<T = any>(path: string): T {
+  json(path: string): any
+  json<T>(path: string): T
+  json<T>(path: string): T {
     return JSON.parse(this.read(path)) as T
   }
 
