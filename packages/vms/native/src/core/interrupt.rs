@@ -27,7 +27,7 @@ impl Interrupt {
                     let earlier = code.load(Ordering::Relaxed);
                     if earlier != 0 {
                         note(format_args!("{name} again: exiting without cleanup"));
-                        std::process::exit(earlier);
+                        super::exit::exit(earlier);
                     }
                     code.store(128 + number, Ordering::Relaxed);
                     note(format_args!("{name}: {doing} (send it again to exit now)"));

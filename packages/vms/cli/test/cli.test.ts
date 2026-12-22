@@ -35,6 +35,28 @@ test("prints warnings once when a queued API create finishes", async () => {
   expect(made.stderr.split("[kyora-vms] warning: egressAllow is ignored with network open").length).toBe(2)
 })
 
+test("the end of a command loses nothing of a large output, whatever its exit code", async () => {
+  const id = (await cli(["create"], { cwd: root, env: env() })).stdout.trim()
+  for (const code of [0, 3]) {
+    const result = await cli(["exec", id, "--", "sh", "-c", `head -c 3000000 /dev/zero | tr '\\0' x; printf end; exit ${code}`], { cwd: root, env: env() })
+    expect([result.code, result.stdout.length, result.stdout.slice(-5)]).toEqual([code, 3_000_003, "xxend"])
+  }
+})
+
+// the code is 0xc000013a, of which bun tells the last byte
+test.if(WINDOWS)("Ctrl-C in a command that does not listen for it ends it with Windows' code for that", async () => {
+  let asked = false
+  const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: () => ((asked = true), new Promise<Response>(() => {})) })
+  try {
+    const running = spawnCli(["ls"], { cwd: root, env: { ...env(), KYORA_VMS_URL: server.url.origin } })
+    await waitFor(() => asked)
+    running.proc.kill("SIGINT")
+    expect(await running.done).toEqual({ code: 0x3a, stdout: "", stderr: "" })
+  } finally {
+    await server.stop(true)
+  }
+})
+
 describe("kyora vms run", () => {
   test("uploads the git worktree as git sees it, with exec bits and symlinks, and destroys the sandbox", async () => {
     const repo = await makeRepo(root)
