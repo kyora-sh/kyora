@@ -221,7 +221,6 @@ pub fn egress_allow(hosts: &[String]) -> Result<Value> {
 }
 
 /// the command's environment from every `--env`: NAME=value, or NAME for the value it has here; None without one
-#[cfg_attr(not(test), expect(dead_code, reason = "for exec, run and shell"))]
 pub fn parse_env(values: &Values) -> Result<Option<Map<String, Value>>> {
     let Some(pairs) = values.list("env") else {
         return Ok(None);
