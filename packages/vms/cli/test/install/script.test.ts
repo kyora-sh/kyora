@@ -13,6 +13,8 @@ const native = join(import.meta.dir, "../../../native")
 const target = WINDOWS ? "x86_64-pc-windows-msvc" : `${process.arch === "arm64" ? "aarch64" : "x86_64"}-${process.platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}`
 const archive = `kyora-${target}.${WINDOWS ? "zip" : "tar.gz"}`
 const program = WINDOWS ? "kyora.exe" : "kyora"
+/** Path in PowerShell, PATH in Git Bash; a second one in other letters would win or lose by chance */
+const PATH = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
 const shells = (WINDOWS ? ["powershell", "pwsh"] : ["sh", "dash", "bash", "busybox"]).filter((shell) => Bun.which(shell))
 
 let root: string
@@ -98,7 +100,7 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
 
   test("replaces an older kyora, and is quiet when the directory is on PATH", async () => {
     await write(dir(), program, "old", 0o755)
-    const { code, stdout } = await install({ [WINDOWS ? "Path" : "PATH"]: `${dir()}${WINDOWS ? ";" : ":"}${WINDOWS ? process.env.Path ?? process.env.PATH : "/usr/bin:/bin"}` })
+    const { code, stdout } = await install({ [PATH]: `${dir()}${WINDOWS ? ";" : ":"}${WINDOWS ? process.env[PATH] : "/usr/bin:/bin"}` })
     expect(code).toBe(0)
     expect(stdout).toBe(`downloading kyora 2.10.0\nkyora 2.10.0 is installed: ${join(dir(), program)}\n`)
     expect(await installed().text()).not.toBe("old")
