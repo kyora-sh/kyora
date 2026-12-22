@@ -1,6 +1,7 @@
 test/account-images.test.ts
 test/burst.test.ts
 test/capacity.test.ts
+test/cli.test.ts
 test/computer.test.ts
 test/config.test.ts
 test/core.test.ts
@@ -19,6 +20,7 @@ test/macos.test.ts
 test/multipart.test.ts
 test/orgs.test.ts
 test/output-exit.test.ts
+test/platform.test.ts
 test/ports.test.ts
 test/pull-replace.test.ts
 test/push-git.test.ts
@@ -36,6 +38,7 @@ test/sharded.test.ts
 test/shares.test.ts
 test/shell.test.ts
 test/snapshots.test.ts
+test/stalled.test.ts
 test/storage.test.ts
 test/tokens.test.ts
 test/top.test.ts
