@@ -66,6 +66,12 @@ jobs:
             deno) export KYORA_TEST_RUNTIME='["deno","run","-A"]' ;;
           esac
           bun test test/
+      - name: Switch tests as kyora switch
+        if: matrix.runtime == 'bun'
+        working-directory: packages/switch/cli
+        env:
+          KYORA_TEST_SWITCH: kyora
+        run: bun test ./test/
 
   native:
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
