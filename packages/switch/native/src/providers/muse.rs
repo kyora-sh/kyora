@@ -23,9 +23,13 @@ const DISAGREE_NOTE: &str = "auth.json and the macOS keychain hold different Mus
 const UNREADABLE_NOTE: &str = "the macOS keychain holds a Muse login kyora-switch cannot read; it follows the keychain, as Muse does on macOS, and not the login in auth.json";
 
 /// the portal that takes the browser session `web-login` keeps per slot
-pub const PORTAL: Site = Site {
+pub static PORTAL: Site = Site {
     origin: "https://dev.meta.ai",
+    origin_env: "KYORA_MUSE_USAGE_URL",
+    domains: &["dev.meta.ai", "meta.ai"],
+    names: &["llama_dev_sess", "datr", "dpr", "_fbp"],
     session_cookies: &["llama_dev_sess"],
+    probe: "/api/auth/me",
 };
 
 pub struct Muse;
@@ -301,8 +305,8 @@ impl Provider for Muse {
         Some("no quota reported (a login without a subscription, or an API key, has no windows)")
     }
 
-    fn web_session(&self) -> bool {
-        true
+    fn web_session(&self) -> Option<&'static Site> {
+        Some(&PORTAL)
     }
 
     fn locations(&self) -> Vec<String> {
