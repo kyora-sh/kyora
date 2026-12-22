@@ -185,8 +185,10 @@ test("a damaged history line attributes nothing and says so, beside damaged reco
 test("a line cut off by a crash is left out, partial, and what is before it still attributes", async () => {
   m.write(gapsPath(m), claudeWithGap())
   for (const path of [historyPath(m), gapsPath(m)]) {
-    appendFileSync(path, '{"provider":"claude","at":')
+    const whole = m.read(path)
+    m.write(path, `${whole}{"provider":"claude","at":`)
     await counted({ slots: { home: HOME, work: WORK }, unattributed: sum(BEFORE, LATE), skipped: 1 })
+    m.write(path, whole)
   }
 })
 
@@ -239,6 +241,7 @@ test.skipIf(asRoot)("a switch whose history line cannot be written goes through 
   const [work] = times(historyPath(m)) as [number]
   codexUsed(work + 1, failed + 1)
   await codexCounted({ home: 0, work: 1 }, 10, { since: work + 1 })
+  await pause()
   // the next line that gets written ends the gap
   expect((await m.run("codex", "load", "home")).code).toBe(0)
   const again = times(historyPath(m))[1]!
@@ -423,6 +426,7 @@ for (const gaps of [false, true]) {
       const base = gaps ? gapsPath(m) : historyPath(m)
       m.write(`${base}.${uuid(1)}.segment`, gaps ? row(T + 2500) : historyLine("claude", "work", T + 2500))
       m.write(`${base}.${uuid(2)}.segment`, `${row(T + 3000)}${" ".repeat(32 * MiB)}\n${row(T + 4500, retained)}`)
+      switched(m, "claude", "home", T + 3500, 2)
       switched(m, "claude", "home", T + 4900, 2)
       appendFileSync(path, jsonl([claudeReply("still-unknown", T + 4600, 11), claudeReply("recovered", T + 5000, 7)]))
       await counted({ slots: { home: [7, 0, 0, 0], work: WORK }, unattributed: sum(BEFORE, HOME, [11, 0, 0, 0]), skipped: 1 })
