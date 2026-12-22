@@ -16,9 +16,13 @@ pub fn set_note_name(name: &'static str) {
     let _ = NOTE_NAME.set(name);
 }
 
+/// `[kyora]`, or `[kyora-vms]` when run through that alias
+pub fn note_prefix() -> String {
+    format!("[{}]", NOTE_NAME.get().unwrap_or(&"kyora"))
+}
+
 pub fn note(message: impl Display) {
-    let name = NOTE_NAME.get().unwrap_or(&"kyora");
-    let _ = writeln!(io::stderr(), "[{name}] {message}");
+    let _ = writeln!(io::stderr(), "{} {message}", note_prefix());
 }
 
 /// a closed pipe (`kyora vms run … | head`) is not an error: what it did not take is dropped
