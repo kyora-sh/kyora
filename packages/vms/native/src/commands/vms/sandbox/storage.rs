@@ -86,6 +86,12 @@ impl Data {
     }
 }
 
+/// one list of a listing's page; an answer without it doesn't say that there is nothing
+fn listed(page: &Value, name: &str) -> Result<Vec<Value>> {
+    let list = page[name].as_array().cloned();
+    list.ok_or_else(|| refused("incomplete listing", "bad_response"))
+}
+
 async fn read(response: Response) -> Result<Value> {
     response.json().await.map_err(|error| {
         Error::failed(format!(
@@ -143,13 +149,17 @@ impl Storage {
         .into())
     }
 
-    pub async fn json(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+    pub async fn call(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
         let request = self.request(method, path);
         let request = match body {
             Some(body) => request.json(&body),
             None => request,
         };
-        read(self.send(request).await?).await
+        self.send(request).await
+    }
+
+    pub async fn json(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        read(self.call(method, path, body).await?).await
     }
 
     fn object(bucket: &str, key: &str) -> Result<String> {
@@ -278,8 +288,8 @@ impl Storage {
             }
             let path = format!("/v1/storage/buckets/{bucket}/o?{}", query.finish());
             let page = self.json(Method::GET, &path, None).await?;
-            objects.extend(rows(&page, "objects"));
-            prefixes.extend(rows(&page, "prefixes"));
+            objects.extend(listed(&page, "objects")?);
+            prefixes.extend(listed(&page, "prefixes")?);
             cursor = super::text(&page, "cursor").map(str::to_owned);
             if cursor.is_none() || limit.is_some_and(|limit| objects.len() as u64 >= limit) {
                 return Ok(json!({ "objects": objects, "prefixes": prefixes }));

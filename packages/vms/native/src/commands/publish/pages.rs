@@ -249,7 +249,7 @@ impl Pages {
         }
         let made = self
             .storage
-            .json(Method::POST, PATH, Some(json!({ "name": bucket })));
+            .call(Method::POST, PATH, Some(json!({ "name": bucket })));
         match made.await {
             // made by a publish running beside this one
             Err(error) if error.status() == Some(409) => Ok(()),

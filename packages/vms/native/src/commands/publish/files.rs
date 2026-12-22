@@ -161,7 +161,7 @@ pub fn page_files(source: &str) -> Result<Vec<PageFile>> {
         files: Vec::new(),
         bytes: 0,
     };
-    walk.directory(&walk.root.path.clone())?;
+    walk.tree(walk.root.path.clone())?;
     let mut files = walk.files;
     if files.is_empty() {
         return Err(Error::failed(format!("{source} has no files to publish")));
@@ -198,6 +198,25 @@ fn single_file(source: &str, path: PathBuf, stats: &Metadata) -> Result<Vec<Page
     Ok(files)
 }
 
+/// the directories and files in `dir` that may be published, each with whether it is a directory
+fn entries(dir: &Path) -> Result<Vec<(PathBuf, bool)>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(file_error("scandir", dir))? {
+        let entry = entry.map_err(file_error("scandir", dir))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if is_private(&name) {
+            continue;
+        }
+        let path = dir.join(&*name);
+        let kind = entry.file_type().map_err(file_error("lstat", &path))?;
+        if kind.is_dir() || kind.is_file() {
+            found.push((path, kind.is_dir()));
+        }
+    }
+    Ok(found)
+}
+
 struct Walk<'a> {
     source: &'a str,
     /// the directory's real path
@@ -208,19 +227,15 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn directory(&mut self, dir: &Path) -> Result<()> {
-        for entry in std::fs::read_dir(dir).map_err(file_error("scandir", dir))? {
-            let entry = entry.map_err(file_error("scandir", dir))?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if is_private(&name) {
-                continue;
-            }
-            let path = dir.join(&*name);
-            let kind = entry.file_type().map_err(file_error("lstat", &path))?;
-            if kind.is_dir() {
-                self.directory(&path)?;
-            } else if kind.is_file() {
+    /// the tree below `dir` in the order it is listed; one directory is open at a time, however deep it goes
+    fn tree(&mut self, dir: PathBuf) -> Result<()> {
+        let mut left = vec![(dir, true)];
+        while let Some((path, is_dir)) = left.pop() {
+            if is_dir {
+                let mut entries = entries(&path)?;
+                entries.reverse();
+                left.append(&mut entries);
+            } else {
                 self.file(path)?;
             }
         }
@@ -232,7 +247,8 @@ impl Walk<'_> {
         let stats = symlink_metadata(&path).map_err(file_error("lstat", &path))?;
         let real = path.canonicalize().map_err(file_error("realpath", &path))?;
         let there = symlink_metadata(&real).map_err(file_error("lstat", &real))?;
-        if !real.starts_with(&self.top) || file_id(&there) != file_id(&stats) {
+        let is_inside = self.top.parent().is_some() && real.starts_with(&self.top);
+        if !is_inside || file_id(&there) != file_id(&stats) {
             return Err(Error::failed(format!(
                 "{} is not inside {source} any more",
                 path.display()

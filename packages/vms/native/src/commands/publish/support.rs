@@ -101,7 +101,13 @@ fn show(ticket: &Value) {
             shown(&message, "body")
         ));
     }
-    if ticket["nextMessageBefore"].as_f64().unwrap_or(0.0) != 0.0 {
+    let has_older = match &ticket["nextMessageBefore"] {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(before) => before.as_f64() != Some(0.0),
+        Value::String(before) => !before.is_empty(),
+        _ => true,
+    };
+    if has_older {
         println(format_args!(
             "Older messages: kyora support show {} --before {}",
             shown(ticket, "id"),
@@ -140,9 +146,11 @@ pub async fn main(args: &[String]) -> Result<i32> {
             println(line(ticket));
         }
     } else {
-        println(line(&answer["ticket"]));
+        let ticket = answer.get("ticket").filter(|ticket| !ticket.is_null());
+        let ticket = ticket.ok_or_else(|| Error::failed("support: the answer has no ticket"))?;
+        println(line(ticket));
         if words.first() == Some(&"show") {
-            show(&answer["ticket"]);
+            show(ticket);
         }
     }
     Ok(0)

@@ -280,25 +280,29 @@ impl Run {
             .no_hint()
     }
 
-    async fn ask(&self, method: Method, path: &str) -> Result<Value> {
-        self.request(method, path).timeout(SHORT).json().await
+    async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        let mut request = self.request(method, path).timeout(SHORT);
+        if let Some(body) = body {
+            request = request.body_json(body);
+        }
+        let answer: Value = request.json().await?;
+        if answer.is_null() && !self.json {
+            return Err(Error::failed("projects: the answer is empty"));
+        }
+        Ok(answer)
     }
 
-    async fn send(&self, path: &str, body: Value) -> Result<Value> {
-        self.request(Method::POST, path)
-            .timeout(SHORT)
-            .body_json(body)
-            .json()
-            .await
+    async fn get(&self, path: &str) -> Result<Value> {
+        self.ask(Method::GET, path, None).await
     }
 
     async fn project(&self, id: &str) -> Result<Value> {
-        self.ask(Method::GET, &format!("/{}", encode(id))).await
+        self.get(&format!("/{}", encode(id))).await
     }
 
     async fn deployments(&self, project: &str) -> Result<Value> {
         let path = format!("/{}/deployments", encode(project));
-        self.ask(Method::GET, &path).await
+        self.get(&path).await
     }
 
     async fn command(&self, group: &str) -> Result<i32> {
@@ -329,7 +333,7 @@ impl Run {
                 body[field] = value.into();
             }
         }
-        let project = self.send("", body).await?;
+        let project = self.ask(Method::POST, "", Some(body)).await?;
         if self.json {
             print_json(&project);
             return Ok(0);
@@ -343,7 +347,7 @@ impl Run {
     }
 
     async fn list(&self) -> Result<i32> {
-        let answer = self.ask(Method::GET, "").await?;
+        let answer = self.get("").await?;
         if self.json {
             print_json(&answer);
             return Ok(0);
@@ -388,7 +392,7 @@ impl Run {
             }
         }
         let path = format!("/{}", encode(project));
-        let answer = self.ask(Method::DELETE, &path).await?;
+        let answer = self.ask(Method::DELETE, &path, None).await?;
         if self.json {
             print_json(&answer);
         } else {
@@ -436,7 +440,7 @@ impl Run {
         let repo = repo.ok_or_else(|| {
             usage("origin must be a GitHub HTTPS or SSH URL; use kyora link N to select a project")
         })?;
-        let answer = self.ask(Method::GET, "").await?;
+        let answer = self.get("").await?;
         let is_match = |project: &&Value| {
             let name = project["repoFullName"].as_str().unwrap_or_default();
             name.to_lowercase() == repo.to_lowercase()
@@ -469,7 +473,7 @@ impl Run {
             }
         }
         let path = format!("/{}/deployments", encode(&project));
-        let deployment = self.send(&path, body).await?;
+        let deployment = self.ask(Method::POST, &path, Some(body)).await?;
         let id = shown(&deployment, "id");
         match (self.json, follow) {
             (true, true) => output::json(&deployment),
@@ -591,7 +595,7 @@ impl Run {
     /// the deployment as it is now, said when its state is another than `last`
     async fn status(&self, project: &str, id: &str, last: &mut Option<Value>) -> Result<Value> {
         let path = deployment_path(project, id);
-        let deployment = self.ask(Method::GET, &path).await?;
+        let deployment = self.get(&path).await?;
         let state = deployment.get("state").cloned();
         if state != *last {
             if self.json {
