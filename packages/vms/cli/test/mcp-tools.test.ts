@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { readdir, readFile, realpath, rm, truncate } from "node:fs/promises"
 import { join } from "node:path"
-import { kyoraTools } from "../src/mcp-tools"
 import { startFakeCloud, type FakeCloud } from "./support/fake-cloud"
 import { startFakePlatform, TOKEN, type FakeVmd } from "./support/fake-vmd"
 import { cliCommand, KYORA_ENTRY, platformEnv, tempDir, waitFor, write } from "./support/fixtures"
@@ -22,12 +21,6 @@ afterAll(async () => {
   cloud.stop()
   await platform.stop()
   await rm(root, { recursive: true, force: true })
-})
-
-test("the native kyora has the same tools, written the same", async () => {
-  const tools = kyoraTools().map(({ name, title, description, inputSchema, annotations }) => ({ name, title, description, inputSchema, annotations }))
-  const native = await Bun.file(new URL("../../native/src/commands/mcp/tools.json", import.meta.url)).text()
-  expect(native).toBe(`${JSON.stringify(tools, null, 2)}\n`)
 })
 
 function serve(url: string) {
@@ -220,7 +213,8 @@ test("every tool answers with one frame, and nothing else is written to stdout",
     pages_login_url: { name: "tools-page" },
     pages_delete: { name: "tools-page" },
   }
-  expect([...Object.keys(machine), ...Object.keys(account)].sort()).toEqual(kyoraTools().map((tool) => tool.name).sort())
+  const named: Array<{ name: string }> = await Bun.file(join(import.meta.dir, "../../native/src/commands/mcp/tools.json")).json()
+  expect([...Object.keys(machine), ...Object.keys(account)].sort()).toEqual(named.map((tool) => tool.name).sort())
   for (const [url, tools] of [[platform.url, machine], [cloud.url, account]] as const) {
     const requests = Object.entries(tools).map(([name, args]) => ({ method: "tools/call", params: { name, arguments: args } }))
     const { code, stdout, errors } = await talk(url, requests)

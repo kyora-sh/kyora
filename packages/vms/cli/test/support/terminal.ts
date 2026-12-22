@@ -1,11 +1,5 @@
 import { expect } from "bun:test"
-import { cliCommand, ENTRY, transcripts, UNDER_DENO, waitFor } from "./fixtures"
-
-export function stripDenoLineClears(text: string): string {
-  const clear = "\x1b[0G\x1b[2K\x1b[J"
-  while (UNDER_DENO && text.startsWith(clear)) text = text.slice(clear.length)
-  return text
-}
+import { cliCommand, ENTRY, transcripts, waitFor } from "./fixtures"
 
 const driver = `
 import os, pty, sys, json, select, signal, termios, fcntl, struct, time

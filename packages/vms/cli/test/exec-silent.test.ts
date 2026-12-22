@@ -1,6 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { join } from "node:path"
-import { UNDER_NATIVE, waitFor, write } from "./support/fixtures"
+import { waitFor, write } from "./support/fixtures"
 import { failure, stream, useScenarios } from "./support/scenario"
 import { startSilentProxy } from "./support/silent-proxy"
 
@@ -76,9 +76,8 @@ for (const verb of ["exec", "run", "run --out"]) {
   })
 }
 
-// Node and Deno take a pooled connection whatever a request says
 for (const verb of ["exec", "run --out"]) {
-  test.skipIf(!UNDER_NATIVE && Boolean(process.env.KYORA_TEST_RUNTIME))(`${verb}: no request waits for the connection of a refused reattach that went silent`, async () => {
+  test(`${verb}: no request waits for the connection of a refused reattach that went silent`, async () => {
     const attaches: number[] = []
     let silent = Infinity
     const { server, cwd, env, spawn, vms } = await scenario({ intercept: (route) => {

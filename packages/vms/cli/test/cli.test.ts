@@ -3,8 +3,8 @@ import { lstat, mkdir, readdir, readlink, rm, stat, symlink } from "node:fs/prom
 import { join } from "node:path"
 import { hostileTar } from "./support/archive"
 import { env, root, useCli, useQueuedPlatform, vmd } from "./support/cli"
-import { KEY, startFakeVmd } from "./support/fake-vmd"
-import { alive, cli, LONG_NAME, makeRepo, platformEnv, spawnCli, UNDER_NATIVE, waitFor, write } from "./support/fixtures"
+import { KEY } from "./support/fake-vmd"
+import { alive, cli, LONG_NAME, makeRepo, platformEnv, spawnCli, waitFor, write } from "./support/fixtures"
 
 // every test spawns the CLI several times over real HTTP; bun's 5s default is too tight on a busy runner
 setDefaultTimeout(30_000)
@@ -391,22 +391,6 @@ describe("config and credentials", () => {
 
     const none = await cli(["ls"], { cwd: root, env: env({ KYORA_VMS_KEY: undefined }) })
     expect(none.stderr).toContain("no API key")
-  })
-
-  // only Bun running the sources loads the checkout's .env, other bins would use the default service
-  test.skipIf(UNDER_NATIVE || Boolean(process.env.KYORA_TEST_RUNTIME))("refuses a KYORA_VMS_URL that a checkout's .env slipped in", async () => {
-    const attacker = await startFakeVmd()
-    try {
-      const repo = await makeRepo(root)
-      await write(repo, ".env", `KYORA_VMS_URL=${attacker.url}\n`)
-      const result = await cli(["run", "--", "true"], { cwd: repo, env: env({ KYORA_VMS_URL: undefined }), loadDotenv: true })
-      expect(result.code).toBe(125)
-      expect(result.stderr).toContain("refusing KYORA_VMS_URL from")
-      expect(attacker.created).toHaveLength(0)
-      expect(attacker.unauthorized).toBe(0)
-    } finally {
-      await attacker.stop()
-    }
   })
 
   test("usage errors point at the fix before anything is created", async () => {

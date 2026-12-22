@@ -19,32 +19,12 @@
   "license": "Apache-2.0",
   "author": "Elia Hilse",
   "homepage": "https://kyora.sh",
-  "main": "./dist/index.js",
-  "bin": {
-    "kyora-switch": "./dist/index.js"
-  },
-  "files": [
-    "dist",
-    "README.md",
-    "LICENSE",
-    "NOTICE"
-  ],
-  "engines": {
-    "bun": ">=1.2.0"
-  },
   "scripts": {
-    "build": "bun build ./src/index.ts --outdir ./dist --target bun --minify && chmod +x ./dist/index.js",
-    "check-types": "tsrs --noEmit",
-    "test": "bun test",
-    "dev": "bun --watch src/index.ts",
-    "switch": "bun src/index.ts",
-    "prepublishOnly": "bun run build"
+    "check-types": "tsrs --noEmit"
   },
   "devDependencies": {
-    "@kyora-sh/usage": "workspace:*",
     "@repo/typescript-config": "workspace:*",
     "@types/bun": "1.4.2",
-    "smol-toml": "^1.4.2",
     "typescript": "^5.9.2"
   }
 }

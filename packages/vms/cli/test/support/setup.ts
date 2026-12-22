@@ -2,10 +2,6 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-// The opt-in e2e tests (src/e2e, KYORA_E2E=1) are the one exception to the rule below: they run against the real kyora cloud with
-// your own config, so they keep a copy of the environment as it was. Without KYORA_E2E=1 nothing is kept.
-if (process.env.KYORA_E2E === "1") (globalThis as Record<symbol, unknown>)[Symbol.for("kyora.e2e.env")] = Object.freeze({ ...process.env })
-
 /**
  * No test may read the developer's real ~/.config/kyora-vms/env or reach the real
  * host with the real key: HOME and XDG_CONFIG_HOME point at a throwaway, and the

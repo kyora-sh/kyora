@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { chmod, copyFile, mkdir, readdir, rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { cliCommand, KYORA_ENTRY, sh, tempDir, UNDER_NATIVE, waitFor, write } from "./support/fixtures"
+import { cliCommand, KYORA_ENTRY, sh, tempDir, waitFor, write } from "./support/fixtures"
 import { terminal } from "./support/terminal"
 
 const NEW = "#!/bin/sh\necho 99.0.0\n"
@@ -60,7 +60,7 @@ async function run(program: string, args: string[], extra: Record<string, string
   return { code, stdout, stderr }
 }
 
-describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
+describe("kyora update", () => {
   test("a script install is replaced in place, once the checksum matches", async () => {
     const program = await install(".local/bin/kyora")
     const { stdout: version } = await run(program, ["--version"])

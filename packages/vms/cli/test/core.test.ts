@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { UNDER_DENO, waitFor } from "./support/fixtures"
+import { waitFor } from "./support/fixtures"
 import { notes, useScenarios } from "./support/scenario"
 import { terminal } from "./support/terminal"
 
@@ -60,14 +60,13 @@ test("the deadline of a restarting server's retries covers a listing still arriv
   expect(await stalledListing(200)).not.toContain("403")
 }, 45_000)
 
-// Deno leaves the question unanswered and ends, so there the TypeScript CLI exits 0
 test("Ctrl-D at the question of rm --all is no answer: the command fails and nothing is destroyed", async () => {
   const { server, env, cwd, vms } = await scenario()
   expect((await vms("create")).code).toBe(0)
   const term = terminal(["rm", "--all"], env, cwd)
   await term.see("destroy all")
   term.type("\x04")
-  expect(await term.done).toBe(UNDER_DENO ? 0 : 125)
+  expect(await term.done).toBe(125)
   expect(server.requests.filter((route) => route.startsWith("DELETE "))).toEqual([])
 })
 

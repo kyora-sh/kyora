@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import { TOKEN } from "./support/fake-vmd"
 import { cliCommand, KYORA_ENTRY, waitFor } from "./support/fixtures"
 import { failure, useScenarios } from "./support/scenario"
-import { stripDenoLineClears } from "./support/terminal"
 
 const scenario = useScenarios()
 const sample = (at: number) => ({
@@ -135,7 +134,7 @@ print(json.dumps([os.waitstatus_to_exitcode(status), termios.tcgetattr(slave) ==
     expect(code, err).toBe(0)
     const [exit, restored, text] = JSON.parse(out)
     expect(restored).toBe(true)
-    expect(stripDenoLineClears(text)).toStartWith("\x1b[?1049h\x1b[?25l")
+    expect(text).toStartWith("\x1b[?1049h\x1b[?25l")
     expect(text).toContain("\x1b[0m\x1b[?25h\x1b[?1049l")
     if (action === "error") {
       expect(exit).toBe(125)

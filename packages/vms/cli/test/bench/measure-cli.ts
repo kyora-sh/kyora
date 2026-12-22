@@ -22,9 +22,8 @@ const root = join(import.meta.dir, "..", "..")
 const MiB = 1024 * 1024
 
 const runtimes: Record<string, string[]> = {
-  bun: [process.execPath, "--no-env-file", join(root, "src", "kyora.ts")],
   node: ["node", join(root, "dist", "kyora.js")],
-  "bun-dist": [process.execPath, "--no-env-file", join(root, "dist", "kyora.js")],
+  bun: [process.execPath, "--no-env-file", join(root, "dist", "kyora.js")],
 }
 if (process.env.KYORA_NATIVE) runtimes.native = [process.env.KYORA_NATIVE]
 

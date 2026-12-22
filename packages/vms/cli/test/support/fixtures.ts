@@ -4,15 +4,13 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { KEY, TOKEN } from "./fake-vmd"
 
-export const ENTRY = join(import.meta.dir, "..", "..", "src", "index.ts")
-/** the `kyora` bin; `kyora vms <args…>` is what ENTRY (`kyora-vms`) runs */
-export const KYORA_ENTRY = join(import.meta.dir, "..", "..", "src", "kyora.ts")
+/** the CLI's two names: `kyora vms <args…>` is what `kyora-vms <args…>` runs */
+export const ENTRY = "kyora-vms"
+export const KYORA_ENTRY = "kyora"
 
 const native = process.env.KYORA_TEST_BIN && resolve(process.env.KYORA_TEST_BIN)
 /** what runs KYORA_TEST_BIN when that is a script: ["node"] for npm's dist/kyora.js */
 const runtime: string[] = native && process.env.KYORA_TEST_RUNTIME ? JSON.parse(process.env.KYORA_TEST_RUNTIME) : []
-export const UNDER_NATIVE = Boolean(native)
-export const UNDER_DENO = !UNDER_NATIVE && (process.env.KYORA_TEST_RUNTIME ?? "").includes("deno")
 
 let alias: string | undefined
 
@@ -26,14 +24,12 @@ function nativeAlias(bin: string): string {
   return alias
 }
 
-/** KYORA_TEST_BIN when given, else Bun on source */
-export function cliCommand(entry = ENTRY, loadDotenv = false): string[] {
-  if (native) {
-    // the runtime by its full path: some tests narrow PATH (no git) for the CLI they start
-    const [bin, ...flags] = runtime
-    return [...(bin ? [Bun.which(bin) ?? bin, ...flags] : []), entry === ENTRY ? nativeAlias(native) : native]
-  }
-  return [process.execPath, ...(loadDotenv ? [] : ["--no-env-file"]), entry]
+/** starts the kyora under test */
+export function cliCommand(entry = ENTRY): string[] {
+  if (!native) throw new Error("set KYORA_TEST_BIN to the kyora to test: cargo build -p kyora-cli, then KYORA_TEST_BIN=../../../target/debug/kyora bun test")
+  // the runtime by its full path: some tests narrow PATH (no git) for the CLI they start
+  const [bin, ...flags] = runtime
+  return [...(bin ? [Bun.which(bin) ?? bin, ...flags] : []), entry === ENTRY ? nativeAlias(native) : native]
 }
 
 /**
@@ -120,9 +116,7 @@ export interface CliOptions {
   /** replaces the default URL/key env entirely when given */
   env?: Record<string, string | undefined>
   stdin?: string
-  /** run without --no-env-file, the way `bun src/index.ts` would */
-  loadDotenv?: boolean
-  /** the script to run instead of ENTRY */
+  /** the name to run it by instead of ENTRY */
   entry?: string
 }
 
@@ -141,7 +135,7 @@ export function platformEnv(url: string, extra: Record<string, string | undefine
 
 export function spawnCli(args: string[], options: CliOptions & { env: Record<string, string | undefined> }) {
   const proc = Bun.spawn({
-    cmd: [...(options.nohup ? ["nohup"] : []), ...cliCommand(options.entry, options.loadDotenv), ...args],
+    cmd: [...(options.nohup ? ["nohup"] : []), ...cliCommand(options.entry), ...args],
     cwd: options.cwd,
     env: Object.fromEntries(Object.entries(options.env).filter(([, value]) => value !== undefined)) as Record<string, string>,
     stdin: options.stdin !== undefined ? Buffer.from(options.stdin) : "ignore",

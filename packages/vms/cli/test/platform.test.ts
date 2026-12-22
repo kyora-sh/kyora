@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { mkdir, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { KEY, MINTED, startFakePlatform, startFakeVmd, TOKEN, type FakeVmd } from "./support/fake-vmd"
-import { baseEnv, cli, makeRepo, platformEnv, rssOf, spawnCli, tempDir, transcripts, UNDER_DENO, waitFor, write } from "./support/fixtures"
+import { baseEnv, cli, makeRepo, platformEnv, rssOf, spawnCli, tempDir, transcripts, waitFor, write } from "./support/fixtures"
 
 // real processes over real HTTP, and a login that polls once a second
 setDefaultTimeout(30_000)
@@ -138,8 +138,7 @@ describe("pushing to kyora cloud", () => {
     expect(cloud.destroyed).toHaveLength(1)
   })
 
-  // under Deno a part goes as bytes fetch copies (a stream body would lose its Content-Length there)
-  test.skipIf(UNDER_DENO)("a large push holds the parts in flight in memory, not the upload", async () => {
+  test("a large push holds the parts in flight in memory, not the upload", async () => {
     const partSize = 8 * MiB
     cloud.options.partSize = partSize
     const { dir, data } = await bigDir(320 * MiB)
