@@ -89,6 +89,7 @@ function fake(options: FakeOptions): Fake {
     exec: async (_id: string, request: ExecRequest) => (options.exec ?? (() => exit(0)))(request),
     attach: async () => (options.attach ?? (() => Promise.reject(new ApiError("gone", 404, "exec_not_found"))))(),
     execExited: () => {},
+    useOnlyNewConnections: () => {},
     download: async () => options.download(++state.downloads),
     get: async (id: string, signal?: AbortSignal) => {
       state.looks++

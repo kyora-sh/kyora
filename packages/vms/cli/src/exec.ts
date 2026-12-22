@@ -525,11 +525,12 @@ function streamSignal(signal?: AbortSignal): { signal: AbortSignal; close: () =>
  * Why the sandbox ended, in its machine's words (`sandbox <id> is gone (<why>)`), when a look at it is
  * answered so: the 404's `ended`, or from a server that predates it, its message. Null otherwise. Any
  * other 404 proves nothing: a scoped token or a region that no longer covers a live sandbox says only
- * "no such sandbox", and so does a kyora-vmd that forgot one.
+ * "no such sandbox", and so does a kyora-vmd that forgot one. The connection is closed, so that none
+ * is left idle beside a stream.
  */
 export async function sandboxEnded(api: VmsClient, id: string, signal?: AbortSignal): Promise<string | null> {
   try {
-    await api.get(id, signal)
+    await api.get(id, signal, { fresh: true })
     return null
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404) return null
@@ -646,6 +647,7 @@ export async function runExec(
       }
       if (ending.kind === "error") return ended({ code: FAILED, exit: null, error: relay.error })
       if (ending.kind === "gone") return ended({ code: FAILED, exit: null, error: `${ending.message}; its stream stayed open with nothing from the sandbox for ${formatMs(policy.idleMs)}`, lost: true, gone: ending.message })
+      api.useOnlyNewConnections()
       const execId = relay.execId
       if (!execId) {
         // without an id there is nothing to reattach to: a plain exec, or one whose first line never came
