@@ -100,7 +100,10 @@ async fn serve() -> Result<i32> {
             biased;
             () = &mut signalled => break,
             read = input.read_until(b'\n', &mut line) => {
-                is_open = read.is_ok() && line.ends_with(b"\n");
+                if read.is_err() {
+                    break;
+                }
+                is_open = line.ends_with(b"\n");
                 let mut text = String::from_utf8_lossy(&line);
                 if is_first && let Some(rest) = text.strip_prefix('\u{feff}') {
                     text = rest.to_owned().into();
