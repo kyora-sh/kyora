@@ -1,7 +1,7 @@
 use super::config::{Config, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, is_cloud, origin_of};
 use super::output::{Error, Result};
 use super::units::parse_time;
-use kyora_switch::json::{number, stringify};
+use kyora_switch::json::{self, compact, number, parse};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Body, Method, Response};
 use serde::de::DeserializeOwned;
@@ -242,7 +242,7 @@ pub async fn api_error(
         ..ApiError::default()
     };
     let mut message = None;
-    if let Ok(body) = serde_json::from_str::<Value>(&text) {
+    if let Some(body) = parse(&text) {
         let field = |name: &str| body.get(name).and_then(Value::as_str);
         error.code = field("error").map(str::to_owned);
         if status == 404 {
@@ -352,13 +352,10 @@ pub fn detail(error: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// a body that broke off or was not JSON
-fn unread(action: &str, error: reqwest::Error) -> ApiError {
-    let message = format!(
-        "{action}: the answer could not be read ({})",
-        detail(&error)
-    );
+fn unread(action: &str, error: &(dyn std::error::Error + 'static)) -> ApiError {
+    let message = format!("{action}: the answer could not be read ({})", detail(error));
     ApiError {
-        transport: transport_code(&error),
+        transport: transport_code(error),
         partial: true,
         ..ApiError::new(message, 0, None)
     }
@@ -685,7 +682,7 @@ impl<'a> Request<'a> {
         if let Some(json) = &self.json {
             request = request
                 .header("content-type", "application/json")
-                .body(stringify(json, 0));
+                .body(compact(json));
         } else if let Some((body, content_type)) = self.body.take() {
             request = request.header("content-type", content_type).body(body);
         }
@@ -772,6 +769,13 @@ async fn until_cancelled<T>(
     }
 }
 
+/// an answer's JSON, as `response.json()` reads it
+pub async fn body<T: DeserializeOwned>(
+    response: Response,
+) -> Result<T, Box<dyn std::error::Error + Send + Sync>> {
+    Ok(json::read(&response.bytes().await?)?)
+}
+
 /// an answer's body, which a cancelled call does not wait for
 pub async fn read_json<T: DeserializeOwned>(
     action: &str,
@@ -779,10 +783,9 @@ pub async fn read_json<T: DeserializeOwned>(
     cancel: Option<&CancellationToken>,
 ) -> Result<T> {
     until_cancelled(cancel, async {
-        response
-            .json()
+        body(response)
             .await
-            .map_err(|error| Error::from(unread(action, error)))
+            .map_err(|error| Error::from(unread(action, &*error)))
     })
     .await
 }

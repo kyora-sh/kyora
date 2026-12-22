@@ -1,4 +1,6 @@
 use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::borrow::Cow;
 use std::iter::repeat_n;
 
 pub use serde_json::{Map, Value, json};
@@ -15,6 +17,16 @@ pub fn parse(text: &str) -> Option<Value> {
         Err(_) if text.contains("\\u") => serde_json::from_str(&keep_halves(text)).ok(),
         Err(_) => None,
     }
+}
+
+/// [`parse`] into any type, with the error of what is no JSON
+pub fn read<T: DeserializeOwned>(text: &[u8]) -> serde_json::Result<T> {
+    serde_json::from_slice(text).or_else(|error| {
+        let value = parse(&String::from_utf8_lossy(text));
+        value
+            .and_then(|value| serde_json::from_value(value).ok())
+            .ok_or(error)
+    })
 }
 
 /// the document as an object; an array counts as an empty one, as nothing is ever looked up in it
@@ -147,15 +159,27 @@ fn write(out: &mut String, value: &Value, indent: usize, depth: usize) {
     }
 }
 
+fn is_half(c: char) -> bool {
+    (HALVES + 0xd800..HALVES + 0xe000).contains(&(c as u32))
+}
+
+/// text as JavaScript writes it out: a half [`parse`] kept becomes the replacement character
+pub fn lossy(text: &str) -> Cow<'_, str> {
+    if text.contains(is_half) {
+        text.replace(is_half, "\u{fffd}").into()
+    } else {
+        text.into()
+    }
+}
+
 /// the halves [`parse`] kept, as the escapes they were
 fn escape_halves(text: String) -> String {
-    let half = |c: char| (HALVES + 0xd800..HALVES + 0xe000).contains(&(c as u32));
-    if !text.contains(half) {
+    if !text.contains(is_half) {
         return text;
     }
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if half(c) {
+        if is_half(c) {
             out.push_str(&format!("\\u{:04x}", c as u32 - HALVES));
         } else {
             out.push(c);
@@ -289,6 +313,18 @@ mod tests {
         let printed =
             "\"\\u0001\\b\\f\\n\\r\\t\\u001f\u{7f}\u{2028}\\\"\\\\/\u{e9}\u{1f600}\u{10d83d}\"";
         assert_eq!(stringify(&text, 0), printed);
+    }
+
+    #[test]
+    fn a_half_becomes_the_replacement_character_in_text() {
+        let value: Value = read(br#"["a\ud83d", "\ud83d\ude00", "\ude00b"]"#).unwrap();
+        let text = |at: usize| lossy(value[at].as_str().unwrap());
+        assert_eq!(
+            [text(0), text(1), text(2)],
+            ["a\u{fffd}", "\u{1f600}", "\u{fffd}b"]
+        );
+        assert_eq!(compact(&value), "[\"a\\ud83d\",\"\u{1f600}\",\"\\ude00b\"]");
+        assert!(read::<Value>(b"[1").is_err());
     }
 
     #[test]

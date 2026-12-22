@@ -1,5 +1,5 @@
 use super::client::ApiError;
-use kyora_switch::json::stringify;
+use kyora_switch::json::{compact, lossy, pretty};
 use serde::Serialize;
 use std::fmt::{self, Display};
 use std::io::{self, BufRead, Write};
@@ -23,13 +23,20 @@ pub fn note_prefix() -> String {
 }
 
 pub fn note(message: impl Display) {
-    let _ = writeln!(io::stderr(), "{} {message}", note_prefix());
+    let _ = writeln!(
+        io::stderr(),
+        "{} {}",
+        note_prefix(),
+        lossy(&message.to_string())
+    );
 }
 
 /// a closed pipe (`kyora vms run … | head`) is not an error: what it did not take is dropped
 pub fn print(text: impl Display) {
     let mut stdout = io::stdout().lock();
-    let _ = write!(stdout, "{text}").and_then(|()| stdout.flush());
+    let _ = stdout
+        .write_all(lossy(&text.to_string()).as_bytes())
+        .and_then(|()| stdout.flush());
 }
 
 pub fn println(text: impl Display) {
@@ -38,17 +45,17 @@ pub fn println(text: impl Display) {
 
 /// one compact line
 pub fn json(value: &impl Serialize) {
-    println(stringify(value, 0));
+    println(compact(value));
 }
 
 /// one pretty-printed document, for the commands that are not event streams
 pub fn print_json(value: &impl Serialize) {
-    println(stringify(value, 2));
+    println(pretty(value));
 }
 
 /// columns padded to their widest cell, counted as JavaScript counts a string's length
 pub fn table(rows: &[Vec<String>]) {
-    let width = |cell: &str| cell.encode_utf16().count();
+    let width = |cell: &str| lossy(cell).encode_utf16().count();
     let columns = rows.first().map_or(0, Vec::len);
     let widths: Vec<usize> = (0..columns)
         .map(|column| {
