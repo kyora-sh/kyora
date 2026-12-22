@@ -3,7 +3,9 @@ mod keys;
 mod session;
 mod terminal;
 
+use super::exec::remote_path;
 use super::options::{create_spec, parse_env, wait_seconds};
+use super::stream::{self, Command};
 use super::{Ctx, usage};
 use crate::core::args::Values;
 use crate::core::client::{Api, SHORT, encode, sandbox_path};
@@ -35,29 +37,6 @@ fn clipboard(values: &Values) -> bool {
 fn cwd(values: &Values) -> Result<Option<String>> {
     let given = values.text("cwd").filter(|cwd| !cwd.is_empty());
     given.map(remote_path).transpose()
-}
-
-/// a path in the sandbox: relative to /work, and never outside it or /tmp
-fn remote_path(path: &str) -> Result<String> {
-    let mut parts = if path.starts_with('/') {
-        Vec::new()
-    } else {
-        vec!["work"]
-    };
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => drop(parts.pop()),
-            part => parts.push(part),
-        }
-    }
-    if matches!(parts.first(), Some(&("work" | "tmp"))) {
-        Ok(format!("/{}", parts.join("/")))
-    } else {
-        Err(Error::failed(format!(
-            "{path}: sandbox paths live under /work (or /tmp)"
-        )))
-    }
 }
 
 pub async fn shell(ctx: &Ctx) -> Result<i32> {
@@ -311,12 +290,11 @@ pub async fn new(ctx: &Ctx) -> Result<i32> {
         spec.insert("name".into(), name.into());
     }
     let window = ctx.tail.clone().map(|cmd| Window { cmd, cwd, env });
-    if !terminal::is_terminal() {
-        return Err(if window.is_none() {
-            Error::failed("new needs a terminal; use new -- <cmd…> or create")
-        } else {
-            Error::not_native("kyora vms new -- <cmd…> without a terminal")
-        });
+    let interactive = terminal::is_terminal();
+    if !interactive && window.is_none() {
+        return Err(Error::failed(
+            "new needs a terminal; use new -- <cmd…> or create",
+        ));
     }
     let sandbox = {
         let interrupt = Interrupt::new();
@@ -340,28 +318,34 @@ pub async fn new(ctx: &Ctx) -> Result<i32> {
         }
         created?
     };
-    enter(ctx, &sandbox, window).await
+    match window {
+        Some(window) if !interactive => run(&ctx.api, &sandbox, window).await,
+        window => enter(ctx, &sandbox, window).await,
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sandbox_paths_stay_under_work_and_tmp() {
-        for (path, expected) in [
-            ("app", Some("/work/app")),
-            (".", Some("/work")),
-            ("/work/", Some("/work")),
-            ("/work//a/./b/../c/", Some("/work/a/c")),
-            ("/tmp/x", Some("/tmp/x")),
-            ("../tmp/x", Some("/tmp/x")),
-            ("/", None),
-            ("..", None),
-            ("/workspace", None),
-            ("/work/../etc", None),
-        ] {
-            assert_eq!(remote_path(path).ok().as_deref(), expected, "{path}");
+/// without a terminal, a new sandbox's command runs as `exec` runs one, and the sandbox stays
+async fn run(api: &Api, sandbox: &Value, window: Window) -> Result<i32> {
+    let command = Command {
+        cmd: window.cmd,
+        cwd: window.cwd,
+        env: window.env,
+        ..Command::default()
+    };
+    let interrupt = Interrupt::new();
+    let options = stream::Options {
+        cancel: Some(interrupt.token()),
+        ..stream::Options::default()
+    };
+    let code = match stream::run(api, id_of(sandbox), command, options).await {
+        Ok(outcome) => {
+            if let Some(error) = outcome.error {
+                note(error);
+            }
+            outcome.code
         }
-    }
+        Err(error) => interrupt.code().ok_or(error)?,
+    };
+    note(session::back_in(label_of(sandbox)));
+    Ok(code)
 }
