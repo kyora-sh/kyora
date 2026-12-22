@@ -187,6 +187,53 @@ print(json.dumps({"before": before, "raw": raw, "after": after, "code": os.waits
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  test("in a real pty: shell, attach and new leave every mode of the terminal as they found it", async () => {
+    if (!Bun.which("python3")) return
+    vmd = await startFakePlatform({ ttyKeepaliveMs: 200 })
+    const root = await realpath(await tempDir("shell-modes"))
+    try {
+      const env = platformEnv(vmd.url)
+      const id = (await cli(["create"], { cwd: root, env })).stdout.trim()
+      // the script keeps the terminal open itself: closed by its last user, it could lose what the CLI left on it
+      const script = `
+import os, pty, sys, termios, time, json, select, signal
+master, slave = pty.openpty()
+before = termios.tcgetattr(slave)
+pid = os.fork()
+if pid == 0:
+    os.close(master)
+    for fd in range(3):
+        os.dup2(slave, fd)
+    os.execvpe(sys.argv[1], sys.argv[1:], os.environ)
+seen = b""
+raw = None
+deadline = time.time() + 15
+while True:
+    if select.select([master], [], [], 0.02)[0]:
+        seen += os.read(master, 65536)
+    if raw is None and b"\\x1b[2J" in seen:
+        raw = not termios.tcgetattr(slave)[3] & termios.ICANON
+        os.write(master, b"\\r~.")
+    done, status = os.waitpid(pid, os.WNOHANG)
+    if done:
+        break
+    if time.time() > deadline:
+        os.kill(pid, signal.SIGKILL)
+        deadline += 60
+print(json.dumps({"code": os.waitstatus_to_exitcode(status), "raw": raw, "before": repr(before), "after": repr(termios.tcgetattr(slave))}))
+`
+      for (const args of [["shell", id], ["attach", id], ["new"]]) {
+        const proc = Bun.spawn(["python3", "-c", script, ...cliCommand(), ...args], { cwd: root, env: Object.fromEntries(Object.entries({ ...env, TERM: "xterm-256color" }).filter(([, value]) => value !== undefined)) as Record<string, string>, stdout: "pipe", stderr: "pipe" })
+        const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+        expect([args[0], await proc.exited, err]).toEqual([args[0], 0, ""])
+        const report = JSON.parse(out) as { code: number; raw: boolean | null; before: string; after: string }
+        expect([args[0], report.code, report.raw, report.after]).toEqual([args[0], 0, true, report.before])
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })
 
 const TERMINAL_RESET = "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b>\x1b[?25h\x1b[0m\r\n"
