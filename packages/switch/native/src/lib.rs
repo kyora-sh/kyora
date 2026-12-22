@@ -22,6 +22,7 @@ mod renewal;
 mod store;
 mod sync;
 mod types;
+mod web_session;
 
 /// runs `kyora switch` with the arguments after its name, naming itself `name` in help and hints
 pub fn run(args: Vec<String>, name: &str) -> i32 {

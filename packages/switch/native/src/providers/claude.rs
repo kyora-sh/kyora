@@ -215,9 +215,9 @@ impl Provider for Claude {
         Ok(None)
     }
 
-    fn quota(&self, snapshot: &Snapshot, _slot: Option<&str>) -> Quota {
+    fn quota(&self, snapshot: &Snapshot, _slot: Option<&str>) -> Result<Quota> {
         let oauth = oauth(snapshot).unwrap_or_default();
-        text(oauth.get("accessToken")).and_then(claude_usage).into()
+        Ok(text(oauth.get("accessToken")).and_then(claude_usage).into())
     }
 
     fn expiry(&self, snapshot: &Snapshot) -> Option<f64> {
