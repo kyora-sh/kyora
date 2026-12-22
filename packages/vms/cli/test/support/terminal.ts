@@ -11,14 +11,18 @@ const driver = `
 import os, pty, sys, json, select, signal, termios, fcntl, struct, time
 def resize(fd, cols, rows):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+# the CLI starts once its terminal's modes are read
+go, start = os.pipe()
 pid, fd = pty.fork()
 if pid == 0:
     resize(0, int(sys.argv[1]), 30)
+    os.read(go, 1)
     os.execvpe(sys.argv[2], sys.argv[2:], os.environ)
 def modes():
     attrs = termios.tcgetattr(fd)
     return [bool(attrs[3] & flag) for flag in (termios.ICANON, termios.ECHO, termios.ISIG)]
 before = modes()
+os.write(start, b"1")
 raw = False
 deadline = time.monotonic() + 18
 buf = b""
