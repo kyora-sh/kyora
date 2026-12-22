@@ -136,6 +136,7 @@ async fn a_device_poll_tells_every_answer_apart() {
 
     // a server that means it ends the login
     for (status, error) in [
+        (200, "slow_down"),
         (428, "authorization_pending"),
         (429, "slow_down"),
         (410, "slow_down"),
@@ -533,6 +534,24 @@ async fn credentials_go_up_and_come_back() {
             "POST /v1/credentials/claude/main/return",
         ]
     );
+}
+
+#[tokio::test]
+async fn a_credential_goes_up_once_though_its_answer_broke_off() {
+    let lost = Reply {
+        cut: Some(1),
+        ..Reply::json(200, json!({"version": 3}))
+    };
+    let server = Script::new([lost]).await;
+    let client = server.fake.client();
+    let request = PutCredentialRequest {
+        expect_version: Some(2),
+        ..Default::default()
+    };
+    let credentials = client.credentials();
+    let put = credentials.put("claude", "main", request, call()).await;
+    assert_eq!(put.unwrap_err().code, "network_error");
+    assert_eq!(server.asked().len(), 1);
 }
 
 #[tokio::test]

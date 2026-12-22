@@ -49,7 +49,7 @@ pub struct CreateDeploymentRequest {
 }
 
 #[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Deployment {
     pub id: String,
@@ -72,6 +72,7 @@ pub struct Deployment {
     pub logs_ready: Option<bool>,
     pub log_tail: Option<String>,
 }
+redacted_debug!(Deployment);
 
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

@@ -116,11 +116,11 @@ pub struct DesktopShare {
     pub expires_at: String,
 }
 
-redacted_debug!(Desktop, DesktopShare);
+redacted_debug!(Desktop, DesktopShare, Screenshot);
 
 /// sizes in pixels; 0 when the server did not say
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Screenshot {
     pub png: Bytes,
     pub width: u32,

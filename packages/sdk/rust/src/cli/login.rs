@@ -122,7 +122,8 @@ impl DeviceLogin {
             Err(error) => return waiting(error),
         };
         if answer["error"] == "slow_down" {
-            return Ok(DevicePoll::SlowDown);
+            let text = answer.to_string();
+            return waiting(Error::response(&self.0, OP, 200, None, text.as_bytes()));
         }
         match serde_json::from_value::<DeviceGrant>(answer) {
             Ok(grant) if !grant.token.is_empty() => Ok(DevicePoll::Approved(grant)),
@@ -146,8 +147,8 @@ fn waiting(error: Error) -> Result<DevicePoll> {
                 DevicePoll::Expired { message }
             })
         }
-        410 | 428 | 429 if error.refused => Err(error),
-        410 | 429 => Ok(DevicePoll::SlowDown),
+        200 | 410 | 428 | 429 if error.refused => Err(error),
+        200 | 410 | 429 => Ok(DevicePoll::SlowDown),
         428 => Ok(DevicePoll::Pending),
         _ => Err(error),
     }

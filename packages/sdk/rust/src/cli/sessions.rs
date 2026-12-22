@@ -1,5 +1,5 @@
 use super::patient;
-use crate::{ByteStream, CallOptions, Client, Input, Result};
+use crate::{ByteStream, CallOptions, Client, Input, Result, RetryOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -240,13 +240,15 @@ impl Credentials<'_> {
         let list: List = self.0.json("listCredentials", input, patient(call)).await?;
         Ok(list.credentials)
     }
+    /// Sent once: what broke off may have been stored, and `expect_version` is then out of date.
     pub async fn put(
         &self,
         provider: &str,
         name: &str,
         request: PutCredentialRequest,
-        call: CallOptions,
+        mut call: CallOptions,
     ) -> Result<Credential> {
+        call.retry = Some(RetryOptions::DISABLED);
         let input = slot(provider, name).json(request)?;
         self.0.json("putCredential", input, patient(call)).await
     }
