@@ -160,10 +160,11 @@ async fn unpack(
     let to = to.to_owned();
     let _dropped = EndOnDrop(stop.clone());
     let mut gave_up = false;
+    let ended = stop.clone();
     let mut work = tokio::task::spawn_blocking(move || {
         let archive =
             Decompressor::new(body).map_err(|error| Failure::Archive(TarError::Read(error)))?;
-        extract(archive, &to, &mut rename, check.as_ref())
+        extract(Stoppable(archive, ended), &to, &mut rename, check.as_ref())
     });
     let result = tokio::select! {
         biased;
@@ -182,6 +183,18 @@ async fn unpack(
         failure,
         result,
     })
+}
+
+/// an archive that fails as soon as nobody waits for it, whatever of it has already arrived
+struct Stoppable<R>(R, kyora::CancellationToken);
+
+impl<R: Read> Read for Stoppable<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.1.is_cancelled() {
+            return Err(io::Error::other("given up"));
+        }
+        self.0.read(buffer)
+    }
 }
 
 /// ends a body when what unpacks it is dropped, and with it the thread that reads it
@@ -226,7 +239,8 @@ impl Pull<'_> {
         let layout = layout(self.path);
         let check = self.options.check.clone();
         let done = unpack(download.body, self.to, layout, check, &stop, give_up()).await?;
-        if done.gave_up {
+        // what was whole by then is a finished pull
+        if done.gave_up && (done.result.is_err() || done.failure.is_some()) {
             return Err(Error::Interrupted);
         }
         // whatever the extractor (or zstd) made of a body that broke off, the break is what happened
@@ -511,33 +525,44 @@ pub async fn extract_tar(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tar;
     use super::*;
 
     #[tokio::test]
-    async fn a_dropped_pull_ends_the_extraction_that_reads_it() {
-        let alive = Arc::new(());
+    async fn a_dropped_pull_writes_nothing_more() {
+        let mut archive = Vec::new();
+        for name in ["a", "b"] {
+            let header = tar::Header {
+                name,
+                kind: tar::Kind::File,
+                link: "",
+                mode: 0o644,
+                size: 0,
+                mtime: 0,
+            };
+            tar::write_header(&mut archive, &header).unwrap();
+        }
+        tar::write_end(&mut archive).unwrap();
+        let (dropped, wait) = std::sync::mpsc::channel::<()>();
+        let (wait, alive) = (Mutex::new(wait), Arc::new(()));
         let held = alive.clone();
         let check: Check = Arc::new(move || {
-            let _ = &held;
+            let _ = (&held, lock(&wait).recv());
             Ok(())
         });
-        let stop = kyora::CancellationToken::new();
-        let ended = stop.clone();
-        let body = futures::stream::pending().take_until(async move { ended.cancelled().await });
+        let body = Box::pin(futures::stream::iter([Ok(archive.into())]));
         let dir = tempfile::tempdir().unwrap();
+        let stop = kyora::CancellationToken::new();
         let name = |name: &str| name.to_owned();
         let never = std::future::pending();
-        let pull = unpack(Box::pin(body), dir.path(), name, Some(check), &stop, never);
+        let pull = unpack(body, dir.path(), name, Some(check), &stop, never);
         let short = Duration::from_millis(50);
         assert!(tokio::time::timeout(short, pull).await.is_err());
-        let gone = async {
-            while Arc::strong_count(&alive) > 1 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(5), gone)
-            .await
-            .unwrap();
+        drop(dropped);
+        while Arc::strong_count(&alive) > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -569,7 +594,7 @@ mod tests {
                 &["./src/main.rs", "Cargo.toml"],
             ),
             ("/tmp/log.txt", &["tmp/log.txt"], &["tmp/log.txt"]),
-            // never a way around the safety checks: a hostile name stays hostile
+            // a name the extractor refuses stays as it is
             (
                 "/work/target/app",
                 &["../escape", "target/app"],

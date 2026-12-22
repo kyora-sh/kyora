@@ -119,6 +119,7 @@ test("an upload answered with something that is no JSON fails and is not sent ag
   const { done, dir } = await push()
   expect((await done).code).toBe(125)
   expect(cloud.multipart).toHaveLength(1)
+  expect(cloud.requests.filter((request) => request.endsWith("/complete"))).toHaveLength(1)
 
   let puts = 0
   const vmd = await startFakeVmd({
