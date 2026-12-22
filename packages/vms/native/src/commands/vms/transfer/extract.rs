@@ -148,16 +148,67 @@ fn link_or_copy(
     Ok(())
 }
 
-/// makes room for an entry: what is there is removed, never written through
-fn clear(target: &Path) -> Outcome {
-    match std::fs::symlink_metadata(target) {
-        Ok(found) if found.is_dir() => Err(Refusal::Failed(format!(
-            "{} is a directory",
-            target.display()
-        ))),
-        Ok(_) => Ok(std::fs::remove_file(target)?),
-        Err(_) => Ok(()),
+/// Makes an entry under a name of its own next to `target` and moves it there once it is whole: what was there stays until
+/// then. A move replaces an existing symlink, it never writes through it.
+fn replace(target: &Path, make: impl FnOnce(&Path) -> Outcome) -> Outcome {
+    if std::fs::symlink_metadata(target).is_ok_and(|found| found.is_dir()) {
+        let why = format!("{} is a directory", target.display());
+        return Err(Refusal::Failed(why));
     }
+    let path = target.with_file_name(format!(".kyora-{}", uuid::Uuid::new_v4()));
+    let done =
+        make(&path).and_then(|()| move_over(&path, target, |from, to| std::fs::rename(from, to)));
+    // still there after a failure, and after a move onto a hard link of the same file
+    let _ = std::fs::remove_file(&path);
+    done
+}
+
+/// Moves `path` over `target`. Windows refuses that when a read-only file or a link to a directory is there: it steps aside
+/// then, and comes back if the move fails again.
+fn move_over(
+    path: &Path,
+    target: &Path,
+    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> Outcome {
+    let Err(refused) = rename(path, target) else {
+        return Ok(());
+    };
+    let old = match std::fs::symlink_metadata(target) {
+        Ok(old) if !old.is_dir() => old,
+        _ => return Err(refused.into()),
+    };
+    let aside = path.with_extension("old");
+    if rename(target, &aside).is_err() {
+        return Err(refused.into());
+    }
+    if let Err(error) = rename(path, target) {
+        return Err(match rename(&aside, target) {
+            Ok(()) => error.into(),
+            Err(_) => Refusal::Failed(format!(
+                "cannot be replaced, what was there is {} now",
+                aside.display()
+            )),
+        });
+    }
+    Ok(remove(&aside, &old)?)
+}
+
+/// removes a file or a link, a read-only one and a link to a directory on Windows too
+fn remove(path: &Path, found: &std::fs::Metadata) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if found.file_type().is_symlink_dir() {
+            return std::fs::remove_dir(path);
+        }
+        let mut permissions = found.permissions();
+        if found.is_file() && permissions.readonly() {
+            permissions.set_readonly(false);
+            std::fs::set_permissions(path, permissions)?;
+        }
+    }
+    let _ = found;
+    std::fs::remove_file(path)
 }
 
 /// Unpacks an untrusted tar with the rules of Python's `data` filter (the guest agent's own): no absolute names, no
@@ -235,8 +286,7 @@ impl<R: Read> Extractor<'_, R> {
             Kind::Symlink => self.symlink(&name, &entry.link, &parent, &target)?,
             Kind::Hardlink => self.hardlink(&entry.link, &target)?,
             _ => {
-                clear(&target)?;
-                self.file(entry, &target)?;
+                replace(&target, |path| self.file(entry, path))?;
             }
         }
         self.done.written.push(name);
@@ -269,8 +319,7 @@ impl<R: Read> Extractor<'_, R> {
         if colon || fs::link_escapes(name, &path) || !self.stays_inside(parent, &path) {
             return refuse(format!("symlink to {link} leads outside the destination"));
         }
-        clear(target)?;
-        Ok(symlink(link, target)?)
+        replace(target, |path| Ok(symlink(link, path)?))
     }
 
     fn hardlink(&mut self, link: &str, target: &Path) -> Outcome {
@@ -285,15 +334,16 @@ impl<R: Read> Extractor<'_, R> {
                 "hard link to {link}, which is not a regular file inside the destination"
             ));
         }
-        clear(target)?;
-        Ok(link_or_copy(&source, target, |from, to| {
-            std::fs::hard_link(from, to)
-        })?)
+        replace(target, |path| {
+            Ok(link_or_copy(&source, path, |from, to| {
+                std::fs::hard_link(from, to)
+            })?)
+        })
     }
 
-    fn file(&mut self, entry: &Entry, target: &Path) -> Outcome {
+    fn file(&mut self, entry: &Entry, path: &Path) -> Outcome {
         let mode = entry.mode & 0o755 | 0o600;
-        let mut file = create_file(target, mode)?;
+        let mut file = create_file(path, mode)?;
         let copied = loop {
             match self.archive.data(&mut self.buffer) {
                 Ok(0) => break Ok(()),
@@ -304,12 +354,7 @@ impl<R: Read> Extractor<'_, R> {
                 Err(error) => break Err(Refusal::Archive(error)),
             }
         };
-        if let Err(error) = copied {
-            // no half-written artifact left behind looking like a whole one
-            drop(file);
-            let _ = std::fs::remove_file(target);
-            return Err(error);
-        }
+        copied?;
         if entry.mtime > 0 {
             let since = Duration::from_secs(entry.mtime as u64);
             if let Some(at) = SystemTime::UNIX_EPOCH.checked_add(since) {
@@ -563,13 +608,65 @@ mod tests {
     }
 
     #[test]
+    fn what_a_move_cannot_replace_steps_aside_and_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fresh, target) = (dir.path().join("fresh"), dir.path().join("target"));
+        let over = |mut refusals: u32| {
+            move_over(&fresh, &target, |from, to| {
+                if to == target && refusals > 0 {
+                    refusals -= 1;
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                std::fs::rename(from, to)
+            })
+        };
+        let names = || std::fs::read_dir(dir.path()).unwrap().count();
+        std::fs::write(&fresh, "new").unwrap();
+        std::fs::write(&target, "mine").unwrap();
+        assert!(over(2).is_err());
+        assert_eq!(
+            (std::fs::read(&target).unwrap(), names()),
+            (b"mine".into(), 2)
+        );
+        assert!(over(1).is_ok());
+        assert_eq!(
+            (std::fs::read(&target).unwrap(), names()),
+            (b"new".into(), 1)
+        );
+
+        std::fs::write(&fresh, "newer").unwrap();
+        let Err(Refusal::Failed(why)) = over(3) else {
+            panic!("the third move is refused too");
+        };
+        assert!(why.contains("fresh.old now"), "{why}");
+        assert_eq!(std::fs::read(dir.path().join("fresh.old")).unwrap(), b"new");
+        std::fs::create_dir(&target).unwrap();
+        assert!(over(1).is_err() && target.is_dir());
+    }
+
+    #[test]
+    fn a_hard_link_that_is_already_there_leaves_nothing_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = ("b", Kind::Hardlink, 0o644, "a");
+        let done = unpack(&[("a", Kind::File, 0o644, "one"), link, link], dir.path());
+        assert_eq!((done.written.len(), done.failed.len()), (3, 0));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
     fn a_file_cut_short_is_not_left_behind() {
         let dir = tempfile::tempdir().unwrap();
         let mut archive = Vec::new();
         entry(&mut archive, "big", Kind::File, 0o644, &"x".repeat(5000));
         let cut = extract(&archive[..2048], dir.path(), &mut str::to_owned, None);
         assert!(matches!(cut, Err(Failure::Archive(TarError::Truncated(_)))));
-        assert!(!dir.path().join("big").exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        std::fs::write(dir.path().join("big"), "mine").unwrap();
+        let cut = extract(&archive[..2048], dir.path(), &mut str::to_owned, None);
+        assert!(cut.is_err());
+        assert_eq!(std::fs::read(dir.path().join("big")).unwrap(), b"mine");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
 
