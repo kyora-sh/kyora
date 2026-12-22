@@ -25,6 +25,15 @@ const sum = (...parts: Parts[]): Parts => parts.reduce((a, b) => [a[0] + b[0], a
 const lines = (path: string) => m.read(path).split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>)
 const times = (path: string) => lines(path).map((line) => line.at as number)
 const gapLine = (at: number, provider = "claude") => `${JSON.stringify({ provider, at })}\n`
+const claudeReply = (id: string, at: number, input: number) => ({ type: "assistant", timestamp: iso(at), message: { id, usage: { input_tokens: input } } })
+const LATE: Parts = [1, 0, 0, 0]
+/** Claude's fixture and, after its last switch, one token used in a gap: the counts need every switch and the gap, whose line this returns */
+function claudeWithGap(): string {
+  appendFileSync(claudeFixture(m), jsonl([claudeReply("late", T + 5000, 1)]))
+  return gapLine(T + 4500)
+}
+/** leaves a few milliseconds after a switch, for usage to fall into before the next one */
+const pause = () => Bun.sleep(5)
 /** one uncached token per time in a Codex log */
 const codexUsed = (...at: number[]) => m.write(codexLog(m, "rollout.jsonl"), jsonl(at.map((time, index) => record(iso(time), `r${index}`, 10 ** index, 0, 0))))
 const codexCounted = async (slots: Record<string, number>, unattributed: number, extra: Local) =>
@@ -39,7 +48,10 @@ test("a save, a load and a clear each append a gap as they begin, then who is li
   logIntoCodex(m, "work@x.dev", "RT")
   putCodexSlot(m, "home", "home@x.dev", "HOME")
   const slotKeys = Object.keys(m.json(m.slot("codex", "home", "slot.json")))
-  for (const args of [["save", "work"], ["load", "home"], ["clear"]]) expect(await m.run("codex", ...args)).toMatchObject({ code: 0, err: "" })
+  for (const args of [["save", "work"], ["load", "home"], ["clear"]]) {
+    expect(await m.run("codex", ...args)).toMatchObject({ code: 0, err: "" })
+    await pause()
+  }
 
   const [saving, loading, clearing] = times(gapsPath(m)) as [number, number, number]
   const [save, load, clear] = times(historyPath(m)) as [number, number, number]
@@ -171,26 +183,27 @@ test("a damaged history line attributes nothing and says so, beside damaged reco
 })
 
 test("a line cut off by a crash is left out, partial, and what is before it still attributes", async () => {
-  claudeFixture(m)
-  m.write(gapsPath(m), gapLine(T))
+  m.write(gapsPath(m), claudeWithGap())
   for (const path of [historyPath(m), gapsPath(m)]) {
-    appendFileSync(path, '{"provider":"claude","at":')
-    await counted({ slots: { home: HOME, work: WORK }, unattributed: BEFORE, skipped: 1 })
+    const whole = m.read(path)
+    m.write(path, `${whole}{"provider":"claude","at":`)
+    await counted({ slots: { home: HOME, work: WORK }, unattributed: sum(BEFORE, LATE), skipped: 1 })
+    m.write(path, whole)
   }
 })
 
 test("a switch after a line cut off by a crash sets the file aside, and usage before and after it still attributes", async () => {
-  claudeFixture(m)
+  const gap = claudeWithGap()
   putCodexSlot(m, "work", "work@x.dev", "WORK")
   const whole = m.read(historyPath(m))
   const cut = '{"provider":"claude","at":'
   m.write(historyPath(m), whole + cut)
-  m.write(gapsPath(m), gapLine(T + 3500) + cut)
+  m.write(gapsPath(m), gap + cut)
   expect((await m.run("codex", "load", "work")).code).toBe(0)
-  expect(segments().map((name) => m.read(m.slot(name)))).toEqual([gapLine(T + 3500) + cut, whole + cut])
+  expect(segments().map((name) => m.read(m.slot(name)))).toEqual([gap + cut, whole + cut])
   const [at] = times(historyPath(m)) as [number]
   expect([lines(gapsPath(m)).length, lines(historyPath(m)).length]).toEqual([1, 1])
-  await counted({ slots: { home: NONE, work: WORK }, unattributed: sum(BEFORE, HOME), skipped: 1 })
+  await counted({ slots: { home: HOME, work: WORK }, unattributed: sum(BEFORE, LATE), skipped: 1 })
   codexUsed(at + 1)
   await codexCounted({ work: 1 }, 0, { since: at + 1, skipped: 1 })
   // the new files end in whole lines, so the next switch adds to them
@@ -215,6 +228,7 @@ test.skipIf(asRoot)("a switch whose history line cannot be written goes through 
   putCodexSlot(m, "home", "home@x.dev", "HOME")
   const start = Date.now()
   expect((await m.run("codex", "load", "work")).code).toBe(0)
+  await pause()
   const history = m.read(historyPath(m))
   chmodSync(historyPath(m), 0o400)
   expect(await m.run("codex", "load", "home")).toMatchObject({ code: 0, out: 'codex → "home": home@x.dev · pro\n', err: "" })
@@ -227,6 +241,7 @@ test.skipIf(asRoot)("a switch whose history line cannot be written goes through 
   const [work] = times(historyPath(m)) as [number]
   codexUsed(work + 1, failed + 1)
   await codexCounted({ home: 0, work: 1 }, 10, { since: work + 1 })
+  await pause()
   // the next line that gets written ends the gap
   expect((await m.run("codex", "load", "home")).code).toBe(0)
   const again = times(historyPath(m))[1]!
@@ -411,9 +426,9 @@ for (const gaps of [false, true]) {
       const base = gaps ? gapsPath(m) : historyPath(m)
       m.write(`${base}.${uuid(1)}.segment`, gaps ? row(T + 2500) : historyLine("claude", "work", T + 2500))
       m.write(`${base}.${uuid(2)}.segment`, `${row(T + 3000)}${" ".repeat(32 * MiB)}\n${row(T + 4500, retained)}`)
+      switched(m, "claude", "home", T + 3500, 2)
       switched(m, "claude", "home", T + 4900, 2)
-      const reply = (id: string, at: number, input: number) => ({ type: "assistant", timestamp: iso(at), message: { id, usage: { input_tokens: input } } })
-      appendFileSync(path, jsonl([reply("still-unknown", T + 4600, 11), reply("recovered", T + 5000, 7)]))
+      appendFileSync(path, jsonl([claudeReply("still-unknown", T + 4600, 11), claudeReply("recovered", T + 5000, 7)]))
       await counted({ slots: { home: [7, 0, 0, 0], work: WORK }, unattributed: sum(BEFORE, HOME, [11, 0, 0, 0]), skipped: 1 })
     })
   }

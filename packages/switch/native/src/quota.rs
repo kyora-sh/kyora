@@ -3,6 +3,7 @@ use crate::env;
 use crate::json::{self, Object, Value, text};
 use crate::providers::muse::PORTAL;
 use crate::renewal::DIRECT;
+use crate::tokens::whole;
 use crate::types::{Identity, scrub_for};
 use crate::web_session::Session;
 use reqwest::Url;
@@ -240,6 +241,26 @@ pub fn codex_usage(token: &str, account: &str) -> Option<LiveUsage> {
         windows.extend(codex_windows(entry.get("rate_limit"), &prefix));
     }
     summarize(windows)
+}
+
+/// every token a ChatGPT account ever used in Codex, as Codex reports it
+pub fn codex_lifetime(token: &str, account: &str) -> Option<i64> {
+    let url = vendor_url(
+        "KYORA_CODEX_TOKENS_URL",
+        "https://chatgpt.com/backend-api/wham/profiles/me",
+    );
+    let bearer = format!("Bearer {token}");
+    let headers = [
+        ("authorization", bearer.as_str()),
+        ("chatgpt-account-id", account),
+        ("user-agent", "codex-cli"),
+        ("accept", "application/json"),
+    ];
+    whole(
+        probe(&url, &headers)?
+            .get("stats")?
+            .get("lifetime_tokens")?,
+    )
 }
 
 fn codex_windows(limit: Option<&Value>, prefix: &str) -> Vec<Window> {

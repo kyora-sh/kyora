@@ -1,7 +1,7 @@
 use crate::env;
 use crate::error::{Error, Result};
 use crate::json::{self, Object};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -72,6 +72,43 @@ fn copy_mode(temp: &Path, path: &Path, mode: Option<u32>) -> std::io::Result<()>
 #[cfg(not(unix))]
 fn copy_mode(_temp: &Path, _path: &Path, _mode: Option<u32>) -> std::io::Result<()> {
     Ok(())
+}
+
+/// keeps a file to its owner alone
+pub fn private(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::Permissions::from_mode(PRIVATE_FILE);
+        fs::set_permissions(path, mode).map_err(|error| Error::io(&error, "chmod", path))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
+/// opens a regular file to read: never waits on a FIFO and never follows a link
+pub fn open_regular(path: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    never_wait(&mut options);
+    let file = options
+        .open(path)
+        .map_err(|error| Error::io(&error, "open", path))?;
+    if file.metadata().is_ok_and(|info| info.is_file()) {
+        return Ok(file);
+    }
+    Err(Error::coded("ENOTREG", "not a regular file"))
+}
+
+/// opening neither waits on a FIFO nor follows a link
+pub fn never_wait(options: &mut OpenOptions) {
+    #[cfg(unix)]
+    {
+        use nix::fcntl::OFlag;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW).bits());
+    }
+    let _ = options;
 }
 
 /// replaces a file in one step, so a running CLI never reads a half-written one; without a `mode` the

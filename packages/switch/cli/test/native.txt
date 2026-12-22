@@ -15,6 +15,11 @@ test/opencode.test.ts
 test/private.test.ts
 test/store.test.ts
 test/sync.test.ts
+test/tokens-cache.test.ts
+test/tokens-codex.test.ts
+test/tokens-history.test.ts
+test/tokens.test.ts
 test/unreadable.test.ts
+test/usage-report.test.ts
 test/usage.test.ts
 test/web-session.test.ts
