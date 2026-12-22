@@ -18,6 +18,7 @@ test("a name that does not resolve (ENOTFOUND, EAI_AGAIN) is the network: the re
   ]
   let attempts = 0
   const api = {
+    useOnlyNewConnections: () => {},
     exec: async () => initial(),
     attach: async () => {
       const failure = failures[attempts++]
@@ -40,6 +41,7 @@ test("only connection and name-resolution errors are worth a reattach among raw 
 
 test("a host that never resolves still gives up at the window, saying why, and the stream counts as lost", async () => {
   const api = {
+    useOnlyNewConnections: () => {},
     exec: async () => initial(),
     attach: async () => {
       throw new ApiError("reattach to the command in sb_test: can't reach https://nowhere.invalid (getaddrinfo ENOTFOUND nowhere.invalid)", 0)
@@ -124,6 +126,7 @@ test("a blip longer than two minutes but inside the window: the output goes on f
   const from: unknown[] = []
   let blipEnds = 0
   const api = {
+    useOnlyNewConnections: () => {},
     exec: async () => {
       blipEnds = Date.now() + 3 * 60_000
       return broken({ type: "stdout", data: "before " })
@@ -146,6 +149,7 @@ test("a blip longer than two minutes but inside the window: the output goes on f
 test("a blip longer than the window gives up as before: 125, saying how long it tried", async () => {
   let outcome: unknown
   const api = {
+    useOnlyNewConnections: () => {},
     exec: async () => broken(),
     attach: async () => {
       throw new ApiError("bad gateway", 502)
@@ -159,6 +163,7 @@ test("a blip longer than the window gives up as before: 125, saying how long it 
 test("the waits between reattaches double up to the cap, jittered by up to half, never past it", async () => {
   const at: number[] = []
   const api = {
+    useOnlyNewConnections: () => {},
     exec: async () => broken(),
     attach: async () => {
       at.push(Date.now())
