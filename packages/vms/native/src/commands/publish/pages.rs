@@ -396,8 +396,8 @@ impl Pages {
             Err(error) => self.switched_anyway(bucket, prefix, error).await?,
         };
         let replaced = match &previous {
-            Some(page) if !is_at(page, bucket, prefix) => {
-                self.delete_unserved(field(page, "bucket"), field(page, "prefix"))
+            Some(before) if !is_at(before, field(&page, "bucket"), field(&page, "prefix")) => {
+                self.delete_unserved(field(before, "bucket"), field(before, "prefix"))
                     .await
             }
             _ => None,
