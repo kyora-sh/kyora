@@ -89,11 +89,16 @@ fn word(value: Option<&Value>) -> String {
     }
 }
 
-/// `toFixed`: a tie goes up, where Rust's goes to the even digit
+/// `toFixed`: a tie goes away from zero. Rust's goes to the even digit, which one more never carries
 pub fn fixed(value: f64, digits: usize) -> String {
-    let tie = format!("{value:.*}", digits + 20).ends_with("50000000000000000000");
-    let nudge = 0.1 * 10f64.powi(-(digits as i32));
-    format!("{:.*}", digits, if tie { value + nudge } else { value })
+    let value = value + 0.0;
+    let mut text = format!("{value:.digits$}");
+    let exact = format!("{value:.*}", digits + 20);
+    if exact.ends_with("50000000000000000000") && exact.starts_with(&text) {
+        let even = text.pop().and_then(|digit| digit.to_digit(10));
+        text.push_str(&even.map_or(0, |even| even + 1).to_string());
+    }
+    text
 }
 
 #[cfg(test)]
@@ -109,6 +114,11 @@ mod tests {
             (999.95, 1, "1000.0"),
             (0.125, 2, "0.13"),
             (2.5, 0, "3"),
+            (-2.5, 0, "-3"),
+            (-0.0, 2, "0.00"),
+            (74_722_268_564_263.62, 2, "74722268564263.63"),
+            (-951_667_019_309_980.8, 1, "-951667019309980.8"),
+            (999.5, 0, "1000"),
             (12.0, 2, "12.00"),
         ] {
             assert_eq!(fixed(value, digits), text);

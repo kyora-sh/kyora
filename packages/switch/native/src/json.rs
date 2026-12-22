@@ -55,16 +55,24 @@ fn keep_halves(text: &str) -> String {
     out
 }
 
-/// a number as JavaScript prints it
+/// the integers JavaScript holds exactly
+const EXACT: u64 = 1 << 53;
+
+/// a number as JavaScript prints it. The digits are serde_json's: of two equally short and equally close
+/// spellings it takes the even one, as JavaScript does, where Rust's own formatting takes the larger
 pub fn number(value: f64) -> String {
     if value == 0.0 || !value.is_finite() {
         return if value == 0.0 { "0" } else { "null" }.into();
     }
     let sign = if value < 0.0 { "-" } else { "" };
-    let shortest = format!("{:e}", value.abs());
+    let shortest = serde_json::to_string(&value.abs()).unwrap_or_default();
     let (mantissa, exponent) = shortest.split_once('e').unwrap_or((&shortest, "0"));
-    let digits = mantissa.replace('.', "");
-    let point = exponent.parse::<i32>().unwrap_or(0) + 1;
+    let (whole, rest) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let padded = format!("{whole}{rest}");
+    let digits = padded.trim_start_matches('0');
+    let zeros = padded.len() - digits.len();
+    let point = exponent.parse::<i32>().unwrap_or(0) + whole.len() as i32 - zeros as i32;
+    let digits = digits.trim_end_matches('0');
     let count = digits.len() as i32;
     let text = if (count..=21).contains(&point) {
         format!("{digits}{}", "0".repeat((point - count) as usize))
@@ -87,6 +95,20 @@ struct Script<F>(F);
 impl<F: Formatter> Formatter for Script<F> {
     fn write_f64<W: ?Sized + Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
         writer.write_all(number(value).as_bytes())
+    }
+
+    fn write_u64<W: ?Sized + Write>(&mut self, writer: &mut W, value: u64) -> io::Result<()> {
+        if value > EXACT {
+            return self.write_f64(writer, value as f64);
+        }
+        self.0.write_u64(writer, value)
+    }
+
+    fn write_i64<W: ?Sized + Write>(&mut self, writer: &mut W, value: i64) -> io::Result<()> {
+        if value.unsigned_abs() > EXACT {
+            return self.write_f64(writer, value as f64);
+        }
+        self.0.write_i64(writer, value)
     }
 
     fn write_string_fragment<W: ?Sized + Write>(
@@ -208,6 +230,58 @@ mod tests {
         ] {
             assert_eq!(number(value), text);
         }
+    }
+
+    /// what `JSON.stringify(JSON.parse(text))` gives in Node.js, Bun and Deno alike
+    #[test]
+    fn numbers_are_read_and_written_as_in_javascript() {
+        for (text, printed) in [
+            ("1797936261978.40625", "1797936261978.4062"),
+            ("1797936261978.4062", "1797936261978.4062"),
+            ("1797936261978.4063", "1797936261978.4062"),
+            ("1797936261978.4064", "1797936261978.4065"),
+            ("1797936261978.46875", "1797936261978.4688"),
+            ("1797936261978.53125", "1797936261978.5312"),
+            ("1797936261978.59375", "1797936261978.5938"),
+            ("1797936261978.65625", "1797936261978.6562"),
+            ("1797936261978.03125", "1797936261978.0312"),
+            ("1797936261978.15625", "1797936261978.1562"),
+            ("1099511627776.03125", "1099511627776.0312"),
+            ("2199023255551.96875", "2199023255551.9688"),
+            ("5e-324", "5e-324"),
+            ("4.35", "4.35"),
+            ("0.30000000000000004", "0.30000000000000004"),
+            ("123456789012345680", "123456789012345680"),
+            ("9007199254740993", "9007199254740992"),
+            ("-9007199254740993", "-9007199254740992"),
+            ("12345678901234567890", "12345678901234567000"),
+            ("36893488147419103232", "36893488147419103000"),
+            ("1e16", "10000000000000000"),
+            ("1e20", "100000000000000000000"),
+            ("123e18", "123000000000000000000"),
+            ("1e21", "1e+21"),
+            ("1.5e300", "1.5e+300"),
+            ("0.000001", "0.000001"),
+            ("0.0000001", "1e-7"),
+            ("1.25e-9", "1.25e-9"),
+            ("-0", "0"),
+            ("-0.5", "-0.5"),
+            ("2.50", "2.5"),
+            ("100.0", "100"),
+            ("2251799813685248.5", "2251799813685248.5"),
+            ("2251799813685249.5", "2251799813685249.5"),
+            ("4503599627370497.5", "4503599627370498"),
+            ("1125899906842624.125", "1125899906842624"),
+            ("1125899906842624.375", "1125899906842624.5"),
+            ("9.5367431640625e-7", "9.5367431640625e-7"),
+            ("8.41e21", "8.41e+21"),
+            ("2.98023223876953125e-8", "2.9802322387695312e-8"),
+            ("1.7976931348623157e308", "1.7976931348623157e+308"),
+            ("2.2250738585072014e-308", "2.2250738585072014e-308"),
+        ] {
+            assert_eq!(compact(&parse(text).unwrap()), printed, "{text}");
+        }
+        assert_eq!(number(1_797_936_261_978.406_2), "1797936261978.4062");
     }
 
     #[test]

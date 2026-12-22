@@ -79,6 +79,10 @@ test("the cache holds each log's replies by a key every copy of them shares, wit
   const message = m.write(opencodeMessage(m, "go.json"), { ...JSON.parse(fixture("opencode.json")), sessionID: "ses-1", modelID: "glm-5", path: { cwd: "/work" } })
   const other = m.write(opencodeMessage(m, "other.json"), { ...JSON.parse(fixture("opencode.json")), id: "msg-other", providerID: "openai", model: { modelID: "gpt-6" } })
 
+  // a time with two shortest spellings that are equally close
+  utimesSync(main, new Date(T), 1_797_936_261.06640625)
+  expect(statSync(main).mtimeMs).toBe(1_797_936_261_066.40625)
+
   expect((await m.run("tokens", "--local")).code).toBe(0)
   const cache = readCache(m)
   const file = (provider: string, path: string, skipped = 0, unresolved: string[] = []) => ({ provider, path, signature: stamp(path), active: 1, skipped, unresolved: JSON.stringify(unresolved) })
