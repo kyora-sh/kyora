@@ -163,6 +163,9 @@ test("a re-save and a rename keep the marker and any field another tool put in s
 // ── the slot lock: a directory naming its holder, then a flock on the file grok and older versions take ──
 
 const lockDir = () => m.slot("codex", ".switch.lock.d")
+const waiter = async () => {
+  while (!readdirSync(m.slot("codex")).some((name) => name.startsWith(".switch.lock.d-"))) await Bun.sleep(5)
+}
 const hold = (pid: number) => m.write(`${lockDir()}/${pid}-0199a000-0000-7000-8000-000000000001`, "")
 
 test("a change leaves only the lock file behind, stamped with its pid and time", async () => {
@@ -181,7 +184,8 @@ test("a change waits for the one holding the lock; other providers do not", asyn
   const waiting = m.spawn(["codex", "save", "work"])
   m.putSlot("claude", "old", { account: "claude@work.dev" })
   expect((await m.run("claude", "rm", "old", "--yes")).code).toBe(0)
-  await Bun.sleep(300)
+  // a waiter shows as its own lock directory, ready to be renamed into place
+  await waiter()
   expect(waiting.proc.exitCode).toBeNull()
   expect(m.exists(m.slot("codex", "work"))).toBe(false)
   rmSync(lockDir(), { recursive: true })
@@ -202,12 +206,16 @@ test("reading gives up on a held lock after two seconds and shows the slots unsy
   putCodexSlot(m, "work", "me@work.dev", "OLD")
   logIntoCodex(m, "me@work.dev", "NEW")
   hold(process.pid)
+  const started = Date.now()
   const byDirectory = await m.run("codex", "list")
+  expect(Date.now() - started).toBeGreaterThanOrEqual(1_900)
   expect(byDirectory).toMatchObject({ code: 0, out: "work     me@work.dev · pro  (active)\n" })
   rmSync(lockDir(), { recursive: true })
   mkdirSync(m.slot("codex"), { recursive: true })
   const release = holdFlock(m.slot("codex", ".switch.lock"))
+  const again = Date.now()
   const byFlock = await m.run("codex", "list")
+  expect(Date.now() - again).toBeGreaterThanOrEqual(1_900)
   expect(byFlock).toMatchObject({ code: 0, out: byDirectory.out })
   expect(codexTokens(m, "work").refresh_token).toBe("OLD")
   release()

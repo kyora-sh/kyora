@@ -53,6 +53,9 @@ test("usage hides a name, an email, the org or an account id a vendor puts in it
 
 test("`private on` persists (0600 settings), --reveal shows once, `private off` restores the old output exactly", async () => {
   const before = (await list()).out
+  m.write(`${m.env.CLAUDE_CONFIG_DIR}/.credentials.json`, { claudeAiOauth: { accessToken: "AT", refreshToken: "RT", expiresAt: Date.now() + 3_600_000 } })
+  m.write(`${m.env.CLAUDE_CONFIG_DIR}/.claude.json`, { oauthAccount: { emailAddress: "alice@elsewhere.dev", organizationName: "Acme Inc" } })
+  expect((await m.run("status")).out).toContain("alice@elsewhere.dev")
   expect(await m.run("private", "on")).toMatchObject({ code: 0, out: ON, err: "" })
   expect(m.read(settings())).toBe(`${JSON.stringify({ private: true }, null, 2)}\n`)
   expect(m.mode(settings())).toBe(0o600)
@@ -96,7 +99,7 @@ test("settings that can't be read fail closed, and `private on|off` replaces the
 test("concurrent writers of the settings leave one whole, private document and nothing beside it", async () => {
   const runs = await Promise.all(Array.from({ length: 8 }, (_, index) => m.run("private", index % 2 ? "on" : "off")))
   expect(runs.map((run) => run.code)).toEqual(Array(8).fill(0))
-  expect([true, false]).toContain(m.json(settings()).private)
+  expect([true, false].map((value) => `${JSON.stringify({ private: value }, null, 2)}\n`)).toContain(m.read(settings()))
   expect(m.mode(settings())).toBe(0o600)
-  expect(readdirSync(m.slot()).filter((name) => name.includes("settings"))).toEqual(["settings.json"])
+  expect(readdirSync(m.slot()).sort()).toEqual(["claude", "settings.json"])
 })

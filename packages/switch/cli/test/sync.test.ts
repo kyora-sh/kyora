@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { readdirSync } from "node:fs"
-import { cloudOwned, codexAuth, codexLive, codexTokens, fingerprint, logIntoCodex, putCodexSlot } from "./support/login"
+import { cloudOwned, codexAuth, codexTokens, fingerprint, logIntoCodex, putCodexSlot } from "./support/login"
 import { useMachine } from "./support/machine"
 
 const m = useMachine()
@@ -117,13 +117,23 @@ test("a sync that overwrites another grant backs it up, apart from load's backup
   expect(m.read(m.slot("backups", "codex", only!, "auth.json"))).toBe(codexAuth("stranger@x.dev", "ONLY-COPY"))
 })
 
-test("a CLI rotating its own login syncs without a backup: the slot held that login's past", async () => {
+test("a new access token syncs without a backup; a new refresh token keeps the one it replaced", async () => {
   logIntoCodex(m, "me@work.dev", "RT-1")
   expect((await m.run("codex", "save", "work")).code).toBe(0)
-  for (const refresh of ["RT-2", "RT-3"]) {
-    m.write(codexLive(m), codexAuth("me@work.dev", refresh))
+  logIntoCodex(m, "me@work.dev", "RT-1", "newer-access")
+  expect((await sync()).out).toBe('codex    synced "work": me@work.dev · pro\n')
+  expect(codexTokens(m, "work").access_token).toBe("newer-access")
+  expect(backups()).toEqual([])
+
+  // a rotation can't be told from a fresh login of the same email
+  const held: string[] = []
+  for (const [before, refresh] of [["RT-1", "RT-2"], ["RT-2", "RT-3"]] as const) {
+    logIntoCodex(m, "me@work.dev", refresh)
     expect((await sync()).out).toBe('codex    synced "work": me@work.dev · pro\n')
     expect(codexTokens(m, "work").refresh_token).toBe(refresh)
+    const [added] = backups().filter((name) => !held.includes(name))
+    expect(m.json(m.slot("sync-backups", "codex", added!, "auth.json")).tokens.refresh_token).toBe(before)
+    held.push(added!)
   }
-  expect(readdirSync(m.slot("codex")).sort()).toEqual([".switch.lock", "work"])
+  expect(backups()).toHaveLength(2)
 })
