@@ -427,6 +427,35 @@ describe("a session's round trip", () => {
   })
 })
 
+describe("a pull whose pull request is refused", () => {
+  useSessions()
+
+  test("what it brought back is remembered: the next pull goes on from there, with no second copy of the conversation", async () => {
+    await makeRepo()
+    linkLogin()
+    const file = await conversation()
+    const origin = join(root, "origin.git")
+    sh(["git", "init", "-q", "--bare", origin])
+    git("remote", "add", "origin", origin)
+    git("push", "-q", "origin", `${git("commit-tree", "-p", "main", "-m", "theirs", "main^{tree}")}:refs/heads/kyora/no`)
+    await agent(`echo '{"sessionId":"${SESSION}","n":1}' >> "$T"`)
+    const { session } = await kyoraJson(["detach", "no"])
+    await vmSays(session.sandbox, "agent=exited")
+
+    const refused = await kyora(["back", "--pr"])
+    expect(refused).toMatchObject({ code: 125, stdout: "" })
+    expect(refused.stderr).toStartWith("[kyora] pushing kyora/no to origin failed: ")
+    expect(await text(file)).toEndWith('"n":1}\n')
+    const kept = await json(statePath("no"))
+    expect(kept).toMatchObject({ driver: "cloud", stoppedAt: null, local: { id: SESSION, file, hash: sha256(await text(file)) } })
+    expect(kept.pulledAt).not.toBeNull()
+
+    expect((await kyoraJson(["session", "status"])).resumedHere).toBe(false)
+    expect((await kyoraJson(["back"])).conversation).toEqual({ kind: "unchanged", id: SESSION, file, hash: kept.local.hash })
+    expect(await json(statePath("no"))).toMatchObject({ driver: "local" })
+  })
+})
+
 describe("what goes up", () => {
   useSessions()
 
