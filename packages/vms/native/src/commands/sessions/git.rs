@@ -204,7 +204,10 @@ pub fn create_branch(top: &str, name: &str, commit: &str) -> Result<()> {
 
 /// deletes a ref only while it still points at `commit`
 fn delete_ref(top: &str, name: &str, commit: &str) {
-    git(&[&QUIET[..], &["update-ref", "-d", name, commit]].concat(), top);
+    git(
+        &[&QUIET[..], &["update-ref", "-d", name, commit]].concat(),
+        top,
+    );
 }
 
 pub fn delete_branch(top: &str, name: &str, commit: &str) {
@@ -288,7 +291,11 @@ pub fn import(top: &str, bundle: &str, name: &str) -> Result<Value> {
             json!({ "kind": "fast-forward", "ref": branch, "from": from, "commit": tip, "commits": commits }),
         );
     }
-    let reason = if is_forward { "checked-out" } else { "diverged" };
+    let reason = if is_forward {
+        "checked-out"
+    } else {
+        "diverged"
+    };
     Ok(
         json!({ "kind": "kept-remote", "ref": holding, "branch": branch, "commit": tip, "commits": commits, "reason": reason }),
     )

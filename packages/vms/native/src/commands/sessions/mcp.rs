@@ -64,9 +64,7 @@ static SECRET_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// a flag or assignment whose value is a secret
 static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(
-        r"(?i)(token|secret|passw(or)?d|api[-_]?key|apikey|auth|credential|private[-_]?key)",
-    )
+    pattern(r"(?i)(token|secret|passw(or)?d|api[-_]?key|apikey|auth|credential|private[-_]?key)")
 });
 static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| pattern(r"^-{0,2}([A-Za-z0-9_.-]+)=(.+)$"));
 static FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r"^--?[A-Za-z0-9_.-]+$"));
@@ -150,7 +148,9 @@ fn bare_url(url: &str) -> (String, bool) {
 }
 
 fn text_of(value: &Value) -> String {
-    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
 }
 
 /// The servers that go to the VM: those this user approved, and of them none that start a program
@@ -186,7 +186,10 @@ pub fn portable(
                 });
             if !literal.is_empty() {
                 let literal: Vec<String> = literal.into_iter().map(|(key, _)| key).collect();
-                drop(format!(" {field} {} (a value of its own, not a ${{VAR}} reference: secrets stay here)", literal.join(", ")));
+                drop(format!(
+                    " {field} {} (a value of its own, not a ${{VAR}} reference: secrets stay here)",
+                    literal.join(", ")
+                ));
             }
             server.insert(field.into(), clean.into());
         }
@@ -215,7 +218,9 @@ pub fn portable(
             .map(text_of)
             .collect();
         if let Some(secret) = secret_argument(&args) {
-            drop(format!(" (its command line carries a secret: {secret}; pass it as a ${{VAR}} in env instead)"));
+            drop(format!(
+                " (its command line carries a secret: {secret}; pass it as a ${{VAR}} in env instead)"
+            ));
             continue;
         }
         let command = server.get("command").map(text_of);
@@ -245,19 +250,36 @@ mod tests {
     #[test]
     fn secrets_on_a_command_line_are_found_and_never_shown() {
         let secret = |words: &[&str]| secret_argument(&args(words));
-        assert_eq!(secret(&["-y", "ghp_0123456789"]).as_deref(), Some("argument 2"));
+        assert_eq!(
+            secret(&["-y", "ghp_0123456789"]).as_deref(),
+            Some("argument 2")
+        );
         assert_eq!(secret(&["--api-key=x"]).as_deref(), Some("api-key=…"));
         assert_eq!(secret(&["--token", "x"]).as_deref(), Some("--token …"));
-        for fine in [&["--token", "${T}"][..], &["API_KEY=${K}"], &["--token", "--x"], &["--token"], &["pkg"]] {
+        for fine in [
+            &["--token", "${T}"][..],
+            &["API_KEY=${K}"],
+            &["--token", "--x"],
+            &["--token"],
+            &["pkg"],
+        ] {
             assert_eq!(secret(fine), None, "{fine:?}");
         }
     }
 
     #[test]
     fn urls_lose_what_can_carry_a_token() {
-        assert_eq!(bare_url("https://u:p@x.dev/mcp?k=1#f"), ("https://x.dev/mcp".into(), true));
-        assert_eq!(bare_url("https://x.dev/mcp?"), ("https://x.dev/mcp".into(), false));
-        assert!(has_secret_path("https://x.dev/0f2b3c4d-1111-4222-8333-944455556666/sse"));
+        assert_eq!(
+            bare_url("https://u:p@x.dev/mcp?k=1#f"),
+            ("https://x.dev/mcp".into(), true)
+        );
+        assert_eq!(
+            bare_url("https://x.dev/mcp?"),
+            ("https://x.dev/mcp".into(), false)
+        );
+        assert!(has_secret_path(
+            "https://x.dev/0f2b3c4d-1111-4222-8333-944455556666/sse"
+        ));
         assert!(has_secret_path("https://x.dev/abcdefghijklmnopqrstuvw1"));
         assert!(!has_secret_path("https://x.dev/v1/mcp/%zz"));
     }
@@ -279,12 +301,15 @@ mod tests {
             Value::from(kept),
             json!({ "ok": { "command": "npx", "args": ["-y", "pkg"], "env": { "A": "${A}" } } })
         );
-        assert_eq!(dropped, [
-            ".mcp.json: ok env B (a value of its own, not a ${VAR} reference: secrets stay here)",
-            ".mcp.json: home (names ~, which is on this laptop only)",
-            ".mcp.json: local (http://localhost:3000/ is this laptop's)",
-            ".mcp.json: off (disabled in your settings here)",
-            ".mcp.json: new (not approved in your settings here)",
-        ]);
+        assert_eq!(
+            dropped,
+            [
+                ".mcp.json: ok env B (a value of its own, not a ${VAR} reference: secrets stay here)",
+                ".mcp.json: home (names ~, which is on this laptop only)",
+                ".mcp.json: local (http://localhost:3000/ is this laptop's)",
+                ".mcp.json: off (disabled in your settings here)",
+                ".mcp.json: new (not approved in your settings here)",
+            ]
+        );
     }
 }

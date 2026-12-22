@@ -1,5 +1,6 @@
+use std::io::Read;
+
 use serde_json::{Map, Value, json};
-use tokio::io::AsyncReadExt;
 
 use super::agents::Agent;
 use super::slots::{self, is_slot_name};
@@ -23,8 +24,11 @@ pub struct Sync {
 }
 
 pub async fn stdin_text() -> Result<String> {
-    let mut bytes = Vec::new();
-    tokio::io::stdin().read_to_end(&mut bytes).await?;
+    let read = tokio::task::spawn_blocking(|| {
+        let mut bytes = Vec::new();
+        std::io::stdin().read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let bytes = read.await.map_err(std::io::Error::other)??;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -155,7 +159,9 @@ pub async fn sync(api: &Api, options: &Sync) -> Result<i32> {
         let text = stdin_text().await?;
         let value = text.trim();
         if value.is_empty() {
-            return Err(Error::failed("nothing on stdin: pipe the token in, e.g. `claude setup-token | kyora session creds sync --setup-token --name ci`"));
+            return Err(Error::failed(
+                "nothing on stdin: pipe the token in, e.g. `claude setup-token | kyora session creds sync --setup-token --name ci`",
+            ));
         }
         if !is_slot_name(name) {
             return Err(Error::failed(format!(
@@ -188,7 +194,9 @@ pub async fn sync(api: &Api, options: &Sync) -> Result<i32> {
                 .ok_or_else(|| Error::failed(format!("no kyora-switch slot {id}/{name}")))?;
             let login = slots::login(&slot)?;
             if live.as_ref() == Some(&login.fingerprint) && !options.allow_live {
-                return Err(Error::failed(format!("slot {id}/{name} is in use locally; syncing it may sign this laptop out. Log in once more for the cloud (`/login`, then `kyora-switch claude save cloud-…`), or use `claude setup-token`; --allow-live takes it anyway")));
+                return Err(Error::failed(format!(
+                    "slot {id}/{name} is in use locally; syncing it may sign this laptop out. Log in once more for the cloud (`/login`, then `kyora-switch claude save cloud-…`), or use `claude setup-token`; --allow-live takes it anyway"
+                )));
             }
             uploading
                 .put(name, login, slot.identity, Some(position))
@@ -249,7 +257,9 @@ pub fn behind(credentials: &[Value]) -> Vec<String> {
 pub fn note_behind(slots: &[String]) {
     for slot in slots {
         let name = slot.split('/').nth(1).unwrap_or_default();
-        note(format_args!("{slot}: a newer login is available in kyora cloud; run `kyora session creds return --slot {name}` again"));
+        note(format_args!(
+            "{slot}: a newer login is available in kyora cloud; run `kyora session creds return --slot {name}` again"
+        ));
     }
 }
 
@@ -260,7 +270,9 @@ pub async fn list(api: &Api, json: bool) -> Result<i32> {
         return Ok(0);
     }
     if credentials.is_empty() {
-        println("kyora cloud holds no credentials; `kyora session creds sync` uploads kyora-switch slots");
+        println(
+            "kyora cloud holds no credentials; `kyora session creds sync` uploads kyora-switch slots",
+        );
         return Ok(0);
     }
     for credential in &credentials {
@@ -325,7 +337,10 @@ pub async fn give_back(
                 (false, "the slot already holds it")
             } else if has_moved && !force {
                 code = FAILED;
-                (false, "the local login changed while in use by kyora cloud; log in again, or use --force to keep the cloud login")
+                (
+                    false,
+                    "the local login changed while in use by kyora cloud; log in again, or use --force to keep the cloud login",
+                )
             } else {
                 slots::write_back(provider, name, file, value)?;
                 state::forget_upload(&key)?;

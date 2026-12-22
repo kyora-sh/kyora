@@ -80,19 +80,23 @@ pub fn read(provider: Agent, name: &str) -> Result<Option<Slot>> {
 /// slot.json with `change` applied and every other field kept
 fn rewrite_meta(dir: &str, change: impl FnOnce(&mut Map<String, Value>)) -> Result<()> {
     let path = join(dir, "slot.json");
-    let mut meta: Map<String, Value> =
-        serde_json::from_str(&read_text(&path)?).map_err(|error| Error::failed(error.to_string()))?;
+    let mut meta: Map<String, Value> = serde_json::from_str(&read_text(&path)?)
+        .map_err(|error| Error::failed(error.to_string()))?;
     change(&mut meta);
     write_atomic(&path, pretty(&meta))
 }
 
 pub fn pretty(value: &impl serde::Serialize) -> String {
-    format!("{}\n", serde_json::to_string_pretty(value).unwrap_or_default())
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    )
 }
 
 pub fn mark_cloud_owned(provider: Agent, name: &str, fingerprint: &str) -> Result<()> {
     rewrite_meta(&dir(provider, name)?, |meta| {
-        let mark = json!({ "at": now_ms(), "by": "kyora session creds sync", "fingerprint": fingerprint });
+        let mark =
+            json!({ "at": now_ms(), "by": "kyora session creds sync", "fingerprint": fingerprint });
         meta.insert("cloudOwned".into(), mark);
     })
 }
@@ -143,9 +147,8 @@ pub fn login(slot: &Slot) -> Result<Login> {
     let name = &slot.name;
     let file = |file: &str| slot.files.get(file).filter(|text| !text.is_empty());
     if slot.provider == Agent::Claude {
-        let blob = file("credentials.json").ok_or_else(|| {
-            Error::failed(format!("slot claude/{name} has no credentials.json"))
-        })?;
+        let blob = file("credentials.json")
+            .ok_or_else(|| Error::failed(format!("slot claude/{name} has no credentials.json")))?;
         let login = parsed(blob)?;
         let oauth = &login["claudeAiOauth"];
         let secret = oauth["refreshToken"]
@@ -248,17 +251,19 @@ pub fn live_claude_fingerprint() -> Option<String> {
         Some(dir) => dir.clone(),
         None => config.clone().unwrap_or_else(default),
     };
-    let blob = read_text(&join(&nfc(&dir), ".credentials.json")).ok().or_else(|| {
-        let asks = cfg!(target_os = "macos")
-            && env("KYORA_SWITCH_NO_KEYCHAIN").as_deref() != Some("1")
-            && env("NODE_ENV").as_deref() != Some("test");
-        asks.then(|| {
-            keychain(
-                &keychain_service(secure.as_deref(), config.as_deref()),
-                &keychain_account(),
-            )
-        })?
-    })?;
+    let blob = read_text(&join(&nfc(&dir), ".credentials.json"))
+        .ok()
+        .or_else(|| {
+            let asks = cfg!(target_os = "macos")
+                && env("KYORA_SWITCH_NO_KEYCHAIN").as_deref() != Some("1")
+                && env("NODE_ENV").as_deref() != Some("test");
+            asks.then(|| {
+                keychain(
+                    &keychain_service(secure.as_deref(), config.as_deref()),
+                    &keychain_account(),
+                )
+            })?
+        })?;
     let login: Value = serde_json::from_str(&blob).ok()?;
     login["claudeAiOauth"]["refreshToken"]
         .as_str()

@@ -90,7 +90,8 @@ impl Copying<'_> {
     fn is_inside(&mut self, rel: &str) -> bool {
         let inside = is_inside(self.root, &join(self.root, rel));
         if !inside {
-            self.dropped.push(format!("{rel} (a symlink out of the repo)"));
+            self.dropped
+                .push(format!("{rel} (a symlink out of the repo)"));
         }
         inside
     }
@@ -107,9 +108,8 @@ impl Copying<'_> {
             } else {
                 "past the size kyora session copies"
             };
-            self.dropped.push(format!(
-                "{from} ({why} to copy into the VM's ~/.claude)"
-            ));
+            self.dropped
+                .push(format!("{from} ({why} to copy into the VM's ~/.claude)"));
             return;
         }
         if let Ok(contents) = fs::read(path) {
@@ -258,7 +258,10 @@ mod tests {
     fn hooks_in_frontmatter_count_only_there() {
         let text = "---\nname: x\nhooks:\n  Stop:\n    - command: \"~/x\"\n---\nbody";
         assert_eq!(laptop_hook(text, "/repo").as_deref(), Some("~"));
-        assert_eq!(laptop_hook("---\nname: x\n---\nhooks:\ncommand: ~/x", "/repo"), None);
+        assert_eq!(
+            laptop_hook("---\nname: x\n---\nhooks:\ncommand: ~/x", "/repo"),
+            None
+        );
         assert_eq!(slug("a/.claude/CLAUDE.md"), "a-claude-CLAUDE-md");
         assert_eq!(slug(""), "root");
     }

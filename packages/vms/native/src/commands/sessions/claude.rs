@@ -42,7 +42,15 @@ const MCP_APPROVAL_KEYS: [&str; 3] = [
 
 /// directories a command may name that the VM has too
 const SYSTEM_PATHS: [&str; 9] = [
-    "/usr/", "/bin/", "/sbin/", "/opt/", "/tmp/", "/etc/", "/dev/null", "/proc/", "/work/",
+    "/usr/",
+    "/bin/",
+    "/sbin/",
+    "/opt/",
+    "/tmp/",
+    "/etc/",
+    "/dev/null",
+    "/proc/",
+    "/work/",
 ];
 
 /// env a project may set that would take the broker's place
@@ -299,9 +307,7 @@ pub fn find(cwd: &str, top: &str, id: Option<&str>) -> Result<Conversation> {
         dirs.iter()
             .map(|dir| join(dir, &format!("{id}.jsonl")))
             .find(|file| exists(file))
-            .ok_or_else(|| {
-                Error::failed(format!("no Claude Code session {id} under {projects}"))
-            })?
+            .ok_or_else(|| Error::failed(format!("no Claude Code session {id} under {projects}")))?
     } else {
         newest(&dirs).ok_or_else(|| {
             Error::failed(format!("no Claude Code session for {top} under {projects} (start one with `claude` first, or pass --session <id>)"))
@@ -385,7 +391,11 @@ pub fn config(
     let mut dropped = Vec::new();
     let mut settings = |name: &str| {
         let what = format!(".claude/{name}");
-        json_object(read_inside(root, &join(project, &what)), &what, &mut dropped)
+        json_object(
+            read_inside(root, &join(project, &what)),
+            &what,
+            &mut dropped,
+        )
     };
     let shared = settings("settings.json");
     let local = settings("settings.local.json");
@@ -409,11 +419,18 @@ pub fn config(
             continue;
         }
         if ignored(&rel) {
-            dropped.push(format!("{rel} (gitignored: personal, and where tokens live)"));
+            dropped.push(format!(
+                "{rel} (gitignored: personal, and where tokens live)"
+            ));
             continue;
         }
         let config = json_object(read_inside(root, &path), &rel, &mut dropped);
-        servers.extend(mcp::portable(config.as_ref(), root, &mut dropped, &approval));
+        servers.extend(mcp::portable(
+            config.as_ref(),
+            root,
+            &mut dropped,
+            &approval,
+        ));
     }
 
     let instructions = instructions::collect(root, project, map, files, &mut dropped);
@@ -461,7 +478,9 @@ pub fn config(
         && ignored(&below("CLAUDE.local.md"))
         && let Some(text) = read_inside(root, &personal)
     {
-        memory.push("<!-- the project's CLAUDE.local.md, brought along by kyora session up -->".into());
+        memory.push(
+            "<!-- the project's CLAUDE.local.md, brought along by kyora session up -->".into(),
+        );
         memory.push(text);
     }
     if !memory.is_empty() {
@@ -551,8 +570,14 @@ mod tests {
     #[test]
     fn commands_name_what_only_the_laptop_has() {
         let named = |command: &str| local_paths(command, "/repo");
-        assert_eq!(named("~/bin/x --in=/Users/me/a;/Users/me/b"), ["~", "/Users/me/a"]);
-        assert_eq!(named("sh \"$HOME/x\" '${HOME}/y' $HOMEX ~user"), ["$HOME", "${HOME}"]);
+        assert_eq!(
+            named("~/bin/x --in=/Users/me/a;/Users/me/b"),
+            ["~", "/Users/me/a"]
+        );
+        assert_eq!(
+            named("sh \"$HOME/x\" '${HOME}/y' $HOMEX ~user"),
+            ["$HOME", "${HOME}"]
+        );
         assert_eq!(named("/Users/me/x"), ["/Users/me/x"]);
         assert!(named("/repo/a.sh /usr/bin/env /tmp a/b / /dev/null 2>/dev/null").is_empty());
     }
@@ -566,7 +591,9 @@ mod tests {
             "env": { "A": "1", "AWS_KEY": "2" },
             "hooks": { "Stop": [{ "matcher": "m", "hooks": [{ "command": "~/x" }, { "command": "./y" }] }] },
         }));
-        let local = of(json!({ "model": "haiku", "env": { "T": "s" }, "hooks": { "Stop": [] }, "permissions": {} }));
+        let local = of(
+            json!({ "model": "haiku", "env": { "T": "s" }, "hooks": { "Stop": [] }, "permissions": {} }),
+        );
         let mut dropped = Vec::new();
         let merged = merge_settings(shared.as_ref(), local.as_ref(), "/repo", &mut dropped);
         assert_eq!(
@@ -574,6 +601,9 @@ mod tests {
             json!({ "model": "haiku", "env": { "A": "1" }, "hooks": { "Stop": [{ "matcher": "m", "hooks": [{ "command": "./y" }] }] } })
         );
         assert_eq!(dropped.len(), 5, "{dropped:?}");
-        assert_eq!(dropped[2], ".claude/settings.json: Stop hook (m) `~/x` (names ~, which is on this laptop only)");
+        assert_eq!(
+            dropped[2],
+            ".claude/settings.json: Stop hook (m) `~/x` (names ~, which is on this laptop only)"
+        );
     }
 }

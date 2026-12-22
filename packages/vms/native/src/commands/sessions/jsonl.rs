@@ -188,7 +188,8 @@ mod tests {
 
     #[test]
     fn other_lines_stay() {
-        let text = "\n[\"/repo\"]\nnot json {\n{\"cwd\":7}\n{\"cwd\":\"/repository\"}\n{\"cwd\":\"/repo\"";
+        let text =
+            "\n[\"/repo\"]\nnot json {\n{\"cwd\":7}\n{\"cwd\":\"/repository\"}\n{\"cwd\":\"/repo\"";
         assert_eq!(cwd(text), text);
         assert_eq!(cwd("{\"cwd\":\"/repo\"}\n"), "{\"cwd\":\"/work\"}\n");
     }

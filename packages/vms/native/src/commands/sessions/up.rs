@@ -90,11 +90,15 @@ async fn login(api: &Api, options: &Options, platform: bool) -> Result<Option<(S
         let slot = format!("{}/{name}", agent.id());
         let found = slots::read(agent, name)?
             .ok_or_else(|| Error::failed(format!("no kyora-switch slot {slot}")))?;
-        let warning = format!("--unsafe-copy-credentials: the login in {slot} is readable by everything in the VM and may sign this laptop out. Revoke it if the VM ran code you do not trust.");
+        let warning = format!(
+            "--unsafe-copy-credentials: the login in {slot} is readable by everything in the VM and may sign this laptop out. Revoke it if the VM ran code you do not trust."
+        );
         return Ok(Some((agent.copied_credentials(&found.files)?, warning)));
     }
     if !platform {
-        return Err(Error::failed(format!("sessions require kyora cloud; set KYORA_VMS_URL to {DEFAULT_URL}, or pass --unsafe-copy-credentials <slot>")));
+        return Err(Error::failed(format!(
+            "sessions require kyora cloud; set KYORA_VMS_URL to {DEFAULT_URL}, or pass --unsafe-copy-credentials <slot>"
+        )));
     }
     if agent != Agent::Claude {
         return Err(Error::failed(format!(
@@ -175,7 +179,9 @@ pub async fn up(api: &Api, options: &Options) -> Result<i32> {
     let local = agent.find(&cwd, &top, options.session.as_deref())?;
     if let Some(driven) = state::driven_from_cloud(&local.id)? {
         let (label, id, name) = (agent.label(), &local.id, driven.name());
-        return Err(Error::failed(format!("{label} session {id} already runs in the cloud as {name} (`kyora session status {name}`)")));
+        return Err(Error::failed(format!(
+            "{label} session {id} already runs in the cloud as {name} (`kyora session status {name}`)"
+        )));
     }
     let platform = api.kind().await? == Kind::Platform;
     let login = login(api, options, platform).await?;
@@ -270,10 +276,16 @@ impl Trip<'_> {
             ));
             ttl = VMD_TTL_S;
         }
-        let broker = created.as_ref().filter(|_| self.login.is_none()).map(|created| {
-            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-            (text(&created["broker"]["anthropic"]), text(&created["token"]))
-        });
+        let broker = created
+            .as_ref()
+            .filter(|_| self.login.is_none())
+            .map(|created| {
+                let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+                (
+                    text(&created["broker"]["anthropic"]),
+                    text(&created["token"]),
+                )
+            });
 
         // 3. the sandbox, the repo in it with kyora/<name> checked out, and history behind it
         let mut spec = options.spec.clone();
@@ -311,7 +323,11 @@ impl Trip<'_> {
             model: None,
         };
         let plan = agent.launch(local, &launch);
-        let want = if is_mountable(&root) { &root } else { REMOTE_WORK };
+        let want = if is_mountable(&root) {
+            &root
+        } else {
+            REMOTE_WORK
+        };
         let health = broker
             .as_ref()
             .map(|(url, _)| format!("{}/v1/health", origin_of(url)));
@@ -332,13 +348,21 @@ impl Trip<'_> {
             remote: if is_same { &root } else { REMOTE_WORK }.to_owned(),
         };
         if !is_same {
-            note(format_args!("{id}'s image can't put the repo at {root}: it stays at {REMOTE_WORK}, and the conversation's paths are rewritten to match (and back on pull)"));
+            note(format_args!(
+                "{id}'s image can't put the repo at {root}: it stays at {REMOTE_WORK}, and the conversation's paths are rewritten to match (and back on pull)"
+            ));
         }
 
         // 5. the conversation and the project's portable config into the VM's HOME
         let ignored = |rel: &str| git::git(&["check-ignore", "-q", "--", rel], top).ok;
         let mut tree = git::listed(
-            &["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            &[
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
             top,
         );
         let mut seen = std::collections::HashSet::new();
@@ -507,7 +531,9 @@ impl Trip<'_> {
                     files[..files.len().min(20)].join("\n    ")
                 ));
             }
-            println(format_args!("  kyora session attach {name}   watch it\n  kyora session status {name}   where it stands\n  kyora session pull {name}     its commits and conversation back here (--stop ends it, --pr opens a PR)"));
+            println(format_args!(
+                "  kyora session attach {name}   watch it\n  kyora session status {name}   where it stands\n  kyora session pull {name}     its commits and conversation back here (--stop ends it, --pr opens a PR)"
+            ));
         }
         if let Some(warning) = warning {
             note(warning);
@@ -527,7 +553,14 @@ mod tests {
 
     #[test]
     fn secrets_are_told_by_their_names() {
-        for file in [".env", "a/.env.local", "k/x.pem", "x.key", ".ssh/id_rsa", "a/.mcp.json"] {
+        for file in [
+            ".env",
+            "a/.env.local",
+            "k/x.pem",
+            "x.key",
+            ".ssh/id_rsa",
+            "a/.mcp.json",
+        ] {
             assert!(is_secret(file), "{file}");
         }
         for file in ["env", "a.env", "id_x/readme", "x.keys", "my.mcp.json"] {

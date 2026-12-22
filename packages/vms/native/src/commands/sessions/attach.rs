@@ -145,7 +145,11 @@ fn tool_summary(block: &Value) -> String {
     .find(|value| !value.is_null())
     .and_then(Value::as_str);
     match about {
-        Some(about) => format!("{}: {}", name.unwrap_or("undefined"), first_line(about, 120)),
+        Some(about) => format!(
+            "{}: {}",
+            name.unwrap_or("undefined"),
+            first_line(about, 120)
+        ),
         None => name.unwrap_or("tool").to_owned(),
     }
 }
@@ -317,13 +321,7 @@ impl Follower {
 }
 
 /// follows the supervisor's output until it ends, the user lets go, or reattaching stops working
-pub async fn follow(
-    api: &Api,
-    id: &str,
-    exec: &str,
-    raw: bool,
-    token: &CancellationToken,
-) -> End {
+pub async fn follow(api: &Api, id: &str, exec: &str, raw: bool, token: &CancellationToken) -> End {
     const WINDOW: Duration = Duration::from_secs(120);
     const FIRST_DELAY: Duration = Duration::from_millis(500);
     let mut follower = Follower {
@@ -388,15 +386,23 @@ mod tests {
         assert_eq!(shown("plain"), "plain");
         assert_eq!(shown(r#"{"no":"type"}"#), r#"{"no":"type"}"#);
         assert_eq!(shown(r#"{"type":"other"}"#), "(nothing)");
-        assert_eq!(shown(r#"{"type":"system","subtype":"init","session_id":"s"}"#), "── s ·");
-        let long = format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"{}\nx"}}}}]}}}}"#, "é".repeat(130));
+        assert_eq!(
+            shown(r#"{"type":"system","subtype":"init","session_id":"s"}"#),
+            "── s ·"
+        );
+        let long = format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"{}\nx"}}}}]}}}}"#,
+            "é".repeat(130)
+        );
         assert_eq!(shown(&long), "(nothing)", "a raw line break is no JSON");
         assert_eq!(
             shown(&long.replace('\n', "\\n")),
             format!("▸ Bash: {}…", "é".repeat(119))
         );
         assert_eq!(
-            shown(r#"{"type":"result","subtype":"success","num_turns":3,"total_cost_usd":0.415,"result":" ok "}"#),
+            shown(
+                r#"{"type":"result","subtype":"success","num_turns":3,"total_cost_usd":0.415,"result":" ok "}"#
+            ),
             "── done · 3 turns · $0.41\nok"
         );
     }

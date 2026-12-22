@@ -18,8 +18,7 @@ impl PathMap {
 
     /// a VM path back on the laptop, when it is inside the repo
     pub fn to_local_inside(&self, path: &str) -> Option<String> {
-        let local =
-            rebase(path, &self.remote, &self.local).unwrap_or_else(|| path.to_owned());
+        let local = rebase(path, &self.remote, &self.local).unwrap_or_else(|| path.to_owned());
         within(&self.local, &local).then_some(local)
     }
 }
@@ -48,7 +47,11 @@ pub fn claude_project_name(cwd: &str) -> String {
     let hash = cwd.encode_utf16().fold(0i32, |hash, unit| {
         hash.wrapping_mul(31).wrapping_add(i32::from(unit))
     });
-    format!("{}-{}", &name[..PROJECT_NAME_MAX], base36(hash.unsigned_abs()))
+    format!(
+        "{}-{}",
+        &name[..PROJECT_NAME_MAX],
+        base36(hash.unsigned_abs())
+    )
 }
 
 fn base36(mut number: u32) -> String {
@@ -167,7 +170,10 @@ mod tests {
 
     #[test]
     fn project_names_are_claude_codes() {
-        assert_eq!(claude_project_name("/Users/me/my.app_1"), "-Users-me-my-app-1");
+        assert_eq!(
+            claude_project_name("/Users/me/my.app_1"),
+            "-Users-me-my-app-1"
+        );
         let long = format!("/Users/me/{}", "é𝒳x/".repeat(60));
         assert_eq!(claude_project_name(&long), LONG);
     }
@@ -187,7 +193,15 @@ mod tests {
     fn guest_trees_are_never_mounted_over() {
         assert!(is_mountable("/Users/me/app"));
         assert!(is_mountable("/workspace"));
-        for path in ["/", "app", "/work/x", "/etc", "/var/lib/x", "/a/../b", "/a\n"] {
+        for path in [
+            "/",
+            "app",
+            "/work/x",
+            "/etc",
+            "/var/lib/x",
+            "/a/../b",
+            "/a\n",
+        ] {
             assert!(!is_mountable(path), "{path}");
         }
     }

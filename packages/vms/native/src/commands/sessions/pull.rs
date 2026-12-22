@@ -185,7 +185,9 @@ async fn ask(api: &Api, state: &State, stop: bool) -> Result<Export> {
                 last.unwrap_or("it didn't say why")
             ));
         } else if remote.is_none() || !export.confirmed {
-            note("the session's supervisor didn't confirm within 90 s; taking the export it made last");
+            note(
+                "the session's supervisor didn't confirm within 90 s; taking the export it made last",
+            );
         }
         export.why = last
             .filter(|last| *last != "done")
@@ -244,13 +246,18 @@ pub async fn pull(api: &Api, options: &Options) -> Result<i32> {
     }
     let Some(fetched) = &export.fetched else {
         return Err(Error::failed(if export.gone || has_stopped {
-            format!("nothing to pull for {name}: its sandbox is gone and kyora cloud has no checkpoint of it")
+            format!(
+                "nothing to pull for {name}: its sandbox is gone and kyora cloud has no checkpoint of it"
+            )
         } else {
             let why = export
                 .why
                 .map(|why| format!(" ({why})"))
                 .unwrap_or_default();
-            format!("nothing to pull for {name} yet: {} holds no export{why} and kyora cloud no checkpoint; the sandbox is kept (`--stop --force` destroys it)", state.sandbox())
+            format!(
+                "nothing to pull for {name} yet: {} holds no export{why} and kyora cloud no checkpoint; the sandbox is kept (`--stop --force` destroys it)",
+                state.sandbox()
+            )
         }));
     };
 
@@ -362,9 +369,7 @@ fn bring_back(state: &mut State, dir: &str) -> Result<Option<Value>> {
     let extra = state
         .inner("local", "extra")
         .map(str::to_owned)
-        .or_else(|| {
-            (session.agent == Agent::Claude).then(|| join(dirname(&file), &session.id))
-        });
+        .or_else(|| (session.agent == Agent::Claude).then(|| join(dirname(&file), &session.id)));
     let exported = state
         .inner("remoteFiles", "extra")
         .map(home)
@@ -394,7 +399,9 @@ fn tell_conversation(agent: Agent, conversation: &Value) {
     match conversation["kind"].as_str() {
         Some("forked") => {
             let from = conversation["from"].as_str().unwrap_or_default();
-            println(format_args!("conversation: it was resumed on this laptop too, so the VM's went in beside it as {id}\n  {resume}   (the laptop's own stays {from})"));
+            println(format_args!(
+                "conversation: it was resumed on this laptop too, so the VM's went in beside it as {id}\n  {resume}   (the laptop's own stays {from})"
+            ));
         }
         Some("updated") => println(format_args!("conversation: brought up to date: {resume}")),
         _ => println(format_args!("conversation: unchanged: {resume}")),
@@ -449,7 +456,9 @@ fn open_pull_request(
         "" => "gh missing",
         why => why,
     };
-    note(format_args!("pushed {head}; `gh pr create --head {head} --base {base}` didn't work ({why}), open the PR by hand"));
+    note(format_args!(
+        "pushed {head}; `gh pr create --head {head} --base {base}` didn't work ({why}), open the PR by hand"
+    ));
     Ok(None)
 }
 

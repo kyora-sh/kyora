@@ -78,7 +78,10 @@ pub fn supervisor(options: &Supervisor<'_>) -> Command {
     set("KYORA_SESSION_BRANCH", options.branch);
     set("KYORA_SESSION_BASE", options.base);
     set("KYORA_SESSION_FILE", options.file);
-    set("KYORA_CHECKPOINT_S", &options.checkpoint_seconds.to_string());
+    set(
+        "KYORA_CHECKPOINT_S",
+        &options.checkpoint_seconds.to_string(),
+    );
     set("GIT_TERMINAL_PROMPT", "0");
     if let Some(extra) = options.extra {
         set("KYORA_SESSION_EXTRA", extra);
@@ -225,8 +228,10 @@ mod tests {
         assert_eq!(literal(remote, "const SUPERVISOR = `"), SUPERVISOR);
         let help = include_str!("../../../../cli/src/sessions/cli.ts");
         assert_eq!(
-            literal(help, "export const SESSION_HELP = `")
-                .replace("${DEFAULT_PERMISSION_MODE}", super::super::up::PERMISSION_MODE),
+            literal(help, "export const SESSION_HELP = `").replace(
+                "${DEFAULT_PERMISSION_MODE}",
+                super::super::up::PERMISSION_MODE
+            ),
             super::super::HELP
         );
     }

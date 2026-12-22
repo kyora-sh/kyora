@@ -61,7 +61,10 @@ fn credential(provider: Agent, name: &str) -> String {
 pub async fn list_credentials(api: &Api) -> Result<Vec<Value>> {
     let path = "/v1/credentials".into();
     let answer = call(api, "list credentials", Method::GET, path, None).await?;
-    Ok(answer["credentials"].as_array().cloned().unwrap_or_default())
+    Ok(answer["credentials"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
 }
 
 pub async fn put_credential(api: &Api, provider: Agent, name: &str, body: Value) -> Result<Value> {

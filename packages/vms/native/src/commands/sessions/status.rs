@@ -9,12 +9,7 @@ use crate::core::interrupt::Interrupt;
 use crate::core::output::{self, Error, FAILED, Result, note, print_json, println};
 use crate::core::units::relative_time;
 
-pub async fn status(
-    api: &Api,
-    name: Option<&str>,
-    repo: Option<&str>,
-    json: bool,
-) -> Result<i32> {
+pub async fn status(api: &Api, name: Option<&str>, repo: Option<&str>, json: bool) -> Result<i32> {
     let state = state::resolve(name, repo)?;
     let mut newer = Vec::new();
     let mut cloud = Value::Null;
@@ -141,7 +136,9 @@ pub async fn status(
         println(format_args!("  children  {}", children.join(", ")));
     }
     if resumed_here {
-        note("the conversation was resumed on this laptop while the cloud drives it; a pull keeps both (the VM's comes back under a new id)");
+        note(
+            "the conversation was resumed on this laptop while the cloud drives it; a pull keeps both (the VM's comes back under a new id)",
+        );
     }
     for slot in rotated {
         note(format_args!(
@@ -154,12 +151,7 @@ pub async fn status(
     Ok(0)
 }
 
-pub async fn attach(
-    api: &Api,
-    name: Option<&str>,
-    repo: Option<&str>,
-    raw: bool,
-) -> Result<i32> {
+pub async fn attach(api: &Api, name: Option<&str>, repo: Option<&str>, raw: bool) -> Result<i32> {
     let state = state::resolve(name, repo)?;
     let name = state.name();
     let exec = state
@@ -176,7 +168,9 @@ pub async fn attach(
             let code = code
                 .map(|code| format!(" (exit {code})"))
                 .unwrap_or_default();
-            note(format_args!("the session's supervisor ended{code}; `kyora session pull {name}` brings its work back"));
+            note(format_args!(
+                "the session's supervisor ended{code}; `kyora session pull {name}` brings its work back"
+            ));
         }
         End::Lost(reason) => {
             note(format_args!("lost the session's stream: {reason}"));
@@ -213,8 +207,8 @@ pub fn list(json: bool) -> Result<i32> {
 /// A Claude Code SessionStart hook: resuming a conversation here that a cloud session is driving
 /// prints a warning, and tells the model. Never fails a session start.
 pub async fn guard() -> Result<i32> {
-    let input: Value = serde_json::from_str(&stdin_text().await.unwrap_or_default())
-        .unwrap_or_default();
+    let input: Value =
+        serde_json::from_str(&stdin_text().await.unwrap_or_default()).unwrap_or_default();
     let Some(id) = input["session_id"].as_str().filter(|id| !id.is_empty()) else {
         return Ok(0);
     };
@@ -222,7 +216,10 @@ pub async fn guard() -> Result<i32> {
         return Ok(0);
     };
     let name = state.name();
-    let warning = format!("kyora: this conversation is being driven in the cloud (session {name}, {}). Changes made here and there will diverge; `kyora session pull {name}` keeps both.", state.sandbox());
+    let warning = format!(
+        "kyora: this conversation is being driven in the cloud (session {name}, {}). Changes made here and there will diverge; `kyora session pull {name}` keeps both.",
+        state.sandbox()
+    );
     output::json(&json!({
         "systemMessage": warning,
         "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": warning },

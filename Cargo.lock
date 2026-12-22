@@ -685,6 +685,7 @@ dependencies = [
 name = "kyora-cli"
 version = "0.7.1"
 dependencies = [
+ "base64 0.22.1",
  "flate2",
  "form_urlencoded",
  "futures",
@@ -693,6 +694,7 @@ dependencies = [
  "jiff",
  "libc",
  "psl",
+ "regex-lite",
  "reqwest",
  "serde",
  "serde_json",
@@ -700,6 +702,7 @@ dependencies = [
  "tar",
  "tokio",
  "tokio-util",
+ "unicode-normalization",
  "uuid",
  "zip",
 ]
@@ -923,6 +926,12 @@ checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
 dependencies = [
  "rand_core",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "reqwest"
@@ -1387,6 +1396,15 @@ name = "unicode-ident"
 version = "1.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d245f478577f809a851594d02313b640fb437e0bb33866753cff937863096954"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "untrusted"
