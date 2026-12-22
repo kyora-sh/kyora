@@ -600,7 +600,7 @@ mod tests {
             Value::from(merged),
             json!({ "model": "haiku", "env": { "A": "1" }, "hooks": { "Stop": [{ "matcher": "m", "hooks": [{ "command": "./y" }] }] } })
         );
-        assert_eq!(dropped.len(), 5, "{dropped:?}");
+        assert_eq!(dropped.len(), 6, "{dropped:?}");
         assert_eq!(
             dropped[2],
             ".claude/settings.json: Stop hook (m) `~/x` (names ~, which is on this laptop only)"

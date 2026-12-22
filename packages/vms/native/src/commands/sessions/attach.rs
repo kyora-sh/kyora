@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -8,56 +7,40 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::claude::cut;
-use super::link::stream::{self, Command, Offsets};
-use crate::core::client::{Api, pause};
+use crate::commands::vms::stream::{self, Command, Lines, Offsets};
+use crate::core::client::{Api, detail, pause};
 use crate::core::output::{Error, Result, note, print};
 use crate::core::units::fixed;
 
 /// a response's events, one JSON object a line
 struct Events {
     response: Response,
-    buffer: Vec<u8>,
-    ready: VecDeque<Value>,
+    lines: Lines,
 }
 
 impl Events {
     fn new(response: Response) -> Self {
         Self {
             response,
-            buffer: Vec::new(),
-            ready: VecDeque::new(),
+            lines: Lines::default(),
         }
     }
 
     /// None at the end of the stream; what is no JSON is skipped
     async fn next(&mut self) -> Result<Option<Value>> {
         loop {
-            if let Some(event) = self.ready.pop_front() {
-                return Ok(Some(event));
+            while let Some(line) = self.lines.next() {
+                if let Ok(event) = serde_json::from_slice(line) {
+                    return Ok(Some(event));
+                }
             }
             let chunk = self.response.chunk().await;
-            let Some(chunk) = chunk.map_err(|error| Error::failed(error.to_string()))? else {
-                return Ok(None);
-            };
-            self.buffer.extend_from_slice(&chunk);
-            for line in lines(&mut self.buffer) {
-                self.ready.extend(serde_json::from_slice(&line).ok());
+            match chunk.map_err(|error| Error::failed(detail(&error)))? {
+                Some(chunk) => self.lines.push(&chunk),
+                None => return Ok(None),
             }
         }
     }
-}
-
-/// the whole lines of a buffer, taken out of it
-fn lines(buffer: &mut Vec<u8>) -> Vec<Vec<u8>> {
-    let Some(end) = buffer.iter().rposition(|byte| *byte == b'\n') else {
-        return Vec::new();
-    };
-    let rest = buffer.split_off(end + 1);
-    let whole = std::mem::replace(buffer, rest);
-    whole[..end]
-        .split(|byte| *byte == b'\n')
-        .map(<[u8]>::to_vec)
-        .collect()
 }
 
 /// Starts a resumable command and lets go of it once the machine named it: it runs on with nobody
@@ -238,22 +221,23 @@ struct Follower {
     raw: bool,
     offsets: Offsets,
     /// what the agent wrote since its last line break
-    partial: Vec<u8>,
+    partial: Lines,
+}
+
+/// a line of the agent's output, as it is or for a person
+fn emit(line: &[u8], raw: bool) {
+    let line = String::from_utf8_lossy(line);
+    let shown = if raw {
+        Some(line.into_owned())
+    } else {
+        render(&line)
+    };
+    if let Some(shown) = shown {
+        print(format_args!("{shown}\n"));
+    }
 }
 
 impl Follower {
-    fn emit(&self, line: &[u8]) {
-        let line = String::from_utf8_lossy(line);
-        let shown = if self.raw {
-            Some(line.into_owned())
-        } else {
-            render(&line)
-        };
-        if let Some(shown) = shown {
-            print(format_args!("{shown}\n"));
-        }
-    }
-
     /// the end, when this event is one
     fn take(&mut self, event: &Value) -> Option<End> {
         let stream = event["type"].as_str()?;
@@ -270,9 +254,9 @@ impl Follower {
                     let _ = std::io::stderr().write_all(&bytes);
                     return None;
                 }
-                self.partial.extend_from_slice(&bytes);
-                for line in lines(&mut self.partial) {
-                    self.emit(&line);
+                self.partial.push(&bytes);
+                while let Some(line) = self.partial.next() {
+                    emit(line, self.raw);
                 }
                 None
             }
@@ -291,13 +275,14 @@ impl Follower {
                     *from = to;
                 }
                 if stream == "stdout" {
-                    self.partial.clear();
+                    self.partial = Lines::default();
                 }
                 None
             }
             "exit" => {
-                if !self.partial.trim_ascii().is_empty() {
-                    self.emit(&self.partial);
+                let rest = self.partial.rest();
+                if !rest.trim_ascii().is_empty() {
+                    emit(rest, self.raw);
                 }
                 Some(End::Exit(event["code"].as_i64()))
             }
@@ -327,7 +312,7 @@ pub async fn follow(api: &Api, id: &str, exec: &str, raw: bool, token: &Cancella
     let mut follower = Follower {
         raw,
         offsets: Offsets::default(),
-        partial: Vec::new(),
+        partial: Lines::default(),
     };
     let mut failing_since: Option<Instant> = None;
     let mut delay = FIRST_DELAY;
@@ -394,25 +379,12 @@ mod tests {
             r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"{}\nx"}}}}]}}}}"#,
             "é".repeat(130)
         );
-        assert_eq!(shown(&long), "(nothing)", "a raw line break is no JSON");
-        assert_eq!(
-            shown(&long.replace('\n', "\\n")),
-            format!("▸ Bash: {}…", "é".repeat(119))
-        );
+        assert_eq!(shown(&long), format!("▸ Bash: {}…", "é".repeat(119)));
         assert_eq!(
             shown(
                 r#"{"type":"result","subtype":"success","num_turns":3,"total_cost_usd":0.415,"result":" ok "}"#
             ),
             "── done · 3 turns · $0.41\nok"
         );
-    }
-
-    #[test]
-    fn lines_split_across_events_stay_whole() {
-        let mut buffer = b"a\n\xc3".to_vec();
-        assert_eq!(lines(&mut buffer), [b"a".to_vec()]);
-        buffer.extend_from_slice(b"\xa9\n\nb");
-        assert_eq!(lines(&mut buffer), ["é".as_bytes().to_vec(), Vec::new()]);
-        assert_eq!(buffer, b"b");
     }
 }

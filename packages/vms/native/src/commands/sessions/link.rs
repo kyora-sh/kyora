@@ -1,10 +1,8 @@
-//! stands in for the exec and transfer lanes' modules until they are on main, with their signatures
+//! stands in for the transfer lane's module until it is pushed, with its signatures
 
 use std::path::Path;
-use std::time::Instant;
 
 use reqwest::Response;
-use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::core::client::Api;
@@ -12,48 +10,6 @@ use crate::core::output::{Error, Result};
 
 fn missing<T>() -> Result<T> {
     Err(Error::not_native("moving a session"))
-}
-
-pub mod stream {
-    use super::*;
-
-    #[derive(Clone, Default)]
-    pub struct Command {
-        pub cmd: Vec<String>,
-        pub cwd: Option<String>,
-        pub env: Option<Map<String, Value>>,
-        pub timeout_seconds: Option<u64>,
-    }
-
-    pub struct Collected {
-        pub code: i32,
-        pub error: Option<String>,
-        pub stdout: String,
-        pub stderr: String,
-    }
-
-    #[derive(Clone, Copy, Default)]
-    pub struct Offsets {
-        pub stdout: u64,
-        pub stderr: u64,
-    }
-
-    pub async fn collect(_api: &Api, _id: &str, _command: Command) -> Result<Collected> {
-        missing()
-    }
-
-    pub async fn start(
-        _api: &Api,
-        _id: &str,
-        _command: &mut Command,
-        _start_by: Option<Instant>,
-    ) -> Result<Response> {
-        missing()
-    }
-
-    pub async fn attach(_api: &Api, _id: &str, _exec: &str, _from: Offsets) -> Result<Response> {
-        missing()
-    }
 }
 
 pub mod transfer {

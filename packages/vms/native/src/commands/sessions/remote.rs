@@ -4,8 +4,8 @@ use std::fs;
 use serde_json::{Map, Value, json};
 
 use super::agents::{Plan, read_text};
-use super::link::stream::Command;
 use super::paths::{REMOTE_WORK, join};
+use crate::commands::vms::stream::Command;
 use crate::core::config::origin_of;
 use crate::core::units::{js_number, json_number};
 
@@ -214,11 +214,23 @@ mod tests {
         let mut letters = text.chars();
         loop {
             match letters.next().unwrap() {
-                '`' => return out,
+                '`' => break,
                 '\\' => out.push(letters.next().unwrap()),
                 letter => out.push(letter),
             }
         }
+        let constants = [
+            ("REMOTE_WORK", REMOTE_WORK),
+            ("SESSION_DIR", "/tmp/kyora-session"),
+            ("CHECKPOINT_REF", "refs/kyora/checkpoint"),
+            ("CHECKPOINT_EVERY_S", "600"),
+            ("CHECKPOINT_MIN_S", "60"),
+            ("CHECKPOINT_MAX_BYTES", "90000000"),
+            ("DEFAULT_PERMISSION_MODE", super::super::up::PERMISSION_MODE),
+        ];
+        constants.iter().fold(out, |text, (name, value)| {
+            text.replace(&format!("${{{name}}}"), value)
+        })
     }
 
     #[test]
@@ -228,10 +240,7 @@ mod tests {
         assert_eq!(literal(remote, "const SUPERVISOR = `"), SUPERVISOR);
         let help = include_str!("../../../../cli/src/sessions/cli.ts");
         assert_eq!(
-            literal(help, "export const SESSION_HELP = `").replace(
-                "${DEFAULT_PERMISSION_MODE}",
-                super::super::up::PERMISSION_MODE
-            ),
+            literal(help, "export const SESSION_HELP = `"),
             super::super::HELP
         );
     }
