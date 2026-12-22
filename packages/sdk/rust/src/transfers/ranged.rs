@@ -254,6 +254,26 @@ impl Object {
     }
 }
 
+/// A window that did not come has failed, also when its task ended with the runtime.
+struct Outcome {
+    verdict: Arc<watch::Sender<Verdict>>,
+    came: bool,
+}
+impl Outcome {
+    async fn of(mut self, object: Arc<Object>, start: usize, len: usize) -> Result<Bytes> {
+        let result = object.window(start, len, &self.verdict).await;
+        self.came = result.is_ok();
+        result
+    }
+}
+impl Drop for Outcome {
+    fn drop(&mut self) {
+        if !self.came {
+            self.verdict.send_replace(Verdict::Failed);
+        }
+    }
+}
+
 struct Window(JoinHandle<Result<Bytes>>);
 impl Drop for Window {
     fn drop(&mut self) {
@@ -281,13 +301,10 @@ fn ranged(
         (start < size).then(|| {
             let (object, verdict) = (object.clone(), verdict.clone());
             let len = next - start;
-            Window(tokio::spawn(async move {
-                let result = object.window(start, len, &verdict).await;
-                if result.is_err() {
-                    verdict.send_replace(Verdict::Failed);
-                }
-                result
-            }))
+            let came = false;
+            Window(tokio::spawn(
+                Outcome { verdict, came }.of(object, start, len),
+            ))
         })
     };
     let mut ahead: VecDeque<Window> = (1..windows).map_while(|_| fetch()).collect();

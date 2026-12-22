@@ -470,7 +470,8 @@ async fn an_upload_the_client_cannot_use_is_aborted_before_the_next() {
     let pushed = push(&client, &[archive(data(9, 1))], Default::default()).await;
     assert_eq!(pushed.unwrap().sent, 9);
     let requests = cloud.requests.lock().unwrap();
-    assert!(requests.iter().any(|r| r == "DELETE uploads/odd"));
+    let first = ["POST uploads", "DELETE uploads/odd", "POST uploads"];
+    assert_eq!(requests[..3], first);
 }
 
 #[tokio::test]
@@ -592,6 +593,42 @@ async fn hooks_wrap_every_request_and_may_send_it_again() {
     }
 }
 
+/// gives a start up after a moment and asks again
+struct Impatient(AtomicUsize);
+impl Hooks for Impatient {
+    fn attempt<'a>(&'a self, step: Step, send: Attempt<'a>) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            if step == Step::Start && self.0.fetch_add(1, SeqCst) == 0 {
+                let first = timeout(Duration::from_millis(100), send()).await;
+                assert!(first.is_err());
+            }
+            send().await
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_upload_that_starts_after_the_caller_gave_up_is_aborted() {
+    let (cloud, fake) = Cloud::plain(MIB).await;
+    cloud.slow_start.store(0, SeqCst);
+    let archives = [archive(data(9, 1))];
+    let client = fake.client();
+    let hooks = options(Arc::new(Impatient(AtomicUsize::new(0))));
+    let pushed = push(&client, &archives, hooks).await;
+    assert_eq!(pushed.unwrap().sent, 9);
+    assert_eq!(cloud.statuses(), ["aborted", "complete"]);
+
+    // the deadline is over by then, so the abort goes on behind the push
+    let (cloud, fake) = Cloud::plain(MIB).await;
+    cloud.slow_start.store(0, SeqCst);
+    let mut late = PushOptions::default();
+    late.call.timeout = Some(Duration::from_millis(200));
+    let client = fake.client();
+    let error = push(&client, &archives, late).await.unwrap_err();
+    assert_eq!(error.code, "timeout");
+    cloud.all_aborted(1).await;
+}
+
 struct Refuses;
 impl Hooks for Refuses {
     fn started(&self, upload: &Started) -> Result<()> {
@@ -648,7 +685,8 @@ fn a_push_and_a_pull_from_blocking_code() {
             ..Default::default()
         };
         let push = push(&client, &archives, options);
-        assert_eq!(runtime.block_on(push).unwrap().parts, Some(3));
+        let pushed = runtime.block_on(async { timeout(Duration::from_secs(30), push).await });
+        assert_eq!(pushed.unwrap().unwrap().parts, Some(3));
         assert!(cloud.uploads.lock().unwrap()[0].object == body);
 
         let stored = Stored::new(40 * MIB);
@@ -878,11 +916,13 @@ async fn a_cancelled_or_expired_download_ends_whatever_it_waits_for() {
     });
     let working = Stored::new(40 * MIB);
     let paths = ["/work/out".to_owned()];
-    for (stored, expires) in [
-        (&failing, false),
-        (&failing, true),
-        (&working, false),
-        (&working, true),
+    // up to where the first response waits for a range, and into the ranges
+    let (waiting, ranged) = (16 * MIB, 17 * MIB);
+    for (stored, start, expires) in [
+        (&failing, waiting, false),
+        (&failing, waiting, true),
+        (&working, ranged, false),
+        (&working, ranged, true),
     ] {
         let fake = stored.clone().serve().await;
         let client = fake.client();
@@ -895,8 +935,11 @@ async fn a_cancelled_or_expired_download_ends_whatever_it_waits_for() {
         };
         let mut download = pull(&client, &paths, options).await.unwrap();
         assert!(download.ranged);
-        // with every window here, or one waiting for its next try
-        download.body.try_next().await.unwrap().unwrap();
+        let mut read = 0;
+        while read < start {
+            read += download.body.try_next().await.unwrap().unwrap().len();
+        }
+        assert_eq!(read, start);
         tokio::time::sleep(Duration::from_millis(if expires { 3100 } else { 300 })).await;
         if !expires {
             token.cancel();
@@ -924,4 +967,39 @@ async fn cancelling_does_not_wait_for_the_caller_to_choose() {
     let paths = ["/work/out".to_owned()];
     let download = timeout(Duration::from_secs(5), pull(&client, &paths, options));
     assert_eq!(download.await.unwrap().err().unwrap().code, "cancelled");
+}
+
+#[test]
+fn a_runtime_that_shuts_down_ends_a_download_waiting_for_its_ranges() {
+    let servers = tokio::runtime::Runtime::new().unwrap();
+    let stored = Stored::new(20 * MIB);
+    let fake = servers.block_on(Fake::start(Arc::new(move |request| {
+        let stored = stored.clone();
+        Box::pin(async move {
+            if request.headers.contains_key("range") {
+                std::future::pending::<()>().await;
+            }
+            stored.answer(&request)
+        })
+    })));
+    let client = fake.client();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (ended, end) = std::sync::mpsc::channel();
+    let (waiting, waits) = tokio::sync::oneshot::channel();
+    runtime.block_on(async {
+        let paths = ["/work/out".to_owned()];
+        let download = pull(&client, &paths, Default::default()).await.unwrap();
+        let mut reader = Reader::new(download.body);
+        tokio::task::spawn_blocking(move || {
+            let mut first = vec![0; 16 * MIB];
+            reader.read_exact(&mut first).unwrap();
+            waiting.send(()).unwrap();
+            ended.send(reader.read_to_end(&mut first)).unwrap();
+        });
+        waits.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    });
+    std::thread::spawn(move || drop(runtime));
+    let end = end.recv_timeout(Duration::from_secs(10));
+    end.expect("the reader hangs").unwrap_err();
 }
