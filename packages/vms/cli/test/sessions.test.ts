@@ -1,10 +1,10 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { rm, stat, symlink, utimes } from "node:fs/promises"
-import { join } from "node:path"
-import { sh, transcripts, waitFor, write } from "./support/fixtures"
+import { basename, join } from "node:path"
+import { sh, transcripts, waitFor, WINDOWS, write } from "./support/fixtures"
 import {
-  agent, bareSandbox, bin, callsTo, checkout, cloud, conversation, execs, fakeExport, fingerprint, git, hasRef, home, inVm, json, kyora, kyoraJson, linkLogin, login, makeRepo, MODEL,
+  agent, asGit, bareSandbox, bin, callsTo, checkout, cloud, conversation, execs, fakeExport, fingerprint, git, hasRef, home, inVm, json, kyora, kyoraJson, linkLogin, login, makeRepo, MODEL,
   open, program, projectName, repo, rev, root, saveState, SESSION, SESSION_TOKEN, setup, sha256, slot, slotFile, spawnKyora, state, stateFiles, statePath, supervisor, text, transcriptPath,
   uploadsPath, useSessions, vmd, vmHome, vmSays, vmSession,
 } from "./support/sessions"
@@ -113,7 +113,7 @@ describe("a session's round trip", () => {
       ].join("\n"),
     )
     expect(up.stderr).toContain("[kyora] --ttl 720m00s is over what kyora cloud gives a session (480m00s); using that\n")
-    expect(up.stderr).toContain(`[kyora] ${id}: pushing ${repo} at ${saved.base.slice(0, 12)} (kyora/one)\n`)
+    expect(up.stderr).toContain(`[kyora] ${id}: pushing ${asGit(repo)} at ${saved.base.slice(0, 12)} (kyora/one)\n`)
 
     // the laptop: its checkout as it was, the working tree as a commit on kyora/one, and a private record of the session
     expect(await checkout()).toEqual(before)
@@ -128,7 +128,7 @@ describe("a session's round trip", () => {
       map: { local: repo, remote: repo }, mode: "same-path", base: rev("kyora/one"), head: before.commit, upstream: "main", sandbox: id, exec: [...vmd.commands.keys()][0], driver: "cloud",
       slots: {}, createdAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/), pulledAt: null, stoppedAt: null,
     })
-    expect((await stat(statePath("one"))).mode & 0o777).toBe(0o600)
+    if (!WINDOWS) expect((await stat(statePath("one"))).mode & 0o777).toBe(0o600)
 
     // kyora cloud: the session, then its sandbox, then what runs in it
     expect(cloud.calls.map((call) => call.route)).toEqual(["GET /v1/credentials", "POST /v1/sessions", "PATCH /v1/sessions/ses_one", "PATCH /v1/sessions/ses_one"])
@@ -166,7 +166,7 @@ describe("a session's round trip", () => {
       new RegExp(
         [
           `^one · Claude Code ${SESSION} · driven from the cloud`,
-          `  repo      ${repo} on kyora/one \\(from ${saved.base.slice(0, 12)}, main\\)`,
+          `  repo      ${asGit(repo)} on kyora/one \\(from ${saved.base.slice(0, 12)}, main\\)`,
           `  sandbox   ${id} · running`,
           "  agent     exited \\(exit 0\\) · since 0m ago · transcript \\d KB",
           "  checkpoint [0-9a-f]{12} 0m ago · tip [0-9a-f]{12}",
@@ -631,7 +631,7 @@ describe("what goes up", () => {
     await makeRepo(at)
     linkLogin()
     await program("sudo", "exit 1")
-    const isWindows = process.platform === "win32"
+    const isWindows = WINDOWS
     const lower = at.charAt(0).toLowerCase() + at.slice(1)
     for (const [index, top] of (isWindows ? [at, lower] : [at]).entries()) {
       const name = `spelled${index}`
@@ -694,7 +694,7 @@ describe("a session that can't start", () => {
   test("no conversation, no login, a name that won't do", async () => {
     await makeRepo()
     const projects = join(home, ".claude/projects")
-    await refused(["--name", "new"], `no Claude Code session for ${repo} under ${projects} (start one with \`claude\` first, or pass --session <id>)`)
+    await refused(["--name", "new"], `no Claude Code session for ${asGit(repo)} under ${asGit(projects)} (start one with \`claude\` first, or pass --session <id>)`)
     await conversation()
     await refused(["--name", "new"], "no Claude login linked: run `kyora session creds sync --slot <name>`")
     linkLogin("spent", { state: "revoked" })
@@ -704,10 +704,10 @@ describe("a session that can't start", () => {
     await refused(["--name", "New"], "--name New: lowercase letters, digits, . _ - (at most 48)")
     await refused(["--session", "../../etc"], "--session ../../etc: a Claude Code session id is a UUID")
     await refused(["--session", "1a2b3c4d-1111-4222-8333-944455556666"], `no Claude Code session 1a2b3c4d-1111-4222-8333-944455556666 under ${projects}`)
-    await refused(["--agent", "codex"], `no Codex session for ${repo} under ${join(home, ".codex/sessions")}`)
+    await refused(["--agent", "codex"], `no Codex session for ${asGit(repo)} under ${asGit(join(home, ".codex/sessions"))}`)
     const elsewhere = join(root, "elsewhere")
     await conversation({ cwd: elsewhere, id: "1a2b3c4d-1111-4222-8333-944455556666" })
-    await refused(["--session", "1a2b3c4d-1111-4222-8333-944455556666"], `session 1a2b3c4d-1111-4222-8333-944455556666 ran in ${elsewhere}, which is not inside ${repo}`)
+    await refused(["--session", "1a2b3c4d-1111-4222-8333-944455556666"], `session 1a2b3c4d-1111-4222-8333-944455556666 ran in ${elsewhere}, which is not inside ${asGit(repo)}`)
     await refused(["--repo", home], new RegExp(`\\[kyora\\] ${home} is not in a git repository: fatal: `))
     expect(cloud.sessions.size).toBe(0)
     git("branch", "kyora/taken")
@@ -860,14 +860,14 @@ describe("the sessions this laptop knows", () => {
   test("list, and the one a command means", async () => {
     await makeRepo()
     expect(await kyora(["session", "list"])).toEqual({ code: 0, stdout: "no sessions; `kyora session up` starts one\n", stderr: "" })
-    expect((await kyora(["session", "status"])).stderr).toBe(`[kyora] no session for ${repo}; \`kyora session up\` starts one\n`)
+    expect((await kyora(["session", "status"])).stderr).toBe(`[kyora] no session for ${asGit(repo)}; \`kyora session up\` starts one\n`)
     expect((await kyora(["session", "status"], { cwd: home })).stderr).toBe("[kyora] no sessions; `kyora session up` starts one\n")
     const createdAt = new Date(Date.now() - 65 * 60_000).toISOString()
     const one = state("one", { createdAt })
     const two = state("two", { driver: "local", sandbox: "sb_two", stoppedAt: createdAt, createdAt: new Date(Date.now() - 20 * 60_000).toISOString() })
     await saveState(one)
     await saveState(two)
-    expect((await kyora(["session", "list"])).stdout).toBe(`one         cloud  sb_none                 ${repo}  (1h5m ago)\ntwo         local  sb_two                  ${repo}  (20m ago)\n`)
+    expect((await kyora(["session", "list"])).stdout).toBe(`one         cloud  sb_none                 ${asGit(repo)}  (1h5m ago)\ntwo         local  sb_two                  ${asGit(repo)}  (20m ago)\n`)
     expect((await kyoraJson(["session", "list"])).sessions).toEqual([one, two])
 
     const named = async (args: string[], cwd = repo) => {
@@ -894,7 +894,7 @@ describe("the sessions this laptop knows", () => {
     const old = state("old")
     await write(join(statePath("old"), ".."), "old.json", `${JSON.stringify(old)}\n`)
     expect((await kyoraJson(["session", "list"])).sessions).toEqual([old])
-    expect(await stateFiles()).toEqual([statePath("old").split("/").at(-1)!])
+    expect(await stateFiles()).toEqual([basename(statePath("old"))])
     expect(await text(statePath("old"))).toBe(`${JSON.stringify(old, null, 2)}\n`)
   })
 
@@ -936,7 +936,7 @@ describe("logins in kyora cloud", () => {
     expect(await mark("a")).toEqual({ at: expect.any(Number), by: "kyora session creds sync", fingerprint: fingerprint("sk-ant-ort01-A") })
     expect(await mark("b")).toBeUndefined()
     expect(await text(slotFile("a", "credentials.json"))).toBe(login("A"))
-    expect((await stat(slotFile("a", "slot.json"))).mode & 0o777).toBe(0o600)
+    if (!WINDOWS) expect((await stat(slotFile("a", "slot.json"))).mode & 0o777).toBe(0o600)
 
     // the same login again: nothing is sent, unless kyora cloud no longer holds it
     const puts = () => callsTo("PUT /v1/credentials/claude/a").map((call) => call.body!)
@@ -982,7 +982,7 @@ describe("logins in kyora cloud", () => {
     expect((await creds("sync", "--all")).code).toBe(0)
     expect(await creds("return", "--slot", "work")).toEqual({ code: 0, stdout: "claude/work: returned (the slot holds the latest cloud login)\n", stderr: "" })
     expect(await text(slotFile("work", "credentials.json"))).toBe(login("ROTATED"))
-    expect((await stat(slotFile("work", "credentials.json"))).mode & 0o777).toBe(0o600)
+    if (!WINDOWS) expect((await stat(slotFile("work", "credentials.json"))).mode & 0o777).toBe(0o600)
     expect(await json(slotFile("work", "slot.json"))).toEqual({ name: "work", provider: "claude", identity: { account: "work@example.com" }, createdAt: 1, updatedAt: expect.any(Number) })
     expect(Object.keys(await json(uploadsPath()))).toEqual(["claude/other"])
 

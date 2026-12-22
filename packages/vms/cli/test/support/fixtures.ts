@@ -12,7 +12,7 @@ const native = process.env.KYORA_TEST_BIN && resolve(process.env.KYORA_TEST_BIN)
 export const UNDER_NATIVE = Boolean(native)
 export const UNDER_DENO = !UNDER_NATIVE && (process.env.KYORA_TEST_RUNTIME ?? "").includes("deno")
 
-const WINDOWS = process.platform === "win32"
+export const WINDOWS = process.platform === "win32"
 let alias: string | undefined
 
 /** a program built from support/windows, which stands in for what Windows lacks */
@@ -144,6 +144,15 @@ export function platformEnv(url: string, extra: Record<string, string | undefine
   return baseEnv(url, { KYORA_VMS_KEY: undefined, KYORA_TOKEN: TOKEN, ...extra })
 }
 
+/** makes kill("SIGINT") press Ctrl-C in the hidden console of `proc`: Windows has no signals to send */
+export function pressCtrlC(proc: Bun.Subprocess): void {
+  const kill = proc.kill.bind(proc)
+  proc.kill = (signal) => {
+    if (signal !== "SIGINT") return kill(signal)
+    void Bun.spawn([windowsTool("ctrlc"), String(proc.pid)], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true }).exited.then((code) => code && console.error(`ctrlc: error ${code}`))
+  }
+}
+
 export function spawnCli(args: string[], options: CliOptions & { env: Record<string, string | undefined> }) {
   const proc = Bun.spawn({
     cmd: [...(options.nohup ? ["nohup"] : []), ...cliCommand(options.entry, options.loadDotenv), ...args],
@@ -154,13 +163,7 @@ export function spawnCli(args: string[], options: CliOptions & { env: Record<str
     stderr: "pipe",
     windowsHide: true,
   })
-  if (WINDOWS) {
-    const kill = proc.kill.bind(proc)
-    proc.kill = (signal) => {
-      if (signal !== "SIGINT") return kill(signal)
-      void Bun.spawn([windowsTool("ctrlc"), String(proc.pid)], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true }).exited.then((code) => code && console.error(`ctrlc: error ${code}`))
-    }
-  }
+  if (WINDOWS) pressCtrlC(proc)
   let stdout = ""
   let stderr = ""
   const read = async (stream: ReadableStream<Uint8Array>, append: (text: string) => void) => {

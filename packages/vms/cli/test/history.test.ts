@@ -331,7 +331,7 @@ describe("the history sent by push --git", () => {
     const repo = await makeHistoryRepo(root)
     const { work, archives, git, rawBytes, setup, bundle, file } = await received(repo)
     const names = archives.flat()
-    expect(names.filter((name) => name.startsWith(".git/"))).toEqual(["history.bundle", "index", "refs", "shallow", "skip-worktree", "unstage"].map((name) => join(IMPORT, name)))
+    expect(names.filter((name) => name.startsWith(".git/"))).toEqual(["history.bundle", "index", "refs", "shallow", "skip-worktree", "unstage"].map((name) => `${IMPORT}/${name}`))
     expect(names).not.toContain(".env")
     expect(names.filter((name) => !name.startsWith(".git/")).sort()).toEqual([".gitignore", "feature2.txt", "notes/todo.txt", "src/m1.txt", "src/m2.txt", "src/shared.txt", STAGED])
     const raw = Buffer.concat(await Promise.all(names.map((name) => readFile(join(work, name)))))
@@ -366,7 +366,7 @@ describe("the history sent by push --git", () => {
   test("a big bundle goes up as a shard of its own", async () => {
     const repo = await makeHistoryRepo(root)
     const { archives } = await received(repo, { shards: 16 })
-    const bundle = join(IMPORT, "history.bundle")
+    const bundle = `${IMPORT}/history.bundle`
     expect(archives.filter((names) => names.includes(bundle))).toEqual([[bundle]])
   })
 

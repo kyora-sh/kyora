@@ -1,6 +1,6 @@
 import { afterEach, beforeEach } from "bun:test"
 import type { Server } from "bun"
-import { rm } from "node:fs/promises"
+import { removeTree } from "./fake-vmd"
 import { tempDir } from "./fixtures"
 
 export let root: string
@@ -62,6 +62,6 @@ export function useDesktop() {
 
   afterEach(async () => {
     server.stop(true)
-    await rm(root, { recursive: true, force: true })
+    await removeTree(root)
   })
 }

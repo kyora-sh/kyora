@@ -1,7 +1,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { appendFile, lstat, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { cli, sh, write } from "./support/fixtures"
+import { cli, sh, WINDOWS, write } from "./support/fixtures"
 import { env, makeHistoryRepo, root, run, useHistory, vmd } from "./support/history"
 
 // each test runs git and the CLI for real, several times
@@ -37,7 +37,7 @@ async function refused(dir: string, args: string[] = ["--git"]): Promise<string>
   const result = await cli(["run", ...args, "--", "true"], { cwd: dir, env: env() })
   expect(result.code).toBe(125)
   expect(vmd.created).toHaveLength(before)
-  return result.stderr
+  return WINDOWS ? result.stderr.replaceAll("\\", "/") : result.stderr
 }
 
 /** the sandbox's git sees what git sees here */
@@ -90,7 +90,7 @@ describe("the files of a push", () => {
     const nested = await repoOf("outer/nested", { "tracked.env": "1\n", ".gitignore": "*.log\n" })
     await write(nested, "own.env", "1\n")
     await write(nested, "own.log", "1\n")
-    const glob = process.platform === "win32" ? "[x].txt" : "[x]*.txt"
+    const glob = WINDOWS ? "[x].txt" : "[x]*.txt"
     await write(nested, glob, "1\n")
     const inner = await repoOf("outer/nested/inner", { "file.txt": "1\n" })
     await write(inner, "deep.env", "1\n")

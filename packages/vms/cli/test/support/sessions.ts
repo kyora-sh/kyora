@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:f
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
 import { type ExecBody, type FakeVmd, removeTree, startFakePlatform, startFakeVmd } from "./fake-vmd"
-import { baseEnv, cli, KYORA_ENTRY, platformEnv, sh, spawnCli, write } from "./fixtures"
+import { baseEnv, cli, KYORA_ENTRY, platformEnv, sh, spawnCli, WINDOWS, write } from "./fixtures"
 
 export const SESSION = "0f2b3c4d-1111-4222-8333-944455556666"
 export const VERSION = "2.1.287"
@@ -47,7 +47,7 @@ export const SESSION_TOKEN = "kys_test_9d8c7b6a5f4e3d2c1b0a"
 export function useSessions(kind: "platform" | "vmd" = "platform") {
   beforeEach(async () => {
     // not under /tmp: a VM can't have the repo at a path of its own trees
-    root = await realpath(await mkdtemp(process.platform === "win32" ? join(tmpdir(), "kyora-sessions-") : "/var/tmp/kyora-sessions-"))
+    root = await realpath(await mkdtemp(WINDOWS ? join(tmpdir(), "kyora-sessions-") : "/var/tmp/kyora-sessions-"))
     home = join(root, "home")
     repo = join(root, "repo")
     bin = join(root, "laptop-bin")
@@ -129,8 +129,10 @@ export function projectName(cwd: string): string {
   return `${name.slice(0, 200)}-${Math.abs(hash).toString(36)}`
 }
 
+/** a path as git prints it */
+export const asGit = (path: string) => (WINDOWS ? path.replaceAll("\\", "/") : path)
 /** where the VM has a path of the repo: at the laptop's own, or in /work when that is a Windows one */
-export const inVm = (path: string) => (process.platform === "win32" ? path.replace(repo, "/work").replaceAll("\\", "/") : path)
+export const inVm = (path: string) => (WINDOWS ? path.replace(repo, "/work").replaceAll("\\", "/") : path)
 export const transcriptPath = (cwd = repo, id = SESSION) => join(home, ".claude", "projects", projectName(cwd), `${id}.jsonl`)
 
 /** a Claude Code conversation that ran in `cwd`, with one subagent's transcript beside it */
@@ -151,7 +153,7 @@ export const json = async (path: string): Promise<Json> => JSON.parse(await text
 export const sha256 = (data: string) => createHash("sha256").update(data).digest("hex")
 
 const stateDir = () => join(home, ".local", "state", "kyora", "sessions")
-export const statePath = (name: string, at = repo) => join(stateDir(), `${name}@${sha256(`kyora-repo:${at}`).slice(0, 12)}.json`)
+export const statePath = (name: string, at = repo) => join(stateDir(), `${name}@${sha256(`kyora-repo:${asGit(at)}`).slice(0, 12)}.json`)
 export const stateFiles = async () => (await readdir(stateDir()).catch(() => [] as string[])).sort()
 export const uploadsPath = () => join(home, ".local", "state", "kyora", "credentials.json")
 
@@ -162,7 +164,7 @@ export function state(name: string, change: Json = {}): Json {
     name,
     id: `ses_${name}`,
     url: vmd.url,
-    repo,
+    repo: asGit(repo),
     agent: "claude",
     agentSession: SESSION,
     local: { id: SESSION, file: join(home, "t.jsonl"), extra: null, hash: "h" },
@@ -213,7 +215,7 @@ async function vmPrograms(): Promise<void> {
   await mkdir(vmBin(), { recursive: true })
   for (const name of HOST_TOOLS) {
     const path = Bun.which(name)
-    if (path && process.platform !== "win32") await symlink(path, join(vmBin(), name))
+    if (path && !WINDOWS) await symlink(path, join(vmBin(), name))
   }
   await agent("true")
   await program("sudo", "exit 0")
@@ -245,7 +247,7 @@ function guest(sandbox: { id: string; root: string; work: string }, body: ExecBo
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
       ...body.env,
-      PATH: process.platform === "win32" ? [vmBin(), "C:\\Program Files\\Git\\usr\\bin", dirname(Bun.which("git")!)].join(";") : vmBin(),
+      PATH: WINDOWS ? [vmBin(), "C:\\Program Files\\Git\\usr\\bin", dirname(Bun.which("git")!)].join(";") : vmBin(),
       HOME: join(sandbox.work, ".home"),
       KYORA_SESSION_DIR: join(sandbox.root, "tmp", "kyora-session"),
       KYORA_SESSION_WORK: sandbox.work,

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test
 import { chmod, mkdir, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { KEY, startFakePlatform, startFakeVmd, TOKEN, type FakeVmd } from "./support/fake-vmd"
-import { cli, GIT_ENV, spawnCli, tempDir, waitFor, write } from "./support/fixtures"
+import { cli, GIT_ENV, spawnCli, tempDir, waitFor, WINDOWS, write } from "./support/fixtures"
 
 setDefaultTimeout(15_000)
 
@@ -140,8 +140,7 @@ test("credentials are private, keyed by origin and preserve unknown entries", as
   const device = await waitFor(() => cloud.devices[0])
   cloud.decide(device.userCode, "approved")
   expect((await login.done).code).toBe(0)
-  expect((await stat(credentials())).mode & 0o777).toBe(0o600)
-  expect((await stat(join(home, ".config/kyora"))).mode & 0o777).toBe(0o700)
+  if (!WINDOWS) expect([(await stat(credentials())).mode & 0o777, (await stat(join(home, ".config/kyora"))).mode & 0o777]).toEqual([0o600, 0o700])
   const raw = await Bun.file(credentials()).json()
   expect(Object.keys(raw).sort()).toEqual([cloud.url, DEFAULT_URL, "https://other.example"])
   expect(raw[DEFAULT_URL]).toEqual(record(DEFAULT_URL))
