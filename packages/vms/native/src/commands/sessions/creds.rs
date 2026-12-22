@@ -8,6 +8,7 @@ use super::{cloud, state};
 use crate::core::client::{Api, Kind};
 use crate::core::config::DEFAULT_URL;
 use crate::core::output::{Error, FAILED, Result, note, print_json, println};
+use crate::core::units::plain;
 
 pub struct Sync {
     pub provider: Agent,
@@ -230,7 +231,7 @@ pub async fn sync(api: &Api, options: &Sync) -> Result<i32> {
             "uploaded {} ({}{account}) · version {} · in use by kyora cloud until `kyora session creds return`",
             key_of(&credential),
             credential["kind"].as_str().unwrap_or_default(),
-            credential["version"]
+            plain(&credential["version"])
         ));
     }
     for refusal in refused {

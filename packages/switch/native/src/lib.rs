@@ -13,7 +13,7 @@ mod error;
 mod fsx;
 mod history;
 mod identity;
-mod json;
+pub mod json;
 mod keychain;
 mod lock;
 mod process;

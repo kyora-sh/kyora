@@ -5,9 +5,10 @@ use crate::core::args::{Opt, Values, flag, parse, text};
 use crate::core::client::{ApiError, detail, encode};
 use crate::core::config::{self, env};
 use crate::core::output::{Error, Result, note, print, print_json, println};
-use crate::core::units::{fixed, js_number, json_number};
+use crate::core::units::{fixed, js_number};
 use form_urlencoded::Serializer;
 use futures::TryStreamExt;
+use kyora_switch::json::{number, stringify};
 use reqwest::{Body, Method, RequestBuilder, Response};
 use serde_json::{Map, Value, json};
 use std::io::SeekFrom;
@@ -146,7 +147,9 @@ impl Storage {
     pub async fn json(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
         let request = self.request(method, path);
         let request = match body {
-            Some(body) => request.json(&body),
+            Some(body) => request
+                .header("content-type", "application/json")
+                .body(stringify(&body, 0)),
             None => request,
         };
         read(self.send(request).await?).await
@@ -362,7 +365,7 @@ fn human(bytes: &Value) -> String {
         return "undefined B".into();
     };
     if value < 1000.0 {
-        return format!("{} B", json_number(value));
+        return format!("{} B", number(value));
     }
     let mut unit = "B";
     for next in ["KB", "MB", "GB", "TB"] {

@@ -250,7 +250,8 @@ test("a run waits for another one's write to the cache, and runs at once agree",
   const expected = tokensJson({ claude: localTokens("claude", usage()) })
   expect(await Promise.all(Array.from({ length: 6 }, claude))).toEqual(Array(6).fill(expected))
   const other = new Database(cachePath(m))
-  other.exec("BEGIN IMMEDIATE")
+  // as both CLIs do: a waiting run takes the read lock for a moment each time it tries, and a COMMIT then has to wait
+  other.exec("PRAGMA busy_timeout = 30000; BEGIN IMMEDIATE")
   other.exec("UPDATE events SET input = 1010 WHERE key = 'claude:req-before:before'")
   const waiting = m.spawn(["claude", "tokens", "--json"])
   await Bun.sleep(400)
@@ -259,4 +260,43 @@ test("a run waits for another one's write to the cache, and runs at once agree",
   other.close()
   expect((await waiting.done).out).toBe(tokensJson({ claude: localTokens("claude", usage(1000)) }))
   expect(readCache(m).files.map((file) => file.path)).toEqual([path])
+})
+
+const READER = `import { Database } from "bun:sqlite"
+const db = new Database(process.argv.at(-1), { readonly: true })
+db.exec("BEGIN")
+db.query("SELECT count(*) FROM files").get()
+console.log("reading")
+await Bun.stdin.text()
+db.close()`
+
+test("a run that has counted waits for a process still reading the cache, then writes it", async () => {
+  const path = claudeFixture(m)
+  await counted(usage())
+  mark()
+  appendFileSync(path, "{}\n")
+  const reader = Bun.spawn([process.execPath, "--no-env-file", "--config=/dev/null", "-e", READER, cachePath(m)], { stdin: "pipe", stdout: "pipe" })
+  await reader.stdout.getReader().read()
+  const run = m.spawn(["claude", "tokens", "--json"])
+  // once a run is about to commit, SQLite lets no new reader in
+  const other = new Database(cachePath(m), { readonly: true })
+  const refused = () => {
+    try {
+      other.query("SELECT count(*) FROM files").get()
+      return false
+    } catch (error) {
+      expect(String(error)).toContain("database is locked")
+      return true
+    }
+  }
+  while (run.proc.exitCode === null && !refused()) await Bun.sleep(5)
+  other.close()
+  await Bun.sleep(50)
+  expect(run.proc.exitCode).toBeNull()
+  reader.stdin.end()
+  await reader.exited
+  expect(await run.done).toMatchObject({ code: 0, out: tokensJson({ claude: localTokens("claude", usage()) }), err: "" })
+  // it was written: the next run takes its counts from the cache
+  mark()
+  await counted(usage(1000))
 })

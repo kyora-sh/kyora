@@ -1,3 +1,4 @@
+use kyora_switch::json::number;
 use serde_json::{Value, json};
 
 use super::attach::{End, follow};
@@ -83,14 +84,14 @@ pub async fn status(api: &Api, name: Option<&str>, repo: Option<&str>, json: boo
             or_nothing(
                 remote
                     .number("agent_exit")
-                    .map(|code| format!(" (exit {code})"))
+                    .map(|code| format!(" (exit {})", number(code)))
             ),
             or_nothing(
                 remote
                     .text("started")
                     .map(|at| format!(" · since {}", ago(Some(at))))
             ),
-            (kilobytes + 0.5).floor()
+            number((kilobytes + 0.5).floor())
         ));
         let checkpoint = remote.text("checkpoint");
         let made = checkpoint.map(|commit| {

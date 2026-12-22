@@ -1,5 +1,6 @@
 use crate::commands::groups::Group;
 use crate::core::output::{Error, Result};
+use kyora_switch::json::stringify;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
@@ -191,7 +192,7 @@ pub fn write_lock(dir: &Path, image: &Image) -> Result<PathBuf> {
     images.sort_keys();
     let path = dir.join(LOCK_FILE);
     let lock = json!({ "lockVersion": 1, "images": images });
-    let text = serde_json::to_string_pretty(&lock).map_err(std::io::Error::from)?;
+    let text = stringify(&lock, 2);
     std::fs::write(&path, format!("{text}\n")).map_err(super::file_error("open", &path))?;
     Ok(path)
 }
