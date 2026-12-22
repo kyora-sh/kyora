@@ -83,7 +83,7 @@ pub async fn command(values: &Values, cmd: Vec<String>) -> Result<Command> {
 async fn read_stdin() -> Result<String> {
     let read = tokio::task::spawn_blocking(|| {
         let mut bytes = Vec::new();
-        std::io::stdin().read_to_end(&mut bytes).map(|_| bytes)
+        stream::retried(|| std::io::stdin().read_to_end(&mut bytes)).map(|_| bytes)
     });
     let bytes = read
         .await
