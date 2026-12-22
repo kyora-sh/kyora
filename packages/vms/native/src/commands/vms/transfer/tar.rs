@@ -154,6 +154,9 @@ pub struct Entry {
     pub link: String,
 }
 
+/// names and attributes take a few KiB; the whole of such a header is held in memory
+const META_MAX: u64 = 1024 * 1024;
+
 /// Reads entries out of a tar: pax, GNU long names and base-256 sizes included.
 pub struct Reader<R> {
     input: R,
@@ -167,17 +170,20 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..end.unwrap_or(bytes.len())]).into_owned()
 }
 
-fn number(field: &[u8]) -> u64 {
+/// a header's number, octal or base-256; None when it takes more than 64 bits
+fn number(field: &[u8]) -> Option<u64> {
     if field[0] & 0x80 != 0 {
-        return field[1..]
-            .iter()
-            .fold(0, |value, byte| (value << 8) | u64::from(*byte));
+        return field[1..].iter().try_fold(0u64, |value, byte| {
+            Some(value.checked_mul(256)? | u64::from(*byte))
+        });
     }
     text(field)
         .trim()
         .chars()
         .map_while(|digit| digit.to_digit(8))
-        .fold(0, |value, digit| value * 8 + u64::from(digit))
+        .try_fold(0u64, |value, digit| {
+            value.checked_mul(8)?.checked_add(u64::from(digit))
+        })
 }
 
 fn checksum_ok(block: &[u8; BLOCK]) -> bool {
@@ -189,7 +195,7 @@ fn checksum_ok(block: &[u8; BLOCK]) -> bool {
             _ => u64::from(*byte),
         })
         .sum();
-    sum == number(&block[148..156])
+    number(&block[148..156]) == Some(sum)
 }
 
 #[derive(Default)]
@@ -213,7 +219,7 @@ impl Extended {
                 match key {
                     "path" => self.path = Some(value.to_owned()),
                     "linkpath" => self.link = Some(value.to_owned()),
-                    "size" => self.size = value.parse().ok(),
+                    "size" => self.size = Some(value.parse().unwrap_or(u64::MAX)),
                     "mtime" => self.mtime = value.parse::<f64>().ok().map(|at| at.floor() as i64),
                     _ => {}
                 }
@@ -272,6 +278,11 @@ impl<R: Read> Reader<R> {
 
     /// the data of a header that describes the next one
     fn meta(&mut self, size: u64, padding: u64) -> Result<Vec<u8>> {
+        if size > META_MAX {
+            return Err(TarError::Broken(
+                "the archive has a header that is too large",
+            ));
+        }
         let mut data = Vec::new();
         let read = self.input.by_ref().take(size).read_to_end(&mut data);
         match read {
@@ -305,7 +316,13 @@ impl<R: Read> Reader<R> {
             if !checksum_ok(&block) {
                 return Err(TarError::Broken("not a tar archive (bad header checksum)"));
             }
-            let size = number(&block[124..136]);
+            let sized = |size: Option<u64>| {
+                size.filter(|size| i64::try_from(*size).is_ok())
+                    .ok_or(TarError::Broken(
+                        "the archive has an entry of an impossible size",
+                    ))
+            };
+            let size = sized(number(&block[124..136]))?;
             let padded = |size: u64| size.wrapping_neg() % BLOCK as u64;
             match block[156] {
                 b'x' => {
@@ -349,11 +366,12 @@ impl<R: Read> Reader<R> {
                     _ => Kind::Other,
                 },
                 flag: char::from(block[156]),
-                mode: number(&block[100..108]) as u32,
-                size: extended.size.unwrap_or(size),
-                mtime: extended
-                    .mtime
-                    .unwrap_or_else(|| number(&block[136..148]) as i64),
+                mode: number(&block[100..108]).unwrap_or(0) as u32,
+                size: sized(extended.size.or(Some(size)))?,
+                mtime: extended.mtime.unwrap_or_else(|| {
+                    let mtime = number(&block[136..148]);
+                    mtime.and_then(|at| i64::try_from(at).ok()).unwrap_or(0)
+                }),
                 link: extended
                     .link
                     .or(long_link)
@@ -429,6 +447,50 @@ mod tests {
             b"0000644\x000001750\x000001750\x0000000000035\x0014524770400\x00010120\x00 0"
         );
         assert_eq!(&block[257..265], b"ustar\x0000");
+    }
+
+    /// a header of any type with any size field, and a checksum that fits
+    fn raw(flag: u8, size: [u8; 12]) -> Vec<u8> {
+        let mut block = header("a", Kind::File, "", 0, 0);
+        block[156] = flag;
+        block[124..136].copy_from_slice(&size);
+        block[148..156].fill(b' ');
+        let sum: u32 = block.iter().map(|byte| u32::from(*byte)).sum();
+        block[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        block
+    }
+
+    /// a directory with one extended header record
+    fn pax(record: &str) -> Vec<u8> {
+        let size = format!("{:011o}\0", record.len());
+        let mut data = raw(b'x', size.as_bytes().try_into().unwrap());
+        data.extend(record.as_bytes());
+        write_padding(&mut data, record.len() as u64).unwrap();
+        data.extend(header("a", Kind::Dir, "", 0, 0));
+        data
+    }
+
+    #[test]
+    fn numbers_no_archive_can_mean_are_refused_and_none_panics() {
+        let huge = |last: [u8; 9]| {
+            let mut size = [0; 12];
+            size[0] = 0x80;
+            size[3..].copy_from_slice(&last);
+            size
+        };
+        for data in [
+            raw(b'0', huge([1, 0, 0, 0, 0, 0, 0, 0, 0])),
+            raw(b'0', huge([0, 255, 255, 255, 255, 255, 255, 255, 255])),
+            raw(b'x', *b"00004000001\0"),
+            raw(b'g', *b"77777777777\0"),
+            pax("29 size=18446744073709551615\n"),
+            pax("30 size=184467440737095516150\n"),
+        ] {
+            let error = Reader::new(&data[..]).next().err();
+            assert!(matches!(error, Some(TarError::Broken(_))), "{error:?}");
+        }
+        let entry = Reader::new(&pax("14 mtime=1e30\n")[..]).next().unwrap();
+        assert_eq!(entry.unwrap().mtime, i64::MAX);
     }
 
     #[test]

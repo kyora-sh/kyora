@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 const CHUNK: usize = 256 * 1024;
+/// what the names of an archive may take in memory, all together; about two million entries
+const NAMES_MAX: usize = 256 * 1024 * 1024;
 
 /// what an unpacked archive left behind; the names are relative to the destination
 #[derive(Debug, Default)]
@@ -36,12 +38,18 @@ pub enum Failure {
 enum Refusal {
     Unsafe(String),
     Failed(String),
+    /// the disk is full, for this entry and every one after it
+    Full(String),
     Archive(TarError),
 }
 
 impl From<io::Error> for Refusal {
     fn from(error: io::Error) -> Self {
-        Self::Failed(fs::code(&error))
+        let why = fs::code(&error);
+        match error.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Self::Full(why),
+            _ => Self::Failed(why),
+        }
     }
 }
 
@@ -106,6 +114,19 @@ fn symlink(target: &str, path: &Path) -> io::Result<()> {
     } else {
         std::os::windows::fs::symlink_file(target, path)
     }
+}
+
+/// a link target with the separators of an archive; on Windows a \ is one too
+fn slashes(target: &str) -> String {
+    if cfg!(windows) {
+        target.replace('\\', "/")
+    } else {
+        target.to_owned()
+    }
+}
+
+fn is_absolute(target: &str) -> bool {
+    target.starts_with('/') || Path::new(target).is_absolute()
 }
 
 /// a hard link where the filesystem allows one, else a copy with the exec bits
@@ -223,11 +244,31 @@ impl<R: Read> Extractor<'_, R> {
         Ok(())
     }
 
+    /// Whether a link target stays inside. A `..` may only lead out of real directories: those are never replaced here, while
+    /// a name that is a link, or nothing yet, can lead somewhere else later.
+    fn stays_inside(&self, parent: &Path, target: &str) -> bool {
+        let (mut at, mut real) = (parent.to_owned(), true);
+        for part in target.split('/').filter(|part| !matches!(*part, "" | ".")) {
+            if part == ".." {
+                if !real || !at.pop() || !at.starts_with(&self.root) {
+                    return false;
+                }
+            } else {
+                at.push(part);
+                real = real && std::fs::symlink_metadata(&at).is_ok_and(|found| found.is_dir());
+            }
+        }
+        true
+    }
+
     fn symlink(&self, name: &str, link: &str, parent: &Path, target: &Path) -> Outcome {
-        if link.is_empty() || link.starts_with('/') || Path::new(link).is_absolute() {
+        let path = slashes(link);
+        if link.is_empty() || is_absolute(&path) {
             return refuse(format!("symlink to absolute path {link}"));
         }
-        if fs::link_escapes(name, link) || !fs::resolve(parent, link).starts_with(&self.root) {
+        // on Windows a : names a stream of a file
+        let stream = cfg!(windows) && link.contains(':');
+        if stream || fs::link_escapes(name, &path) || !self.stays_inside(parent, &path) {
             return refuse(format!("symlink to {link} leads outside the destination"));
         }
         clear(target)?;
@@ -272,11 +313,14 @@ impl<R: Read> Extractor<'_, R> {
             return Err(error);
         }
         if entry.mtime > 0 {
-            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(entry.mtime as u64);
-            let _ = file.set_times(FileTimes::new().set_accessed(at).set_modified(at));
+            let since = Duration::from_secs(entry.mtime as u64);
+            if let Some(at) = SystemTime::UNIX_EPOCH.checked_add(since) {
+                let _ = file.set_times(FileTimes::new().set_accessed(at).set_modified(at));
+            }
         }
-        drop(file);
-        Ok(set_mode(target, mode)?)
+        #[cfg(unix)]
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+        Ok(())
     }
 }
 
@@ -303,8 +347,14 @@ pub fn extract(
         done: Extracted::default(),
     };
     check()?;
+    let mut names = 0;
     while let Some(entry) = extractor.archive.next().map_err(Failure::Archive)? {
         check()?;
+        names += entry.name.len() + entry.link.len() + size_of::<String>() * 2;
+        if names > NAMES_MAX {
+            let why = "the archive has too many entries";
+            return Err(Failure::Archive(TarError::Broken(why)));
+        }
         extractor.done.entries += 1;
         match extractor.add(&entry) {
             Ok(()) => {}
@@ -315,6 +365,10 @@ pub fn extract(
             }
             Err(Refusal::Failed(why)) => {
                 (extractor.done.failed).push(format!("{} ({why})", entry.name));
+            }
+            Err(Refusal::Full(why)) => {
+                (extractor.done.failed).push(format!("{} ({why})", entry.name));
+                break;
             }
         }
     }
@@ -424,6 +478,62 @@ mod tests {
     }
 
     #[test]
+    fn a_link_target_goes_up_only_through_real_directories() {
+        let refused = |entries: &[(&str, Kind, u32, &str)]| -> Vec<String> {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out");
+            let done = unpack(entries, &out);
+            for name in ["esc", "a/esc"] {
+                assert!(std::fs::symlink_metadata(out.join(name)).is_err(), "{name}");
+            }
+            let names = done.refused.iter();
+            names
+                .map(|why| why.split(' ').next().unwrap().to_owned())
+                .collect()
+        };
+        let up = ("a/s", Kind::Symlink, 0o777, "..");
+        let out = ("esc", Kind::Symlink, 0o777, "a/s/../victim");
+        assert_eq!(refused(&[up, out]), ["esc"]);
+        assert_eq!(refused(&[out, up]), ["esc"]);
+        // the link in the middle can still be replaced after the check
+        let entries = [
+            ("b/c", Kind::Dir, 0o755, ""),
+            ("k", Kind::Symlink, 0o777, "b"),
+            ("esc", Kind::Symlink, 0o777, "k/c/../victim"),
+            ("a/esc", Kind::Symlink, 0o777, "../k/../victim"),
+        ];
+        assert_eq!(refused(&entries), ["esc", "a/esc"]);
+    }
+
+    #[test]
+    fn links_that_stay_inside_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let entries = [
+            ("lib/so", Kind::Symlink, 0o777, "so.1"),
+            ("pkg/cli.js", Kind::File, 0o755, "js"),
+            ("bin/x/cli", Kind::Symlink, 0o777, "../../pkg/cli.js"),
+            ("top", Kind::Symlink, 0o777, "./bin/x/../../pkg/"),
+            ("current", Kind::Symlink, 0o777, "releases/1"),
+        ];
+        let done = unpack(&entries, dir.path());
+        assert_eq!((done.written.len(), done.refused.len()), (5, 0));
+        assert_eq!(std::fs::read(dir.path().join("bin/x/cli")).unwrap(), b"js");
+        assert_eq!(std::fs::read(dir.path().join("top/cli.js")).unwrap(), b"js");
+    }
+
+    #[test]
+    fn a_full_disk_ends_the_extraction() {
+        for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+            assert!(matches!(
+                Refusal::from(io::Error::from(kind)),
+                Refusal::Full(_)
+            ));
+        }
+        let other = Refusal::from(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(matches!(other, Refusal::Failed(_)));
+    }
+
+    #[test]
     fn an_entry_that_cannot_land_costs_only_itself() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("blocker"), "a file").unwrap();
@@ -463,5 +573,71 @@ mod tests {
         let cut = extract(&archive[..2048], dir.path(), &mut str::to_owned, None);
         assert!(matches!(cut, Err(Failure::Archive(TarError::Truncated(_)))));
         assert!(!dir.path().join("big").exists());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::super::tar::{self, Header};
+    use super::*;
+
+    fn unpack(entries: &[(&str, Kind, &str)], dest: &Path) -> Extracted {
+        let mut archive = Vec::new();
+        for (name, kind, link) in entries {
+            let header = Header {
+                name,
+                kind: *kind,
+                link,
+                mode: 0o644,
+                size: 0,
+                mtime: i64::MAX,
+            };
+            tar::write_header(&mut archive, &header).unwrap();
+        }
+        tar::write_end(&mut archive).unwrap();
+        let done = extract(&archive[..], dest, &mut str::to_owned, None);
+        done.unwrap_or_else(|_| panic!("the archive is whole"))
+    }
+
+    #[test]
+    fn a_junction_that_leads_out_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, outside) = (dir.path().join("out"), dir.path().join("outside"));
+        for dir in [&out, &outside] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([out.join("junction"), outside.clone()])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let done = unpack(&[("junction/file", Kind::File, "")], &out);
+        assert_eq!((done.written.len(), done.refused.len()), (0, 1));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn link_targets_are_checked_with_both_separators() {
+        let dir = tempfile::tempdir().unwrap();
+        let targets = [
+            "..:stream",
+            r"a/..\..\outside",
+            r"..\outside",
+            r"\outside",
+            r"C:\outside",
+            "C:outside",
+        ];
+        for target in targets {
+            let done = unpack(&[("link", Kind::Symlink, target)], dir.path());
+            assert_eq!(done.refused.len(), 1, "{target}");
+        }
+    }
+
+    #[test]
+    fn a_time_windows_cannot_hold_costs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let done = unpack(&[("file", Kind::File, "")], dir.path());
+        assert_eq!(done.written, ["file"]);
     }
 }

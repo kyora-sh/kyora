@@ -161,18 +161,10 @@ async fn unpack(
     let _dropped = EndOnDrop(stop.clone());
     let mut gave_up = false;
     let ended = stop.clone();
-    let check: Check = Arc::new(move || {
-        check.as_ref().map_or(Ok(()), |check| check())?;
-        // what already arrived is not unpacked any more either
-        if ended.is_cancelled() {
-            return Err(Error::Interrupted);
-        }
-        Ok(())
-    });
     let mut work = tokio::task::spawn_blocking(move || {
         let archive =
             Decompressor::new(body).map_err(|error| Failure::Archive(TarError::Read(error)))?;
-        extract(archive, &to, &mut rename, Some(&check))
+        extract(Stoppable(archive, ended), &to, &mut rename, check.as_ref())
     });
     let result = tokio::select! {
         biased;
@@ -191,6 +183,18 @@ async fn unpack(
         failure,
         result,
     })
+}
+
+/// an archive that fails as soon as nobody waits for it, whatever of it has already arrived
+struct Stoppable<R>(R, kyora::CancellationToken);
+
+impl<R: Read> Read for Stoppable<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.1.is_cancelled() {
+            return Err(io::Error::other("given up"));
+        }
+        self.0.read(buffer)
+    }
 }
 
 /// ends a body when what unpacks it is dropped, and with it the thread that reads it
@@ -235,7 +239,8 @@ impl Pull<'_> {
         let layout = layout(self.path);
         let check = self.options.check.clone();
         let done = unpack(download.body, self.to, layout, check, &stop, give_up()).await?;
-        if done.gave_up {
+        // what was whole by then is a finished pull
+        if done.gave_up && (done.result.is_err() || done.failure.is_some()) {
             return Err(Error::Interrupted);
         }
         // whatever the extractor (or zstd) made of a body that broke off, the break is what happened
