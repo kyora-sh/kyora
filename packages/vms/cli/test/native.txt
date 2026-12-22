@@ -21,6 +21,7 @@ test/run-network.test.ts
 test/run.test.ts
 test/sandbox-ended.test.ts
 test/sharded.test.ts
+test/shell.test.ts
 test/update.test.ts
 test/usage.test.ts
 test/windows.test.ts
