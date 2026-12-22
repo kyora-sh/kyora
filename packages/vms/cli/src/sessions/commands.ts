@@ -588,7 +588,7 @@ export async function pullSession(api: VmsClient, options: PullOptions): Promise
  */
 async function openPullRequest(top: string, state: SessionState, commits: ImportOutcome | null, base: string | undefined): Promise<string | null> {
   const ref = commits?.kind === "kept-remote" ? commits.ref : branchRef(state.name)
-  const pushed = await git(["push", "--quiet", "origin", `${ref}:refs/heads/kyora/${state.name}`], top)
+  const pushed = await git(["push", "--quiet", "origin", `${ref}:refs/heads/kyora/${state.name}`], top, { remote: true })
   if (!pushed.ok) throw new Error(`pushing kyora/${state.name} to origin failed: ${pushed.stderr.trim().split("\n").at(-1) ?? ""}`)
   const target = base ?? state.upstream ?? "main"
   const gh = runSync(["gh", "pr", "create", "--head", `kyora/${state.name}`, "--base", target, "--title", `kyora session ${state.name}`, "--body", `Work from the kyora cloud session ${state.name} (${ADAPTERS[state.agent].label} ${state.agentSession}), started from ${short(state.base)}.`], { cwd: top })

@@ -3,19 +3,45 @@ use crate::error::{Error, Result};
 use crate::fsx::{PRIVATE_FILE, read_text, remove_file, write_atomic};
 use crate::json::{self, Object, Value};
 use crate::keychain;
+use crate::quota::vendor_url;
+use crate::renewal::DIRECT;
 use crate::store::{check_name, root};
 use crate::types::ProviderId;
 use reqwest::Url;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// a site whose browser session a provider can use where its CLI login is not accepted
 pub struct Site {
     /// https only: a session's cookies are matched against it and go nowhere else
     pub origin: &'static str,
+    /// a test override of the origin for requests
+    pub origin_env: &'static str,
+    /// the cookie domains and names kept: those the site's own requests carry
+    pub domains: &'static [&'static str],
+    pub names: &'static [&'static str],
     /// the cookies a session is only good with
     pub session_cookies: &'static [&'static str],
+    /// a path that answers a logged-in session alone with a success
+    pub probe: &'static str,
+}
+
+impl Site {
+    /// where requests for a path go
+    pub fn url(&self, path: &str) -> Option<Url> {
+        let base = Url::parse(&vendor_url(self.origin_env, self.origin)).ok()?;
+        base.join(path).ok()
+    }
+}
+
+/// what the site says of a session
+pub enum Asked {
+    Accepted,
+    Refused,
+    /// nothing, as when it is down
+    Failed,
 }
 
 pub struct Session {
@@ -49,6 +75,63 @@ impl Session {
                 .collect(),
             user_agent: user_agent.map(str::to_owned),
         })
+    }
+
+    /// of the cookies a browser holds, those the site is sent and needs
+    pub fn kept(site: &Site, cookies: &[Value], user_agent: Option<&str>) -> Self {
+        let host = Url::parse(site.origin).ok();
+        let host = host.as_ref().and_then(Url::host_str).unwrap_or_default();
+        let kept = |cookie: &Value| {
+            let field = |key: &str| cookie.get(key).and_then(Value::as_str);
+            let (name, value, domain) = (field("name")?, field("value")?, field("domain")?);
+            let bare = domain.strip_prefix('.').unwrap_or(domain).to_lowercase();
+            let wanted = site.domains.contains(&bare.as_str()) && site.names.contains(&name);
+            let expires = cookie.get("expires").filter(|expires| {
+                let lasts = expires.as_f64().is_some_and(|expires| expires > 0.0);
+                lasts && cookie.get("session") != Some(&true.into())
+            });
+            let secure = cookie.get("secure").filter(|secure| **secure == true);
+            let kept = json::object([
+                ("name", Some(name.into())),
+                ("value", Some(value.into())),
+                ("domain", Some(domain.into())),
+                (
+                    "path",
+                    Some(json::filled(field("path")).unwrap_or("/").into()),
+                ),
+                ("expires", expires.cloned()),
+                ("secure", secure.cloned()),
+            ]);
+            (wanted && belongs(domain, host)).then_some(kept)
+        };
+        Self {
+            cookies: cookies.iter().filter_map(kept).collect(),
+            user_agent: user_agent.map(str::to_owned),
+        }
+    }
+
+    /// tells one login from another, whatever order the browser lists its cookies in
+    pub fn fingerprint(&self) -> Vec<String> {
+        let mut cookies: Vec<String> = self.cookies.iter().map(json::compact).collect();
+        cookies.sort();
+        cookies
+    }
+
+    /// asks the site whether the session is logged in
+    pub fn ask(&self, site: &Site) -> Asked {
+        let Some(url) = site.url(site.probe) else {
+            return Asked::Failed;
+        };
+        let mut request = DIRECT.get(url).timeout(Duration::from_secs(5));
+        for (name, value) in self.headers(site, site.probe) {
+            request = request.header(name, value);
+        }
+        let answer = request.header("accept", "application/json").send();
+        match answer.map(|answer| answer.status().as_u16()) {
+            Ok(200..300) => Asked::Accepted,
+            Ok(300..=399 | 401 | 403) => Asked::Refused,
+            _ => Asked::Failed,
+        }
     }
 
     /// the cookies the browser would send to a path of the site, by name and value
@@ -122,19 +205,30 @@ fn read_item(provider: ProviderId, slot: &str) -> Result<Option<String>> {
 }
 
 /// keeps a session in the keychain where there is one, else, or when it is too long for the keychain, in a file only
-/// its owner can read
-fn store(provider: ProviderId, slot: &str, session: &str) -> Result<()> {
+/// its owner can read; returns where
+fn store(provider: ProviderId, slot: &str, session: &str) -> Result<String> {
     let (service, account) = (service(provider, slot)?, keychain::account());
     let file = file(provider, slot)?;
     if keychain::supported() && keychain::fits(session, &service, &account) {
         keychain::write(session, &service, &account)?;
-        return remove_file(&file);
+        remove_file(&file)?;
+        return Ok(format!("macOS keychain: {service}"));
     }
     write_atomic(&file, &format!("{session}\n"), Some(PRIVATE_FILE))?;
     if keychain::supported() {
         keychain::delete(&service, &account)?;
     }
-    Ok(())
+    Ok(file.display().to_string())
+}
+
+/// stores a slot's session and returns where it went
+pub fn write(provider: ProviderId, slot: &str, session: &Session) -> Result<String> {
+    let stored = json::object([
+        ("cookies", Some(session.cookies.clone().into())),
+        ("userAgent", session.user_agent.clone().map(Value::from)),
+        ("savedAt", Some(env::now().into())),
+    ]);
+    store(provider, slot, &json::compact(&stored))
 }
 
 pub fn read(provider: ProviderId, slot: &str) -> Result<Option<Session>> {
@@ -180,7 +274,11 @@ mod tests {
 
     const SITE: Site = Site {
         origin: "https://dev.example.com",
+        origin_env: "",
+        domains: &["dev.example.com", "example.com"],
+        names: &["sess"],
         session_cookies: &["sess"],
+        probe: "/api/me",
     };
 
     fn session(cookies: &Value) -> Session {

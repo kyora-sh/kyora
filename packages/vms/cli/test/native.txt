@@ -1,3 +1,4 @@
+test/account-images.test.ts
 test/burst.test.ts
 test/capacity.test.ts
 test/computer.test.ts
@@ -10,6 +11,8 @@ test/exec-gone.test.ts
 test/exec-retry.test.ts
 test/help.test.ts
 test/history.test.ts
+test/image-build.test.ts
+test/image-cli.test.ts
 test/internal-error-ref.test.ts
 test/kyora-vms.test.ts
 test/login-hosts.test.ts
@@ -29,6 +32,7 @@ test/round-four.test.ts
 test/run-network.test.ts
 test/run.test.ts
 test/sandbox-ended.test.ts
+test/sessions.test.ts
 test/sharded.test.ts
 test/shares.test.ts
 test/shell.test.ts

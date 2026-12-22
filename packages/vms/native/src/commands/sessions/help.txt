@@ -1,0 +1,62 @@
+kyora session: move a coding agent's session (repo and conversation) to a kyora VM, let it run, sync it back
+
+the short way:
+  kyora detach [name]                   this repo's newest conversation into a VM; it carries on there
+  kyora back [name]                     its commits and conversation back here, and the VM ends; resume locally
+
+usage:
+  kyora session up [options]            snapshot the working tree onto kyora/<name>, start the conversation
+                                        in a VM at the same path, headless, checkpointing as it goes
+  kyora session status [name]           where it runs, its branch, last checkpoint, the agent's state
+  kyora session attach [name]           watch the agent (Ctrl-C lets go; it runs on)
+  kyora session pull [name]             its commits onto kyora/<name> and its conversation back here
+  kyora session down [name]             the same as pull (--stop ends the session and destroys the VM)
+  kyora session list                    the sessions this laptop knows
+  kyora session creds sync --slot S…    upload kyora-switch logins to kyora cloud (opt-in; or --all)
+  kyora session creds list              what kyora cloud holds, and each slot's state
+  kyora session creds return --slot S   return a login to its local slot and end cloud use
+  kyora session creds rm --slot S       delete a slot from kyora cloud
+  kyora session guard                   a Claude Code SessionStart hook: warns when you resume a conversation the cloud drives
+
+`kyora detach` takes every option of up (a name may come first instead of --name). `kyora back` is
+pull --stop: it takes pull's options, and --keep syncs without ending the session.
+
+up:
+  --repo DIR              the repo (default .); the conversation must have run in it
+  --session ID | --latest which conversation (default: the newest of this repo)
+  --agent claude|codex    whose conversation (default claude; codex needs --unsafe-copy-credentials for now)
+  --name NAME             the branch is kyora/NAME (default: a random s…)
+  --no-share              permanently disable view shares, including session children and snapshots
+  --image NAME            the guest image, e.g. desktop (default $KYORA_VMS_IMAGE, else the machine's)
+  --ttl DURATION          how long the session may run (default 12h; kyora cloud caps it, 8h unless raised)
+  --network MODE          registries (default) or open
+  --cpus N  --memory SIZE  --disk SIZE   the sandbox's size, as for kyora vms create
+  --wait DURATION | --no-wait   waiting for capacity (default 15m)
+  --prompt TEXT           what the agent is told when it resumes (default: carry on, commit to the branch)
+  --permission-mode MODE  the agent's permission mode in the VM (default bypassPermissions)
+  --model MODEL           the model to carry on with (default: the one the conversation last used)
+  --checkpoint DURATION   how often work is checkpointed and reported when something changed (default 10m, at least 1m)
+  --git-depth N           commits of history the VM gets (default 50; 0 for all)
+  --unsafe-copy-credentials SLOT   copy that kyora-switch slot's login into the VM.
+                          The credential is then readable by everything that runs there.
+
+pull / down / back:
+  --keep                  back only: sync, but leave the session running in the cloud
+  --stop                  end the session after syncing: its token, its children and its sandbox go
+                          (only once the VM confirmed its last checkpoint; --force destroys it regardless)
+  --pr                    push kyora/<name> to origin and open a pull request (gh), with your own git credentials
+  --base BRANCH           the pull request's base (default: the branch you were on at up)
+
+creds:
+  --slot NAME             a kyora-switch slot (repeatable)
+  --all                   sync: every kyora-switch slot of the provider
+  --provider claude|codex (default claude)
+  --setup-token / --api-key  a token from stdin instead of a slot (`claude setup-token` makes one that doesn't rotate); needs --name
+  --allow-live            sync a slot even though it is this laptop's live login (one side will be signed out)
+  --force                 sync: replace a cloud login, or overwrite a local slot on return
+
+  --json                  machine-readable output
+  -h, --help              this help
+
+Never touches your checked-out branch or main: work comes back on kyora/<name>, or beside it as
+refs/kyora/<name>-remote when kyora/<name> moved here too.

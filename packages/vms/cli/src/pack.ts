@@ -14,6 +14,8 @@ export interface PackEntry {
   abs: string
   stats: Stats
   verifyIdentity?: boolean
+  /** a symlink's target, and whether that is outside the upload */
+  link?: { target: string; outside: boolean }
 }
 
 export interface Listing {
@@ -21,6 +23,8 @@ export interface Listing {
   entries: PackEntry[]
   /** file bytes before compression */
   bytes: number
+  /** files in git's index that are behind a symlink, and so left out of the entries */
+  behindLinks?: string[]
 }
 
 export interface SpawnOptions {
@@ -30,25 +34,44 @@ export interface SpawnOptions {
   signal?: AbortSignal
   /** fed to the process, which otherwise gets none */
   stdin?: string
-}
-
-export async function spawnText(cmd: string[], cwd: string, options: SpawnOptions = {}): Promise<{ ok: boolean; stdout: string; stderr: string }> {
-  try {
-    const { code, stdout, stderr } = await run(cmd, {
-      cwd,
-      // no index.lock from the refresh ls-files does, so we never block the user's own git
-      env: { ...(options.env ?? process.env), GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
-      stdin: options.stdin,
-      signal: options.signal,
-    })
-    return { ok: code === 0, stdout, stderr: stderr.trim() }
-  } catch (error) {
-    return { ok: false, stdout: "", stderr: error instanceof Error ? error.message : String(error) }
-  }
+  /** a push or a fetch, also one from a bundle: any other git here has no transport */
+  remote?: boolean
 }
 
 /** git in the user's repo, with their config, but never their fsmonitor */
-export const git = (args: string[], cwd: string, options?: SpawnOptions) => spawnText(["git", "-c", "core.fsmonitor=false", ...args], cwd, options)
+export const gitCommand = (args: string[]): string[] => ["git", "-c", "core.fsmonitor=false", ...args]
+
+/**
+ * No index.lock from the refresh ls-files does, so we never block the user's own git, and no prompts.
+ * Without `remote` git uses what the repo holds, and fetches no object that is missing.
+ */
+export function gitEnv(options: SpawnOptions = {}): Record<string, string | undefined> {
+  const local = options.remote ? {} : { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" }
+  return { ...(options.env ?? process.env), GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...local }
+}
+
+export interface GitResult {
+  ok: boolean
+  /** null when git never started */
+  code: number | null
+  stdout: string
+  stderr: string
+}
+
+export async function git(args: string[], cwd: string, options: SpawnOptions = {}): Promise<GitResult> {
+  try {
+    const { code, stdout, stderr } = await run(gitCommand(args), { cwd, env: gitEnv(options), stdin: options.stdin, signal: options.signal })
+    return { ok: code === 0, code, stdout, stderr: stderr.trim() }
+  } catch (error) {
+    return { ok: false, code: null, stdout: "", stderr: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** what to do about a git failure in a partial clone, which may lack the objects it needed; "" in any other repo */
+export async function partialCloneHint(dir: string, options?: SpawnOptions): Promise<string> {
+  const promisor = await git(["config", "--get-regexp", "^remote\\..*\\.promisor$"], dir, options)
+  return promisor.ok ? "; this is a partial clone, get the objects it lacks with git fetch --refetch --no-filter" : ""
+}
 
 const exists = (path: string) => lstat(path).then(() => true, () => false)
 
@@ -82,29 +105,85 @@ async function packMode(dir: string, useGit: boolean): Promise<Listing["mode"]> 
 }
 
 /**
+ * A path git itself never puts in an index: one that leaves the directory, or is in a .git. Windows has more names for
+ * those: it drops dots and spaces at the end, and has short ones.
+ */
+export function unusable(path: string, windows = process.platform === "win32"): boolean {
+  if (windows && /[\\:]/.test(path)) return true
+  const names = windows ? /^([. ]*|\.git[. ]*|gi(t|[\da-f]{4})~\d+[. ]*)$/i : /^(|\.|\.\.|\.git)$/i
+  return path.split("/").some((part) => names.test(part))
+}
+
+/**
+ * Which of `paths` the repo at `dir` ignores, those in nested repos and submodules too. Exit 1 is for none of them;
+ * a path starts with `./`, so that a name such as `:x` is not read as pathspec magic.
+ */
+async function ignoredPaths(dir: string, paths: string[]): Promise<Set<string>> {
+  if (paths.length === 0) return new Set()
+  const result = await git(["check-ignore", "--no-index", "-z", "--stdin"], dir, { stdin: paths.map((path) => `./${path}\0`).join("") })
+  if (!result.ok && result.code !== 1) throw new Error(`git check-ignore failed in ${dir}: ${result.stderr}${await partialCloneHint(dir)}`)
+  return new Set(result.stdout.split("\0").map((path) => path.slice(2)))
+}
+
+interface GitEntry extends PackEntry {
+  /** what git lists as untracked for it: the file, or a repo it is in */
+  untracked: string | null
+}
+
+/**
  * Tracked plus untracked-but-not-ignored files, exactly what `git status` would
  * consider part of the worktree. Submodules and nested repos show up as a single
- * directory entry, so we list those with their own git.
+ * directory entry, so we list those with their own git; what is untracked there, a
+ * file or a whole repo, is held to the ignore rules of the repos around it as well.
  */
-async function gitEntries(dir: string, prefix: string, out: PackEntry[]): Promise<void> {
-  const result = await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], dir)
-  if (!result.ok) throw new Error(`git ls-files failed in ${dir}: ${result.stderr}`)
+async function gitEntries(dir: string, behindLinks: string[]): Promise<GitEntry[]> {
+  const result = await git(["ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard"], dir)
+  if (!result.ok) throw new Error(`git ls-files failed in ${dir}: ${result.stderr}${await partialCloneHint(dir)}`)
+  const directories = new Map<string, boolean>()
+  const inDirectory = async (path: string): Promise<boolean> => {
+    const slash = path.lastIndexOf("/")
+    if (slash < 0) return true
+    const parent = path.slice(0, slash)
+    let known = directories.get(parent)
+    if (known === undefined) {
+      known = (await inDirectory(parent)) && ((await lstat(join(dir, parent)).catch(() => null))?.isDirectory() ?? false)
+      directories.set(parent, known)
+    }
+    return known
+  }
+  const out: GitEntry[] = []
+  const nested: GitEntry[] = []
+  const asked = new Set<string>()
   const seen = new Set<string>()
-  for (const raw of result.stdout.split("\0")) {
-    const path = raw.replace(/\/+$/, "")
+  for (const listed of result.stdout.split("\0")) {
+    // `H path`, or `? path` for an untracked one
+    const path = listed.slice(2).replace(/\/+$/, "")
     if (!path || seen.has(path)) continue
     seen.add(path)
+    const untracked = listed.startsWith("?")
+    if (!untracked && unusable(path)) throw new Error(`${dir}: git's index names ${JSON.stringify(path)}, which is no path for a file in it; nothing was uploaded`)
+    // behind a symlink that took a directory's place it is deleted, as git status says
     const abs = join(dir, path)
+    if (!(await inDirectory(path))) {
+      if (await exists(abs)) behindLinks.push(abs)
+      continue
+    }
     const stats = await lstat(abs).catch(() => null)
     // deleted in the worktree but still in the index
     if (!stats) continue
-    if (stats.isDirectory()) {
-      if (await exists(join(abs, ".git"))) await gitEntries(abs, `${prefix}${path}/`, out)
-      else out.push({ rel: `${prefix}${path}`, abs, stats })
+    if (stats.isDirectory() && (await exists(join(abs, ".git")))) {
+      for (const entry of await gitEntries(abs, behindLinks)) {
+        const inner = entry.untracked && `${path}/${entry.untracked}`
+        if (inner) asked.add(inner)
+        nested.push({ ...entry, rel: `${path}/${entry.rel}`, untracked: inner ?? (untracked ? path : null) })
+      }
       continue
     }
-    out.push({ rel: `${prefix}${path}`, abs, stats })
+    out.push({ rel: path, abs, stats, untracked: untracked ? path : null })
   }
+  const ignored = await ignoredPaths(dir, [...asked])
+  for (const entry of nested) if (!entry.untracked || !ignored.has(entry.untracked)) out.push(entry)
+  return out
 }
 
 async function walkEntries(root: string, rel: string, out: PackEntry[]): Promise<void> {
@@ -124,20 +203,57 @@ async function walkEntries(root: string, rel: string, out: PackEntry[]): Promise
 export async function listFiles(dir: string, options: { git?: boolean } = {}): Promise<Listing> {
   const stats = await lstat(dir).catch(() => null)
   if (!stats?.isDirectory()) throw new Error(`${dir} is not a directory`)
-  const entries: PackEntry[] = []
+  let entries: PackEntry[] = []
+  const behindLinks: string[] = []
   const mode = await packMode(dir, options.git ?? true)
-  if (mode === "git") await gitEntries(dir, "", entries)
+  if (mode === "git") entries = await gitEntries(dir, behindLinks)
   else await walkEntries(dir, "", entries)
+  await readLinks(entries)
   entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
   const bytes = entries.reduce((sum, entry) => sum + (entry.stats.isFile() ? entry.stats.size : 0), 0)
-  return { mode, entries, bytes }
+  return { mode, entries, bytes, behindLinks }
 }
 
-/** a link the guest would refuse to unpack, and which would point off the upload anyway */
-function escapes(rel: string, target: string): boolean {
+/** more links in a row than any system follows */
+const MAX_LINKS = 64
+
+/** a link the guest would refuse to unpack, or one that leads off the upload through its other links */
+function escapes(rel: string, target: string, links: Map<string, string>): boolean {
   if (isAbsolute(target)) return true
   const resolved = posix.normalize(posix.join(posix.dirname(rel), target))
-  return resolved === ".." || resolved.startsWith("../")
+  if (resolved === ".." || resolved.startsWith("../")) return true
+  const at = rel.split("/").slice(0, -1)
+  const ahead = target.split("/").reverse()
+  for (let followed = 0; ahead.length > 0; ) {
+    const part = ahead.pop()!
+    if (part === "" || part === ".") continue
+    if (part === "..") {
+      if (at.pop() === undefined) return true
+      continue
+    }
+    at.push(part)
+    const next = links.get(at.join("/"))
+    if (next === undefined) continue
+    if (isAbsolute(next)) return true
+    if (++followed > MAX_LINKS) return false
+    at.pop()
+    ahead.push(...next.split("/").reverse())
+  }
+  return false
+}
+
+/** where the symlinks lead, each through the others */
+async function readLinks(entries: PackEntry[]): Promise<void> {
+  const links = new Map<string, string>()
+  for (const { rel, abs, stats } of entries) {
+    const target = stats.isSymbolicLink() ? await readlink(abs).catch(() => null) : null
+    if (target !== null) links.set(rel, process.platform === "win32" ? target.replaceAll("\\", "/") : target)
+  }
+  if (links.size === 0) return
+  for (const entry of entries) {
+    const target = links.get(entry.rel)
+    if (target !== undefined) entry.link = { target, outside: escapes(entry.rel, target, links) }
+  }
 }
 
 const CHUNK = 256 * 1024
@@ -173,27 +289,26 @@ async function* tarChunks(entries: PackEntry[], warn: (message: string) => void)
   // setuid/setgid/sticky mean nothing in the guest; exec bits are the point
   const mode = (stats: Stats) => stats.mode & 0o777
 
-  for (const { rel, abs, stats, verifyIdentity } of entries) {
+  for (const { rel, abs, stats, link, verifyIdentity } of entries) {
     if (stats.isDirectory()) {
       for (const block of headerBlocks({ name: `${rel}/`, type: "dir", mode: mode(stats) | 0o700, size: 0, mtime: mtime(stats) })) yield* out.add(block)
       continue
     }
     if (stats.isSymbolicLink()) {
-      const target = await readlink(abs).catch(() => null)
-      if (target === null) continue
-      if (escapes(rel, target)) {
-        warn(`skipped symlink ${rel} -> ${target}: it points outside the upload`)
+      if (!link) continue
+      if (link.outside) {
+        warn(`skipped symlink ${rel} -> ${link.target}: it points outside the upload`)
         continue
       }
-      for (const block of headerBlocks({ name: rel, type: "symlink", linkname: target, mode: 0o777, size: 0, mtime: mtime(stats) })) yield* out.add(block)
+      for (const block of headerBlocks({ name: rel, type: "symlink", linkname: link.target, mode: 0o777, size: 0, mtime: mtime(stats) })) yield* out.add(block)
       continue
     }
     if (!stats.isFile()) continue
 
     let handle
     try {
-      // O_NOFOLLOW: a file swapped for a symlink since we listed it is not followed
-      handle = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW)
+      // a file swapped for a symlink since we listed it is not followed, one swapped for a pipe not waited on
+      handle = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     } catch (error) {
       warn(`skipped ${rel}: ${(error as NodeJS.ErrnoException).code ?? String(error)}`)
       continue
@@ -201,6 +316,10 @@ async function* tarChunks(entries: PackEntry[], warn: (message: string) => void)
     try {
       const current = await handle.stat()
       if (verifyIdentity && (!current.isFile() || current.ino !== stats.ino || current.dev !== stats.dev)) throw new Error(rel + " changed during upload")
+      if (!current.isFile()) {
+        warn(`skipped ${rel}: it is not a file any more`)
+        continue
+      }
       const size = current.size
       for (const block of headerBlocks({ name: rel, type: "file", mode: mode(current), size, mtime: mtime(current) })) yield* out.add(block)
       let left = size

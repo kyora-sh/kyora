@@ -1,9 +1,7 @@
 use crate::core::client::{Api, ApiError, SHORT, detail, encode, sandbox_path};
 use crate::core::net::{self, NetworkWait, Policy};
 use crate::core::output::{Error, FAILED, Result, note};
-use crate::core::units::{env_ms, format_bytes, format_duration};
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
+use crate::core::units::{base64_decoded, env_ms, format_bytes, format_duration};
 use reqwest::{Method, Response};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -386,7 +384,7 @@ fn parse_event(line: &str) -> Option<Value> {
 
 fn payload(event: &mut Value) -> Vec<u8> {
     if let Some(encoded) = event["b64"].as_str() {
-        return BASE64_STANDARD.decode(encoded).unwrap_or_default();
+        return base64_decoded(encoded);
     }
     match event["data"].take() {
         Value::String(data) => data.into_bytes(),
@@ -403,10 +401,9 @@ fn no_exit() -> String {
 pub struct Collected {
     pub code: i32,
     /// false when the stream ended without the command's exit
-    #[expect(dead_code, reason = "for image builds")]
+    #[expect(dead_code, reason = "for callers that tell a lost stream from an exit")]
     pub exited: bool,
     pub error: Option<String>,
-    #[expect(dead_code, reason = "for image builds")]
     pub stdout: String,
     pub stderr: String,
 }

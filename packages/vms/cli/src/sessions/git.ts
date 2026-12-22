@@ -138,7 +138,7 @@ export async function importBundle(top: string, bundle: string, name: string): P
   const holding = remoteRef(name)
   const heads = (await run(["bundle", "list-heads", bundle], top, "reading the session's bundle")).split("\n").map((line) => line.split(" ")[1])
   const source = heads.includes(CHECKPOINT_REF) ? CHECKPOINT_REF : branch
-  await run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", bundle, `+${source}:${holding}`], top, "fetching the session's commits from the bundle")
+  await run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", bundle, `+${source}:${holding}`], top, "fetching the session's commits from the bundle", { remote: true })
   const tip = (await revParse(top, holding))!
   const local = await revParse(top, branch)
   const count = async (from: string | null) => Number((await run(["rev-list", "--count", from ? `${from}..${tip}` : tip], top, "counting commits")).trim())

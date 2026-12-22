@@ -129,6 +129,7 @@ async function projectFiles(context: ToolContext, dir: string, git: boolean) {
   const listing = await listFiles(dir, { git })
   const entries = listing.entries.filter((entry) => !entry.rel.split("/").some(privateName))
   const checked = new Set<string>()
+  for (const path of listing.behindLinks ?? []) if (!relative(dir, path).split(sep).some(privateName)) local(context, dirname(path))
   for (const entry of entries) {
     const parent = dirname(entry.abs)
     if (!checked.has(parent)) checked.add(local(context, parent))
