@@ -1,0 +1,180 @@
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { mkdir, readdir, realpath, rm, symlink } from "node:fs/promises"
+import { join, resolve } from "node:path"
+import { sh, tempDir, write } from "../support/fixtures"
+
+setDefaultTimeout(60_000)
+
+const WINDOWS = process.platform === "win32"
+/** the release's archives; elsewhere than on Windows a small script stands in for the binary without them */
+const archives = process.env.KYORA_TEST_ARCHIVES && resolve(process.env.KYORA_TEST_ARCHIVES)
+const native = join(import.meta.dir, "../../../native")
+const target = WINDOWS ? "x86_64-pc-windows-msvc" : `${process.arch === "arm64" ? "aarch64" : "x86_64"}-${process.platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}`
+const archive = `kyora-${target}.${WINDOWS ? "zip" : "tar.gz"}`
+const program = WINDOWS ? "kyora.exe" : "kyora"
+const shells = (WINDOWS ? ["powershell", "pwsh"] : ["sh", "dash", "bash", "busybox"]).filter((shell) => Bun.which(shell))
+
+let root: string
+let home: string
+let server: ReturnType<typeof Bun.serve>
+let requests: string[]
+let sums: string
+let pages: string[][]
+
+beforeEach(async () => {
+  root = await realpath(await tempDir("install"))
+  home = join(root, "home dir")
+  await mkdir(join(root, "tmp"), { recursive: true })
+  await mkdir(home)
+  requests = []
+  // the CLI's releases sit among the other packages', a page down
+  pages = [["@kyora-sh/sdk@100.0.0", "pypi/kyora@100.0.0", "kyora@0.7.1"], ["cli-v101.0.0-rc.1", "cli-v2.9.9", "cli-v2.10.0", "cli-v0.9.0"]]
+  const file = archives ? join(archives, archive) : join(root, archive)
+  if (!archives && !WINDOWS) {
+    await write(root, "release/kyora", "#!/bin/sh\necho new\n", 0o755)
+    sh(["tar", "-czf", file, "-C", join(root, "release"), "kyora"])
+  }
+  sums = `${"0".repeat(64)}  kyora-other.tar.gz\n${new Bun.CryptoHasher("sha256").update(await Bun.file(file).bytes()).digest("hex")}  ${archive}\n`
+  server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request) {
+      const { pathname, search, searchParams } = new URL(request.url)
+      requests.push(pathname + search)
+      if (pathname === "/") return Response.json((pages[Number(searchParams.get("page")) - 1] ?? []).map((tag_name) => ({ tag_name, body: 'notes with "tag_name": "cli-v999.0.0" in them', draft: false, prerelease: tag_name.includes("rc") })))
+      if (pathname === "/download/cli-v2.10.0/SHA256SUMS" || pathname === "/download/cli-v0.9.0/SHA256SUMS") return new Response(sums)
+      if (pathname === `/download/cli-v2.10.0/${archive}` || pathname === `/download/cli-v0.9.0/${archive}`) return new Response(Bun.file(file))
+      return new Response(null, { status: 404 })
+    },
+  })
+})
+
+afterEach(async () => {
+  await server.stop(true)
+  await rm(root, { recursive: true, force: true })
+})
+
+const dir = () => join(home, ".local", "bin")
+const installed = () => Bun.file(join(dir(), program))
+/** what the script leaves behind when it changes nothing */
+const nothing = async () => {
+  expect(await readdir(join(root, "tmp"))).toEqual([])
+  expect((await readdir(dir()).catch(() => [])).filter((name) => name !== program)).toEqual([])
+}
+
+/** the script through a pipe, as its first line says to run it */
+async function install(env: Record<string, string> = {}, shell = shells[0]!, script?: string) {
+  const text = script ?? (await Bun.file(join(native, WINDOWS ? "install.ps1" : "install.sh")).text())
+  const cmd = WINDOWS ? [shell, "-NoProfile", "-NonInteractive", "-Command", "[Console]::In.ReadToEnd() | Invoke-Expression"] : shell === "busybox" ? [shell, "sh"] : [shell]
+  const base = WINDOWS ? { ...(process.env as Record<string, string>), USERPROFILE: home, TEMP: join(root, "tmp"), TMP: join(root, "tmp") } : { HOME: home, TMPDIR: join(root, "tmp"), PATH: "/usr/bin:/bin" }
+  const child = Bun.spawn([Bun.which(cmd[0]!)!, ...cmd.slice(1)], { cwd: root, env: { ...base, KYORA_INSTALL_URL: server.url.origin, ...env }, stdin: Buffer.from(text), stdout: "pipe", stderr: "pipe" })
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+  return { code, stdout: stdout.replaceAll("\r", ""), stderr: stderr.replaceAll("\r", "") }
+}
+
+describe.skipIf(WINDOWS && !archives)("the install script", () => {
+  for (const shell of shells) {
+    test(`in ${shell}, installs the newest release of the CLI and says how to get it on PATH`, async () => {
+      const { code, stdout, stderr } = await install({}, shell)
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+      expect(stdout).toStartWith(`downloading kyora 2.10.0\nkyora 2.10.0 is installed: ${join(dir(), program)}\n${dir()} is not on your PATH.`)
+      expect(sh([join(dir(), program), "--version"])).toMatch(/^(new|\d+\.\d+\.\d+)$/)
+      expect(requests).toEqual(["/?per_page=100&page=1", "/?per_page=100&page=2", "/download/cli-v2.10.0/SHA256SUMS", `/download/cli-v2.10.0/${archive}`])
+      await nothing()
+    })
+
+    test(`in ${shell}, a download that does not match its checksum changes nothing`, async () => {
+      await write(dir(), program, "old", 0o755)
+      sums = `${"0".repeat(64)}  ${archive}\n`
+      const { code, stdout, stderr } = await install({}, shell)
+      expect(code).toBe(1)
+      expect(stdout).toBe("downloading kyora 2.10.0\n")
+      expect(stderr.replace(/\s+/g, " ")).toContain(`kyora: ${archive} does not match its checksum in SHA256SUMS; nothing was installed`)
+      expect(await installed().text()).toBe("old")
+      await nothing()
+    })
+  }
+
+  test("replaces an older kyora, and is quiet when the directory is on PATH", async () => {
+    await write(dir(), program, "old", 0o755)
+    const { code, stdout } = await install({ [WINDOWS ? "Path" : "PATH"]: `${dir()}${WINDOWS ? ";" : ":"}${WINDOWS ? process.env.Path ?? process.env.PATH : "/usr/bin:/bin"}` })
+    expect(code).toBe(0)
+    expect(stdout).toBe(`downloading kyora 2.10.0\nkyora 2.10.0 is installed: ${join(dir(), program)}\n`)
+    expect(await installed().text()).not.toBe("old")
+  })
+
+  test("KYORA_VERSION installs that version without a lookup, and one that does not exist changes nothing", async () => {
+    expect((await install({ KYORA_VERSION: "0.9.0" })).stdout).toStartWith("downloading kyora 0.9.0\nkyora 0.9.0 is installed: ")
+    expect(requests).toEqual(["/download/cli-v0.9.0/SHA256SUMS", `/download/cli-v0.9.0/${archive}`])
+    const { code, stderr } = await install({ KYORA_VERSION: "3.0.0" })
+    expect(code).toBe(1)
+    expect(stderr.replace(/\s+/g, " ")).toContain("kyora: cannot download SHA256SUMS of kyora 3.0.0")
+    await nothing()
+  })
+
+  test("says so when no release holds the CLI, and when only another server is named", async () => {
+    pages = [["@kyora-sh/sdk@100.0.0"]]
+    const none = await install()
+    expect({ code: none.code, stdout: none.stdout }).toEqual({ code: 1, stdout: "" })
+    expect(none.stderr.replace(/\s+/g, " ")).toContain("kyora: found no release of the CLI")
+    const other = await install({ KYORA_INSTALL_URL: "https://example.com" })
+    expect(other.code).toBe(1)
+    expect(other.stderr.replace(/\s+/g, " ")).toContain("kyora: KYORA_INSTALL_URL takes http://127.0.0.1:<port>")
+    expect(await installed().exists()).toBe(false)
+  })
+
+  test("a platform without a build is told so before anything is downloaded", async () => {
+    if (!WINDOWS) await write(root, "path/uname", "#!/bin/sh\necho Linux riscv64\n", 0o755)
+    const { code, stderr } = await install(WINDOWS ? { PROCESSOR_ARCHITECTURE: "ARM64", PROCESSOR_ARCHITEW6432: "ARM64" } : { PATH: `${join(root, "path")}:/usr/bin:/bin` })
+    expect(code).toBe(1)
+    expect(stderr.replace(/\s+/g, " ")).toContain(`kyora: there is no build for ${WINDOWS ? "Windows ARM64" : "Linux riscv64"}`)
+    expect(requests).toEqual([])
+  })
+})
+
+describe.skipIf(WINDOWS)("install.sh", () => {
+  test("a script that arrives in part runs nothing", async () => {
+    const text = await Bun.file(join(native, "install.sh")).text()
+    const body = text.indexOf("main() {")
+    for (const end of [text.indexOf("fetch() {"), body, body + 400, text.indexOf('mv -f "$fresh"'), text.lastIndexOf("main")]) await install({}, "sh", text.slice(0, end))
+    expect(requests).toEqual([])
+    expect(await readdir(home)).toEqual([])
+  })
+
+  test("a link that npm made is left alone", async () => {
+    await mkdir(dir(), { recursive: true })
+    await symlink("../lib/node_modules/kyora/dist/kyora.js", join(dir(), "kyora"))
+    const { code, stderr } = await install()
+    expect(code).toBe(1)
+    expect(stderr).toBe(`kyora: ${dir()}/kyora is a link to ../lib/node_modules/kyora/dist/kyora.js, from another install: remove that first (npm rm -g kyora)\n`)
+    expect(requests).toEqual([])
+  })
+
+  test("names another kyora that comes first on PATH", async () => {
+    await write(root, "path/kyora", "#!/bin/sh\n", 0o755)
+    const { stdout } = await install({ PATH: `${join(root, "path")}:${dir()}:/usr/bin:/bin` })
+    expect(stdout).toEndWith(`another kyora comes first on your PATH: ${join(root, "path/kyora")}\n`)
+  })
+
+  test("a binary that does not run here changes nothing", async () => {
+    await write(root, "bad/kyora", "#!/bin/sh\nexit 1\n", 0o755)
+    const bad = join(root, "bad.tar.gz")
+    sh(["tar", "-czf", bad, "-C", join(root, "bad"), "kyora"])
+    const text = (await Bun.file(join(native, "install.sh")).text()).replace('tar -xzf "$tmp/$archive"', `tar -xzf '${bad}'`)
+    const { code, stderr } = await install({}, "sh", text)
+    expect({ code, stderr }).toEqual({ code: 1, stderr: "kyora: kyora 2.10.0 does not run on this machine; nothing was installed\n" })
+    expect(await installed().exists()).toBe(false)
+    await nothing()
+  })
+
+  test.skipIf(!Bun.which("wget"))("wget does where there is no curl", async () => {
+    await mkdir(join(root, "path"))
+    for (const tool of ["wget", "uname", "tr", "sed", "sort", "tail", "mktemp", "rm", "awk", "cut", "tar", "gzip", "mkdir", "cp", "chmod", "mv", "sha256sum", "shasum", "perl", "readlink", "sh"]) {
+      const path = Bun.which(tool)
+      if (path) await symlink(path, join(root, "path", tool))
+    }
+    const { code, stderr } = await install({ PATH: join(root, "path") })
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+    expect(await installed().exists()).toBe(true)
+  })
+})
