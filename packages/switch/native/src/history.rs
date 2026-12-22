@@ -6,10 +6,12 @@ use crate::json::{self, Value};
 use crate::providers::opencode::SUBSCRIPTION_KEYS;
 use crate::store::{read_slot, read_snapshot, root};
 use crate::types::{Identity, ProviderId, Snapshot};
+use regex_lite::Regex;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 const MAX_LINE: u64 = 16 * 1024 * 1024;
 const ROTATE: u64 = 15 * 1024 * 1024;
@@ -49,12 +51,7 @@ pub fn subscription_prints(snapshot: &Snapshot) -> json::Object {
 fn open(path: &Path) -> Result<File> {
     let mut options = fsx::private_options();
     options.read(true).append(true).create(true);
-    #[cfg(unix)]
-    {
-        use nix::fcntl::OFlag;
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW).bits());
-    }
+    fsx::never_wait(&mut options);
     let file = options
         .open(path)
         .map_err(|error| Error::io(&error, "open", path))?;
@@ -199,4 +196,173 @@ pub fn record_switch(provider: ProviderId, slot: Option<&str>) {
         debug("switch history", &error);
         gap(provider, at);
     }
+}
+
+/// a switch as the history has it
+pub struct Switch {
+    pub at: f64,
+    pub slot: Option<String>,
+    pub created_at: Option<f64>,
+    pub identity_key: Option<String>,
+    /// OpenCode: the subscriptions the slot held, by key fingerprint
+    pub subscriptions: Option<json::Object>,
+    /// one whose outcome is unknown: nothing is attributed from here until the next line
+    pub gap: bool,
+}
+
+impl Switch {
+    fn unknown(at: f64) -> Self {
+        Self {
+            at,
+            slot: None,
+            created_at: None,
+            identity_key: None,
+            subscriptions: None,
+            gap: true,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct History {
+    /// in time order, a gap before a line of the same moment
+    pub switches: Vec<Switch>,
+    /// what could not be read. Any of it means attribution can't be trusted at all
+    pub broken: i64,
+    pub partial: bool,
+    /// between these times a switch may be missing
+    pub unknown: Vec<(f64, f64)>,
+}
+
+/// a history file, whole or from a line on
+struct Segment {
+    gaps: bool,
+    first: f64,
+    last: f64,
+    cut: bool,
+}
+
+/// the history, the gaps, and what was set aside of either
+fn files(broken: &mut i64) -> Vec<(PathBuf, bool)> {
+    static ASIDE: LazyLock<Regex> = LazyLock::new(|| {
+        let name = r"^switch-history(\.gaps)?\.jsonl\.[0-9a-f-]{36}\.segment$";
+        Regex::new(name).expect("a valid pattern")
+    });
+    let mut files = vec![(history_path(), false), (gaps_path(), true)];
+    match fs::read_dir(root()) {
+        Ok(entries) => files.extend(entries.filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            let gaps = ASIDE.captures(&name)?.get(1).is_some();
+            Some((env::join(root(), &name), gaps))
+        })),
+        Err(error) => *broken += i64::from(error.kind() != std::io::ErrorKind::NotFound),
+    }
+    files
+}
+
+/// the end of a history file, from the start of a line, and its size; None when there is none
+fn read_tail(path: &Path) -> Result<Option<(String, u64)>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = match fsx::open_regular(path) {
+        Err(error) if error.is("ENOENT") => return Ok(None),
+        file => file?,
+    };
+    let failed = |error: std::io::Error| Error::io(&error, "read", path);
+    let size = file.metadata().map_err(failed)?.len();
+    let start = size.saturating_sub(MAX_LINE * 2);
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(start)).map_err(failed)?;
+    file.take(size - start)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let whole = match text.split_once('\n') {
+        _ if start == 0 => text.into_owned(),
+        Some((_, rest)) => rest.to_owned(),
+        None => String::new(),
+    };
+    Ok(Some((whole, size)))
+}
+
+fn parse_switch(row: &json::Object, at: f64) -> Option<Switch> {
+    let slot = match row.get("slot")? {
+        Value::Null => None,
+        slot => Some(slot.as_str()?.to_owned()),
+    };
+    let word = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
+    Some(Switch {
+        at,
+        slot,
+        created_at: row.get("createdAt").and_then(Value::as_f64),
+        identity_key: word("identityKey"),
+        subscriptions: row.get("subscriptions").and_then(Value::as_object).cloned(),
+        gap: false,
+    })
+}
+
+/// one provider's switches
+pub fn read_history(provider: ProviderId) -> History {
+    let mut history = History::default();
+    let mut segments: Vec<Segment> = Vec::new();
+    for (path, gaps) in files(&mut history.broken) {
+        let (text, size) = match read_tail(&path) {
+            Ok(None) => continue,
+            Ok(Some(tail)) => tail,
+            Err(_) => {
+                history.broken += 1;
+                continue;
+            }
+        };
+        let mut segment = Segment {
+            gaps,
+            first: f64::INFINITY,
+            last: f64::NEG_INFINITY,
+            cut: size > MAX_LINE * 2,
+        };
+        let (lines, rest) = text.rsplit_once('\n').unwrap_or(("", &text));
+        history.partial |= size > MAX_LINE || !rest.trim().is_empty();
+        for line in lines.split('\n').filter(|line| !line.trim().is_empty()) {
+            let row = json::parse_object(line).and_then(|row| {
+                let of = ProviderId::of(row.get("provider")?.as_str()?)?;
+                let at = row.get("at")?.as_f64()?;
+                Some((row, of, at))
+            });
+            let Some((row, of, at)) = row else {
+                history.broken += 1;
+                continue;
+            };
+            segment.first = segment.first.min(at);
+            segment.last = segment.last.max(at);
+            if of != provider {
+                continue;
+            }
+            match if gaps {
+                Some(Switch::unknown(at))
+            } else {
+                parse_switch(&row, at)
+            } {
+                Some(switch) => history.switches.push(switch),
+                None => history.broken += 1,
+            }
+        }
+        segments.push(segment);
+    }
+    for path in invalid_paths(provider) {
+        history.broken += i64::from(!matches!(read_tail(&path), Ok(None)));
+    }
+    for cut in segments.iter().filter(|segment| segment.cut) {
+        let before = segments
+            .iter()
+            .filter(|segment| !segment.cut && segment.gaps == cut.gaps && segment.last < cut.first);
+        let from = before
+            .map(|segment| segment.last)
+            .fold(f64::NEG_INFINITY, f64::max);
+        history.unknown.push((from, cut.first));
+        if cut.first.is_finite() {
+            history.switches.push(Switch::unknown(cut.first));
+        }
+    }
+    let order = |a: &Switch, b: &Switch| a.at.total_cmp(&b.at).then(b.gap.cmp(&a.gap));
+    history.switches.sort_by(order);
+    history
 }
