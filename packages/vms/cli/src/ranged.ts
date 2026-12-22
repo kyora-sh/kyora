@@ -1,5 +1,6 @@
 import { ApiError, finalRefusal } from "./api"
 import { pause, retryable } from "./multipart"
+import { anySignal } from "./signals"
 
 const MiB = 1024 * 1024
 
@@ -91,7 +92,7 @@ export function rangedStream(first: ReadableStream<Uint8Array>, size: number, so
   const sleep = options.sleep ?? pause
   const count = Math.ceil(size / window)
   const ranges = new AbortController()
-  const signal = options.signal ? AbortSignal.any([options.signal, ranges.signal]) : ranges.signal
+  const signal = options.signal ? anySignal([options.signal, ranges.signal]) : ranges.signal
   const primary = first.getReader()
   const windows = new Map<number, Promise<Uint8Array>>()
   let state: "first" | "ranged" | "whole" = "first"
