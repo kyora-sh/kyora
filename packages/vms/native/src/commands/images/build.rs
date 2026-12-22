@@ -478,8 +478,7 @@ fn stage(spec: &Spec, dir: &Path) -> Result<(), Failure> {
     let files = dir.join("files");
     std::fs::create_dir_all(&files).map_err(file_error("mkdir", &files))?;
     for (at, file) in spec.files.iter().enumerate() {
-        spec.stage(file, &files.join(at.to_string()))
-            .map_err(|changed| Failure::Build(changed, 2))?;
+        spec.stage(file, &files.join(at.to_string()))?;
     }
     write(&dir.join("build.sh"), &driver(spec), 0o755)?;
     Ok(())

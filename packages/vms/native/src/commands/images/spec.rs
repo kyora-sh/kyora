@@ -1,13 +1,15 @@
+use super::build::Failure;
 use super::js;
 use super::refs::{is_account_image_name, is_fleet_image, is_reserved};
 use crate::commands::groups::Group;
-use crate::commands::vms::transfer::local;
+use crate::commands::vms::transfer::{file_error, local};
 use crate::core::output::Error;
 use crate::core::units::{disk_gb, js_number, json_number, parse_seconds};
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt::{self, Display};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -709,7 +711,9 @@ fn read_file(given: &str, root: &Path, dir: &Path) -> Result<(PathBuf, String, u
     }
     let dir = dir.display();
     let local = root
-        .join(given.trim_end_matches('/'))
+        .join(given)
+        .components()
+        .collect::<PathBuf>()
         .canonicalize()
         .map_err(|_| format!("{given}: no such file, relative to the spec's directory ({dir})"))?;
     if !local.starts_with(root) {
@@ -725,14 +729,13 @@ fn read_file(given: &str, root: &Path, dir: &Path) -> Result<(PathBuf, String, u
         return Err(format!("{given} is over 1 GiB"));
     }
     // read through the real path checked above, never the name again
-    let hashed = copy_hashed(&local, &mut io::sink());
+    let hashed = File::open(&local).and_then(|mut file| copy_hashed(&mut file, &mut io::sink()));
     let (sha256, bytes) = hashed.map_err(|error| format!("{given}: {error}"))?;
     Ok((local, sha256, bytes))
 }
 
 /// a file's bytes into `out`: their sha256 and how many
-fn copy_hashed(path: &Path, out: &mut impl Write) -> io::Result<(String, u64)> {
-    let mut file = std::fs::File::open(path)?;
+fn copy_hashed(file: &mut File, out: &mut impl Write) -> io::Result<(String, u64)> {
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 256 * 1024];
     let mut bytes = 0;
@@ -754,12 +757,15 @@ pub fn hex(hash: Sha256) -> String {
 
 impl Spec {
     /// Copies a file to where it goes up from, minutes after the check: its real path must still be the one checked and its bytes the
-    /// ones in the content key. The error says what changed.
-    pub fn stage(&self, file: &FileEntry, to: &Path) -> Result<(), String> {
+    /// ones in the content key.
+    pub fn stage(&self, file: &FileEntry, to: &Path) -> Result<(), Failure> {
         let changed = |why: &str| {
-            format!(
-                "files[\"{}\"]: {} changed during the build ({why}); nothing was uploaded, run the build again",
-                file.path, file.given
+            let (path, given) = (&file.path, &file.given);
+            Failure::Build(
+                format!(
+                    "files[\"{path}\"]: {given} changed during the build ({why}); nothing was uploaded, run the build again"
+                ),
+                2,
             )
         };
         let real = file
@@ -772,8 +778,9 @@ impl Spec {
                 "it now leads to {real}, not the file checked in the spec's directory"
             )));
         }
-        let mut out = std::fs::File::create(to).map_err(|error| error.to_string())?;
-        let copied = copy_hashed(&real, &mut out).map_err(|_| changed("it can't be read"))?;
+        let mut from = File::open(&real).map_err(|_| changed("it can't be read"))?;
+        let mut out = File::create(to).map_err(file_error("open", to))?;
+        let copied = copy_hashed(&mut from, &mut out).map_err(file_error("write", to))?;
         if copied != (file.sha256.clone(), file.bytes) {
             return Err(changed("its content is not what was checked"));
         }
@@ -963,7 +970,8 @@ mod tests {
         };
         let real = dir.canonicalize().unwrap().join("config/app.toml");
         assert_eq!(read("inside-link"), Ok(real.clone()));
-        assert_eq!(read("config/app.toml"), Ok(real));
+        assert_eq!(read("config/app.toml"), Ok(real.clone()));
+        assert_eq!(read("config/./app.toml/."), Ok(real));
         for (from, said) in [
             (
                 "/etc/hosts",
@@ -1003,10 +1011,9 @@ mod tests {
         std::fs::write(&lock, "lockfileVersion: '9.1'\n").unwrap();
         assert_ne!(key(&platform()), first);
         let staged = spec.stage(&spec.files[0], &dir.path().join("staged"));
-        assert!(
-            staged
-                .unwrap_err()
-                .contains("its content is not what was checked")
-        );
+        let Err(Failure::Build(message, 2)) = staged else {
+            panic!("a changed file went up");
+        };
+        assert!(message.contains("its content is not what was checked"));
     }
 }

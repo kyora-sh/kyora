@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 /// An image moves in pieces of this many bytes. One that is all zeros is a hole and is never stored; every other is compressed on its
 /// own and named by the sha256 of what is stored.
 pub const CHUNK_SIZE: usize = 4 * 1024 * 1024;
-/// chunks compressed side by side, and handed over together
+/// chunks compressed side by side and handed over together; a batch of holes goes too, so that the reading stops once nobody listens
 const BATCH: usize = 8;
 
 pub struct Chunk {
@@ -112,7 +112,7 @@ fn cut(path: PathBuf, out: &mpsc::Sender<Vec<Chunk>>) -> Result<Whole> {
         let stored = stored.into_iter().filter_map(Result::transpose);
         let chunks: Vec<Chunk> = stored.collect::<Result<_>>()?;
         done += length as u64;
-        if !chunks.is_empty() && out.blocking_send(chunks).is_err() {
+        if out.blocking_send(chunks).is_err() {
             return Err(Error::Interrupted);
         }
     }
@@ -157,5 +157,15 @@ mod tests {
         }
         let whole = cut.whole().await.unwrap();
         assert_eq!((whole.sha256, whole.bytes), (hash(&data), 46_137_344));
+    }
+
+    #[test]
+    fn the_reading_stops_in_a_hole_when_nobody_listens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image");
+        File::create(&path).unwrap().set_len(1 << 25).unwrap();
+        let (out, chunks) = mpsc::channel(1);
+        drop(chunks);
+        assert!(matches!(cut(path, &out), Err(Error::Interrupted)));
     }
 }
