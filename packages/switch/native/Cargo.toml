@@ -11,7 +11,7 @@ publish = false
 
 [dependencies]
 base64 = "0.22"
-jiff = { version = "0.2", default-features = false, features = ["std", "tz-system"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 regex-lite = "0.1"
 reqwest = { workspace = true, features = ["blocking"] }
 serde.workspace = true
