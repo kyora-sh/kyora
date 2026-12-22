@@ -9,6 +9,7 @@ import { note, notePrefix } from "./output"
 import { listFiles, uploadBody, type Listing, type PackEntry, type UploadBody } from "./pack"
 import { rangedSize, rangedStream } from "./ranged"
 import { autoShards, planShards } from "./shard"
+import { anySignal } from "./signals"
 import { TarTruncated } from "./tar"
 import { formatBytes, formatMs } from "./units"
 import { decompressIfZstd, zstdAvailable } from "./zstd"
@@ -191,7 +192,7 @@ function combine(results: UploadResult[]): UploadResult {
  */
 async function allOrNothing<T>(tasks: ((signal: AbortSignal) => Promise<T>)[], signal?: AbortSignal): Promise<T[]> {
   const stop = new AbortController()
-  const shared = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
+  const shared = signal ? anySignal([signal, stop.signal]) : stop.signal
   let failure = null as { error: unknown } | null
   const settled = await Promise.allSettled(
     tasks.map((task) =>
@@ -401,7 +402,7 @@ export async function pull(api: VmsClient, id: string, path: string, to: string,
     try {
       const get = (last = false) => {
         window = failing && !last ? AbortSignal.timeout(Math.max(0, failing.deadline - Date.now())) : undefined
-        return pullOnce(api, id, path, to, window && signal ? AbortSignal.any([signal, window]) : window ?? signal, checkDestination)
+        return pullOnce(api, id, path, to, window && signal ? anySignal([signal, window]) : window ?? signal, checkDestination)
       }
       const result = network ? await network.retry(get, signal, { budget: failing, transfer: true }) : await get()
       return { ...result, durationMs: Date.now() - started }

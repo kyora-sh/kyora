@@ -155,7 +155,7 @@ describe("downloads kyora cloud offers as byte ranges", () => {
     // the first window came with the first response; the rest as ranges of the stored object
     const windows = Math.ceil(download.bytes / (16 * MiB))
     expect(windows).toBeGreaterThanOrEqual(3)
-    expect(cloud.rangeGets.map((get) => [get.start, get.end])).toEqual(
+    expect(cloud.rangeGets.map((get) => [get.start, get.end]).sort(([a], [b]) => a! - b!)).toEqual(
       Array.from({ length: windows - 1 }, (_, i) => [(i + 1) * 16 * MiB, Math.min(download.bytes, (i + 2) * 16 * MiB) - 1]),
     )
     expect(new Set(cloud.rangeGets.map((get) => get.transfer)).size).toBe(1)

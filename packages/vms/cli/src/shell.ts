@@ -5,6 +5,7 @@ import { shouldHandleSignal } from "./interrupt"
 import { pause } from "./multipart"
 import { FAILED, notePrefix, printJson } from "./output"
 import { runSync } from "./runtime"
+import { anySignal } from "./signals"
 import { formatMs } from "./units"
 
 /**
@@ -523,7 +524,7 @@ class Shell {
         delay = base
       } else if (!outcome.upgraded) {
         if (since !== null && Date.now() - since >= windowMs) return gaveUp()
-        const signal = since === null ? this.leaving.signal : AbortSignal.any([this.leaving.signal, AbortSignal.timeout(Math.max(1, since + windowMs - Date.now()))])
+        const signal = since === null ? this.leaving.signal : anySignal([this.leaving.signal, AbortSignal.timeout(Math.max(1, since + windowMs - Date.now()))])
         const ended = await this.refused(signal)
         if (ended !== null) {
           await this.io.write(TERMINAL_RESET)
@@ -540,7 +541,7 @@ class Shell {
       delay = Math.min(delay * 2, max)
       if (this.detaching) return this.detached()
       if (Date.now() - since >= windowMs) return gaveUp()
-      const signal = AbortSignal.any([this.leaving.signal, AbortSignal.timeout(Math.max(1, since + windowMs - Date.now()))])
+      const signal = anySignal([this.leaving.signal, AbortSignal.timeout(Math.max(1, since + windowMs - Date.now()))])
       const ended = await this.check(signal)
       if (ended !== null) {
         await this.io.write(TERMINAL_RESET)
