@@ -263,7 +263,7 @@ impl Pull<'_> {
         let use_ranges: UseRanges<'_> = Arc::new(platform);
         let paths = [self.path.to_owned()];
         let transfers = self.client.transfers();
-        let mut deadline = None;
+        let mut deadline: Option<Instant> = None;
         for attempt in 1.. {
             let options = DownloadOptions {
                 zstd: true,
@@ -273,7 +273,17 @@ impl Pull<'_> {
                     ..kyora::CallOptions::default()
                 },
             };
-            let error = match transfers.download(self.id, &paths, options).await {
+            let answer = transfers.download(self.id, &paths, options);
+            let answer = match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline.into(), answer)
+                    .await
+                    .map_err(|_| {
+                        let message = format!("{action}: reset retry deadline exceeded");
+                        ApiError::new(message, 0, None)
+                    })?,
+                None => answer.await,
+            };
+            let error = match answer {
                 Ok(download) => {
                     self.api.mark_answered();
                     return Ok(download);
@@ -399,14 +409,10 @@ pub async fn pull(
             Err(error) => error,
         };
         let policy = options.retry.map(|(policy, _)| policy);
-        if let (Some(failing), Some(policy), true) = (&mut failing, &policy, expired.into_inner()) {
-            let last = std::mem::replace(&mut failing.last, Error::Interrupted);
-            let failing = Failing {
-                deadline: Mutex::new(failing.since),
-                last,
-                ..*failing
-            };
-            return Err(failing.give_up(policy));
+        if expired.into_inner()
+            && let (Some(state), Some(policy)) = (failing.take(), &policy)
+        {
+            return Err(state.give_up(policy));
         }
         if !is_transient(&error) {
             return Err(error);
