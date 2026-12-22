@@ -54,10 +54,17 @@ pub fn fixed(value: f64, digits: i32) -> String {
     format!("{value:.*}", digits as usize)
 }
 
+/// a century: longer than anything waits, and short enough to add to a clock
+pub const LONGEST: Duration = Duration::from_secs(36_525 * 86_400);
+
 /// a duration of `name` ms from the environment, for tests and odd networks
 pub fn env_ms(name: &str) -> Option<Duration> {
-    let value = js_number(&super::config::env(name)?);
-    (value.is_finite() && value > 0.0).then(|| Duration::from_secs_f64(value / 1000.0))
+    positive_ms(js_number(&super::config::env(name)?))
+}
+
+fn positive_ms(value: f64) -> Option<Duration> {
+    let duration = || Duration::try_from_secs_f64(value / 1000.0).unwrap_or(LONGEST);
+    (value.is_finite() && value > 0.0).then(|| duration().min(LONGEST))
 }
 
 fn decimal(text: &str) -> Option<f64> {
@@ -226,6 +233,23 @@ pub fn relative_time(iso: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_from_the_environment_never_overflow_a_clock() {
+        assert_eq!(positive_ms(1500.5), Some(Duration::from_micros(1_500_500)));
+        for ms in [1e16, 1e22, 1e30, f64::MAX] {
+            let duration = positive_ms(ms).unwrap();
+            assert_eq!(duration, LONGEST);
+            assert!(
+                std::time::Instant::now()
+                    .checked_add(duration * 3)
+                    .is_some()
+            );
+        }
+        for ms in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(positive_ms(ms), None);
+        }
+    }
 
     #[test]
     fn sizes_and_durations_read_as_the_typescript_cli_reads_them() {

@@ -70,7 +70,7 @@ pub struct History {
     pub staged: usize,
     /// the bundle's size
     pub bytes: u64,
-    _files: TempDir,
+    files: Option<TempDir>,
 }
 
 /// the most history an upload may carry: KYORA_VMS_GIT_MAX (`2G`, `500M`; a bare number is GiB), else 1 GiB
@@ -893,7 +893,7 @@ pub async fn prepare(
         shallow: !selection.shallow.is_empty(),
         staged: index.staged.len() + index.unstaged.len(),
         bytes,
-        _files: files,
+        files: Some(files),
     })
 }
 
@@ -911,6 +911,11 @@ pub fn grouped(n: u64) -> String {
 }
 
 impl History {
+    /// removes the files ahead of the drop, which a second Ctrl-C would skip
+    pub fn clean_up(&mut self) {
+        self.files = None;
+    }
+
     /// `812 KB (37 commits, shallow)`
     pub fn describe(&self) -> String {
         format!(
