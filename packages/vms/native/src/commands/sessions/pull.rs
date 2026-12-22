@@ -425,7 +425,7 @@ fn open_pull_request(
         .filter(|commits| commits["kind"] == "kept-remote")
         .and_then(|commits| commits["ref"].as_str())
         .unwrap_or(&branch);
-    let pushed = git::git(
+    let pushed = git::git_remote(
         &["push", "--quiet", "origin", &format!("{from}:{branch}")],
         top,
     );

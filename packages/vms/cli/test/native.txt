@@ -23,6 +23,7 @@ test/output-exit.test.ts
 test/pages.test.ts
 test/ports.test.ts
 test/pull-replace.test.ts
+test/push-git.test.ts
 test/ranged.test.ts
 test/rate-limited-hint.test.ts
 test/regions.test.ts

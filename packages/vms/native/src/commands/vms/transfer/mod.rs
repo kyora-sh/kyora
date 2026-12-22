@@ -9,7 +9,7 @@ mod tar;
 mod windows_names;
 
 pub use fs::failed as file_error;
-pub use pack::{Listing, id as file_id, list_files, open as open_unlinked};
+pub use pack::{LOCAL_ONLY, Listing, id as file_id, list_files, open as open_unlinked};
 pub use pull::{PullOptions, Pulled, pull};
 pub use push::{UploadOptions, push};
 pub use sdk::is_transient;
@@ -71,7 +71,8 @@ pub fn history_options(values: &Values) -> Result<Option<HistoryOptions>> {
     let depth = depth
         .map(|depth| positive_int(depth, "--git-depth"))
         .transpose()?;
-    if let Some(base) = base.filter(|base| base.trim().is_empty() || base.starts_with('-')) {
+    let unfit = |base: &&str| base.trim().is_empty() || base.trim().starts_with('-');
+    if let Some(base) = base.filter(unfit) {
         return Err(usage(format!(
             "--git-base takes a commit or ref, such as origin/main, not {}",
             quoted(base)
