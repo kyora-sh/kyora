@@ -80,7 +80,7 @@ impl Transfers<'_> {
         let offered = ranged_size(&headers, WINDOW).zip(self.0.location(&response));
         let first = response_stream(id, response, call.clone());
         let ranges = match (offered, options.use_ranges) {
-            (Some(offered), Some(ask)) => ask().await?.then_some(offered),
+            (Some(offered), Some(ask)) => call.guard(id, ask()).await?.then_some(offered),
             (offered, _) => offered,
         };
         let Some((size, url)) = ranges else {
@@ -95,12 +95,13 @@ impl Transfers<'_> {
             url,
             etag: text(&headers, ETAG).map(str::to_owned),
             size,
-            call,
+            call: call.clone(),
         };
+        let body = Box::pin(ranged(first, Arc::new(object), WINDOW, WINDOWS));
         Ok(Download {
             headers,
             ranged: true,
-            body: Box::pin(ranged(first, Arc::new(object), WINDOW, WINDOWS)),
+            body: guarded(id, body, call),
         })
     }
 }
@@ -181,7 +182,6 @@ impl Object {
                 Err(error) => error,
             };
             let Some(wait) = again(&error, attempt) else {
-                verdict.send_replace(Verdict::Failed);
                 return Err(error);
             };
             self.call.pause(RANGE, wait).await?;
@@ -254,6 +254,26 @@ impl Object {
     }
 }
 
+/// A window that did not come has failed, also when its task ended with the runtime.
+struct Outcome {
+    verdict: Arc<watch::Sender<Verdict>>,
+    came: bool,
+}
+impl Outcome {
+    async fn of(mut self, object: Arc<Object>, start: usize, len: usize) -> Result<Bytes> {
+        let result = object.window(start, len, &self.verdict).await;
+        self.came = result.is_ok();
+        result
+    }
+}
+impl Drop for Outcome {
+    fn drop(&mut self) {
+        if !self.came {
+            self.verdict.send_replace(Verdict::Failed);
+        }
+    }
+}
+
 struct Window(JoinHandle<Result<Bytes>>);
 impl Drop for Window {
     fn drop(&mut self) {
@@ -277,13 +297,14 @@ fn ranged(
     let mut next = window;
     let mut fetch = move || {
         let start = next;
-        next = size.min(start + window);
+        next = size.min(start.saturating_add(window));
         (start < size).then(|| {
             let (object, verdict) = (object.clone(), verdict.clone());
             let len = next - start;
-            Window(tokio::spawn(async move {
-                object.window(start, len, &verdict).await
-            }))
+            let came = false;
+            Window(tokio::spawn(
+                Outcome { verdict, came }.of(object, start, len),
+            ))
         })
     };
     let mut ahead: VecDeque<Window> = (1..windows).map_while(|_| fetch()).collect();
@@ -327,6 +348,15 @@ fn ranged(
     }
 }
 
+/// ends with the call, also when more is already here
+fn guarded(op: &'static str, mut body: ByteStream, call: CallOptions) -> ByteStream {
+    Box::pin(async_stream::try_stream! {
+        while let Some(chunk) = call.guard(op, async { Ok(body.next().await) }).await? {
+            yield chunk?;
+        }
+    })
+}
+
 /// A body as blocking reads, for an extractor on a blocking thread. A read error holds the
 /// [`Error`] that ended the body.
 pub struct Reader {
@@ -336,7 +366,8 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// call it where the runtime is; read from it on a blocking thread
+    /// Call it where the runtime is and read from it on a blocking thread. Something must keep a
+    /// current-thread runtime going meanwhile, such as a `block_on` that waits for the reading.
     pub fn new(body: ByteStream) -> Self {
         Self {
             body,

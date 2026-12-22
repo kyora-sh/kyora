@@ -120,6 +120,7 @@ impl Error {
     }
 
     /// the message without the operation in front of it
+    #[cfg(any(feature = "cli", feature = "transfer"))]
     pub fn detail(&self) -> &str {
         self.operation
             .and_then(|op| self.message.strip_prefix(op)?.strip_prefix(": "))
@@ -127,6 +128,7 @@ impl Error {
     }
 
     /// a failure on this side, which no retry goes on after
+    #[cfg(any(feature = "cli", feature = "transfer"))]
     pub fn other(message: impl Into<String>) -> Self {
         Self::caller(&message.into())
     }
@@ -137,7 +139,9 @@ impl Error {
     }
     #[cfg(feature = "transfer")]
     pub(crate) fn unanswered(&self) -> bool {
-        self.status == 0 && matches!(self.code.as_str(), "network_error" | "timeout")
+        self.status == 0
+            && !self.incomplete_body
+            && matches!(self.code.as_str(), "network_error" | "timeout")
     }
 
     pub(crate) fn caller(message: &str) -> Self {
