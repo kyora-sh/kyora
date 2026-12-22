@@ -75,16 +75,20 @@ pub fn json_number(value: f64) -> Value {
     }
 }
 
-/// JavaScript's toFixed, which rounds an exact half up where Rust rounds it to even
+/// JavaScript's toFixed: an exact half goes away from zero where Rust takes the even digit, and zero has no sign
 pub fn fixed(value: f64, digits: i32) -> String {
-    let scale = 10f64.powi(digits);
-    let half = (value * scale).fract() == 0.5 && (value * 2f64.powi(digits + 1)).fract() == 0.0;
-    let value = if half {
-        (value * scale + 0.5).floor() / scale
-    } else {
-        value
-    };
-    format!("{value:.*}", digits as usize)
+    let (size, places) = (value.abs(), digits as usize);
+    let mut text = format!("{size:.places$}");
+    // with a power of two the product is exact, and so is a half with one more digit
+    let is_whole = (size * 2f64.powi(digits + 1)).fract() == 0.0;
+    let more = format!("{size:.*}", places + 1);
+    if is_whole && more.ends_with('5') && more.starts_with(&text) {
+        // it went down, to an even digit
+        let last = text.pop().and_then(|last| last.to_digit(10));
+        text += &(last.unwrap_or_default() + 1).to_string();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    format!("{sign}{text}")
 }
 
 /// a century: longer than anything waits, and short enough to add to a clock
@@ -381,6 +385,16 @@ mod tests {
         }
         for (value, digits, text) in [
             (0.125, 2, "0.13"),
+            (0.25, 1, "0.3"),
+            (0.5, 0, "1"),
+            (2.5, 0, "3"),
+            (-0.125, 2, "-0.13"),
+            (-0.01, 1, "-0.0"),
+            (-0.0, 1, "0.0"),
+            (10.5, 0, "11"),
+            (9.5, 0, "10"),
+            (2f64.powi(39) + 0.03125, 4, "549755813888.0313"),
+            (2f64.powi(49) + 0.25, 1, "562949953421312.3"),
             (1.005, 2, "1.00"),
             (1.45, 1, "1.4"),
             (2.25, 1, "2.3"),

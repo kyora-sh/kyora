@@ -8,6 +8,7 @@ mod shares;
 mod snapshots;
 pub mod storage;
 mod tokens;
+mod top;
 
 pub use completion::{complete, completion};
 pub use computer::{computer, screenshot};
@@ -19,16 +20,13 @@ pub use shares::share;
 pub use snapshots::snapshot;
 pub use storage::storage;
 pub use tokens::tokens;
+pub use top::top;
 
 use super::transfer::file_error;
-use crate::core::output::{Error, Result};
+use crate::core::output::Result;
 use crate::core::units::plain;
 use serde_json::Value;
 use std::path::Path;
-
-pub async fn top(_args: &[String]) -> Result<i32> {
-    Err(Error::not_native("kyora top"))
-}
 
 /// an empty argument counts as one that was not given
 fn filled(text: Option<&str>) -> Option<&str> {
