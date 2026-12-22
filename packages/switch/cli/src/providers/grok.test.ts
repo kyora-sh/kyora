@@ -7,16 +7,21 @@ import { syncLiveSlot } from "../sync"
 import { GROK_DEFAULT_SCOPE, grokProvider } from "./grok"
 
 let dir: string
-const previous = { GROK_HOME: process.env.GROK_HOME, KYORA_SWITCH_DIR: process.env.KYORA_SWITCH_DIR }
+const VARS = ["GROK_HOME", "GROK_AUTH_PATH", "GROK_AUTH", "XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GROK_OIDC_ISSUER", "GROK_OIDC_CLIENT_ID", "GROK_OAUTH2_ISSUER", "GROK_OAUTH2_CLIENT_ID", "KYORA_SWITCH_DIR", "KYORA_GROK_TOKEN_URL", "KYORA_GROK_USAGE_URL"]
+const previous = Object.fromEntries(VARS.map((name) => [name, process.env[name]]))
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "kyora-switch-grok-"))
+  for (const name of VARS) delete process.env[name]
   process.env.GROK_HOME = join(dir, "grok")
   process.env.KYORA_SWITCH_DIR = join(dir, "slots")
 })
 
 afterEach(async () => {
-  Object.assign(process.env, previous)
+  for (const name of VARS) {
+    if (previous[name] === undefined) delete process.env[name]
+    else process.env[name] = previous[name]
+  }
   await rm(dir, { recursive: true, force: true })
 })
 

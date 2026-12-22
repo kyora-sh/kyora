@@ -1,7 +1,11 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { encodeAgyLogin, refreshAgyLogin } from "./agy"
 
-const VARS = ["KYORA_AGY_TOKEN_URL", "KYORA_AGY_OAUTH_CLIENT_SECRET"]
+let dir: string
+const VARS = ["ANTIGRAVITY_GEMINI_DIR", "KYORA_AGY_TOKEN_URL", "KYORA_AGY_USAGE_URL", "KYORA_AGY_OAUTH_CLIENT_SECRET", "KYORA_SWITCH_DIR"]
 const previous = Object.fromEntries(VARS.map((name) => [name, process.env[name]]))
 const servers: { stop: (force?: boolean) => void }[] = []
 
@@ -16,12 +20,20 @@ function login(name: string): string {
   })
 }
 
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "kyora-switch-agy-"))
+  for (const name of VARS) delete process.env[name]
+  process.env.KYORA_SWITCH_DIR = join(dir, "switch")
+  process.env.ANTIGRAVITY_GEMINI_DIR = join(dir, "gemini")
+})
+
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true)
   for (const name of VARS) {
     if (previous[name] === undefined) delete process.env[name]
     else process.env[name] = previous[name]
   }
+  rmSync(dir, { recursive: true, force: true })
 })
 
 function tokenServer(answer: (form: URLSearchParams) => Response) {

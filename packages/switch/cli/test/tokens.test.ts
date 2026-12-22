@@ -1,10 +1,14 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { claudeConfig, liveCredentials, logIntoClaude } from "./support/claude"
+import { ACCOUNT, authFile as grokAuth, logIntoGrok, session } from "./support/grok"
+import { codexLive, logIntoCodex, putCodexSlot } from "./support/login"
 import { useMachine, type ProviderId } from "./support/machine"
+import { authFile as museAuth, logIntoMuse, meta as museLogin } from "./support/muse"
 import {
   agyConversation, agyConversations, agyStep, cachePath, changeCache, claudeFixture, claudeLog, fixture, grokLog, grokTurn, historyPath, iso, jsonl, localTokens, museLog, museReply,
-  openOpencodeDb, opencodeMessage, saved, switched, T, tokensJson, type Local,
+  opencodeData, openOpencodeDb, opencodeMessage, saved, switched, T, tokensJson, type Local,
 } from "./support/tokens"
 
 const m = useMachine()
@@ -512,10 +516,10 @@ test("--json covers every provider in order, and private mode, stored or for one
   const open = all()
   const hidden = all(() => "••• · pro")
   expect(await m.run("tokens", "--local", "--json")).toMatchObject({ code: 0, out: open, err: "" })
-  expect((await m.run("tokens", "--local", "--json", "--private")).out).toBe(hidden)
+  expect(await m.run("tokens", "--local", "--json", "--private")).toMatchObject({ code: 0, out: hidden, err: "" })
   m.write(m.slot("settings.json"), { private: true })
-  expect((await m.run("tokens", "--local", "--json")).out).toBe(hidden)
-  expect((await m.run("tokens", "--local", "--json", "--reveal")).out).toBe(open)
+  expect(await m.run("tokens", "--local", "--json")).toMatchObject({ code: 0, out: hidden, err: "" })
+  expect(await m.run("tokens", "--local", "--json", "--reveal")).toMatchObject({ code: 0, out: open, err: "" })
 })
 
 test("an account named by a cloud-owned slot, or by no email, is counted and shown as any other", async () => {
@@ -558,11 +562,19 @@ test.skipIf(process.getuid?.() === 0)("a log or a log directory that cannot be r
   }
 })
 
-test("tokens only reads: no slot, login or history changes", async () => {
+test("tokens only reads: no slot, login or history changes, nor is a live login newer than its slot copied there", async () => {
   claudeFixture(m)
+  putCodexSlot(m, "work", "work@example.com", "RT-1")
+  logIntoClaude(m, "work@example.com", "RT-2")
+  logIntoCodex(m, "work@example.com", "RT-2")
+  logIntoMuse(m, museLogin("work@example.com", "live"))
+  logIntoGrok(m, { [ACCOUNT]: session("work@example.com", "live") })
+  m.write(opencodeData(m, "auth.json"), { "opencode-go": { type: "api", key: "fake-go" } })
+  const logins = [liveCredentials(m), claudeConfig(m), codexLive(m), museAuth(m), grokAuth(m), opencodeData(m, "auth.json")]
   m.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"
   const files = () => readdirSync(m.at("home"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && !entry.name.startsWith("token-cache")).map((entry) => `${entry.parentPath}/${entry.name}`).sort().map((path) => [path, m.read(path)])
   const before = files()
+  expect(before.map(([path]) => path)).toEqual(expect.arrayContaining(logins))
   for (const args of [["tokens"], ["tokens", "--local", "--json"], ["claude", "tokens", "--since", "2026-01-01"]]) expect((await m.run(...args)).code).toBe(0)
   expect(files()).toEqual(before)
   expect(m.exists(historyPath(m))).toBe(true)

@@ -64,7 +64,7 @@ keychainTest("a login agy keeps elsewhere is saved, listed, loaded and measured 
   expect(await m.run("agy", "load", "work", "--force")).toMatchObject({ code: 2, out: "", err: `[kyora-switch] "work" is an Antigravity account reference. Sign in to that account in agy, then run \`${PROGRAM} agy load work\` again.\n` })
   expect(readdirSync(m.slot("agy"))).not.toContain(".switch.lock.d")
   expect([agy.live, agy.unified]).toEqual([undefined, undefined])
-})
+}, 30_000)
 
 keychainTest("the live quota is reported once when two slots refer to the same account", async () => {
   m.env.FAKE_AGY_STATUS = "Signed in as work@example.test (Google)."

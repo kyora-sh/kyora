@@ -23,6 +23,11 @@ const live = () => m.read(authFile(m))
 const refreshIn = (entries: Entries) => entries[ACCOUNT]!.refresh_token
 const account = (email: string, token: string, extra?: Record<string, unknown>): Entries => ({ [ACCOUNT]: session(email, token, extra) })
 
+/** resolves once a kyora-switch waits for the lock on the grok slots, which it does with a directory of its own beside the lock's */
+async function slotsAwaited(): Promise<void> {
+  while (!readdirSync(m.slot("grok")).some((name) => name.startsWith(".switch.lock.d-"))) await Bun.sleep(5)
+}
+
 async function save(name: string, entries: Entries): Promise<void> {
   logIntoGrok(m, entries)
   expect((await grok("save", name)).code).toBe(0)
@@ -343,6 +348,7 @@ test("GROK_AUTH beats every slot and an environment key beats a stored one; neit
     logIntoGrok(m, entries)
     const result = await m.runWith(env, "grok", "save", "s")
     expect(result.code).toBe(0)
+    expect(m.read(slotFile(m, "s"))).toBe(slotText(entries))
     return result.err
   }
   expect(await notes(keyOnly, {})).toBe("")
@@ -351,7 +357,6 @@ test("GROK_AUTH beats every slot and an environment key beats a stored one; neit
   expect(await notes(keyOnly, { GROK_CODE_XAI_API_KEY: "fake-legacy-key" })).toBe(`[kyora-switch] ${XAI_API_KEY_NOTE}\n`)
   const GROK_AUTH = JSON.stringify(session("env@acme.dev", "env"))
   expect(await notes(signedIn, { GROK_AUTH })).toBe(`[kyora-switch] ${GROK_AUTH_NOTE}\n`)
-  expect(m.read(slotFile(m, "s"))).toBe(slotText(signedIn))
   expect((await m.runWith({ GROK_AUTH }, "grok", "load", "s")).err).toBe(`[kyora-switch] ${GROK_AUTH_NOTE}\n`)
 
   // signed out, status still says it
@@ -464,15 +469,16 @@ test("while grok holds its login lock past ten seconds, load, clear and refresh 
   const before = live()
   m.write(loginLock(m), "4242:1700000000")
   // each in its own slot store, so they wait for grok alone and not for one another
-  const start = (command: string, ...args: string[]) => {
+  const start = async (command: string, ...args: string[]) => {
     m.env.KYORA_SWITCH_DIR = m.at(command)
     putGrokSlot(m, "a", entries)
-    return m.spawn(["grok", command, ...args]).done
+    const started = Date.now()
+    const result = await m.spawn(["grok", command, ...args]).done
+    return { ...result, took: Date.now() - started }
   }
   const release = holdFlock(loginLock(m))
-  const started = Date.now()
   const [load, clear, refresh] = await Promise.all([start("load", "a"), start("clear"), start("refresh")]).finally(release)
-  expect(Date.now() - started).toBeGreaterThanOrEqual(10_000)
+  for (const { took } of [load, clear, refresh]) expect(took).toBeGreaterThanOrEqual(10_000)
 
   const busy = { code: 2, out: "", err: `[kyora-switch] grok holds ${loginLock(m)} (pid 4242); kyora-switch left auth.json unchanged, try again once grok is idle\n` }
   expect(load).toMatchObject(busy)
@@ -491,6 +497,8 @@ test("a grok holding its login lock makes refresh wait, and a renewal grok made 
   const release = holdFlock(loginLock(m))
   const refresh = m.spawn(["grok", "refresh"])
   try {
+    // the slots are locked right before grok's lock is asked for; nothing shows the wait for that one
+    while (!m.exists(m.slot("grok", ".switch.lock.d"))) await Bun.sleep(5)
     await Bun.sleep(500)
     expect(refresh.proc.exitCode).toBeNull()
     logIntoGrok(m, own)
@@ -560,7 +568,7 @@ test("a load during a slow refresh of its slot waits for it, and puts the rotate
 
   const refresh = await slowRefresh()
   const load = m.spawn(["grok", "load", "b"])
-  await Bun.sleep(400)
+  await slotsAwaited()
   expect(load.proc.exitCode).toBeNull()
   expect(live()).toBe(before)
   refresh.release()
@@ -581,7 +589,7 @@ test("a load of a slot sharing a grant being renewed gets the renewal, not the s
 
   const refresh = await slowRefresh()
   const load = m.spawn(["grok", "load", "d"])
-  await Bun.sleep(400)
+  await slotsAwaited()
   expect(load.proc.exitCode).toBeNull()
   refresh.release()
   expect((await refresh.done).code).toBe(0)

@@ -273,9 +273,13 @@ test.concurrent.skipIf(UNDER_NATIVE && process.platform !== "darwin")("on macOS 
   expect(shorter).toBe(inKeychain("shorter"))
   expect(JSON.parse(item("shorter")!)).toEqual(cookies("fake-web-session"))
   expect(existsSync(webSessionFile(m, "shorter"))).toBe(false)
-  // `security` gets a session over stdin alone
+  // `security` gets a session over stdin alone, plain or as the hex it also takes
   const calls = m.read("keychain.log").trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; stdin?: string })
-  expect(JSON.stringify(calls.map((call) => call.args))).not.toContain("fake-web-session")
+  const argv = JSON.stringify(calls.map((call) => call.args)).toLowerCase()
+  for (const value of ["fake-web-session", long]) {
+    expect(argv).not.toContain(value)
+    expect(argv).not.toContain(Buffer.from(value).toString("hex"))
+  }
 
   portal.asked()
   expect((await m.run("muse", "usage")).out.match(/70% left/g)).toHaveLength(3)

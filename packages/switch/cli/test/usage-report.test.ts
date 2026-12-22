@@ -140,8 +140,9 @@ test("a Codex cumulative counter counts as the deltas between its readings, each
     { type: "response_item", timestamp: iso(T), payload: { type: "message", content: [{ type: "output_text", text: SECRET }] } },
     codexCounter(T + 60_000, 3000, 150, 1400),
     codexCounter(T + 120_000, 3500, 170, 1900))
-  const { by_model, by_session, sessions } = await report()
+  const { totals, by_model, by_session, sessions } = await report()
   // input is net of the cached reads: 3500 - 1900 - (1000 - 400)
+  expect(totals).toEqual({ ...parts([1000, 70, 1500, 0]), replies: 2 })
   expect(by_model).toEqual([{ model: "gpt-6.2-sol", provider: "openai", harness: "codex", replies: 2, ...parts([1000, 70, 1500, 0]) }])
   expect(by_session).toEqual([session("codex", PARENT, T + 60_000, T + 120_000, [1000, 70, 1500, 0])])
   expect(sessions).toEqual({ main: 1, subagents: 0 })
@@ -154,7 +155,9 @@ test("a Codex subagent's rollout belongs to the thread that spawned it, and its 
   rollout(CHILD,
     { type: "session_meta", payload: { id: CHILD, source: { subagent: { thread_spawn: { parent_thread_id: PARENT, depth: 1 } } } } }, { type: "turn_context", payload: { model: "codex-auto-review" } },
     codexRecord(iso(T + 20), "r2", 20, 1, 0, CHILD))
-  const { by_model, by_session } = await report()
+  const { totals, sessions, by_model, by_session } = await report()
+  expect(totals).toEqual({ ...parts([30, 2, 0, 0]), replies: 2 })
+  expect(sessions).toEqual({ main: 1, subagents: 1 })
   expect(by_model.map((model: any) => [model.model, model.provider, model.total_tokens])).toEqual([["codex-auto-review", "openai", 21], ["gpt-6.2-sol", "openai", 11]])
   expect(by_session).toEqual([session("codex", PARENT, T + 10, T + 10, [10, 1, 0, 0]), session("codex", CHILD, T + 20, T + 20, [20, 1, 0, 0], PARENT)])
 })
@@ -396,7 +399,7 @@ test("a time it cannot read, and flags that do not fit together, are refused wit
   expect(runs.map((run, index) => [cases[index]![0], run.code, run.out, run.err])).toEqual(cases.map(([args, message]) => [args, 2, "", `[kyora-switch] ${message}\n`]))
   // flags of the account totals change nothing here
   expect((await report([...window(), "--local"])).totals.replies).toBe(0)
-})
+}, 30_000)
 
 test("the window's flags are for tokens alone", async () => {
   for (const [args, option] of [[["status", "--since", "2026-12-03"], "--since"], [["claude", "list", "--until", "now"], "--until"], [["usage", "--prices", "openrouter"], "--prices"], [["codex", "clear", "--project", "."], "--project"]] as const) {

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { appendFileSync, rmSync } from "node:fs"
 import { jwt } from "./support/login"
 import { useMachine } from "./support/machine"
-import { cachePath, changeCache, codexArchive, codexLog, counter, fixture, jsonl, localTokens, record, saved, switched, T, tokensJson, type Local } from "./support/tokens"
+import { cachePath, changeCache, claudeFixture, codexArchive, codexLog, counter, fixture, jsonl, localTokens, record, saved, switched, T, tokensJson, type Local } from "./support/tokens"
 import { startVendor, type Answer, type Vendor } from "./support/vendor"
 
 const m = useMachine()
@@ -198,13 +198,14 @@ test("a reverted thread's rollout is found by its own id, and its prefix is not 
 const TOTAL_ONLY = (total: number | null) => ({ input: null, output: null, cacheRead: null, cacheWrite: null, total })
 const about = (extra = "", first = "") => `${first}The account endpoint supplies only a total. Slots of the same account and user count once. ${extra}Unavailable accounts are excluded from the known total; use --local for local records.`
 
+const printed = (providers: object, overall: object, complete: boolean) => `${JSON.stringify({ providers, overall, complete, scope: "Sum of the reported provider totals; account and local coverage can differ" }, null, 2)}\n`
+const accountTokens = (rows: object[], counts: object, complete: boolean, note = about()) => ({ source: "account", scope: "Account lifetime tokens reported by Codex", rows, counts, complete, note })
+
 /** what `codex tokens --json` prints of the accounts behind these rows */
-const accounts = (rows: object[], total: number | object, complete: boolean, note = about()) => `${JSON.stringify({
-  providers: { codex: { source: "account", scope: "Account lifetime tokens reported by Codex", rows, counts: typeof total === "number" ? TOTAL_ONLY(total) : total, complete, note } },
-  overall: typeof total === "number" ? TOTAL_ONLY(total) : total,
-  complete,
-  scope: "Sum of the reported provider totals; account and local coverage can differ",
-}, null, 2)}\n`
+function accounts(rows: object[], total: number | object, complete: boolean, note?: string): string {
+  const counts = typeof total === "number" ? TOTAL_ONLY(total) : total
+  return printed({ codex: accountTokens(rows, counts, complete, note) }, counts, complete)
+}
 
 async function withRoute(answer: Answer, use: (vendor: Vendor) => Promise<void>): Promise<void> {
   const vendor = startVendor(answer)
@@ -248,19 +249,22 @@ test("without --local, each slot's account total is asked for with its own token
   expect(m.exists(cachePath(m))).toBe(false)
 })
 
-test("one login counts once whatever its email, with its larger total, and two users of one workspace count apart", async () => {
-  const totals: Record<string, number> = { "Bearer fixture-work": 1200, "Bearer fixture-renamed": 1000, "Bearer fixture-teammate": 300 }
+test("one login counts once whatever its email, with its larger total whichever slot has it, and two users of one workspace count apart", async () => {
+  const totals: Record<string, number> = { "Bearer fixture-teammate": 300 }
   const team = (user: string) => ({ chatgpt_account_id: "acct-team", chatgpt_user_id: user })
   accountSlot("work", "acct-team", { email: "alice@old.example", claims: team("user-alice") })
   accountSlot("renamed", "acct-team", { email: "alice@new.example", claims: team("user-alice") })
   accountSlot("teammate", "acct-team", { email: "bob@new.example", claims: team("user-bob") })
   await withRoute((seen) => lifetime(totals[seen.headers.authorization!]), async () => {
-    // slots in name order: "renamed" first, and "work" its duplicate, whose larger total stands for both
-    expect((await m.run("codex", "tokens", "--json")).out).toBe(accounts([
-      { slot: "renamed", account: "alice@new.example · pro", counts: TOTAL_ONLY(1200), included: true },
-      { slot: "teammate", account: "bob@new.example · pro", counts: TOTAL_ONLY(300), included: true },
-      { slot: "work", account: "alice@old.example · pro", counts: TOTAL_ONLY(1200), included: false, duplicateOf: "renamed" },
-    ], 1500, true))
+    // slots in name order: "renamed" first, and "work" its duplicate; the larger total stands for both
+    for (const [renamed, work] of [[1200, 1000], [1000, 1200]] as const) {
+      Object.assign(totals, { "Bearer fixture-renamed": renamed, "Bearer fixture-work": work })
+      expect((await m.run("codex", "tokens", "--json")).out).toBe(accounts([
+        { slot: "renamed", account: "alice@new.example · pro", counts: TOTAL_ONLY(1200), included: true },
+        { slot: "teammate", account: "bob@new.example · pro", counts: TOTAL_ONLY(300), included: true },
+        { slot: "work", account: "alice@old.example · pro", counts: TOTAL_ONLY(work), included: false, duplicateOf: "renamed" },
+      ], 1500, true))
+    }
     expect(await m.run("codex", "tokens")).toMatchObject({ code: 0, out: "codex   1.5k   account lifetime total, no breakdown\n", err: "" })
     expect((await m.run("codex", "tokens", "--detailed")).out).toBe("Codex    1.5K tokens   lifetime · 2 accounts\n  renamed     1.2K  ████████████████████████\n  teammate     300  ██████\n")
     // with other tools, the grand total's parts say whose they leave out
@@ -272,6 +276,57 @@ test("one login counts once whatever its email, with its larger total, and two u
     ])
     expect((await m.run("tokens", "--detailed")).out).toContain("\n\nCodex       1.5K tokens   lifetime · 2 accounts\n  renamed     1.2K  ████████████████████████\n  teammate     300  ██████\n\nOpenCode    0 tokens")
     expect((await m.run("tokens", "--detailed")).out).toEndWith("\n\nTotal       1.5K tokens\n")
+  })
+})
+
+test("slots of one workspace whose tokens name no user count once whatever their emails, with the larger total, and the sum is partial", async () => {
+  const totals: Record<string, number> = { "Bearer fixture-teammate": 300, "Bearer fixture-work": 1200 }
+  accountSlot("old-1", "acct-legacy", { email: "carol@legacy.example", claims: { chatgpt_account_id: "acct-legacy" } })
+  accountSlot("old-2", "acct-legacy", { email: "dave@legacy.example", claims: { chatgpt_account_id: "acct-legacy" } })
+  accountSlot("teammate", "acct-team", { email: "bob@new.example", claims: { chatgpt_account_id: "acct-team", chatgpt_user_id: "user-bob" } })
+  accountSlot("work", "acct-team", { email: "alice@old.example", claims: { chatgpt_account_id: "acct-team", chatgpt_user_id: "user-alice" } })
+  await withRoute((seen) => lifetime(totals[seen.headers.authorization!]), async () => {
+    for (const [first, second] of [[50, 70], [70, 50]] as const) {
+      Object.assign(totals, { "Bearer fixture-old-1": first, "Bearer fixture-old-2": second })
+      expect((await m.run("codex", "tokens", "--json")).out).toBe(accounts([
+        { slot: "old-1", account: "carol@legacy.example · pro", counts: TOTAL_ONLY(70), included: true },
+        { slot: "old-2", account: "dave@legacy.example · pro", counts: TOTAL_ONLY(second), included: false, duplicateOf: "old-1" },
+        { slot: "teammate", account: "bob@new.example · pro", counts: TOTAL_ONLY(300), included: true },
+        { slot: "work", account: "alice@old.example · pro", counts: TOTAL_ONLY(1200), included: true },
+      ], 1200 + 300 + 70, false, about("Some slots of one workspace name no user, so they could not be told apart and count once. ")))
+    }
+  })
+})
+
+test("the other tools' local counts and their parts stand beside Codex's account total, reported or not", async () => {
+  claudeFixture(m)
+  accountSlot("work", "a")
+  const claude = "input 310   output 37   cache read 63   cache write 94"
+  const all = (row: object, total: number, complete: boolean) => printed({
+    claude: localTokens("claude", { slots: { home: [200, 20, 40, 60], work: [100, 15, 20, 30] }, unattributed: [10, 2, 3, 4] }),
+    codex: accountTokens([{ slot: "work", account: "a@example.com · pro", ...row }], TOTAL_ONLY(total), complete),
+    ...Object.fromEntries((["opencode", "muse", "grok", "agy"] as const).map((provider) => [provider, localTokens(provider, { since: null })])),
+  }, TOTAL_ONLY(504 + total), complete)
+  await withRoute(() => lifetime(1234), async (vendor) => {
+    expect((await m.run("tokens")).out.split("\n").slice(0, 3)).toEqual([
+      `total      1.7k   ${claude}   (parts leave out codex)`,
+      `claude      504   ${claude}`,
+      "codex      1.2k   account lifetime total, no breakdown",
+    ])
+    expect((await m.run("tokens", "--json")).out).toBe(all({ counts: TOTAL_ONLY(1234), included: true }, 1234, true))
+    const detailed = (await m.run("tokens", "--detailed")).out
+    expect(detailed).toStartWith("Claude      504 tokens   this Mac · all time\n  input        310  ████████████████████████\n")
+    expect(detailed).toContain("\n\nCodex       1.2K tokens   lifetime · 1 account\n  work        1.2K  ████████████████████████\n\nOpenCode    0 tokens")
+    expect(detailed).toEndWith("\n\nTotal       1.7K tokens\n")
+
+    vendor.answer = () => Response.json({ stats: {} }, { status: 403 })
+    expect((await m.run("tokens")).out.split("\n").slice(0, 3)).toEqual([
+      `total          504   ${claude}   (parts leave out codex, partial)`,
+      `claude         504   ${claude}`,
+      "codex      unknown   unavailable   (partial)",
+    ])
+    expect((await m.run("tokens", "--json")).out).toBe(all({ counts: TOTAL_ONLY(null), included: true, note: "Codex reported no total for this slot's token" }, 0, false))
+    expect((await m.run("tokens", "--detailed")).out).toEndWith("\n\nTotal       504 tokens   (partial)\n")
   })
 })
 

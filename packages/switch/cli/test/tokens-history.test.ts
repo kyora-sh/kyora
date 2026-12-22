@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { ACCOUNT, logIntoGrok, session } from "./support/grok"
-import { logIntoCodex, putCodexSlot } from "./support/login"
+import { codexLive, logIntoCodex, putCodexSlot } from "./support/login"
 import { useMachine } from "./support/machine"
 import {
   claudeFixture, codexLog, fixture, gapsPath, historyLine, historyPath, identityKey, iso, jsonl, localTokens, opencodeMessage, record, saved, switched, T, tokensJson, type Local, type Parts,
@@ -220,16 +220,23 @@ const DEBUG = { KYORA_SWITCH_DEBUG: "1" }
 const failedWrites = (code: string) => ["gap", "history", "gap"].map((what) => `[kyora-switch] switch ${what} not written (${code})\n`).join("")
 const INVALID = "switch-history.codex.invalid"
 
-test.skipIf(asRoot)("with neither file writable, the switch goes through and that provider's history is marked invalid for good", async () => {
+test.skipIf(asRoot)("with neither file writable, a load or a clear goes through and that provider's history is marked invalid for good", async () => {
   putCodexSlot(m, "work", "work@x.dev", "WORK")
+  logIntoCodex(m, "work@x.dev", "WORK")
   m.write(historyPath(m), historyLine("claude", null, T) + jsonl([{ provider: "codex", slot: "work", at: T, createdAt: 1 }]), 0o400)
   m.write(gapsPath(m), "", 0o400)
   codexUsed(T + 1000)
   await codexCounted({ work: 1 }, 0, { since: T + 1000 })
-  expect(await m.runWith(DEBUG, "codex", "load", "work")).toMatchObject({ code: 0, out: 'codex → "work": work@x.dev · pro\n', err: failedWrites("EACCES") })
-  expect(m.read(m.slot(INVALID))).toBe("invalid\n")
-  expect(m.mode(m.slot(INVALID))).toBe(0o600)
-  expect(readdirSync(m.slot()).filter((name) => name.includes("invalid"))).toEqual([INVALID])
+  const signedOut = "codex signed out locally: work@x.dev · pro\n  the account keeps its session, so a saved slot still loads; run `codex login` for another one\n"
+  for (const [args, out] of [[["clear"], signedOut], [["load", "work"], 'codex → "work": work@x.dev · pro\n']] as const) {
+    rmSync(m.slot(INVALID), { force: true })
+    expect(await m.runWith(DEBUG, "codex", ...args)).toMatchObject({ code: 0, out, err: failedWrites("EACCES") })
+    expect(m.exists(codexLive(m))).toBe(args[0] === "load")
+    expect(m.read(m.slot(INVALID))).toBe("invalid\n")
+    expect(m.mode(m.slot(INVALID))).toBe(0o600)
+    expect(readdirSync(m.slot()).filter((name) => name.includes("invalid"))).toEqual([INVALID])
+    await codexCounted({ work: 0 }, 1, { since: T + 1000, skipped: 1 })
+  }
   chmodSync(historyPath(m), 0o600)
   chmodSync(gapsPath(m), 0o600)
   expect((await m.run("codex", "load", "work")).code).toBe(0)
@@ -273,10 +280,13 @@ test("a FIFO, a directory or a link at the history paths never hangs a switch or
     mkdirSync(m.slot(), { recursive: true })
     make(historyPath(m))
     make(gapsPath(m))
-    logIntoCodex(m, "work@x.dev", "RT")
-    for (const args of [["save", "work"], ["load", "work"], ["clear"]]) {
-      const run = await m.runWith(DEBUG, "codex", ...args, "--private")
-      expect([code, args[0], run.code, run.err]).toEqual([code, args[0], 0, failedWrites(code)])
+    // the error alone, in private mode or not: no path either way
+    for (const flags of [[], ["--private"]]) {
+      logIntoCodex(m, "work@x.dev", "RT")
+      for (const args of [["save", "work"], ["load", "work"], ["clear"]]) {
+        const run = await m.runWith(DEBUG, "codex", ...args, ...flags)
+        expect([code, args[0], run.code, run.err]).toEqual([code, args[0], 0, failedWrites(code)])
+      }
     }
     logIntoCodex(m, "work@x.dev", "RT")
     expect(await m.run("codex", "load", "work")).toMatchObject({ code: 0, err: "" })
@@ -285,7 +295,7 @@ test("a FIFO, a directory or a link at the history paths never hangs a switch or
     await codexCounted({ work: 0 }, 1, { skipped: 3 })
   }
   expect(m.read(elsewhere)).toBe("kept\n")
-}, 15_000)
+}, 30_000)
 
 // size
 

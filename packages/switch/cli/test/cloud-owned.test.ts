@@ -129,14 +129,14 @@ test("load --force puts a slot kyora cloud owns live, with a warning", async () 
 test("refresh leaves every slot with the live login's email alone, as before kyora cloud (m4)", async () => {
   logIntoClaude(m, "a@x", "LIVE-RT")
   putClaudeSlot(m, "work", "a@x", "LIVE-RT")
-  // an older copy of the same login under another name, its access token lapsed
-  putClaudeSlot(m, "work-old", "a@x", "LIVE-RT", anHourAgo())
+  // another login of the same account under another name, its access token lapsed: only the email ties it to the live one
+  putClaudeSlot(m, "work-old", "a@x", "OLDER-RT", anHourAgo())
   putClaudeSlot(m, "other", "b@x", "OTHER-RT", anHourAgo())
-  claude.valid = new Set(["LIVE-RT", "OTHER-RT"])
+  claude.valid = new Set(["LIVE-RT", "OLDER-RT", "OTHER-RT"])
   expect((await m.run("claude", "refresh")).code).toBe(0)
   expect(claude.spent()).toEqual(["OTHER-RT"])
-  expect(refreshOf("work-old")).toBe("LIVE-RT")
-  expect(claude.valid.has("LIVE-RT")).toBe(true)
+  expect(refreshOf("work-old")).toBe("OLDER-RT")
+  expect(claude.valid).toEqual(new Set(["LIVE-RT", "OLDER-RT", "OTHER-RT-2"]))
 })
 
 test("a live login whose email two slots share and whose token neither has is synced into neither (m5)", async () => {

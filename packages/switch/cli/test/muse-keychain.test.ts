@@ -206,15 +206,17 @@ keychainTest("a login that changes between the reads of its two stores is read a
   const status = await m.run("status")
   expect(status).toMatchObject({ code: 0, err: "" })
   expect(status.out).toContain("\nmuse     next@acme.dev · pro  (no slot)\n")
+  expect(securityCalls().filter((call) => call.args.includes(MUSE_KEYCHAIN))).toEqual(Array(4).fill(READ))
 })
 
-keychainTest("a keychain login that changes after auth.json was read twice is read again", async () => {
+keychainTest("a keychain login that changes after auth.json was read twice is read again, and believed once two reads agree", async () => {
   const next = JSON.stringify(meta("next@acme.dev", "next"))
   setItem(next)
   m.write("next.json", m.json("keychain.json"))
   setItem(JSON.stringify(meta("old@acme.dev", "old")))
   beforeSecurity(m, "find-generic-password", `[ $n -eq 2 ] && /bin/cp "${m.at("next.json")}" "${m.at("keychain.json")}"`)
   expect(await muse("sync")).toMatchObject({ code: 0, out: "muse     next@acme.dev · pro is in no slot; save it first\n", err: "" })
+  expect(securityCalls()).toEqual(Array(4).fill(READ))
 })
 
 keychainTest("a login that keeps changing is given up on after three tries", async () => {

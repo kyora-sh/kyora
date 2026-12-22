@@ -327,7 +327,7 @@ test("grok: the credits used of the current period, else the older monthly spend
 
 // ── no answer ──
 
-const quotas = async () => Object.fromEntries((Object.entries(JSON.parse((await m.run("usage", "--json")).out)) as [string, Row[]][]).filter(([id]) => id !== "agy").map(([id, [row]]) => [id, row!.unavailable ?? row!.quota]))
+const quotas = async (id?: Id) => Object.fromEntries((Object.entries(JSON.parse((await m.run(...(id ? [id] : []), "usage", "--json")).out)) as [string, Row[]][]).filter(([id]) => id !== "agy").map(([id, [row]]) => [id, row!.unavailable ?? row!.quota]))
 const TEAMS_UNREAD = `the Muse teams of this login could not be read; set the team id with \`${PROGRAM} muse team work <teamId>\``
 const NO_QUOTA = { claude: null, codex: null, opencode: null, muse: TEAMS_UNREAD, grok: null }
 
@@ -364,11 +364,14 @@ test("a vendor that does not answer, or stops in the middle of one, is given up 
   putEvery()
   const stall: Answer = () => new Response(new ReadableStream({ start: (stream) => stream.enqueue(new TextEncoder().encode('{"rate_limit":')) }), { headers: { "content-type": "application/json" } })
   vendor.answer = (seen) => (seen.path === "/codex" || seen.path === "/grok" ? stall(seen) : new Promise<Response>(() => {}))
-  const start = performance.now()
-  expect(await quotas()).toEqual(NO_QUOTA)
-  const took = performance.now() - start
-  expect(took).toBeGreaterThan(4_900)
-  expect(took).toBeLessThan(9_500)
+  // all at once, and each on its own: one that is given up on early would not show beside the others
+  await Promise.all([undefined, ...IDS].map(async (id) => {
+    const start = performance.now()
+    expect(await quotas(id)).toEqual(id ? { [id]: NO_QUOTA[id] } : NO_QUOTA)
+    const took = performance.now() - start
+    expect(took, id).toBeGreaterThan(4_900)
+    expect(took, id).toBeLessThan(9_500)
+  }))
 }, 20_000)
 
 // ── where a login's token may go ──
