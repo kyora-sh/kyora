@@ -518,6 +518,7 @@ class Shell {
         return 0
       }
       if (outcome.kind === "detach") return this.detached()
+      this.api.useOnlyNewConnections()
       why = outcome.why
       if (outcome.opened) {
         since = null
