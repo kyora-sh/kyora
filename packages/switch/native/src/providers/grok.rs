@@ -7,7 +7,7 @@ use crate::identity::{grok_identity, record};
 use crate::json::{self, Object, Value, text};
 use crate::lock::lock_file;
 use crate::quota::{Quota, grok_usage, vendor_url};
-use crate::renewal::{DIRECT, Renewal, Renewed, network_failure, refusal, token_request};
+use crate::renewal::{Renewal, Renewed, UNMOVED, network_failure, refusal, token_request};
 use crate::store::iso;
 use crate::types::{ProviderId, Snapshot};
 use reqwest::Url;
@@ -263,7 +263,7 @@ fn token_endpoint() -> Result<String, String> {
         return Ok(own);
     }
     let discovery = format!("{XAI_ISSUER}/.well-known/openid-configuration");
-    let answer = DIRECT
+    let answer = UNMOVED
         .get(discovery)
         .timeout(Duration::from_secs(10))
         .send();
@@ -315,7 +315,7 @@ fn renew(auth: &str) -> Result<String, String> {
     for key in ["principal_type", "principal_id"] {
         form.extend(field(key).map(|value| (key, value)));
     }
-    let request = DIRECT
+    let request = UNMOVED
         .post(endpoint)
         .form(&form)
         .timeout(Duration::from_secs(15));

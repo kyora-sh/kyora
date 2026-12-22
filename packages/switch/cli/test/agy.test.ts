@@ -51,6 +51,14 @@ describe("a stored slot, with no keychain on the machine", () => {
     expect(m.json(m.slot("agy", "work", "slot.json")).renewedFrom).toBeUndefined()
   })
 
+  test("a refresh is not sent on to where the token server redirects", async () => {
+    vendor.answer = () => new Response(null, { status: 307, headers: { location: `${vendor.url}/elsewhere` } })
+    m.env.KYORA_AGY_TOKEN_URL = `${vendor.url}/token`
+    putSlot("work", login("work", { expiry: EXPIRED }))
+    expect((await m.run("agy", "refresh")).err).toBe('[kyora-switch] agy "work": login not renewed: network error: could not reach the token server\n')
+    expect(vendor.seen.map(({ path }) => path)).toEqual(["/token"])
+  })
+
   test("a refresh token, token type and ID token Google sends along replace the stored ones", async () => {
     const id_token = idToken({ email: "work@example.test", azp: "other-client.apps.example" })
     vendor.answer = () => Response.json({ access_token: "fake-renewed", token_type: "bearer", refresh_token: "fake-refresh-rotated", id_token })

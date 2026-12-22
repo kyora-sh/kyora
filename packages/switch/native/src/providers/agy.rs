@@ -9,7 +9,7 @@ use crate::json::{self, Object, Value, text};
 use crate::keychain;
 use crate::process::run;
 use crate::quota::{LiveUsage, Quota, Refused, agy_usage, parse_agy, vendor_url};
-use crate::renewal::{DIRECT, Renewal, Renewed, token_request};
+use crate::renewal::{Renewal, Renewed, UNMOVED, token_request};
 use crate::store::{Backup, iso, write_backup};
 use crate::types::{Identity, ProviderId, Snapshot};
 use base64::Engine;
@@ -391,7 +391,7 @@ fn renew(blob: &str) -> Result<String, String> {
     form.extend(secret.as_deref().map(|secret| ("client_secret", secret)));
     let url = vendor_url("KYORA_AGY_TOKEN_URL", "https://oauth2.googleapis.com/token");
     let data = token_request(
-        DIRECT
+        UNMOVED
             .post(url)
             .form(&form)
             .timeout(Duration::from_secs(15)),
