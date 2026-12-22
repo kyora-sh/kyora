@@ -4,7 +4,7 @@ use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{ErrorKind, IsTerminal, Read, stderr, stdout};
+use std::io::{ErrorKind, IsTerminal, Read, Write, stderr, stdout};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -109,7 +109,10 @@ impl Install {
         if within(&["install", "global", "node_modules"]).is_some() {
             return Self::Global(["bun", "add", "-g", "kyora@latest"]);
         }
-        if within(&["pnpm", "global"]).is_some() {
+        // pnpm's global packages may live in its store, linked from there
+        if within(&["pnpm", "global"]).is_some()
+            || (parts.contains(&"pnpm") && parts.contains(&"links"))
+        {
             return Self::Global(["pnpm", "add", "-g", "kyora@latest"]);
         }
         // npm's global folder holds packages only; a project has its manifest next to node_modules
@@ -238,8 +241,13 @@ fn numbers(version: &str) -> Option<[u64; 3]> {
     parts.try_into().ok()
 }
 
+/// whether a release is newer than `than`, which may be a prerelease: `0.8.0` is newer than `0.8.0-rc.1`
 fn newer(version: &str, than: &str) -> bool {
-    numbers(version) > numbers(than)
+    let (base, prerelease) = than
+        .split_once('-')
+        .map_or((than, false), |(base, _)| (base, true));
+    let (version, base) = (numbers(version), numbers(base));
+    version > base || (prerelease && version == base)
 }
 
 /// the program out of the release's archive for this platform, once its checksum matched
@@ -331,10 +339,11 @@ fn replace(program: &Path, binary: &[u8]) -> std::io::Result<()> {
 }
 
 fn write_program(path: &Path, binary: &[u8]) -> std::io::Result<()> {
-    fs::write(path, binary)?;
+    let mut file = fs::File::create(path)?;
+    file.write_all(binary)?;
     #[cfg(unix)]
-    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-    fs::File::open(path)?.sync_all()
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    file.sync_all()
 }
 
 /// what the background check found, and when the notice was last shown
@@ -410,16 +419,21 @@ pub fn notice(args: &[String]) -> Option<Notice> {
 }
 
 impl Notice {
+    /// shown only once it is on record, or it would come back with every command
     pub fn show(&self) {
-        note(format_args!(
-            "kyora {} is available (this is {VERSION}): kyora update",
-            self.0
-        ));
-        let _ = State {
-            notified_at: now_ms(),
-            ..State::read()
+        let state = State::read();
+        let now = now_ms();
+        let shown = now.abs_diff(state.notified_at) < DAY_MS;
+        let recorded = State {
+            notified_at: now,
+            ..state
+        };
+        if !shown && recorded.write().is_ok() {
+            note(format_args!(
+                "kyora {} is available (this is {VERSION}): kyora update",
+                self.0
+            ));
         }
-        .write();
     }
 }
 
@@ -461,6 +475,7 @@ mod tests {
     fn the_path_tells_how_kyora_was_installed() {
         let npm = Install::Global(["npm", "i", "-g", "kyora@latest"]);
         let pnpm = Install::Global(["pnpm", "add", "-g", "kyora@latest"]);
+        let store = Install::Global(["pnpm", "add", "-g", "kyora@latest"]);
         let bun = Install::Global(["bun", "add", "-g", "kyora@latest"]);
         for (path, expected) in [
             ("/home/a/.local/bin/kyora", Install::Script),
@@ -472,6 +487,10 @@ mod tests {
             (
                 "/home/a/.local/share/pnpm/global/5/.pnpm/@kyora-sh+cli-linux-x64@0.7.1/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
                 pnpm,
+            ),
+            (
+                "/home/a/.local/share/pnpm/store/v11/links/@kyora-sh/cli-linux-x64/0.7.1/5f0c/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
+                store,
             ),
             (
                 "/home/a/.bun/install/global/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
@@ -490,8 +509,23 @@ mod tests {
             ("0.7.0", "0.7.1", false),
             ("1.0.0", "0.99.99", true),
             ("1.0.0-rc.1", "0.7.1", false),
+            ("0.7.1", "0.8.0-rc.1", false),
+            ("0.8.0", "0.8.0-rc.1", true),
         ] {
             assert_eq!(newer(version, than), expected, "{version} than {than}");
         }
+    }
+
+    #[test]
+    fn an_update_swaps_the_program_every_time() {
+        let dir = std::env::temp_dir().join(format!("kyora-replace-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let program = dir.join(PROGRAM);
+        fs::write(&program, "first").unwrap();
+        for binary in ["second", "third"] {
+            replace(&program, binary.as_bytes()).unwrap();
+            assert_eq!(fs::read_to_string(&program).unwrap(), binary);
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

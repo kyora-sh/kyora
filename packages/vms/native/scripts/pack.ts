@@ -44,7 +44,7 @@ for (const { target, os, cpu } of TARGETS) {
     repository: { ...repository, directory: "packages/vms/native" },
     os: [os],
     cpu: [cpu],
-    files: ["bin"],
+    files: ["bin", "NOTICE"],
     publishConfig,
   }
   await Bun.write(join(dir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`)

@@ -132,12 +132,9 @@ pub fn parse(args: &[String], options: &[Opt], allow_positionals: bool) -> Resul
         }
 
         let (option, raw, inline) = if let Some(long) = arg.strip_prefix("--") {
-            // `--=x` names an option "=x", as in Node
-            let equals = long
-                .char_indices()
-                .skip(1)
-                .find(|(_, c)| *c == '=')
-                .map(|(at, _)| at);
+            // `--=x` names an option "=x" and `--=x=y` one without a name, as in Node
+            let has_value = long.chars().skip(1).any(|c| c == '=');
+            let equals = long.find('=').filter(|_| has_value);
             let (name, inline) = match equals {
                 Some(at) => (&long[..at], Some(long[at + 1..].to_owned())),
                 None => (long, None),
@@ -251,6 +248,7 @@ mod tests {
             (&["-x"], "-x"),
             (&["-hx"], "-x"),
             (&["--=x"], "--=x"),
+            (&["--=x=y"], "--"),
             (&["---"], "---"),
             (&["--nope=3"], "--nope"),
             (&["-h=1"], "-="),
