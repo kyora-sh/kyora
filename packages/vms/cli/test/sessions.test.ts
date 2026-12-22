@@ -156,7 +156,9 @@ describe("a session's round trip", () => {
     expect(await json(join(box, ".claude.json"))).toEqual({ hasCompletedOnboarding: true, bypassPermissionsModeAccepted: true, projects: { [repo]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } })
     expect(await json(join(box, ".claude/settings.json"))).toEqual({})
     expect(await json(join(box, ".kyora-session/mcp.json"))).toEqual({ mcpServers: {} })
-    expect(sh(["sh", "-c", 'grep -rl sk-ant- "$1" || true', "sh", vmd.sandboxes.get(id)!.root])).toBe("")
+    // grep's 1 is "no match"; a scan that failed is a 2
+    expect(Bun.spawnSync(["grep", "-rl", "sk-ant-", vmd.sandboxes.get(id)!.root]).exitCode).toBe(1)
+    expect(existsSync(join(box, ".claude/.credentials.json"))).toBe(false)
     expect(JSON.stringify([execs, cloud.calls, vmd.created])).not.toContain("sk-ant-")
 
     await vmSays(id, "agent=exited")
@@ -239,18 +241,19 @@ describe("a session's round trip", () => {
     const went = original.trimEnd().split("\n")
     /** the first two lines by what they say, the rest as they are */
     const lines_ = async (path: string) => {
+      expect(await text(path)).toEndWith("}\n")
       const all = (await text(path)).trimEnd().split("\n")
       return { moved: all.slice(0, 2).map((line) => JSON.parse(line)), kept: all.slice(2, 5), added: all.slice(5).map((line) => JSON.parse(line)) }
     }
     const [first, second] = went.slice(0, 2).map((line) => JSON.parse(line))
     const done = { sessionId: SESSION, said: "done" }
     expect(await lines_(join(vmHome(id), saved.remoteFiles.file))).toEqual({ moved: [{ ...first, cwd: "/work" }, { ...second, cwd: "/work/src" }], kept: went.slice(2), added: [{ ...done, cwd: "/work/src" }] })
-    const subagent = "subagents/agent-1.jsonl"
-    expect((await text(join(vmHome(id), saved.remoteFiles.extra, subagent))).split("\n")[0]).toBe(`{"sessionId":"${SESSION}","cwd":"/work/sub"}`)
+    const subagent = async (extra: string) => (await text(join(extra, "subagents/agent-1.jsonl"))).trimEnd().split("\n").map((line) => JSON.parse(line))
+    expect(await subagent(join(vmHome(id), saved.remoteFiles.extra))).toEqual([{ sessionId: SESSION, cwd: "/work/sub" }, { cwd: "/work/sub", turn: 2 }])
 
     expect((await kyora(["back", "kyora/mapped"])).code).toBe(0)
     expect(await lines_(file)).toEqual({ moved: [first, second], kept: went.slice(2), added: [{ ...done, cwd: `${repo}/src` }] })
-    expect(await text(join(file.slice(0, -".jsonl".length), subagent))).toBe(`{"sessionId":"${SESSION}","cwd":"${repo}/sub"}\n{"cwd":"${repo}/sub","turn":2}\n`)
+    expect(await subagent(file.slice(0, -".jsonl".length))).toEqual([{ sessionId: SESSION, cwd: `${repo}/sub` }, { cwd: `${repo}/sub`, turn: 2 }])
   })
 
   test("pull keeps a running session going; Ctrl-C lets go of attach; back interrupts the agent", async () => {
@@ -262,6 +265,7 @@ describe("a session's round trip", () => {
     const id = session.sandbox as string
 
     const watching = spawnKyora(["session", "attach"])
+    let ended: number
     try {
       await waitFor(() => watching.stdout() === "first\n", 20_000, "the agent's first line")
       // a stream that breaks is taken up where it was
@@ -270,8 +274,11 @@ describe("a session's round trip", () => {
       await waitFor(() => watching.stdout() === "first\nsecond\n", 20_000, "the agent's second line, once")
     } finally {
       watching.proc.kill("SIGINT")
+      const stuck = setTimeout(() => watching.proc.kill("SIGKILL"), 10_000)
+      ended = (await watching.done).code
+      clearTimeout(stuck)
     }
-    expect((await watching.done).code).toBe(0)
+    expect(ended).toBe(0)
     expect(vmd.cancels).toEqual([])
 
     const pulled = await kyoraJson(["session", "pull"])
@@ -379,13 +386,14 @@ describe("a session's round trip", () => {
     git("remote", "add", "origin", origin)
     await agent("trap 'echo more > more.txt; exit 130' INT; echo pr > pr.txt; gate never")
     const { session } = await kyoraJson(["detach", "pr"])
+    await waitFor(() => existsSync(join(vmd.work(session.sandbox), "pr.txt")), 20_000, "the agent's work")
     const onOrigin = () => sh(["git", "for-each-ref", "--format=%(refname) %(objectname)"], origin)
 
     // the branch has someone else's commit there: refused, nothing opened, the session as it was
     await write(bin, "gh", `#!/bin/sh\necho called > "${root}/gh-args"\necho "no default repo" >&2\nexit 1\n`, 0o755)
     const theirs = git("commit-tree", "-p", "main", "-m", "theirs", "main^{tree}")
     git("push", "-q", "origin", `${theirs}:refs/heads/kyora/pr`)
-    const over = await kyora(["back", "--pr"])
+    const over = await kyora(["session", "pull", "--pr"])
     expect(over).toMatchObject({ code: 125, stdout: "" })
     expect(over.stderr).toStartWith("[kyora] pushing kyora/pr to origin failed: ")
     expect(onOrigin()).toBe(`refs/heads/kyora/pr ${theirs}`)
@@ -397,9 +405,10 @@ describe("a session's round trip", () => {
     const byHand = await kyora(["session", "pull", "--pr", "--base", "next"])
     expect(byHand.code).toBe(0)
     expect(byHand.stderr).toBe("[kyora] pushed kyora/pr; `gh pr create --head kyora/pr --base next` didn't work (no default repo), open the PR by hand\n")
+    expect(onOrigin()).toBe(`refs/heads/kyora/pr ${rev("kyora/pr")}`)
 
     await write(bin, "gh", `#!/bin/sh\nprintf '%s\\n' "$@" > "${root}/gh-args"\necho Creating\necho https://example.com/pull/7\n`, 0o755)
-    // kyora/pr moved on here: what goes to origin is still the VM's
+    // kyora/pr moved on here: what goes to origin is still the VM's, with what it did since
     git("update-ref", "refs/heads/kyora/pr", theirs)
     const opened = await kyora(["back", "--pr"])
     expect(opened.code).toBe(0)
@@ -662,7 +671,7 @@ describe("stopping a session", () => {
     const id = await bareSandbox()
     if (status !== null) await fakeExport(id, 1, status)
     await write(home, "t.jsonl", "{}\n")
-    await saveState(state(name, { id, sandbox: id }))
+    await saveState(state(name, { id, sandbox: id, local: { id: SESSION, file: join(home, "t.jsonl"), extra: null, hash: sha256("{}\n") } }))
     return id
   }
   const kept = (name: string, id: string) =>
@@ -717,11 +726,12 @@ describe("stopping a session", () => {
       if (route !== `GET /v1/sandboxes/${id}/files` || !decodeURIComponent(request.url).includes("/export.1")) return null
       asked++
       await rm(vmSession(id, "export.1"), { recursive: true, force: true })
-      await fakeExport(id, 2, done)
+      await fakeExport(id, 2, done, { "home/.claude/projects/x/t.jsonl": '{}\n{"second":true}\n' })
       return null
     }
-    expect(await kyora(["back", "sw"])).toEqual({ code: 0, stdout: `kyora/sw: no new commits\nstopped sw; destroyed ${id}\n`, stderr: "" })
+    expect(await kyora(["back", "sw"])).toEqual({ code: 0, stdout: `kyora/sw: no new commits\nconversation: brought up to date: claude --resume ${SESSION}\nstopped sw; destroyed ${id}\n`, stderr: "" })
     expect(asked).toBe(1)
+    expect(await text(join(home, "t.jsonl"))).toBe('{}\n{"second":true}\n')
   })
 
   test("a server without the sessions API takes a session only with a login copied into its VM", async () => {
@@ -825,7 +835,7 @@ describe("the sessions this laptop knows", () => {
     const [fork, ended] = ["9f9f9f9f-1111-4222-8333-944455556666", "8e8e8e8e-1111-4222-8333-944455556666"]
     await saveState(state("gu", { local: { id: fork, file: join(home, "t.jsonl"), extra: null, hash: "h" } }))
     await saveState(state("en", { agentSession: ended, local: { id: ended, file: join(home, "t.jsonl"), extra: null, hash: "h" }, driver: "local" }))
-    expect((await kyora(["session", "guard"], { stdin: JSON.stringify({ session_id: fork }) })).stdout).toContain("(session gu, ")
+    for (const id of [SESSION, fork]) expect((await kyora(["session", "guard"], { stdin: JSON.stringify({ session_id: id }) })).stdout).toContain("(session gu, ")
     for (const stdin of [JSON.stringify({ session_id: ended }), JSON.stringify({ session_id: "other" }), "{}", "not json", ""]) expect(await kyora(["session", "guard"], { stdin })).toEqual({ code: 0, stdout: "", stderr: "" })
     expect(vmd.requests).toEqual([])
   })
