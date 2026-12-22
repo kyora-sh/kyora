@@ -117,9 +117,12 @@ pub async fn worded(api: &Api, action: &str, error: &kyora::Error) -> Error {
 
 /// the server's answer once more, for the client that words refusals
 async fn refusal(api: &Api, action: &str, status: u16, error: &kyora::Error) -> ApiError {
-    let said = error.detail();
-    let said = said.strip_prefix(action.strip_prefix("download ").unwrap_or("\0"));
-    let said = said.map_or(error.detail(), |said| said.trim_start_matches(": "));
+    // the SDK names the range in front of what the server said, and so does `action`
+    let range = action
+        .strip_prefix("download ")
+        .filter(|range| range.starts_with("bytes "));
+    let said = range.and_then(|range| error.detail().strip_prefix(range)?.strip_prefix(": "));
+    let said = said.unwrap_or(error.detail());
     let body = match error.body() {
         Some(body) => body.to_string(),
         None if said == format!("HTTP {status}") => String::new(),
@@ -148,11 +151,11 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    async fn answered(reply: &'static str) -> Error {
+    async fn answered(action: &str, reply: &'static str) -> Error {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
         let api = Api::with(&url, Some("kvms_test"));
-        let client = client(&api, "upload to sb_1").await.unwrap();
+        let client = client(&api, action).await.unwrap();
         let options = kyora::transfers::DownloadOptions::default();
         let serve = async {
             let (mut socket, _) = server.accept().await.unwrap();
@@ -165,7 +168,7 @@ mod tests {
         let Err(error) = asked else {
             panic!("the server refused");
         };
-        let error = worded(&api, "upload to sb_1", &error).await;
+        let error = worded(&api, action, &error).await;
         let text = error.to_string().replace(&url, "URL");
         let Error::Api(api) = error else {
             panic!("{text}");
@@ -179,7 +182,9 @@ mod tests {
 
     #[tokio::test]
     async fn refusals_read_as_they_do_from_the_other_client() {
+        let upload = "upload to sb_1";
         let full = answered(
+            upload,
             "HTTP/1.1 503 Busy\r\nretry-after: 1.5\r\ncontent-length: 34\r\n\r\n{\"error\":\"busy\",\"message\":\"later\"}\n",
         )
         .await;
@@ -192,6 +197,7 @@ mod tests {
         assert!(api.is("busy") && is_transient(&full));
 
         let moved = answered(
+            upload,
             "HTTP/1.1 302 Found\r\nlocation: https://example.com/\r\ncontent-length: 0\r\n\r\n",
         )
         .await;
@@ -199,12 +205,18 @@ mod tests {
             moved.to_string(),
             "upload to sb_1: URL redirected to https://example.com/; check KYORA_VMS_URL"
         );
-        let empty = answered("HTTP/1.1 418 No\r\ncontent-length: 0\r\n\r\n").await;
+        let empty = answered(upload, "HTTP/1.1 418 No\r\ncontent-length: 0\r\n\r\n").await;
         assert_eq!(
             empty.to_string(),
             "upload to sb_1: the server request failed (HTTP 418)"
         );
-        let reset = answered("").await;
+        let plain = "HTTP/1.1 400 No\r\ncontent-length: 20\r\n\r\n/work/output is gone";
+        let plain = answered("download /work/out", plain).await.to_string();
+        assert!(
+            plain.starts_with("download /work/out: /work/output is gone"),
+            "{plain}"
+        );
+        let reset = answered(upload, "").await;
         let api = reset.api().unwrap();
         assert!(api.message.starts_with("upload to sb_1: can't reach URL ("));
         assert_eq!((api.status, api.transport), (0, Some("ECONNRESET")));

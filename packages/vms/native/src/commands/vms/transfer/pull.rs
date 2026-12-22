@@ -135,6 +135,7 @@ impl Read for Body {
 
 /// how an unpacked body ended
 struct Unpacked {
+    gave_up: bool,
     received: u64,
     failure: Option<kyora::Error>,
     result: Result<Extracted, Failure>,
@@ -157,6 +158,8 @@ async fn unpack(
         failure: failure.clone(),
     };
     let to = to.to_owned();
+    let _dropped = EndOnDrop(stop.clone());
+    let mut gave_up = false;
     let mut work = tokio::task::spawn_blocking(move || {
         let archive =
             Decompressor::new(body).map_err(|error| Failure::Archive(TarError::Read(error)))?;
@@ -166,6 +169,7 @@ async fn unpack(
         biased;
         result = &mut work => result,
         () = give_up => {
+            gave_up = true;
             stop.cancel();
             work.await
         }
@@ -173,10 +177,20 @@ async fn unpack(
     let result = result.map_err(|error| Error::failed(error.to_string()))?;
     let failure = lock(&failure).take();
     Ok(Unpacked {
+        gave_up,
         received: received.load(Ordering::Relaxed),
         failure,
         result,
     })
+}
+
+/// ends a body when what unpacks it is dropped, and with it the thread that reads it
+struct EndOnDrop(kyora::CancellationToken);
+
+impl Drop for EndOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 struct Pull<'a> {
@@ -212,7 +226,7 @@ impl Pull<'_> {
         let layout = layout(self.path);
         let check = self.options.check.clone();
         let done = unpack(download.body, self.to, layout, check, &stop, give_up()).await?;
-        if stop.is_cancelled() {
+        if done.gave_up {
             return Err(Error::Interrupted);
         }
         // whatever the extractor (or zstd) made of a body that broke off, the break is what happened
@@ -498,6 +512,33 @@ pub async fn extract_tar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_dropped_pull_ends_the_extraction_that_reads_it() {
+        let alive = Arc::new(());
+        let held = alive.clone();
+        let check: Check = Arc::new(move || {
+            let _ = &held;
+            Ok(())
+        });
+        let stop = kyora::CancellationToken::new();
+        let ended = stop.clone();
+        let body = futures::stream::pending().take_until(async move { ended.cancelled().await });
+        let dir = tempfile::tempdir().unwrap();
+        let name = |name: &str| name.to_owned();
+        let never = std::future::pending();
+        let pull = unpack(Box::pin(body), dir.path(), name, Some(check), &stop, never);
+        let short = Duration::from_millis(50);
+        assert!(tokio::time::timeout(short, pull).await.is_err());
+        let gone = async {
+            while Arc::strong_count(&alive) > 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), gone)
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn entries_land_as_under_work_whichever_way_the_guest_names_them() {
