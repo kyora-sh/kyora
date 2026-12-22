@@ -98,6 +98,12 @@ test("the Rust SDK's version is @kyora-sh/sdk's, in Cargo.toml and Cargo.lock", 
   expect(cargoLockVersion(await Bun.file(join(root, "Cargo.lock")).text(), "kyora")).toBe(ts.version)
 })
 
+test("the native CLI's version is npm kyora's, in Cargo.toml and Cargo.lock", async () => {
+  const cli = await Bun.file(join(root, "packages/vms/cli/package.json")).json()
+  expect(cargoVersion(await Bun.file(join(root, "packages/vms/native/Cargo.toml")).text())).toBe(cli.version)
+  expect(cargoLockVersion(await Bun.file(join(root, "Cargo.lock")).text(), "kyora-cli")).toBe(cli.version)
+})
+
 test("the version sync rewrites only the crate's own [package] version", () => {
   const manifest = '[package]\nname = "kyora"\nversion = "0.0.0"\n\n[dependencies.tokio]\nversion = "1"\n'
   const synced = withCargoVersion(manifest, "1.2.3-rc.1")

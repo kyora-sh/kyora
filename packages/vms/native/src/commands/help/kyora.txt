@@ -1,0 +1,29 @@
+kyora: the kyora CLI
+
+usage:
+  kyora vms …         disposable VMs: run, new, ls, shell, exec, push, pull… (kyora vms --help)
+  kyora detach        this repo's coding-agent conversation into a kyora VM; it carries on there
+  kyora back          its commits and conversation back here, and the VM ends
+  kyora session …     the same, with finer control (kyora session --help)
+  kyora switch …      hot-swap coding-agent logins between accounts (kyora switch --help)
+  kyora top [--once|--json]   live usage of your running VMs (--interval 2, --region ID)
+  kyora publish <dir|file>    a directory or file as a static page at its own URL, private unless --public
+  kyora pages ls | show | rm | login                   your pages (kyora pages --help)
+  kyora mcp           the CLI as an MCP server on stdio: claude mcp add kyora -- kyora mcp
+  kyora support new | ls | show | reply                contact support (kyora support --help)
+  kyora projects create | ls | show | rm               connect and manage deploy projects
+  kyora link [N]                                      select this checkout's project
+  kyora deploy [--prod] [--project N] [--follow]        deploy to production
+  kyora deployments ls | logs [dpl] [--follow]         deployment status and logs
+  kyora image build [kyora.image.json]                 build your image from a spec, stored as name@N
+  kyora image build <name> --from gha-runner [--file setup.sh] [--package P]... [--allow HOST]...
+                                                       the same from a setup script or packages
+  kyora image check [dir]                              what CI makes of dir/.github/kyora.yml; 1 when it refuses some
+  kyora image lock | ls | versions <name> | rm <name@N> | usage
+                                                       pin it, list, delete
+  kyora image push <file.ext4> --name N [--region R]   store an ext4 you built yourself
+
+  kyora login [--url URL] [--org ORG] | logout | whoami | org ls | org use <org>|personal
+                                                       your kyora cloud account (the same as kyora vms login…)
+
+kyora-vms is deprecated: kyora-vms <args> is kyora vms <args>.
