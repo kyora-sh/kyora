@@ -92,16 +92,18 @@ test("reset deadlines limit retries, leaving healthy downloads and successful st
         return new Response(new Uint8Array(tar.stdout))
       }
       if (attempt === 1) return reset()
-      if (mode === "overrun" && attempt === 2) return reset("3")
+      if (mode === "overrun" && attempt === 2) return reset("8")
       if (mode === "stream") {
+        let rest: ReturnType<typeof setTimeout>
         return new Response(new ReadableStream({
           start(controller) {
             controller.enqueue(tar.stdout.subarray(0, 1))
-            setTimeout(() => {
+            rest = setTimeout(() => {
               controller.enqueue(tar.stdout.subarray(1))
               controller.close()
             }, 15_500)
           },
+          cancel: () => clearTimeout(rest),
         }))
       }
       if (mode === "slow" && attempt === 2) {
@@ -117,9 +119,10 @@ test("reset deadlines limit retries, leaving healthy downloads and successful st
     const child = download ? spawn("pull", ID, "out", "--to", "results") : spawn("ls")
     if (mode === "overrun") {
       await waitFor(() => times.length === 2, 2000, "the first reset retry")
+      await Bun.sleep(4000)
       process.kill(child.proc.pid, "SIGSTOP")
       try {
-        await Bun.sleep(15_100)
+        await Bun.sleep(11_500)
       } finally {
         process.kill(child.proc.pid, "SIGCONT")
       }
