@@ -196,6 +196,13 @@ fn move_over(
 }
 
 /// removes a file or a link, a read-only one and a link to a directory on Windows too
+#[cfg_attr(
+    windows,
+    expect(
+        clippy::permissions_set_readonly_false,
+        reason = "it opens a file to everyone on Unix only"
+    )
+)]
 fn remove(path: &Path, found: &std::fs::Metadata) -> io::Result<()> {
     #[cfg(windows)]
     {
