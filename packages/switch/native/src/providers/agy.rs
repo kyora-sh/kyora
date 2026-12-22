@@ -576,7 +576,7 @@ impl Provider for Agy {
             ACCOUNT
         };
         let held = keychain::read(SERVICE, account)?;
-        if held.as_deref() != unified.or(outgoing.file(KEYCHAIN_FILE)) {
+        if held.is_none() || held.as_deref() != unified.or(outgoing.file(KEYCHAIN_FILE)) {
             return Err(Error::new(
                 "the Antigravity login changed meanwhile, so it was left as it is: try again",
             ));
