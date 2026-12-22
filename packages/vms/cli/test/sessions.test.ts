@@ -4,7 +4,7 @@ import { rm, stat, symlink, utimes } from "node:fs/promises"
 import { join } from "node:path"
 import { sh, transcripts, waitFor, write } from "./support/fixtures"
 import {
-  agent, bareSandbox, bin, callsTo, checkout, cloud, conversation, execs, fakeExport, fingerprint, git, hasRef, home, json, kyora, kyoraJson, linkLogin, login, makeRepo, MODEL,
+  agent, bareSandbox, bin, callsTo, checkout, cloud, conversation, execs, fakeExport, fingerprint, git, hasRef, home, inVm, json, kyora, kyoraJson, linkLogin, login, makeRepo, MODEL,
   open, program, projectName, repo, rev, root, saveState, SESSION, SESSION_TOKEN, setup, sha256, slot, slotFile, spawnKyora, state, stateFiles, statePath, supervisor, text, transcriptPath,
   uploadsPath, useSessions, vmd, vmHome, vmSays, vmSession,
 } from "./support/sessions"
@@ -582,15 +582,15 @@ describe("what goes up", () => {
     await symlink("../../../outside.md", join(repo, ".claude/commands/deploy.md"))
     await symlink("../../README.md", join(repo, ".claude/agents/doc.md"))
     const { dropped, box } = await sent([], cwd)
-    expect(supervisor().env!.KYORA_SESSION_CWD).toBe(cwd)
+    expect(supervisor().env!.KYORA_SESSION_CWD).toBe(inVm(cwd))
     expect(sh(["find", ".claude", "-type", "f", "!", "-path", "*/projects/*"], box).split("\n").sort()).toEqual([
       ".claude/CLAUDE.md", ".claude/agents/doc.md", ".claude/commands/ship.md", ".claude/output-styles/terse.md", ".claude/rules/kyora-project/nested/packages-api-src-CLAUDE-md.md",
       ".claude/rules/kyora-project/packages-api/http.md", ".claude/rules/kyora-project/root/testing.md", ".claude/settings.json", ".claude/skills/release/SKILL.md", ".claude/skills/release/scripts/tag.sh",
     ])
     expect(await text(join(box, ".claude/CLAUDE.md"))).toBe(
-      `<!-- the project's instructions, imported from the repo by kyora session up (the VM runs Claude Code with --setting-sources user) -->\n@${repo}/CLAUDE.md\n@${cwd}/.claude/CLAUDE.md\n<!-- the project's CLAUDE.local.md, brought along by kyora session up -->\nmine\n\n`,
+      `<!-- the project's instructions, imported from the repo by kyora session up (the VM runs Claude Code with --setting-sources user) -->\n@${inVm(repo)}/CLAUDE.md\n@${inVm(cwd)}/.claude/CLAUDE.md\n<!-- the project's CLAUDE.local.md, brought along by kyora session up -->\nmine\n\n`,
     )
-    expect(await text(join(box, ".claude/rules/kyora-project/nested/packages-api-src-CLAUDE-md.md"))).toBe(`---\npaths:\n  - "src/**"\n---\n@${cwd}/src/CLAUDE.md\n`)
+    expect(await text(join(box, ".claude/rules/kyora-project/nested/packages-api-src-CLAUDE-md.md"))).toBe(`---\npaths:\n  - "src/**"\n---\n@${inVm(cwd)}/src/CLAUDE.md\n`)
     expect(await text(join(box, ".claude/agents/doc.md"))).toBe("hello, staged and then edited\n")
     expect(dropped.sort()).toEqual([
       ".claude/agents/big.md (too large to copy into the VM's ~/.claude)",
@@ -620,10 +620,50 @@ describe("what goes up", () => {
     await conversation({ cwd: join(repo, "src"), id: other })
     const { session } = await sent(["--session", other, "--image", "desktop", "--cpus", "2", "--memory", "4g", "--disk", "20g", "--network", "open", "--no-share", "--no-wait", "--ttl", "1h", "--git-depth", "1"])
     expect(session).toMatchObject({ agentSession: other, local: { id: other } })
-    expect(supervisor().env!.KYORA_SESSION_CWD).toBe(join(repo, "src"))
+    expect(supervisor().env!.KYORA_SESSION_CWD).toBe(inVm(join(repo, "src")))
     expect(vmd.created[0]).toMatchObject({ image: "desktop", vcpus: 2, memoryMb: 4096, diskGb: 20, network: "open", shareable: false, ttlSeconds: 3600, idleSeconds: 3600 })
     expect(vmd.created[0]!.wait ?? 0).toBe(0)
     expect(sh(["git", "log", "--format=%s", "kyora/up"], vmd.work(session.sandbox))).toBe("kyora session up: the working tree as it moved to the cloud")
+  })
+
+  test("a repo kept at /work in the VM: a conversation's paths go there however they are spelled, and come back", async () => {
+    const at = join(root, "my code", "repo")
+    await makeRepo(at)
+    linkLogin()
+    await program("sudo", "exit 1")
+    const isWindows = process.platform === "win32"
+    const lower = at.charAt(0).toLowerCase() + at.slice(1)
+    for (const [index, top] of (isWindows ? [at, lower] : [at]).entries()) {
+      const name = `spelled${index}`
+      const line = (cwd: string) => ({ type: "user", sessionId: SESSION, cwd, version: "2.1.287" })
+      const spelled = isWindows ? [top, at, lower, at.replaceAll("\\", "/")] : [top]
+      const elsewhere = line(`${at}-other`)
+      const file = await conversation({ cwd: join(top, "src"), lines: [...spelled.map((path) => line(join(path, "src"))), ...spelled.map((path) => line(`${path}/my docs`)), line(at), elsewhere] })
+      const up = await kyora(["detach", name, "--json"], { cwd: join(top, "src") })
+      expect(up).toMatchObject({ code: 0 })
+      const { session } = JSON.parse(up.stdout)
+      expect(session).toMatchObject({ mode: "mapped", map: { local: top, remote: "/work" } })
+      expect(supervisor().env!.KYORA_SESSION_CWD).toBe("/work/src")
+
+      const { file: remote, extra } = session.remoteFiles
+      const read = async (path: string) => (await text(path)).trimEnd().split("\n").slice(0, spelled.length * 2 + 2).map((line) => JSON.parse(line))
+      const moved = (root: string, src: string, docs: string) => [...spelled.map(() => line(src)), ...spelled.map(() => line(docs)), line(root), elsewhere]
+      expect(await read(join(vmHome(session.sandbox), remote))).toEqual(moved("/work", "/work/src", "/work/my docs"))
+
+      // the VM's work comes back from an export the test plays, whatever its supervisor does meanwhile
+      const id = await bareSandbox()
+      const there = await text(join(vmHome(session.sandbox), remote))
+      await fakeExport(id, 1, "seq=0\nagent=stopped\nsupervisor=stopped\nfinal=done\n", {
+        [`home/${remote}`]: `${there.split("\n").slice(0, spelled.length * 2 + 2).join("\n")}\n${JSON.stringify({ ...line("/work/new dir"), said: "done" })}\n`,
+        [`home/${extra}/subagents/agent-1.jsonl`]: `${JSON.stringify({ sessionId: SESSION, cwd: "/work/src/sub" })}\n`,
+      })
+      await saveState({ ...session, sandbox: id })
+      const back = await kyora(["back", name], { cwd: at })
+      expect(back).toMatchObject({ code: 0 })
+      expect(await read(file)).toEqual(moved(top, join(top, "src"), join(top, "my docs")))
+      expect(JSON.parse((await text(file)).trimEnd().split("\n").at(-1)!)).toEqual({ ...line(join(top, "new dir")), said: "done" })
+      expect(await json(join(file.slice(0, -".jsonl".length), "subagents/agent-1.jsonl"))).toEqual({ sessionId: SESSION, cwd: join(top, "src", "sub") })
+    }
   })
 
   test("the agent is installed at the laptop's version when the image has another", async () => {

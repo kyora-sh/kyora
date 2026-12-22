@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { lstatSync, readdirSync } from "node:fs"
+import { join } from "node:path"
 import { credentials } from "./support/claude"
 import { PROGRAM } from "./support/command"
 import { cloudOwned, fingerprint, jwt } from "./support/login"
@@ -139,11 +140,11 @@ const doctor = (claude: [string, number], codex: [string, number], opencode: [st
   const block = (title: string, lines: string[], [login, slots]: [string, number]) => [title, ...lines.map((line) => `  ${line}`), `  status:  ${login}`, "  running: no", `  slots:   ${slots}`].join("\n")
   return [
     `slots: ${m.slot()}`,
-    block("claude: Claude Code", [`${m.env.CLAUDE_CONFIG_DIR}/.credentials.json`, `${m.env.CLAUDE_CONFIG_DIR}/.claude.json`], claude),
-    block("codex: Codex", [`${m.env.CODEX_HOME}/auth.json`], codex),
-    block("opencode: OpenCode", [`${m.env.XDG_DATA_HOME}/opencode/auth.json`], opencode),
-    block("muse: Muse", [`${m.env.XDG_CONFIG_HOME}/muse/auth.json`], ["not logged in: run `muse login`", 0]),
-    block("grok: Grok Build", [`${m.env.GROK_HOME}/auth.json`, "precedence: GROK_AUTH, then the account login in auth.json, then XAI_API_KEY (else GROK_CODE_XAI_API_KEY), then the key `grok login --api-key` stored"], ["not logged in: run `grok login`", 0]),
+    block("claude: Claude Code", [join(m.env.CLAUDE_CONFIG_DIR!, ".credentials.json"), join(m.env.CLAUDE_CONFIG_DIR!, ".claude.json")], claude),
+    block("codex: Codex", [join(m.env.CODEX_HOME!, "auth.json")], codex),
+    block("opencode: OpenCode", [join(m.env.XDG_DATA_HOME!, "opencode", "auth.json")], opencode),
+    block("muse: Muse", [join(m.env.XDG_CONFIG_HOME!, "muse", "auth.json")], ["not logged in: run `muse login`", 0]),
+    block("grok: Grok Build", [join(m.env.GROK_HOME!, "auth.json"), "precedence: GROK_AUTH, then the account login in auth.json, then XAI_API_KEY (else GROK_CODE_XAI_API_KEY), then the key `grok login --api-key` stored"], ["not logged in: run `grok login`", 0]),
     block("agy: Antigravity", ["macOS keychain (not available on this platform)"], ["not logged in: run `agy` and sign in", 0]),
   ].join("\n\n")
 }
@@ -244,7 +245,7 @@ test("load, save, clear, rename and rm through three providers, and what they le
   await prints("opencode load work", `opencode → "work": ${KEY_A}`)
   await prints("opencode list", `home     ${KEY_B}\nwork     ${KEY_A}  (active)`)
   await saves("opencode", "mirror", KEY_A!)
-  await clears("opencode", KEY_A!, opencodeLogin, `${KEY_A} was in no slot; it is in ${m.slot("backups", "opencode")}/<time>`)
+  await clears("opencode", KEY_A!, opencodeLogin, `${KEY_A} was in no slot; it is in ${m.slot("backups", "opencode", "<time>")}`)
   await prints("opencode clear", `opencode is already signed out: ${opencodeLogin}`)
   await prints("opencode save none", "", `OpenCode is not logged in: ${opencodeLogin}`, 2)
   await prints("opencode load mirror", `opencode → "mirror": ${KEY_A}`)

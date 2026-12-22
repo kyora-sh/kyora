@@ -1,8 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
-import { chmod, writeFile } from "node:fs/promises"
+import { chmod, copyFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { baseEnv, cli, platformEnv, spawnCli, waitFor } from "./support/fixtures"
+import { baseEnv, cli, platformEnv, spawnCli, waitFor, windowsTool } from "./support/fixtures"
 import { calls, control, created, desktopCalls, id, link, root, server, state, useDesktop } from "./support/desktop"
 
 setDefaultTimeout(30_000)
@@ -13,10 +13,11 @@ const run = (args: string[], extra: Record<string, string | undefined> = {}) => 
 // fake browser script that records the url it was asked to open
 async function browser(): Promise<{ command: string; opened: () => string | null }> {
   const file = join(root, "opened.txt")
-  const command = join(root, "browser.sh")
+  const command = join(root, "browser")
   await writeFile(command, `#!/bin/sh\nprintf '%s' "$1" > '${file}'\n`)
   await chmod(command, 0o755)
-  return { command, opened: () => (existsSync(file) ? readFileSync(file, "utf8") : null) }
+  if (process.platform === "win32") await copyFile(windowsTool("shim"), `${command}.exe`)
+  return { command: process.platform === "win32" ? `${command}.exe` : command, opened: () => (existsSync(file) ? readFileSync(file, "utf8") : null) }
 }
 
 test("opens the sign-in link in the browser and prints only the desktop's URL", async () => {

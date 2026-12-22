@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { copyFileSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
@@ -12,12 +12,19 @@ const native = process.env.KYORA_TEST_BIN && resolve(process.env.KYORA_TEST_BIN)
 export const UNDER_NATIVE = Boolean(native)
 export const UNDER_DENO = !UNDER_NATIVE && (process.env.KYORA_TEST_RUNTIME ?? "").includes("deno")
 
+const WINDOWS = process.platform === "win32"
 let alias: string | undefined
+
+/** a program built from support/windows, which stands in for what Windows lacks */
+export const windowsTool = (name: "shim" | "ctrlc" | "fresh") => join(process.env.KYORA_TEST_TOOLS!, `${name}.exe`)
+/** on Windows the home directory is USERPROFILE: a test that sets HOME moves both */
+export const withProfile = (env: Record<string, string | undefined>) => (WINDOWS && env.HOME !== undefined ? { USERPROFILE: env.HOME, ...env } : env)
 
 function nativeAlias(bin: string): string {
   if (!alias) {
-    const path = join(TEST_HOME, "kyora-vms")
-    symlinkSync(bin, path)
+    const path = join(TEST_HOME, WINDOWS ? "kyora-vms.exe" : "kyora-vms")
+    if (WINDOWS) copyFileSync(bin, path)
+    else symlinkSync(bin, path)
     alias = path
   }
   return alias
@@ -65,6 +72,7 @@ export async function tempDir(prefix: string): Promise<string> {
 export async function write(root: string, path: string, contents: string, mode?: number): Promise<void> {
   await mkdir(dirname(join(root, path)), { recursive: true })
   await Bun.write(join(root, path), contents)
+  if (WINDOWS && contents.startsWith("#!") && /(^|[\\/])[\w-]+$/.test(path) && !path.includes(".git/")) copyFileSync(windowsTool("shim"), `${join(root, path)}.exe`)
   if (mode !== undefined) await chmod(join(root, path), mode)
 }
 
@@ -140,11 +148,19 @@ export function spawnCli(args: string[], options: CliOptions & { env: Record<str
   const proc = Bun.spawn({
     cmd: [...(options.nohup ? ["nohup"] : []), ...cliCommand(options.entry, options.loadDotenv), ...args],
     cwd: options.cwd,
-    env: Object.fromEntries(Object.entries(options.env).filter(([, value]) => value !== undefined)) as Record<string, string>,
+    env: Object.fromEntries(Object.entries(withProfile(options.env)).filter(([, value]) => value !== undefined)) as Record<string, string>,
     stdin: options.stdin !== undefined ? Buffer.from(options.stdin) : "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    windowsHide: true,
   })
+  if (WINDOWS) {
+    const kill = proc.kill.bind(proc)
+    proc.kill = (signal) => {
+      if (signal !== "SIGINT") return kill(signal)
+      void Bun.spawn([windowsTool("ctrlc"), String(proc.pid)], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true }).exited.then((code) => code && console.error(`ctrlc: error ${code}`))
+    }
+  }
   let stdout = ""
   let stderr = ""
   const read = async (stream: ReadableStream<Uint8Array>, append: (text: string) => void) => {

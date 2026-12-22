@@ -6,6 +6,12 @@ import { join } from "node:path"
 // your own config, so they keep a copy of the environment as it was. Without KYORA_E2E=1 nothing is kept.
 if (process.env.KYORA_E2E === "1") (globalThis as Record<symbol, unknown>)[Symbol.for("kyora.e2e.env")] = Object.freeze({ ...process.env })
 
+if (process.platform === "win32") {
+  // a shell of the runner may have started this with Ctrl-C switched off, which every child would inherit
+  const { dlopen } = await import("bun:ffi")
+  dlopen("kernel32.dll", { SetConsoleCtrlHandler: { args: ["ptr", "i32"], returns: "i32" } }).symbols.SetConsoleCtrlHandler(null, 0)
+}
+
 /**
  * No test may read the developer's real ~/.config/kyora-vms/env or reach the real
  * host with the real key: HOME and XDG_CONFIG_HOME point at a throwaway, and the

@@ -305,11 +305,11 @@ test.skipIf(asRoot)("in a slot store that takes no new file, the mark goes besid
 test("a FIFO, a directory or a link at the history paths never hangs a switch or tokens, is not written through, and is named by its error alone", async () => {
   const elsewhere = m.write("elsewhere", "kept\n")
   const kinds: [string, (path: string) => unknown][] = [
-    ["ENXIO", (path) => Bun.spawnSync(["mkfifo", path])],
-    ["EISDIR", (path) => mkdirSync(path)],
     ["ELOOP", (path) => symlinkSync(elsewhere, path)],
+    ["EISDIR", (path) => mkdirSync(path)],
+    ["ENXIO", (path) => Bun.spawnSync(["mkfifo", path])],
   ]
-  for (const [code, make] of kinds) {
+  for (const [code, make] of kinds.slice(0, process.platform === "win32" ? 2 : 3)) {
     rmSync(m.slot(), { recursive: true, force: true })
     mkdirSync(m.slot(), { recursive: true })
     make(historyPath(m))

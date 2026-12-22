@@ -414,9 +414,22 @@ function outputEvent(type: "stdout" | "stderr", chunk: Uint8Array): Record<strin
   }
 }
 
+/** rm -rf; Windows refuses for a moment while a program that was just killed still holds the folder */
+export async function removeTree(path: string): Promise<void> {
+  for (let left = process.platform === "win32" ? 100 : 0; ; left--) {
+    try {
+      return await rm(path, { recursive: true, force: true })
+    } catch (error) {
+      if (left === 0 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error
+      await Bun.sleep(100)
+    }
+  }
+}
+
 function killGroup(pid: number, signal: NodeJS.Signals): void {
   try {
-    process.kill(-pid, signal)
+    if (process.platform === "win32") Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(pid)])
+    else process.kill(-pid, signal)
   } catch {
     // already gone
   }
@@ -591,7 +604,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
       for (const timer of orphans) clearInterval(timer)
       for (const pid of running) killGroup(pid, "SIGKILL")
       server.stop(true)
-      await rm(root, { recursive: true, force: true })
+      await removeTree(root)
     },
   }
 
@@ -735,7 +748,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     if (code !== 0) return error(400, "bad_archive", `tar failed: ${stderr.trim()}`)
     // bsdtar lists to stderr, GNU tar to stdout
     const entries = `${stdout}${stderr}`.split("\n").filter((line) => line.trim()).length
-    vmd.options.onUnpack?.((stdout || stderr).split("\n").filter(Boolean).map((line) => stdout ? line : line.replace(/^x /, "")))
+    vmd.options.onUnpack?.((stdout || stderr).split(/\r?\n/).filter(Boolean).map((line) => stdout ? line : line.replace(/^x /, "")))
     return { bytes, entries }
   }
 
@@ -743,7 +756,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
   async function entryNames(path: string, contentType: string | null): Promise<string[]> {
     const zstd = contentType === "application/zstd" && hasZstd
     const proc = Bun.spawn({ cmd: zstd ? ["sh", "-c", 'zstd -dcq <"$0" | tar -tf -', path] : ["tar", "-tf", path], env: TAR_ENV, stdout: "pipe", stderr: "ignore" })
-    return (await new Response(proc.stdout).text()).split("\n").filter(Boolean)
+    return (await new Response(proc.stdout).text()).split(/\r?\n/).filter(Boolean)
   }
 
   /** with `unpackOrder`: waits for this upload's turn, and returns what ends it */
@@ -1490,7 +1503,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
           for (const exec of vmd.execs) if (exec.id === sandbox.id) killGroup(exec.pid, "SIGKILL")
           vmd.sandboxes.delete(sandbox.id)
           vmd.destroyed.push(sandbox.id)
-          await rm(sandbox.root, { recursive: true, force: true })
+          await removeTree(sandbox.root)
           return new Response(null, { status: 204 })
         case "PUT files":
           return upload(sandbox, request, url)

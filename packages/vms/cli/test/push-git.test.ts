@@ -90,7 +90,8 @@ describe("the files of a push", () => {
     const nested = await repoOf("outer/nested", { "tracked.env": "1\n", ".gitignore": "*.log\n" })
     await write(nested, "own.env", "1\n")
     await write(nested, "own.log", "1\n")
-    await write(nested, "[x]*.txt", "1\n")
+    const glob = process.platform === "win32" ? "[x].txt" : "[x]*.txt"
+    await write(nested, glob, "1\n")
     const inner = await repoOf("outer/nested/inner", { "file.txt": "1\n" })
     await write(inner, "deep.env", "1\n")
     await write(inner, "deep.log", "1\n")
@@ -105,7 +106,7 @@ describe("the files of a push", () => {
       ".gitmodules",
       ":(top)x/file.txt",
       "nested/.gitignore",
-      "nested/[x]*.txt",
+      `nested/${glob}`,
       "nested/inner/deep.txt",
       "nested/inner/file.txt",
       "nested/tracked.env",

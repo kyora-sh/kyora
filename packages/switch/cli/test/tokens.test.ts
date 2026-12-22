@@ -126,7 +126,7 @@ test("Claude Code's stats cache is left out when it is not a regular file, does 
   const cases: Record<string, () => unknown> = {
     link: () => symlinkSync(whole, path),
     directory: () => mkdirSync(path),
-    fifo: () => Bun.spawnSync(["mkfifo", path]),
+    ...(process.platform !== "win32" && { fifo: () => Bun.spawnSync(["mkfifo", path]) }),
     junk: () => m.write(path, "{"),
     "over 16 MiB": () => m.write(path, stats("2025-12-31").replace("{", `{"pad":"${"x".repeat(16 * 1024 * 1024)}",`)),
     "a fraction": () => m.write(path, usage(1.5)),
