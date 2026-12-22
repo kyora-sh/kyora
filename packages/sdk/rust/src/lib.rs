@@ -13,6 +13,8 @@ macro_rules! redacted_debug {
     )+};
 }
 
+#[cfg(feature = "cli")]
+mod cause;
 mod error;
 mod exec;
 mod files;
@@ -23,10 +25,14 @@ mod storage;
 #[cfg(feature = "terminal")]
 pub mod terminal;
 mod transfer;
+#[cfg(feature = "transfer")]
+pub mod transfers;
 
 #[rustfmt::skip]
 pub mod wire;
 
+#[cfg(feature = "cli")]
+pub use cause::{Transport, TransportKind};
 pub use error::{Class, Detached, Error};
 pub use exec::{Exec, ExecEvent, ExecOptions, ExecResult, ExecStream, Offsets, Truncated};
 pub use files::{Entry, File, Files};

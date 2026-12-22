@@ -441,16 +441,27 @@ pub(crate) fn decode<T: DeserializeOwned>(
 }
 
 pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> {
-    response.bytes().await.map_err(|_| Error::network(op))
+    response
+        .bytes()
+        .await
+        .map_err(|e| Error::interrupted(op, &e, true))
 }
 
 // observe failures during a reader pause while keeping read-ahead bounded
-fn response_stream(id: &'static str, mut response: Response, call: CallOptions) -> ByteStream {
+pub(crate) fn response_stream(
+    id: &'static str,
+    mut response: Response,
+    call: CallOptions,
+) -> ByteStream {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let consumer = call.clone();
     let reader = tokio::spawn(async move {
         let pump = async {
-            while let Some(chunk) = response.chunk().await.map_err(|_| Error::network(id))? {
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|e| Error::interrupted(id, &e, true))?
+            {
                 if tx.send(chunk).await.is_err() {
                     break;
                 }
@@ -573,8 +584,23 @@ impl Client {
         Fut: Future<Output = Result<T>>,
     {
         let op = operation(id)?;
-        let id = op.id;
         let url = url(&self.config.base_url, op, &input)?;
+        self.perform(op, url, input, options, mode, reader).await
+    }
+    pub(crate) async fn perform<T, F, Fut>(
+        &self,
+        op: &'static Operation,
+        url: Url,
+        input: Input,
+        options: &CallOptions,
+        mode: ResponseMode,
+        reader: F,
+    ) -> Result<T>
+    where
+        F: Fn(Response, u32) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let id = op.id;
         let mut headers = HeaderMap::new();
         let header =
             |s: &str| HeaderValue::from_str(s).map_err(|_| Error::caller("invalid header value"));
@@ -649,14 +675,14 @@ impl Client {
                         }
                         _ => send.await,
                     }
-                    .map_err(|_| {
+                    .map_err(|e| {
                         if input_failed
                             .as_ref()
                             .is_some_and(|failed| failed.load(Ordering::Relaxed))
                         {
                             input_error()
                         } else {
-                            Error::network(id)
+                            Error::interrupted(id, &e, false)
                         }
                     })?;
                     let status = response.status();

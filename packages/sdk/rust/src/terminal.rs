@@ -153,7 +153,8 @@ async fn upgrade(response: Response, accept: &str) -> Result<Upgraded> {
     if status != StatusCode::SWITCHING_PROTOCOLS || !accepted {
         return Err(Error::bad(OPEN, status.as_u16()));
     }
-    response.upgrade().await.map_err(|_| Error::network(OPEN))
+    let upgraded = response.upgrade().await;
+    upgraded.map_err(|error| Error::interrupted(OPEN, &error, true))
 }
 
 fn broken(error: tungstenite::Error) -> Error {
