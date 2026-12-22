@@ -3,7 +3,7 @@ use super::sdk::{cancelled, client, is_cancelled, is_unreadable, lock, worded};
 use super::tar::Kind as Type;
 use crate::core::client::{Api, Kind};
 use crate::core::net::{self, NetworkWait, Policy};
-use crate::core::output::{Error, Result, note, note_prefix};
+use crate::core::output::{Error, Result, note, note_prefix, write_stderr};
 use crate::core::units::format_bytes;
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -14,7 +14,7 @@ use kyora::transfers::{
 };
 use kyora::zstd::{self, Compressor};
 use serde_json::{Map, Value};
-use std::io::{IsTerminal, Write, stderr};
+use std::io::{IsTerminal, stderr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -101,7 +101,7 @@ impl Progress {
             .replace("{rate}", &format!("{rate}/s"));
         *shown = true;
         if stderr().is_terminal() {
-            let _ = write!(stderr(), "\r\x1b[K{} {line}", note_prefix());
+            write_stderr(&format!("\r\x1b[K{} {line}", note_prefix()));
         } else {
             note(line);
         }
@@ -142,7 +142,7 @@ impl Progress {
 
     fn end(&self) {
         if lock(&self.shards).1 && stderr().is_terminal() {
-            let _ = writeln!(stderr());
+            write_stderr("\n");
         }
     }
 }

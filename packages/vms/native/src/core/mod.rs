@@ -8,6 +8,7 @@ pub mod interrupt;
 pub mod names;
 pub mod net;
 pub mod output;
+pub mod redact;
 pub mod sandboxes;
 pub mod units;
 pub mod update;
