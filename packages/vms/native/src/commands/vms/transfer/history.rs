@@ -4,6 +4,7 @@ use crate::core::client::Api;
 use crate::core::config::env;
 use crate::core::output::{Error, Result};
 use crate::core::units::{format_bytes, format_duration, parse_size};
+use kyora_switch::plain_path;
 use reqwest::Url;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -242,11 +243,7 @@ async fn check_own_history(top: &Path, base: Option<&str>, options: GitOptions<'
         let real = found.canonicalize()?;
         Ok::<_, Error>((found, real))
     };
-    let shown = |path: &Path| {
-        let path = path.display().to_string();
-        path.strip_prefix(r"\\?\")
-            .map_or(path.clone(), str::to_owned)
-    };
+    let shown = |path: &Path| plain_path(path.to_owned()).display().to_string();
     let root = top.canonicalize()?;
     let (git_dir, own) = find(&["rev-parse", "--absolute-git-dir"], top).await?;
     let (_, common) = find(&["rev-parse", "--git-common-dir"], top).await?;

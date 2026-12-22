@@ -34,6 +34,17 @@ pub fn beside(path: &Path, ending: &str) -> PathBuf {
     name.into()
 }
 
+/// a resolved path without the `\\?\` that Windows puts before it, as Node has it
+pub fn plain_path(real: PathBuf) -> PathBuf {
+    let Some(path) = real.to_str().and_then(|path| path.strip_prefix(r"\\?\")) else {
+        return real;
+    };
+    match path.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}").into(),
+        None => path.into(),
+    }
+}
+
 pub fn not_json(path: &Path) -> Error {
     Error::new(format!("{} is not valid JSON", path.display()))
 }
@@ -169,4 +180,21 @@ pub fn names(path: &Path) -> Result<Vec<String>> {
 
 pub fn is_dir(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|info| info.is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolved_paths_print_as_in_typescript() {
+        for (real, plain) in [
+            (r"\\?\C:\code\app", r"C:\code\app"),
+            (r"\\?\UNC\server\share\app", r"\\server\share\app"),
+            (r"C:\code", r"C:\code"),
+            ("/code/app", "/code/app"),
+        ] {
+            assert_eq!(plain_path(real.into()), Path::new(plain));
+        }
+    }
 }
