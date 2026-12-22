@@ -24,18 +24,18 @@ pub struct CreateProjectRequest {
     pub region: Option<String>,
 }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Project {
-    pub id: String,
-    pub name: String,
-    pub repo_full_name: String,
-    pub production_branch: String,
-    pub region: Option<String>,
-    pub url: String,
-    pub live_deployment: Option<String>,
-    pub created_at: f64,
+answers! {
+    #[derive(Debug)]
+    pub struct Project {
+        pub id: String,
+        pub name: String,
+        pub repo_full_name: String,
+        pub production_branch: String,
+        pub region: Option<String>,
+        pub url: String,
+        pub live_deployment: Option<String>,
+        pub created_at: f64,
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -48,45 +48,43 @@ pub struct CreateDeploymentRequest {
     pub sha: Option<String>,
 }
 
-#[non_exhaustive]
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Deployment {
-    pub id: String,
-    pub environment: String,
-    pub sha: String,
-    #[serde(rename = "ref")]
-    pub git_ref: String,
-    pub trigger: String,
-    /// queued, building, starting, live, failed, canceled or retired
-    pub state: String,
-    pub sequence: u64,
-    pub error: Option<DeploymentError>,
-    pub created_at: f64,
-    pub updated_at: f64,
-    pub finished_at: Option<f64>,
-    /// these are only there when one deployment is asked for
-    pub url: Option<String>,
-    #[serde(default)]
-    pub events: Vec<DeploymentEvent>,
-    pub logs_ready: Option<bool>,
-    pub log_tail: Option<String>,
+answers! {
+    pub struct Deployment {
+        pub id: String,
+        pub environment: String,
+        pub sha: String,
+        #[serde(rename = "ref")]
+        pub git_ref: String,
+        pub trigger: String,
+        /// queued, building, starting, live, failed, canceled or retired
+        pub state: String,
+        pub sequence: u64,
+        pub error: Option<DeploymentError>,
+        pub created_at: f64,
+        pub updated_at: f64,
+        pub finished_at: Option<f64>,
+        /// these are only there when one deployment is asked for
+        pub url: Option<String>,
+        pub events: Vec<DeploymentEvent>,
+        pub logs_ready: Option<bool>,
+        pub log_tail: Option<String>,
+    }
 }
 redacted_debug!(Deployment);
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct DeploymentError {
-    pub code: String,
-    pub message: String,
-}
+answers! {
+    #[derive(Debug)]
+    pub struct DeploymentError {
+        pub code: String,
+        pub message: String,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct DeploymentEvent {
-    pub at: f64,
-    pub kind: String,
-    pub detail: Option<String>,
+    #[derive(Debug)]
+    pub struct DeploymentEvent {
+        pub at: f64,
+        pub kind: String,
+        pub detail: Option<String>,
+    }
 }
 
 impl Projects<'_> {

@@ -15,68 +15,58 @@ pub struct Support<'a>(&'a Client);
 #[derive(Debug)]
 pub struct Desktops<'a>(&'a Client);
 
-/// a machine; members see its name, whether it is connected and what is free
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Node {
-    pub name: String,
-    pub region: Option<String>,
-    pub connected: bool,
-    pub free: Option<Room>,
-    pub capacity: Option<Room>,
-    #[serde(default)]
-    pub draining: bool,
-    pub version: Option<String>,
-    pub running: Option<u64>,
-    pub last_seen_at: Option<String>,
-}
+answers! {
+    /// a machine; members see its name, whether it is connected and what is free
+    #[derive(Debug)]
+    pub struct Node {
+        pub name: String,
+        pub region: Option<String>,
+        pub connected: bool,
+        pub free: Option<Room>,
+        pub capacity: Option<Room>,
+        pub draining: bool,
+        pub version: Option<String>,
+        pub running: Option<u64>,
+        pub last_seen_at: Option<String>,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Room {
-    pub vcpus: Option<f64>,
-    pub allocated_vcpus: Option<f64>,
-    pub cpu_limit: Option<f64>,
-    pub max_memory_mb: Option<f64>,
-    #[serde(default)]
-    pub autoscale: bool,
-    pub memory_mb: Option<f64>,
-    pub disk_gb: Option<f64>,
-}
+    #[derive(Debug)]
+    pub struct Room {
+        pub vcpus: Option<f64>,
+        pub allocated_vcpus: Option<f64>,
+        pub cpu_limit: Option<f64>,
+        pub max_memory_mb: Option<f64>,
+        pub autoscale: bool,
+        pub memory_mb: Option<f64>,
+        pub disk_gb: Option<f64>,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct MachineBuild {
-    pub machine: String,
-    pub accepted: bool,
-    pub error: Option<Value>,
-}
+    #[derive(Debug)]
+    pub struct MachineBuild {
+        pub machine: String,
+        pub accepted: bool,
+        pub error: Option<Value>,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Ticket {
-    pub id: String,
-    pub subject: String,
-    pub category: String,
-    pub status: String,
-    pub created_at: String,
-    #[serde(default)]
-    pub messages: Vec<TicketMessage>,
-    /// where the messages before these start
-    pub next_message_before: Option<u64>,
-}
+    #[derive(Debug)]
+    pub struct Ticket {
+        pub id: String,
+        pub subject: String,
+        pub category: String,
+        pub status: String,
+        pub created_at: String,
+        pub messages: Vec<TicketMessage>,
+        /// where the messages before these start
+        pub next_message_before: Option<u64>,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TicketMessage {
-    pub author_id: Option<String>,
-    pub author_kind: String,
-    pub body: String,
-    pub created_at: String,
+    #[derive(Debug)]
+    pub struct TicketMessage {
+        pub author_id: Option<String>,
+        pub author_kind: String,
+        pub body: String,
+        pub created_at: String,
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -96,24 +86,20 @@ pub struct DesktopOptions {
     pub ttl_seconds: Option<u64>,
 }
 
-#[non_exhaustive]
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Desktop {
-    pub url: String,
-    pub login_url: Option<String>,
-    pub expires_at: Option<String>,
-    pub share: Option<DesktopShare>,
-}
+answers! {
+    pub struct Desktop {
+        pub url: String,
+        pub login_url: Option<String>,
+        pub expires_at: Option<String>,
+        pub share: Option<DesktopShare>,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopShare {
-    pub id: String,
-    pub url: String,
-    pub control: bool,
-    pub expires_at: String,
+    pub struct DesktopShare {
+        pub id: String,
+        pub url: String,
+        pub control: bool,
+        pub expires_at: String,
+    }
 }
 
 redacted_debug!(Desktop, DesktopShare, Screenshot);
@@ -145,7 +131,7 @@ impl Client {
     pub async fn nodes(&self, call: CallOptions) -> Result<Vec<Node>> {
         #[derive(Deserialize)]
         struct List {
-            #[serde(default)]
+            #[serde(default, deserialize_with = "crate::answers::loose")]
             nodes: Vec<Node>,
         }
         let list: List = self.json("listNodes", Input::default(), call).await?;

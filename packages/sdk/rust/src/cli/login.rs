@@ -30,25 +30,15 @@ pub struct DeviceLoginRequest {
 }
 
 #[non_exhaustive]
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone)]
 pub struct DeviceStart {
     pub device_code: String,
     pub user_code: String,
     pub verify_url: String,
     /// seconds between polls
-    #[serde(default = "interval")]
     pub interval: f64,
     /// seconds until the code is void
-    #[serde(default = "lifetime")]
     pub expires_in: f64,
-}
-
-fn interval() -> f64 {
-    5.0
-}
-fn lifetime() -> f64 {
-    600.0
 }
 
 #[non_exhaustive]
@@ -71,32 +61,28 @@ pub struct DeviceGrant {
     pub actor: Option<String>,
 }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
-pub struct OrgRef {
-    pub id: String,
-    pub login: String,
-}
+answers! {
+    #[derive(Debug, PartialEq)]
+    pub struct OrgRef {
+        pub id: String,
+        pub login: String,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Org {
-    pub id: String,
-    pub login: String,
-    pub name: Option<String>,
-    pub role: Option<String>,
-    pub vms_access: bool,
-}
+    #[derive(Debug)]
+    pub struct Org {
+        pub id: String,
+        pub login: String,
+        pub name: Option<String>,
+        pub role: Option<String>,
+        pub vms_access: bool,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrgToken {
-    pub token: String,
-    pub org: OrgRef,
-    pub actor: String,
-    pub expires_at: Option<String>,
+    pub struct OrgToken {
+        pub token: String,
+        pub org: OrgRef,
+        pub actor: String,
+        pub expires_at: Option<String>,
+    }
 }
 
 redacted_debug!(DeviceStart, DeviceGrant, OrgToken);
@@ -107,8 +93,10 @@ impl DeviceLogin {
         request: DeviceLoginRequest,
         call: CallOptions,
     ) -> Result<DeviceStart> {
+        const OP: &str = "startDeviceLogin";
         let input = Input::default().json(request)?;
-        self.0.json("startDeviceLogin", input, call).await
+        let answer: Value = self.0.json(OP, input, call).await?;
+        DeviceStart::read(&answer).ok_or_else(|| Error::bad(OP, 200))
     }
 
     /// Asks once. The caller waits between polls, so nothing is retried in here.
@@ -130,6 +118,19 @@ impl DeviceLogin {
         }
         let grant = DeviceGrant::read(&answer).ok_or_else(|| Error::bad(OP, 200))?;
         Ok(DevicePoll::Approved(grant))
+    }
+}
+
+impl DeviceStart {
+    fn read(answer: &Value) -> Option<Self> {
+        let text = |name| answer[name].as_str().map(str::to_owned);
+        Some(Self {
+            device_code: text("deviceCode")?,
+            user_code: text("userCode")?,
+            verify_url: text("verifyUrl")?,
+            interval: answer["interval"].as_f64().unwrap_or(5.0),
+            expires_in: answer["expiresIn"].as_f64().unwrap_or(600.0),
+        })
     }
 }
 
@@ -176,7 +177,7 @@ impl Orgs<'_> {
     pub async fn list(&self, call: CallOptions) -> Result<Vec<Org>> {
         #[derive(Deserialize)]
         struct List {
-            #[serde(default)]
+            #[serde(default, deserialize_with = "crate::answers::loose")]
             orgs: Vec<Org>,
         }
         let list: List = self.0.json("listOrgs", Input::default(), call).await?;

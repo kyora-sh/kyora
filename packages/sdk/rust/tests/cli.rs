@@ -574,6 +574,61 @@ async fn a_credential_goes_up_once_though_its_answer_broke_off() {
 }
 
 #[tokio::test]
+async fn what_an_answer_leaves_out_or_changes_is_empty() {
+    let server = Script::json([
+        json!({"id": "d1", "sequence": null, "error": 7, "events": "none", "createdAt": "now"}),
+        json!({"token": "t"}),
+        json!({"destroyed": ["sb"]}),
+        json!({"value": "v", "credential": {"provider": "claude", "identity": null}}),
+        json!({"orgs": [{"login": "acme"}]}),
+        json!({}),
+        json!({"projects": [{}]}),
+        json!({}),
+        json!({"deviceCode": "d", "userCode": "u", "verifyUrl": "v", "interval": "soon"}),
+        json!({"deviceCode": "d", "userCode": "u"}),
+    ])
+    .await;
+    let client = server.fake.client();
+
+    let projects = client.projects();
+    let deployment = projects.deployment("p", "d1", call()).await.unwrap();
+    assert_eq!((deployment.id.as_str(), deployment.sequence), ("d1", 0));
+    assert!(deployment.error.is_none() && deployment.events.is_empty());
+
+    let sessions = client.sessions();
+    let created = sessions.create(Default::default(), call()).await.unwrap();
+    assert_eq!(
+        (created.token.as_str(), created.session.id.as_str()),
+        ("t", "")
+    );
+    let ended = sessions.end("s", true, "done", call()).await.unwrap();
+    assert_eq!(ended.destroyed, ["sb"]);
+
+    let credentials = client.credentials();
+    let returned = credentials.take_back("claude", "main", call());
+    let returned = returned.await.unwrap();
+    assert_eq!(
+        (returned.value.as_str(), returned.credential.version),
+        ("v", 0)
+    );
+    assert_eq!(returned.credential.provider, "claude");
+
+    assert_eq!(client.orgs().list(call()).await.unwrap()[0].login, "acme");
+    assert!(client.nodes(call()).await.unwrap().is_empty());
+    assert_eq!(projects.list(call()).await.unwrap().len(), 1);
+
+    // no list at all is not the same as an empty one
+    let error = projects.list(call()).await.unwrap_err();
+    assert_eq!(error.code, "bad_response");
+
+    let login = client.device_login();
+    let start = login.start(Default::default(), call()).await.unwrap();
+    assert_eq!((start.interval, start.expires_in), (5.0, 600.0));
+    let error = login.start(Default::default(), call()).await;
+    assert_eq!(error.unwrap_err().code, "bad_response");
+}
+
+#[tokio::test]
 async fn any_operation_answers_as_it_came() {
     let server = Script::json([json!({"projects": [], "later": 1})]).await;
     let client = server.fake.client();

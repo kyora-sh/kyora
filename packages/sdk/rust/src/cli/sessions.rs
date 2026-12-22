@@ -31,68 +31,62 @@ pub struct CreateSessionRequest {
     pub max_children: Option<u64>,
 }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Session {
-    pub id: String,
-    pub name: String,
-    pub agent: String,
-    pub agent_session: String,
-    pub repo: String,
-    pub branch: String,
-    pub base: String,
-    pub sandbox_id: Option<String>,
-    pub exec_id: Option<String>,
-    /// cloud or local
-    pub driver: String,
-    /// starting, running, stopped or ended
-    pub state: String,
-    /// the credential slot its model calls use now
-    pub slot: Option<String>,
-    pub last_checkpoint: Option<Checkpoint>,
-    pub children: Vec<String>,
-    pub max_children: u64,
-    pub ttl_seconds: u64,
-    /// when its token stops working at the latest
-    pub expires_at: Option<String>,
-    pub created_at: String,
-    pub ended_at: Option<String>,
-    pub end_reason: Option<String>,
-}
+answers! {
+    #[derive(Debug)]
+    pub struct Session {
+        pub id: String,
+        pub name: String,
+        pub agent: String,
+        pub agent_session: String,
+        pub repo: String,
+        pub branch: String,
+        pub base: String,
+        pub sandbox_id: Option<String>,
+        pub exec_id: Option<String>,
+        /// cloud or local
+        pub driver: String,
+        /// starting, running, stopped or ended
+        pub state: String,
+        /// the credential slot its model calls use now
+        pub slot: Option<String>,
+        pub last_checkpoint: Option<Checkpoint>,
+        pub children: Vec<String>,
+        pub max_children: u64,
+        pub ttl_seconds: u64,
+        /// when its token stops working at the latest
+        pub expires_at: Option<String>,
+        pub created_at: String,
+        pub ended_at: Option<String>,
+        pub end_reason: Option<String>,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct Checkpoint {
-    pub commit: Option<String>,
-    pub at: String,
-    pub stored: bool,
-}
+    #[derive(Debug)]
+    pub struct Checkpoint {
+        pub commit: Option<String>,
+        pub at: String,
+        pub stored: bool,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Deserialize)]
-pub struct SessionCreated {
-    pub session: Session,
-    /// shown once
-    pub token: String,
-    pub broker: Broker,
-    /// where the session's sandbox reports to
-    pub api: String,
-    pub limits: SessionLimits,
-}
+    pub struct SessionCreated {
+        pub session: Session,
+        /// shown once
+        pub token: String,
+        pub broker: Broker,
+        /// where the session's sandbox reports to
+        pub api: String,
+        pub limits: SessionLimits,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct Broker {
-    pub anthropic: String,
-}
+    #[derive(Debug)]
+    pub struct Broker {
+        pub anthropic: String,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionLimits {
-    pub max_ttl_seconds: u64,
-    pub max_children: u64,
+    #[derive(Debug)]
+    pub struct SessionLimits {
+        pub max_ttl_seconds: u64,
+        pub max_children: u64,
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -110,32 +104,30 @@ pub struct UpdateSessionRequest {
     pub mode: Option<String>,
 }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct SessionEnded {
-    pub session: Session,
-    pub destroyed: Vec<String>,
-}
+answers! {
+    #[derive(Debug)]
+    pub struct SessionEnded {
+        pub session: Session,
+        pub destroyed: Vec<String>,
+    }
 
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Credential {
-    pub provider: String,
-    pub name: String,
-    pub kind: String,
-    pub fingerprint: String,
-    #[serde(default)]
-    pub identity: Identity,
-    pub version: u64,
-    /// the broker may refresh and use it; false once handed back
-    pub cloud_owned: bool,
-    /// ok, cooling or revoked
-    pub state: String,
-    pub cooldown_until: Option<String>,
-    pub last_error: Option<String>,
-    pub uploaded_at: String,
-    pub updated_at: String,
+    #[derive(Debug)]
+    pub struct Credential {
+        pub provider: String,
+        pub name: String,
+        pub kind: String,
+        pub fingerprint: String,
+        pub identity: Identity,
+        pub version: u64,
+        /// the broker may refresh and use it; false once handed back
+        pub cloud_owned: bool,
+        /// ok, cooling or revoked
+        pub state: String,
+        pub cooldown_until: Option<String>,
+        pub last_error: Option<String>,
+        pub uploaded_at: String,
+        pub updated_at: String,
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -165,12 +157,12 @@ pub struct PutCredentialRequest {
     pub force: Option<bool>,
 }
 
-#[non_exhaustive]
-#[derive(Clone, Deserialize)]
-pub struct CredentialReturned {
-    pub credential: Credential,
-    /// the login itself, as the broker last refreshed it
-    pub value: String,
+answers! {
+    pub struct CredentialReturned {
+        pub credential: Credential,
+        /// the login itself, as the broker last refreshed it
+        pub value: String,
+    }
 }
 
 redacted_debug!(SessionCreated, PutCredentialRequest, CredentialReturned);
