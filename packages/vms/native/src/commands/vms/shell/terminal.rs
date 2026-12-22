@@ -8,6 +8,8 @@ use tokio_util::bytes::Bytes;
 const MAX_SIZE: u16 = 1000;
 /// as many keys as one message takes up
 const KEYS: usize = 32 * 1024;
+/// small chunks are written together up to this: more, and the server waits for an ack with its window full
+const WRITE: usize = 32 * 1024;
 
 pub fn is_terminal() -> bool {
     stdin().is_terminal() && stdout().is_terminal()
@@ -223,6 +225,7 @@ impl Signals {
 #[cfg(windows)]
 pub struct Signals {
     interrupt: Option<tokio::signal::windows::CtrlC>,
+    ctrl_break: Option<tokio::signal::windows::CtrlBreak>,
     close: Option<tokio::signal::windows::CtrlClose>,
     look: tokio::time::Interval,
     size: (u16, u16),
@@ -231,9 +234,10 @@ pub struct Signals {
 #[cfg(windows)]
 impl Signals {
     pub fn listen() -> Self {
-        use tokio::signal::windows::{ctrl_c, ctrl_close};
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
         Self {
             interrupt: ctrl_c().ok(),
+            ctrl_break: ctrl_break().ok(),
             close: ctrl_close().ok(),
             look: tokio::time::interval(std::time::Duration::from_millis(500)),
             size: size(),
@@ -244,6 +248,8 @@ impl Signals {
         loop {
             tokio::select! {
                 Some(()) = async { self.interrupt.as_mut()?.recv().await } => return Input::Signal(130),
+                // SIGBREAK, which is 21 on Windows
+                Some(()) = async { self.ctrl_break.as_mut()?.recv().await } => return Input::Signal(149),
                 Some(()) = async { self.close.as_mut()?.recv().await } => return Input::Signal(129),
                 _ = self.look.tick() => {
                     let before = std::mem::replace(&mut self.size, size());
@@ -270,16 +276,23 @@ impl Screen {
         tokio::spawn(async move {
             let mut stdout = tokio::io::stdout();
             let mut batch = Vec::new();
-            while chunks.recv_many(&mut batch, 64).await > 0 {
-                let bytes: Vec<u8> = batch.iter().flat_map(|(bytes, _)| bytes).copied().collect();
+            while let Some((bytes, mut counted)) = chunks.recv().await {
+                let mut merged = 1;
+                batch.clear();
+                batch.extend_from_slice(&bytes);
+                while batch.len() < WRITE
+                    && let Ok((bytes, more)) = chunks.try_recv()
+                {
+                    batch.extend_from_slice(&bytes);
+                    counted += more;
+                    merged += 1;
+                }
                 // a terminal that is gone takes nothing, and the session goes on
-                let _ = stdout.write_all(&bytes).await;
+                let _ = stdout.write_all(&batch).await;
                 let _ = stdout.flush().await;
-                let counted = batch.iter().map(|(_, counted)| counted).sum();
-                if done.send((batch.len(), counted)).is_err() {
+                if done.send((merged, counted)).is_err() {
                     return;
                 }
-                batch.clear();
             }
         });
         Self {
@@ -306,8 +319,12 @@ impl Screen {
         }
     }
 
+    pub fn is_behind(&self) -> bool {
+        self.queued > 0
+    }
+
     pub async fn flush(&mut self) {
-        while self.queued > 0 {
+        while self.is_behind() {
             self.written().await;
         }
     }

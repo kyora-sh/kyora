@@ -124,7 +124,7 @@ async fn prepare(api: &Api, id: &str, options: &Options) -> Result<()> {
         )
         .body_json(body.into())
         .timeout(SHORT)
-        .send()
+        .json::<Value>()
         .await;
     api.terminals(opened).await.map(drop)
 }
@@ -385,8 +385,18 @@ impl Shell<'_> {
         let outcome = self.relay(&up, &mut receiver, (cols, rows), opens_by).await;
         if self.left.is_none() {
             sending.abort();
-            self.screen.flush().await;
-            return outcome;
+            // a terminal that takes no more output can still be let go of
+            while self.left.is_none() && self.screen.is_behind() {
+                tokio::select! {
+                    input = self.local.next() => drop(self.take(input)),
+                    _ = self.screen.written() => {}
+                }
+            }
+            return if self.left.is_none() {
+                outcome
+            } else {
+                Outcome::Left
+            };
         }
         // the last keys go up before the close, and the answer to it says they were read
         drop(up);
@@ -423,10 +433,35 @@ impl Shell<'_> {
             if self.left.is_some() {
                 return exit.map_or(Outcome::Left, Outcome::Exit);
             }
+            // in this order: what was typed before the session opened is read, and dropped, before that is known
             tokio::select! {
+                biased;
                 input = self.local.next() => if let Some(input) = self.take(input) && opened {
                     let _ = up.send(input);
                 },
+                written = self.screen.written() => {
+                    received += written;
+                    let at = ack_at.get_or_insert_with(|| Instant::now() + ACK_DELAY);
+                    if received - acked >= ACK_BYTES {
+                        *at = Instant::now();
+                    }
+                }
+                () = sleep_until(ack_at.unwrap_or_else(Instant::now)), if ack_at.is_some() => {
+                    ack_at = None;
+                    acked = received;
+                    let _ = up.send(Up::Ack(received));
+                }
+                _ = ping.tick() => {
+                    let _ = up.send(Up::Ping);
+                }
+                () = sleep(Duration::from_millis((opens_by - now_ms()).max(0) as u64)), if !opened => {
+                    break "the terminal did not open".into();
+                }
+                _ = look.tick() => {
+                    if opened && now_ms() - heard > MACHINE_SILENT.as_millis() as i64 {
+                        break format!("nothing from the sandbox's machine for {}", format_duration(MACHINE_SILENT));
+                    }
+                }
                 event = receiver.next() => match event {
                     Ok(Some(TerminalEvent::Data(data))) => {
                         heard = now_ms();
@@ -468,29 +503,6 @@ impl Shell<'_> {
                     Err(error) if error.status != 0 => break "the server sent text on a terminal".into(),
                     Ok(None) | Err(_) => break "the connection closed (1006)".into(),
                 },
-                written = self.screen.written() => {
-                    received += written;
-                    let at = ack_at.get_or_insert_with(|| Instant::now() + ACK_DELAY);
-                    if received - acked >= ACK_BYTES {
-                        *at = Instant::now();
-                    }
-                }
-                () = sleep_until(ack_at.unwrap_or_else(Instant::now)), if ack_at.is_some() => {
-                    ack_at = None;
-                    acked = received;
-                    let _ = up.send(Up::Ack(received));
-                }
-                _ = ping.tick() => {
-                    let _ = up.send(Up::Ping);
-                }
-                _ = look.tick() => {
-                    if !opened && now_ms() >= opens_by {
-                        break "the terminal did not open".into();
-                    }
-                    if opened && now_ms() - heard > MACHINE_SILENT.as_millis() as i64 {
-                        break format!("nothing from the sandbox's machine for {}", format_duration(MACHINE_SILENT));
-                    }
-                }
             }
         };
         match exit {
@@ -503,9 +515,10 @@ impl Shell<'_> {
         }
     }
 
-    async fn reset(&mut self) {
+    /// whether the terminal took it: one that is stuck would hold up a line on stderr for good
+    async fn reset(&mut self) -> bool {
         self.screen.show(RESET, 0);
-        let _ = timeout(LEAVE_WITHIN, self.screen.flush()).await;
+        timeout(LEAVE_WITHIN, self.screen.flush()).await.is_ok()
     }
 
     async fn refused(&mut self, why: &str) -> i32 {
@@ -516,8 +529,9 @@ impl Shell<'_> {
 
     /// tmux did not get to put the terminal back: its client was let go of
     async fn leave(&mut self) -> i32 {
-        self.reset().await;
-        self.detach_hint();
+        if self.reset().await {
+            self.detach_hint();
+        }
         self.left.unwrap_or(0)
     }
 
