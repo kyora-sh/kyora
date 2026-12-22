@@ -339,7 +339,7 @@ describe("packing", () => {
 
   test("the paths git would not put in an index", () => {
     const everywhere = ["/a", "../a", "a/../b", "a//b", "./a", ".git/config", "a/.GIT/b"]
-    const onWindows = ["a\\b", "C:/a", "C:a", "a/.. /b", ".git./config", ".git /config", "GIT~1/config"]
+    const onWindows = ["a\\b", "C:/a", "C:a", "a/.. /b", ".git./config", ".git /config", "GIT~1/config", "GI0A1B~1/config"]
     const fine = ["a", "a/b", "git~notes", ".gitignore", ".github/a", "a..b", "...a/b", "a/git"]
     for (const windows of [true, false]) {
       expect(everywhere.filter((path) => !unusable(path, windows))).toEqual([])

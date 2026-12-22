@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { lstat, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises"
+import { appendFile, lstat, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { cli, sh, write } from "./support/fixtures"
 import { env, makeHistoryRepo, root, run, useHistory, vmd } from "./support/history"
@@ -95,6 +95,7 @@ describe("the files of a push", () => {
     await write(inner, "deep.env", "1\n")
     await write(inner, "deep.log", "1\n")
     await write(inner, "deep.txt", "1\n")
+    await repoOf("outer/nested/dist/pkg", { "file.txt": "1\n" })
     const colon = await repoOf("outer/:(top)x", { "file.txt": "1\n" })
     await write(colon, "local.env", "1\n")
     const { stderr, names } = await pushed(repo)
@@ -204,11 +205,18 @@ describe("whose history --git sends", () => {
         await symlink(join(other, ".git"), join(git, "x"))
         await writeFile(join(git, "refs/heads/main"), "ref: x/refs/heads/main\n")
       }, "leads to x/refs/heads/main, which is not under refs/"],
-      ["base-link", async (git) => symlink(join(other, ".git/refs/heads"), join(git, "origin")), "origin/main is a link", ["--git-base", "origin/main~0"]],
+      ["base-link", async (git) => symlink(join(other, ".git/refs/heads"), join(git, "origin")), "origin/main leads to origin/main, which is not under refs/", ["--git-base", "origin/main~0"]],
       ["base-symbolic-ref", async (git) => {
         await symlink(join(other, ".git"), join(git, "x"))
         await write(git, "origin/main", "ref: x/refs/heads/main\n")
       }, "leads to x/refs/heads/main, which is not under refs/", ["--git-base", "origin/main"]],
+      ...["@{u}", "main@{upstream}^{commit}", "@{-1}", "@{-1}@{0}"].map((base, at): (typeof layouts)[number] => [`base-expanded-${at}`, async (git) => {
+        await symlink(head, join(git, "topic"))
+        const id = (await readFile(join(git, "refs/heads/main"), "utf8")).trim()
+        await writeFile(join(git, "refs/heads/topic"), `${id}\n`)
+        await appendFile(join(git, "config"), '[branch "main"]\n\tremote = .\n\tmerge = topic\n')
+        await appendFile(join(git, "logs/HEAD"), `${id} ${id} t <t@example.com> 1 +0000\tcheckout: moving from topic to main\n`)
+      }, "leads to topic, which is not under refs/", ["--git-base", base]]),
     ]
     for (const [name, arrange, reason, args] of layouts) {
       const repo = await repoOf(name, { "a.txt": "a\n" })
@@ -264,6 +272,26 @@ describe("what --git reads", () => {
   test("a --git-base is a commit or a ref, never an option", async () => {
     const repo = await repoOf("base", { "a.txt": "a\n" })
     for (const base of ["--all", " --all", " "]) expect(await refused(repo, [`--git-base=${base}`])).toContain("--git-base takes a commit or ref")
+  })
+
+  test("the ways to name a --git-base", async () => {
+    const repo = await repoOf("bases", { "a.txt": "a\n" })
+    const first = sh(["git", "rev-parse", "HEAD"], repo).trim()
+    for (const args of [
+      ["update-ref", "refs/remotes/origin/main", first],
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      ["config", "remote.origin.url", "https://example.com/a/b.git"],
+      ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"],
+      ["checkout", "-q", "-b", "topic", "--track", "origin/main"],
+      ["commit", "-q", "--allow-empty", "-m", "second"],
+      ["tag", "topic", first],
+      ["update-ref", "ORIG_HEAD", first],
+    ]) sh(["git", ...args], repo)
+    const bases = ["origin", "@{u}", "@{-1}", "HEAD@{1}", "topic", "ORIG_HEAD", "HEAD~1", first.slice(0, 9)]
+    const results = await Promise.all(bases.map((base) => cli(["run", "--git", "--git-base", base, "--", "true"], { cwd: repo, env: env() })))
+    for (const [at, result] of results.entries()) {
+      expect([bases[at], result.code, result.stderr]).toEqual([bases[at], 0, expect.stringContaining("(2 commits)")])
+    }
   })
 
   test("an origin that names no server is left out", async () => {

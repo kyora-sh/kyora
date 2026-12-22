@@ -23,6 +23,8 @@ export interface Listing {
   entries: PackEntry[]
   /** file bytes before compression */
   bytes: number
+  /** files in git's index that are behind a symlink, and so left out of the entries */
+  behindLinks?: string[]
 }
 
 export interface SpawnOptions {
@@ -108,7 +110,7 @@ async function packMode(dir: string, useGit: boolean): Promise<Listing["mode"]> 
  */
 export function unusable(path: string, windows = process.platform === "win32"): boolean {
   if (windows && /[\\:]/.test(path)) return true
-  const names = windows ? /^([. ]*|\.git[. ]*|git~\d+[. ]*)$/i : /^(|\.|\.\.|\.git)$/i
+  const names = windows ? /^([. ]*|\.git[. ]*|gi(t|[\da-f]{4})~\d+[. ]*)$/i : /^(|\.|\.\.|\.git)$/i
   return path.split("/").some((part) => names.test(part))
 }
 
@@ -124,16 +126,17 @@ async function ignoredPaths(dir: string, paths: string[]): Promise<Set<string>> 
 }
 
 interface GitEntry extends PackEntry {
-  untracked: boolean
+  /** what git lists as untracked for it: the file, or a repo it is in */
+  untracked: string | null
 }
 
 /**
  * Tracked plus untracked-but-not-ignored files, exactly what `git status` would
  * consider part of the worktree. Submodules and nested repos show up as a single
- * directory entry, so we list those with their own git; what is untracked there is
- * held to the ignore rules of the repos around it as well.
+ * directory entry, so we list those with their own git; what is untracked there, a
+ * file or a whole repo, is held to the ignore rules of the repos around it as well.
  */
-async function gitEntries(dir: string): Promise<GitEntry[]> {
+async function gitEntries(dir: string, behindLinks: string[]): Promise<GitEntry[]> {
   const result = await git(["ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard"], dir)
   if (!result.ok) throw new Error(`git ls-files failed in ${dir}: ${result.stderr}${await partialCloneHint(dir)}`)
   const directories = new Map<string, boolean>()
@@ -150,6 +153,7 @@ async function gitEntries(dir: string): Promise<GitEntry[]> {
   }
   const out: GitEntry[] = []
   const nested: GitEntry[] = []
+  const asked = new Set<string>()
   const seen = new Set<string>()
   for (const listed of result.stdout.split("\0")) {
     // `H path`, or `? path` for an untracked one
@@ -159,19 +163,26 @@ async function gitEntries(dir: string): Promise<GitEntry[]> {
     const untracked = listed.startsWith("?")
     if (!untracked && unusable(path)) throw new Error(`${dir}: git's index names ${JSON.stringify(path)}, which is no path for a file in it; nothing was uploaded`)
     // behind a symlink that took a directory's place it is deleted, as git status says
-    if (!(await inDirectory(path))) continue
     const abs = join(dir, path)
+    if (!(await inDirectory(path))) {
+      if (await exists(abs)) behindLinks.push(abs)
+      continue
+    }
     const stats = await lstat(abs).catch(() => null)
     // deleted in the worktree but still in the index
     if (!stats) continue
     if (stats.isDirectory() && (await exists(join(abs, ".git")))) {
-      for (const entry of await gitEntries(abs)) nested.push({ ...entry, rel: `${path}/${entry.rel}` })
+      for (const entry of await gitEntries(abs, behindLinks)) {
+        const inner = entry.untracked && `${path}/${entry.untracked}`
+        if (inner) asked.add(inner)
+        nested.push({ ...entry, rel: `${path}/${entry.rel}`, untracked: inner ?? (untracked ? path : null) })
+      }
       continue
     }
-    out.push({ rel: path, abs, stats, untracked })
+    out.push({ rel: path, abs, stats, untracked: untracked ? path : null })
   }
-  const ignored = await ignoredPaths(dir, nested.filter((entry) => entry.untracked).map((entry) => entry.rel))
-  for (const entry of nested) if (!entry.untracked || !ignored.has(entry.rel)) out.push(entry)
+  const ignored = await ignoredPaths(dir, [...asked])
+  for (const entry of nested) if (!entry.untracked || !ignored.has(entry.untracked)) out.push(entry)
   return out
 }
 
@@ -193,13 +204,14 @@ export async function listFiles(dir: string, options: { git?: boolean } = {}): P
   const stats = await lstat(dir).catch(() => null)
   if (!stats?.isDirectory()) throw new Error(`${dir} is not a directory`)
   let entries: PackEntry[] = []
+  const behindLinks: string[] = []
   const mode = await packMode(dir, options.git ?? true)
-  if (mode === "git") entries = await gitEntries(dir)
+  if (mode === "git") entries = await gitEntries(dir, behindLinks)
   else await walkEntries(dir, "", entries)
   await readLinks(entries)
   entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
   const bytes = entries.reduce((sum, entry) => sum + (entry.stats.isFile() ? entry.stats.size : 0), 0)
-  return { mode, entries, bytes }
+  return { mode, entries, bytes, behindLinks }
 }
 
 /** more links in a row than any system follows */
@@ -235,7 +247,7 @@ async function readLinks(entries: PackEntry[]): Promise<void> {
   const links = new Map<string, string>()
   for (const { rel, abs, stats } of entries) {
     const target = stats.isSymbolicLink() ? await readlink(abs).catch(() => null) : null
-    if (target !== null) links.set(rel, target)
+    if (target !== null) links.set(rel, process.platform === "win32" ? target.replaceAll("\\", "/") : target)
   }
   if (links.size === 0) return
   for (const entry of entries) {

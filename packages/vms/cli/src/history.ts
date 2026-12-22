@@ -142,8 +142,8 @@ async function gitOut(args: string[], cwd: string, what: string, options?: Spawn
 /**
  * The history that goes up is this directory's own. A git dir that is not its `.git` has to name it, as git makes
  * the ones it puts elsewhere: a linked worktree's names the worktree's .git, a submodule's names its work tree. What
- * git reads HEAD, the index, the refs and the base from is in the git dir (a name is looked up there before refs/),
- * with no directory behind a link, and a symbolic ref names one under refs/, as git writes them.
+ * git reads HEAD, the index and the refs from is in the git dir, with no directory behind a link. HEAD, the base and
+ * every symbolic ref end at one under refs/, as git writes them, or at one like ORIG_HEAD in the git dir itself.
  */
 async function checkOwnHistory(top: string, base: string | undefined, options: SpawnOptions): Promise<void> {
   const real = (path: string) => realpath(path).catch(() => null)
@@ -166,17 +166,25 @@ async function checkOwnHistory(top: string, base: string | undefined, options: S
     const target = await real(path)
     return target !== null && ![gitDir, common].some((dir) => (target + sep).startsWith(dir + sep))
   }
-  const name = base?.split(/[~^:]|@\{/)[0] ?? "HEAD"
   for (const dir of new Set([gitDir, common])) {
-    for (const file of ["HEAD", "index", "packed-refs", name]) if (await outside(join(dir, file))) throw linked(join(dir, file))
+    for (const file of ["HEAD", "index", "packed-refs"]) if (await outside(join(dir, file))) throw linked(join(dir, file))
     for (const refs of ["refs", "logs", "reftable"].map((refs) => join(dir, refs))) for (const link of await linksIn(refs)) {
       if ((await outside(link)) || (await stat(link).catch(() => null))?.isDirectory()) throw linked(link)
     }
   }
-  const targets = [await gitOut(["for-each-ref", "--format=%(symref)"], top, "reading the refs", options)]
-  for (const ref of ["HEAD", name]) targets.push((await git(["symbolic-ref", "--quiet", ref], top, options)).stdout)
-  const astray = targets.join("\n").split("\n").find((ref) => ref && !ref.startsWith("refs/"))
-  if (astray) throw new HistoryError(`--git: a ref in ${common} leads to ${astray}, which is not under refs/, so the history is not sent`)
+  const astray = (from: string, ref: string) => new HistoryError(`--git: ${from} leads to ${ref}, which is not under refs/, so the history is not sent`)
+  const targets = (await gitOut(["for-each-ref", "--format=%(symref)"], top, "reading the refs", options)).split(/\r?\n/)
+  for (const ref of targets) if (ref && !ref.startsWith("refs/")) throw astray(`a ref in ${common}`, ref)
+
+  const names = ["HEAD"]
+  for (let name = base?.split(/[~^:]/)[0]; name; name = name.slice(0, Math.max(name.lastIndexOf("@{"), 0))) names.push(name)
+  for (const name of names) {
+    // the one git takes when several refs have the name; nothing for a commit id or an entry of a reflog
+    const found = await git(["-c", "core.warnAmbiguousRefs=false", "rev-parse", "--symbolic-full-name", name], top, options)
+    const ref = found.stdout.trim()
+    if (!found.ok || !ref || ref.startsWith("refs/")) continue
+    if (ref.includes("/") || (await outside(join(gitDir, ref))) || (await outside(join(common, ref)))) throw astray(name, ref)
+  }
 }
 
 /** the symlinks in a directory and below it, or the directory itself when it is one */
