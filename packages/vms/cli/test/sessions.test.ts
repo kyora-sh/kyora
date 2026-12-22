@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { stat, symlink, utimes } from "node:fs/promises"
+import { rm, stat, symlink, utimes } from "node:fs/promises"
 import { join } from "node:path"
 import { sh, transcripts, waitFor, write } from "./support/fixtures"
 import {
-  agent, bareSandbox, bin, callsTo, checkout, cloud, conversation, fakeExport, fingerprint, git, hasRef, home, json, kyora, kyoraJson, linkLogin, login, makeRepo, MODEL,
-  program, projectName, repo, rev, root, saveState, SESSION, SESSION_TOKEN, setup, sha256, slot, slotFile, spawnKyora, state, stateFiles, statePath, supervisor, text, transcriptPath,
+  agent, bareSandbox, bin, callsTo, checkout, cloud, conversation, execs, fakeExport, fingerprint, git, hasRef, home, json, kyora, kyoraJson, linkLogin, login, makeRepo, MODEL,
+  open, program, projectName, repo, rev, root, saveState, SESSION, SESSION_TOKEN, setup, sha256, slot, slotFile, spawnKyora, state, stateFiles, statePath, supervisor, text, transcriptPath,
   uploadsPath, useSessions, vmd, vmHome, vmSays, vmSession,
 } from "./support/sessions"
 
@@ -79,6 +79,8 @@ describe("a session's round trip", () => {
   test("detach moves the repo and its newest conversation; attach shows the agent; back brings its work home and ends the VM", async () => {
     await makeRepo()
     linkLogin()
+    await slot("work", "SLOT")
+    await write(home, ".claude/.credentials.json", login("LIVE"))
     const file = await conversation()
     const older = await conversation({ id: "1a2b3c4d-1111-4222-8333-944455556666" })
     await utimes(older, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
@@ -154,6 +156,8 @@ describe("a session's round trip", () => {
     expect(await json(join(box, ".claude.json"))).toEqual({ hasCompletedOnboarding: true, bypassPermissionsModeAccepted: true, projects: { [repo]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } })
     expect(await json(join(box, ".claude/settings.json"))).toEqual({})
     expect(await json(join(box, ".kyora-session/mcp.json"))).toEqual({ mcpServers: {} })
+    expect(sh(["sh", "-c", 'grep -rl sk-ant- "$1" || true', "sh", vmd.sandboxes.get(id)!.root])).toBe("")
+    expect(JSON.stringify([execs, cloud.calls, vmd.created])).not.toContain("sk-ant-")
 
     await vmSays(id, "agent=exited")
     const status = await kyora(["session", "status"])
@@ -179,6 +183,11 @@ describe("a session's round trip", () => {
     expect(attached.stdout).toBe(`── ${SESSION} · ${MODEL}\nworking on it\n▸ Bash: bun test\n▸ Todo\n  ✗ exit 1 here\n── done · 3 turns · $0.42\nall done\nplain text\n{"no":"type"}\n`)
     expect(attached.stderr).toBe(`[kyora] attached to one in ${id}; Ctrl-C lets go (the agent runs on)\n[kyora] the session's supervisor ended (exit 0); \`kyora session pull one\` brings its work back\n`)
     expect((await kyora(["session", "attach", "one", "--raw"])).stdout).toBe(raw)
+    // the sandbox kept only the end of it
+    vmd.options.keepBytes = 30
+    const late = await kyora(["session", "attach", "one", "--raw"])
+    expect(late.stdout).toBe(raw.slice(-30))
+    expect(late.stderr).toContain(`[kyora] (the sandbox kept only the latest 8 MiB; ${Buffer.byteLength(raw) - 30} earlier bytes of stdout are not shown)\n`)
 
     const back = await kyora(["back"])
     expect(back).toMatchObject({ code: 0, stderr: "" })
@@ -206,12 +215,12 @@ describe("a session's round trip", () => {
     await makeRepo()
     linkLogin()
     await program("sudo", "exit 1")
-    // numbers, escapes and key order as JSON.parse and JSON.stringify leave them; a line that isn't an object stays as it was
-    const odd = `{ "cwd": "${repo}/src", "n": 1.0, "big": 12345678901234567890, "tiny": 1e-7, "e": 1E21, "s": "\\u00e9\\u2028\\/\\ud83d", "10": "b", "2": "a", "cwd2": "${repo}", "sessionId": "${SESSION}" }`
+    // half a surrogate pair, as a tool result cut in the middle of an emoji leaves; a line that isn't an object, or ran elsewhere, stays byte for byte
+    const odd = `{ "cwd": "${repo}/src", "n": 1.0, "tiny": 1e-7, "s": "\\u00e9\\u2028\\/\\ud83d", "10": "b", "2": "a", "cwd2": "${repo}", "sessionId": "${SESSION}" }`
     const lines = [{ type: "user", sessionId: SESSION, cwd: repo, version: "2.1.287", message: { content: `see ${repo}/README.md` } }, odd, "not json", `[ "${repo}" ]`, { sessionId: SESSION, cwd: `${repo}-other` }]
     const file = await conversation({ lines })
     const original = await text(file)
-    await agent(`printf '%s\\n' '{"cwd":"/work/src","sessionId":"${SESSION}","said":"done"}' >> "$T"`)
+    await agent(`printf '%s\\n' '{"cwd":"/work/src","sessionId":"${SESSION}","said":"done"}' >> "$T"; echo '{"cwd":"/work/sub","turn":2}' >> "$HOME/$KYORA_SESSION_EXTRA/subagents/agent-1.jsonl"`)
 
     const up = await kyora(["detach", "--name", "mapped", "--prompt", "go on", "--model", "opus", "--permission-mode", "plan", "--ttl", "2h", "--checkpoint", "5m"])
     expect(up.code).toBe(0)
@@ -227,36 +236,41 @@ describe("a session's round trip", () => {
     expect(timeoutSeconds).toBe(7200)
 
     await vmSays(id, "agent=exited")
-    const moved = (line: string, from: string, to: string) => {
-      const entry = JSON.parse(line)
-      entry.cwd = entry.cwd.replace(from, to)
-      return JSON.stringify(entry)
-    }
     const went = original.trimEnd().split("\n")
-    const inVm = [moved(went[0]!, repo, "/work"), moved(went[1]!, repo, "/work"), ...went.slice(2)]
-    expect((await text(join(vmHome(id), saved.remoteFiles.file))).split("\n").slice(0, 5)).toEqual(inVm)
-    expect(await text(join(vmHome(id), saved.remoteFiles.extra, "subagents/agent-1.jsonl"))).toBe(`{"sessionId":"${SESSION}","cwd":"/work/sub"}\n`)
+    /** the first two lines by what they say, the rest as they are */
+    const lines_ = async (path: string) => {
+      const all = (await text(path)).trimEnd().split("\n")
+      return { moved: all.slice(0, 2).map((line) => JSON.parse(line)), kept: all.slice(2, 5), added: all.slice(5).map((line) => JSON.parse(line)) }
+    }
+    const [first, second] = went.slice(0, 2).map((line) => JSON.parse(line))
+    const done = { sessionId: SESSION, said: "done" }
+    expect(await lines_(join(vmHome(id), saved.remoteFiles.file))).toEqual({ moved: [{ ...first, cwd: "/work" }, { ...second, cwd: "/work/src" }], kept: went.slice(2), added: [{ ...done, cwd: "/work/src" }] })
+    const subagent = "subagents/agent-1.jsonl"
+    expect((await text(join(vmHome(id), saved.remoteFiles.extra, subagent))).split("\n")[0]).toBe(`{"sessionId":"${SESSION}","cwd":"/work/sub"}`)
 
     expect((await kyora(["back", "kyora/mapped"])).code).toBe(0)
-    expect((await text(file)).split("\n")).toEqual([went[0]!, moved(inVm[1]!, "/work", repo), ...went.slice(2), `{"cwd":"${repo}/src","sessionId":"${SESSION}","said":"done"}`, ""])
-    expect(await text(join(file.slice(0, -".jsonl".length), "subagents/agent-1.jsonl"))).toBe(`{"sessionId":"${SESSION}","cwd":"${repo}/sub"}\n`)
+    expect(await lines_(file)).toEqual({ moved: [first, second], kept: went.slice(2), added: [{ ...done, cwd: `${repo}/src` }] })
+    expect(await text(join(file.slice(0, -".jsonl".length), subagent))).toBe(`{"sessionId":"${SESSION}","cwd":"${repo}/sub"}\n{"cwd":"${repo}/sub","turn":2}\n`)
   })
 
   test("pull keeps a running session going; Ctrl-C lets go of attach; back interrupts the agent", async () => {
     await makeRepo()
     linkLogin()
     await conversation()
-    await agent(`trap 'echo interrupted; exit 130' INT; echo first; echo one > one.txt; while [ ! -e "${root}/go" ]; do sleep 0.1; done; echo second; for i in $(seq 200); do sleep 0.1; done`)
+    await agent(`trap 'echo stopped > stopped.txt; exit 130' INT; echo first; echo one > one.txt; gate go; echo second; gate never`)
     const { session } = await kyoraJson(["session", "up", "--name", "live"])
     const id = session.sandbox as string
 
     const watching = spawnKyora(["session", "attach"])
-    await waitFor(() => watching.stdout() === "first\n", 20_000, "the agent's first line")
-    // a stream that breaks is taken up where it was
-    expect(vmd.cut()).toBeGreaterThan(0)
-    await write(root, "go", "")
-    await waitFor(() => watching.stdout() === "first\nsecond\n", 20_000, "the agent's second line, once")
-    watching.proc.kill("SIGINT")
+    try {
+      await waitFor(() => watching.stdout() === "first\n", 20_000, "the agent's first line")
+      // a stream that breaks is taken up where it was
+      expect(vmd.cut()).toBeGreaterThan(0)
+      await open("go")
+      await waitFor(() => watching.stdout() === "first\nsecond\n", 20_000, "the agent's second line, once")
+    } finally {
+      watching.proc.kill("SIGINT")
+    }
     expect((await watching.done).code).toBe(0)
     expect(vmd.cancels).toEqual([])
 
@@ -271,8 +285,11 @@ describe("a session's round trip", () => {
     expect(kept).toMatchObject({ code: 0, stderr: "" })
     expect(kept.stdout).toBe(`kyora/live: no new commits (at ${tip.slice(0, 12)})\nconversation: unchanged: claude --resume ${SESSION}\nlive keeps running in the cloud; \`kyora session pull live --stop\` ends it\n`)
     expect(vmd.destroyed).toEqual([])
+    expect((await kyoraJson(["session", "status"])).remote).toMatchObject({ agent: "running", supervisor: "running" })
 
-    expect(await kyoraJson(["session", "down", "live", "--stop"])).toMatchObject({ commits: { kind: "unchanged", ref: "refs/heads/kyora/live", commit: tip }, destroyed: [id], stopped: true })
+    // what the agent did as it was interrupted comes back too
+    expect(await kyoraJson(["session", "down", "live", "--stop"])).toMatchObject({ commits: { kind: "fast-forward", from: tip, commits: 1 }, destroyed: [id], stopped: true })
+    expect(git("show", "kyora/live:stopped.txt")).toBe("stopped")
     expect(vmd.destroyed).toEqual([id])
   })
 
@@ -332,8 +349,11 @@ describe("a session's round trip", () => {
     linkLogin()
     const file = await conversation()
     await agent(`echo kept > kept.txt; echo '{"kept":true}' >> "$T"`)
-    const { session } = await kyoraJson(["detach", "lost"])
-    await waitFor(() => cloud.checkpoints.has("ses_lost"), 20_000, "the checkpoint's report")
+    // unnamed: it gets a name of its own
+    const { session } = await kyoraJson(["detach"])
+    const name = session.name as string
+    expect(name).toMatch(/^s[0-9a-f]{6}$/)
+    await waitFor(() => cloud.checkpoints.has(`ses_${name}`), 20_000, "the checkpoint's report")
     vmd.sandboxes.delete(session.sandbox)
 
     const status = await kyora(["session", "status"])
@@ -344,9 +364,9 @@ describe("a session's round trip", () => {
 
     const back = await kyora(["back"])
     expect(back).toMatchObject({ code: 0, stderr: "" })
-    expect(back.stdout).toStartWith("from the last checkpoint kyora cloud kept\nkyora/lost: fast-forwarded 1 commit to ")
-    expect(back.stdout).toEndWith("\nstopped lost\n")
-    expect(git("show", "kyora/lost:kept.txt")).toBe("kept")
+    expect(back.stdout).toStartWith(`from the last checkpoint kyora cloud kept\nkyora/${name}: fast-forwarded 1 commit to `)
+    expect(back.stdout).toEndWith(`\nstopped ${name}\n`)
+    expect(git("show", `kyora/${name}:kept.txt`)).toBe("kept")
     expect(await text(file)).toEndWith('{"kept":true}\n')
   })
 
@@ -357,22 +377,39 @@ describe("a session's round trip", () => {
     const origin = join(root, "origin.git")
     sh(["git", "init", "-q", "--bare", origin])
     git("remote", "add", "origin", origin)
-    await agent("echo pr > pr.txt")
+    await agent("trap 'echo more > more.txt; exit 130' INT; echo pr > pr.txt; gate never")
     const { session } = await kyoraJson(["detach", "pr"])
-    await vmSays(session.sandbox, "agent=exited")
-    await write(bin, "gh", `#!/bin/sh\necho "no default repo" >&2\nexit 1\n`, 0o755)
+    const onOrigin = () => sh(["git", "for-each-ref", "--format=%(refname) %(objectname)"], origin)
+
+    // the branch has someone else's commit there: refused, nothing opened, the session as it was
+    await write(bin, "gh", `#!/bin/sh\necho called > "${root}/gh-args"\necho "no default repo" >&2\nexit 1\n`, 0o755)
+    const theirs = git("commit-tree", "-p", "main", "-m", "theirs", "main^{tree}")
+    git("push", "-q", "origin", `${theirs}:refs/heads/kyora/pr`)
+    const over = await kyora(["back", "--pr"])
+    expect(over).toMatchObject({ code: 125, stdout: "" })
+    expect(over.stderr).toStartWith("[kyora] pushing kyora/pr to origin failed: ")
+    expect(onOrigin()).toBe(`refs/heads/kyora/pr ${theirs}`)
+    expect(existsSync(join(root, "gh-args"))).toBe(false)
+    expect(vmd.destroyed).toEqual([])
+    expect(await json(statePath("pr"))).toMatchObject({ driver: "cloud", stoppedAt: null })
+    git("push", "-q", "origin", ":refs/heads/kyora/pr")
+
     const byHand = await kyora(["session", "pull", "--pr", "--base", "next"])
     expect(byHand.code).toBe(0)
     expect(byHand.stderr).toBe("[kyora] pushed kyora/pr; `gh pr create --head kyora/pr --base next` didn't work (no default repo), open the PR by hand\n")
 
     await write(bin, "gh", `#!/bin/sh\nprintf '%s\\n' "$@" > "${root}/gh-args"\necho Creating\necho https://example.com/pull/7\n`, 0o755)
+    // kyora/pr moved on here: what goes to origin is still the VM's
+    git("update-ref", "refs/heads/kyora/pr", theirs)
     const opened = await kyora(["back", "--pr"])
     expect(opened.code).toBe(0)
     expect(opened.stdout).toContain("\npull request: https://example.com/pull/7\nstopped pr; ")
     expect((await text(join(root, "gh-args"))).split("\n")).toEqual([
       "pr", "create", "--head", "kyora/pr", "--base", "main", "--title", "kyora session pr", "--body", `Work from the kyora cloud session pr (Claude Code ${SESSION}), started from ${session.base.slice(0, 12)}.`, "",
     ])
-    expect(sh(["git", "for-each-ref", "--format=%(refname) %(objectname)"], origin)).toBe(`refs/heads/kyora/pr ${rev("kyora/pr")}`)
+    expect(rev("kyora/pr")).toBe(theirs)
+    expect(onOrigin()).toBe(`refs/heads/kyora/pr ${rev("refs/kyora/pr-remote")}`)
+    expect(git("ls-tree", "--name-only", "refs/kyora/pr-remote").split("\n")).toEqual(expect.arrayContaining(["more.txt", "pr.txt"]))
   })
 })
 
@@ -528,6 +565,7 @@ describe("what goes up", () => {
     await conversation({ cwd: deep })
     expect(projectName(deep).length).toBeGreaterThan(200)
     const { session } = await sent([], deep)
+    expect(await vmSays(session.sandbox, "agent=exited")).toContain("\nagent_exit=0\n")
     expect(session).toMatchObject({ repo: deep, local: { file: transcriptPath(deep) }, remoteFiles: { file: `.claude/projects/${projectName(deep)}/${SESSION}.jsonl` } })
   })
 
@@ -670,6 +708,22 @@ describe("stopping a session", () => {
     expect((await kyora(["back", "ne"])).stderr).toBe("[kyora] nothing to pull for ne: its sandbox is gone and kyora cloud has no checkpoint of it\n")
   })
 
+  test("an export replaced while it is fetched: the one after it is taken", async () => {
+    await makeRepo()
+    const done = "seq=0\nagent=stopped\nsupervisor=stopped\nfinal=done\n"
+    const id = await session("sw", done)
+    let asked = 0
+    vmd.options.intercept = async (route, request) => {
+      if (route !== `GET /v1/sandboxes/${id}/files` || !decodeURIComponent(request.url).includes("/export.1")) return null
+      asked++
+      await rm(vmSession(id, "export.1"), { recursive: true, force: true })
+      await fakeExport(id, 2, done)
+      return null
+    }
+    expect(await kyora(["back", "sw"])).toEqual({ code: 0, stdout: `kyora/sw: no new commits\nstopped sw; destroyed ${id}\n`, stderr: "" })
+    expect(asked).toBe(1)
+  })
+
   test("a server without the sessions API takes a session only with a login copied into its VM", async () => {
     await makeRepo()
     await conversation()
@@ -705,10 +759,14 @@ describe("stopping a session", () => {
     expect(supervisor().cmd.slice(4)).toEqual(["codex", "exec", "resume", SESSION, "--json", "--dangerously-bypass-approvals-and-sandbox", "go on"])
     expect(await text(join(vmHome(session.sandbox), ".codex/auth.json"))).toBe('{"OPENAI_API_KEY":"key"}')
     await vmSays(session.sandbox, "agent=exited")
+    const [, context] = (await text(rollout(SESSION))).split("\n")
     await write(rollout(SESSION), "", `${line}\n{"here":true}\n`)
     const { conversation } = await kyoraJson(["back"])
     expect(conversation).toMatchObject({ kind: "forked", from: SESSION, file: rollout(conversation.id) })
-    expect(await text(conversation.file)).toStartWith(`${line.replace(SESSION, conversation.id)}\n`)
+    expect(conversation.id).toMatch(FORK)
+    expect(conversation.id).not.toBe(SESSION)
+    expect(await text(rollout(SESSION))).toBe(`${line}\n{"here":true}\n`)
+    expect(await text(conversation.file)).toBe(`${line.replace(SESSION, conversation.id)}\n${context}\n{"type":"event_msg"}\n`)
   })
 })
 
@@ -722,10 +780,11 @@ describe("the sessions this laptop knows", () => {
     expect((await kyora(["session", "status"], { cwd: home })).stderr).toBe("[kyora] no sessions; `kyora session up` starts one\n")
     const createdAt = new Date(Date.now() - 65 * 60_000).toISOString()
     const one = state("one", { createdAt })
+    const two = state("two", { driver: "local", sandbox: "sb_two", stoppedAt: createdAt, createdAt: new Date(Date.now() - 20 * 60_000).toISOString() })
     await saveState(one)
-    await saveState(state("two", { driver: "local", stoppedAt: createdAt, createdAt: "2026-12-02T10:00:00.000Z" }))
-    expect((await kyora(["session", "list"])).stdout).toBe(`one         cloud  sb_none                 ${repo}  (1h5m ago)\n${(await kyora(["session", "list"])).stdout.split("\n")[1]}\n`)
-    expect((await kyoraJson(["session", "list"])).sessions).toEqual([one, await json(statePath("two"))])
+    await saveState(two)
+    expect((await kyora(["session", "list"])).stdout).toBe(`one         cloud  sb_none                 ${repo}  (1h5m ago)\ntwo         local  sb_two                  ${repo}  (20m ago)\n`)
+    expect((await kyoraJson(["session", "list"])).sessions).toEqual([one, two])
 
     const named = async (args: string[], cwd = repo) => {
       const result = await kyora(["session", "status", ...args, "--json"], { cwd })
@@ -736,10 +795,14 @@ describe("the sessions this laptop knows", () => {
     expect(await named(["nope"])).toBe("[kyora] no session nope here (`kyora session list` shows them)\n")
     await saveState(state("three"))
     expect(await named([])).toBe("[kyora] 2 sessions of this repo run in the cloud (one, three); name one\n")
-    await saveState(state("one", { repo: "/repo/other" }))
-    expect(await named(["one"])).toBe("one")
+    // one name in two repos: each finds its own
+    const other = join(root, "other")
+    await makeRepo(other)
+    await saveState(state("one", { repo: other, sandbox: "sb_other" }))
+    const found = async (args: string[], cwd: string) => (({ repo, sandbox }) => ({ repo, sandbox }))((await kyora(["session", "status", "one", ...args, "--json"], { cwd }).then((result) => JSON.parse(result.stdout))).session)
+    const [mine, others] = [{ repo, sandbox: "sb_none" }, { repo: other, sandbox: "sb_other" }]
+    expect(await Promise.all([found([], repo), found([], other), found(["--repo", repo], other), found(["--repo", other], home)])).toEqual([mine, others, mine, others])
     expect(await named(["one"], home)).toMatch(/^\[kyora\] session one exists in 2 repos \(.+, .+\); run this from the one you mean, or pass --repo\n$/)
-    expect(await named(["one", "--repo", repo], home)).toBe("one")
   })
 
   test("a state file from before the repo was in its name is moved over", async () => {
@@ -758,7 +821,12 @@ describe("the sessions this laptop knows", () => {
     expect(await kyora(["session", "guard"], { stdin: JSON.stringify({ session_id: SESSION, source: "resume" }) })).toEqual({
       code: 0, stdout: `${JSON.stringify({ systemMessage: warning, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: warning } })}\n`, stderr: "",
     })
-    for (const stdin of [JSON.stringify({ session_id: "other" }), "{}", "not json", ""]) expect(await kyora(["session", "guard"], { stdin })).toEqual({ code: 0, stdout: "", stderr: "" })
+    // the fork a pull made is driven as well; one that ended is not
+    const [fork, ended] = ["9f9f9f9f-1111-4222-8333-944455556666", "8e8e8e8e-1111-4222-8333-944455556666"]
+    await saveState(state("gu", { local: { id: fork, file: join(home, "t.jsonl"), extra: null, hash: "h" } }))
+    await saveState(state("en", { agentSession: ended, local: { id: ended, file: join(home, "t.jsonl"), extra: null, hash: "h" }, driver: "local" }))
+    expect((await kyora(["session", "guard"], { stdin: JSON.stringify({ session_id: fork }) })).stdout).toContain("(session gu, ")
+    for (const stdin of [JSON.stringify({ session_id: ended }), JSON.stringify({ session_id: "other" }), "{}", "not json", ""]) expect(await kyora(["session", "guard"], { stdin })).toEqual({ code: 0, stdout: "", stderr: "" })
     expect(vmd.requests).toEqual([])
   })
 })

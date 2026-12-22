@@ -19,6 +19,8 @@ export let vmd: FakeVmd
 /** every exec as the CLI asked for it */
 export let execs: ExecBody[]
 export let cloud: FakeSessions
+/** the laptop's path of the repo, by the sandbox it went to */
+let roots: Map<string, string>
 
 export interface Json {
   [key: string]: any
@@ -52,11 +54,20 @@ export function useSessions(kind: "platform" | "vmd" = "platform") {
     cloud = { calls: [], sessions: new Map(), checkpoints: new Map(), maxTtlSeconds: 8 * 3600, credentials: new Map(), returned: () => "", refuse: () => false }
     vmd = kind === "platform" ? await startFakePlatform({ respond: sessionRoutes, guest }) : await startFakeVmd({ guest })
     await write(home, ".keep", "")
-    await write(bin, ".keep", "")
+    roots = new Map()
+    // the laptop's own keychain and GitHub login are never asked
+    for (const name of ["security", "gh"]) await write(bin, name, "#!/bin/sh\nexit 1\n", 0o755)
     await vmPrograms()
   })
 
   afterEach(async () => {
+    // an agent has a process group of its own, which the fake doesn't know of
+    for (const id of vmd.sandboxes.keys()) {
+      const pid = /^pid=(\d+)$/m.exec(await readFile(vmSession(id, "status/state"), "utf8").catch(() => ""))?.[1]
+      try {
+        if (pid) process.kill(-Number(pid), "SIGKILL")
+      } catch {}
+    }
     await vmd.stop()
     await rm(root, { recursive: true, force: true })
   })
@@ -187,7 +198,9 @@ export async function slot(name: string, refresh: string): Promise<void> {
 
 /** a login kyora cloud's broker may use: what a session needs to start */
 export const linkLogin = (name = "work", change: Json = {}) =>
-  cloud.credentials.set(`claude/${name}`, { provider: "claude", name, kind: "oauth", fingerprint: "f", identity: {}, version: 1, cloudOwned: true, state: "ok", cooldownUntil: null, lastError: null, ...change })
+  cloud.credentials.set(`claude/${name}`, held({ provider: "claude", name, kind: "oauth", fingerprint: "f", identity: {}, version: 1, ...change }))
+
+const held = (login: Json): Json => ({ cloudOwned: true, state: "ok", cooldownUntil: null, lastError: null, uploadedAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z", ...login })
 
 // ── the VM ──────────────────────────────────────────────────────────────────
 
@@ -195,25 +208,32 @@ const vmBin = () => join(root, "vm-bin")
 export const vmHome = (id: string) => join(vmd.work(id), ".home")
 export const vmSession = (id: string, path = "") => join(vmd.sandboxes.get(id)!.root, "tmp", "kyora-session", path)
 
-/** what the VM's image has: an agent that finishes at once, and a sudo that lets the repo be mounted at the laptop's path */
+/** what the VM's image has: an agent that finishes at once, and a sudo that lets the repo be mounted at the laptop's path; never the host's own */
 async function vmPrograms(): Promise<void> {
   await agent("true")
   await program("sudo", "exit 0")
-  await program("mountpoint", "exit 1")
+  for (const name of ["mountpoint", "npm", "codex"]) await program(name, "exit 1")
 }
 
 export const program = (name: string, script: string) => write(vmBin(), name, `#!/bin/bash\n${script}\n`, 0o755)
 
-/** what the agent does in the VM, as a bash script; `$T` is its transcript */
+/** what the agent does in the VM, as a bash script; `$T` is its transcript, and `gate NAME` waits for the test to `open` it */
 export const agent = (script: string, version = VERSION) =>
-  program("claude", `if [ "$1" = --version ]; then echo "${version} (Claude Code)"; exit 0; fi\nT="$HOME/$KYORA_SESSION_FILE"\n${script}`)
+  program(
+    "claude",
+    `if [ "$1" = --version ]; then echo "${version} (Claude Code)"; exit 0; fi
+T="$HOME/$KYORA_SESSION_FILE"
+gate() { for _ in $(seq 900); do [ -d "${root}" ] || exit 1; [ -e "${root}/$1" ] && return; sleep 0.1; done; exit 1; }
+${script}`,
+  )
+export const open = (gate: string) => write(root, gate, "")
 
-/** the session's scripts run for real, in the fake sandbox's directories instead of /work and /tmp */
+/** whatever is sent runs for real, in the fake sandbox's directories instead of /work and /tmp, and finds the VM's programs before the host's */
 function guest(sandbox: { id: string; root: string; work: string }, body: ExecBody): ExecBody {
   execs.push(structuredClone(body))
-  if (body.cmd[3] !== "kyora-session-setup" && body.cmd[3] !== "kyora-session") return body
+  if (body.cmd[3] === "kyora-session-setup") roots.set(sandbox.id, body.cmd[4]!)
   const cwd = body.env?.KYORA_SESSION_CWD
-  const at = cwd === undefined ? undefined : [repo, "/work"].map((top) => (cwd === top || cwd.startsWith(`${top}/`) ? sandbox.work + cwd.slice(top.length) : null)).find(Boolean)
+  const at = cwd === undefined ? undefined : [roots.get(sandbox.id) ?? repo, "/work"].map((top) => (cwd === top || cwd.startsWith(`${top}/`) ? sandbox.work + cwd.slice(top.length) : null)).find(Boolean)
   return {
     ...body,
     env: {
@@ -291,41 +311,45 @@ async function sessionRoutes(request: Request, url: URL): Promise<Response | nul
   const match = /^\/v1\/sessions\/([^/]+)(\/end|\/checkpoint)?$/.exec(path)
   const session = match && cloud.sessions.get(match[1]!)
   if (!match || !session) return missing()
-  if (match[2] === "/checkpoint") {
+  const action = `${request.method} ${match[2] ?? ""}`
+  if (action === "GET /checkpoint") {
     const kept = cloud.checkpoints.get(session.id)
     return kept ? new Response(kept as BodyInit, { headers: { "content-type": "application/x-tar" } }) : missing()
   }
-  if (match[2] === "/end") {
+  if (action === "POST /end") {
     const destroyed = body!.destroy && vmd.sandboxes.has(session.sandboxId) ? [session.sandboxId as string] : []
     for (const id of destroyed) await fetch(`${vmd.url}/v1/sandboxes/${id}`, { method: "DELETE", headers: { authorization: request.headers.get("authorization")! } })
     Object.assign(session, { state: "ended", driver: "local", endedAt: new Date().toISOString() })
     return Response.json({ session, destroyed })
   }
-  if (request.method === "PATCH") Object.assign(session, body)
-  return Response.json(session)
+  if (action === "PATCH ") Object.assign(session, body)
+  return action === "PATCH " || action === "GET " ? Response.json(session) : notAllowed(request)
 }
 
+const notAllowed = (request: Request) => Response.json({ error: "method_not_allowed", message: `${request.method} ${request.url}` }, { status: 405 })
+
 function credentialRoutes(request: Request, path: string, body: Json | null): Response | null {
-  if (path === "/v1/credentials") return Response.json({ credentials: [...cloud.credentials.values()].map(({ credential: _secret, ...view }) => view) })
+  if (path === "/v1/credentials" && request.method === "GET") return Response.json({ credentials: [...cloud.credentials.values()].map(({ credential: _secret, ...view }) => view) })
   const match = /^\/v1\/credentials\/([^/]+\/[^/]+?)(\/return)?$/.exec(path)
   if (!match) return null
   const key = match[1]!
-  const held = cloud.credentials.get(key)
-  if (request.method === "PUT") {
+  const now = cloud.credentials.get(key)
+  const action = `${request.method} ${match[2] ?? ""}`
+  if (action === "PUT ") {
     if (cloud.refuse(key)) return Response.json({ error: "credential_owned", message: `kyora cloud's broker owns ${key}` }, { status: 409 })
     const [provider, name] = key.split("/")
-    const stored = { provider, name, kind: body!.kind, fingerprint: body!.fingerprint, identity: body!.identity, version: (held?.version ?? 0) + 1, cloudOwned: true, state: "ok", cooldownUntil: null, lastError: null, credential: body!.credential }
+    const stored = held({ provider, name, kind: body!.kind, fingerprint: body!.fingerprint, identity: body!.identity, version: (now?.version ?? 0) + 1, credential: body!.credential })
     cloud.credentials.set(key, stored)
     const { credential: _secret, ...view } = stored
     return Response.json(view)
   }
-  if (!held) return null
-  if (request.method === "DELETE") {
+  if (!now) return null
+  if (action === "DELETE ") {
     cloud.credentials.delete(key)
     return new Response(null, { status: 204 })
   }
-  if (!match[2]) return null
-  held.cloudOwned = false
-  const { credential: _secret, ...view } = held
+  if (action !== "POST /return") return notAllowed(request)
+  now.cloudOwned = false
+  const { credential: _secret, ...view } = now
   return Response.json({ credential: view, value: cloud.returned(key) })
 }
