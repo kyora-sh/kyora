@@ -15,8 +15,6 @@ path = "src/main.rs"
 
 [dependencies]
 flate2 = "1"
-futures.workspace = true
-kyora = { path = "../../sdk/rust" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }

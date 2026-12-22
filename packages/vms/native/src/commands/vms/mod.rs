@@ -198,6 +198,7 @@ fn flags(verb: &str) -> Option<&'static [&'static [&'static str]]> {
 }
 
 /// one parsed `kyora vms <verb> …`
+#[expect(dead_code, reason = "read by the commands that are not native yet")]
 pub struct Ctx {
     /// the verb, with its aliases resolved
     pub verb: String,

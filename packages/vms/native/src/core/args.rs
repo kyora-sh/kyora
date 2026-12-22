@@ -50,6 +50,10 @@ impl Opt {
 #[derive(Debug, Default)]
 pub struct Values(Vec<(&'static str, Vec<String>)>);
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the commands that are not native yet")
+)]
 impl Values {
     pub fn has(&self, name: &str) -> bool {
         self.0.iter().any(|(given, _)| *given == name)
@@ -344,6 +348,11 @@ mod tests {
         assert_eq!(
             given(&["a", "--", "-b", "--json"]),
             (vec![], values(&["a", "-b", "--json"]))
+        );
+        let parsed = run(&["-e", "A=1", "-e", "B=2"]).unwrap().values;
+        assert_eq!(
+            (parsed.text("env"), parsed.list("env").map(<[String]>::len)),
+            (Some("B=2"), Some(2))
         );
         assert_eq!(given(&["-h-x"]), (vec![("help", vec![])], values(&["-x"])));
     }
