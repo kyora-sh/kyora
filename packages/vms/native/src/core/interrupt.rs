@@ -35,7 +35,11 @@ impl Interrupt {
                 }
             }
         });
-        Self { token, code, listener }
+        Self {
+            token,
+            code,
+            listener,
+        }
     }
 
     pub fn token(&self) -> &CancellationToken {
@@ -68,7 +72,9 @@ impl Signals {
         Self {
             interrupt: signal(SignalKind::interrupt()).ok(),
             terminate: signal(SignalKind::terminate()).ok(),
-            hangup: (!hangup_ignored()).then(|| signal(SignalKind::hangup()).ok()).flatten(),
+            hangup: (!hangup_ignored())
+                .then(|| signal(SignalKind::hangup()).ok())
+                .flatten(),
         }
     }
 
@@ -87,12 +93,19 @@ impl Signals {
     }
 }
 
-/// whether `nohup` started us, asked once: a listener of ours replaces the disposition it left
+/// whether `nohup` started us: asked once, before a listener of ours replaces the disposition it left
 #[cfg(unix)]
+#[allow(unsafe_code)]
 pub fn hangup_ignored() -> bool {
-    use nix::sys::signal::{SigHandler, Signal};
     static IGNORED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IGNORED.get_or_init(|| super::sys::disposition(Signal::SIGHUP).is_some_and(|handler| handler == SigHandler::SigIgn))
+    *IGNORED.get_or_init(|| {
+        let mut action = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+        // SAFETY: a null new action only reads the current one into `action`
+        unsafe {
+            libc::sigaction(libc::SIGHUP, std::ptr::null(), action.as_mut_ptr()) == 0
+                && action.assume_init().sa_sigaction == libc::SIG_IGN
+        }
+    })
 }
 
 #[cfg(windows)]

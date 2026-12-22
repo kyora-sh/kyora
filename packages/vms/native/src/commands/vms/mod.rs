@@ -1,5 +1,6 @@
 mod basic;
 mod exec;
+pub mod options;
 mod run;
 pub mod sandbox;
 mod shell;
@@ -7,8 +8,10 @@ mod transfer;
 
 use super::{account, help, images};
 use crate::core::args::{self, Opt, Values, flag, text};
+use crate::core::client::Api;
+use crate::core::config::{self, Config};
 use crate::core::names::sandbox_args;
-use crate::core::output::{Error, Result};
+use crate::core::output::{Error, Result, note};
 use std::io::{IsTerminal, stdin, stdout};
 
 const OPTIONS: &[Opt] = &[
@@ -198,7 +201,6 @@ fn flags(verb: &str) -> Option<&'static [&'static [&'static str]]> {
 }
 
 /// one parsed `kyora vms <verb> …`
-#[expect(dead_code, reason = "read by the commands that are not native yet")]
 pub struct Ctx {
     /// the verb, with its aliases resolved
     pub verb: String,
@@ -209,6 +211,14 @@ pub struct Ctx {
     pub json: bool,
     /// `kyora vms` alone in a terminal, which lists the sandboxes
     pub bare: bool,
+    pub config: Config,
+    pub api: Api,
+}
+
+impl Ctx {
+    pub fn positionals<const N: usize>(&self) -> [Option<&str>; N] {
+        std::array::from_fn(|at| self.positionals.get(at).map(String::as_str))
+    }
 }
 
 pub fn usage(message: impl Into<String>) -> Error {
@@ -271,6 +281,15 @@ pub async fn main(args: &[String]) -> Result<i32> {
         return Err(usage(format!("{verb} takes no command after --")));
     }
 
+    if verb == "completion" {
+        return sandbox::completion(&positionals).await;
+    }
+    let config = config::load()?;
+    if bare && config.key.is_none() {
+        help::vms()?;
+        note("run kyora vms login to get started");
+        return Ok(0);
+    }
     let ctx = Ctx {
         verb: verb.to_owned(),
         json: values.has("json"),
@@ -278,6 +297,8 @@ pub async fn main(args: &[String]) -> Result<i32> {
         positionals,
         tail,
         bare,
+        api: Api::new(&config),
+        config,
     };
     match verb {
         "run" => run::run(&ctx).await,
@@ -296,7 +317,7 @@ pub async fn main(args: &[String]) -> Result<i32> {
         "health" => basic::health(&ctx).await,
         "nodes" => basic::nodes(&ctx).await,
         "regions" => basic::regions(&ctx).await,
-        "usage" => basic::usage(&ctx).await,
+        "usage" => basic::usage_report(&ctx).await,
         "login" => account::login(&ctx).await,
         "logout" => account::logout(&ctx).await,
         "whoami" => account::whoami(&ctx).await,
@@ -312,7 +333,6 @@ pub async fn main(args: &[String]) -> Result<i32> {
         "desktop" => sandbox::desktop(&ctx).await,
         "screenshot" => sandbox::screenshot(&ctx).await,
         "computer" => sandbox::computer(&ctx).await,
-        "completion" => sandbox::completion(&ctx).await,
         "__complete" => sandbox::complete(&ctx).await,
         _ => Err(unknown()),
     }

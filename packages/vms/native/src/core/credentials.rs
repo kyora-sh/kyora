@@ -29,18 +29,27 @@ pub fn text<'a>(entry: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
 }
 
 pub fn orgs(login: &Login) -> Map<String, Value> {
-    login.get("orgs").and_then(Value::as_object).cloned().unwrap_or_default()
+    login
+        .get("orgs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn is_org(entry: &Value) -> bool {
-    entry.as_object().is_some_and(|entry| text(entry, "token").is_some() && entry.get("login").is_some_and(Value::is_string))
+    entry.as_object().is_some_and(|entry| {
+        text(entry, "token").is_some() && entry.get("login").is_some_and(Value::is_string)
+    })
 }
 
 /// the token a login means: the org in use when its token is stored, else the personal one
 pub fn active(login: &Login) -> Option<Active<'_>> {
     let org = text(login, "use").and_then(|name| login.get("orgs")?.get(name)?.as_object());
     if let Some(org) = org {
-        return Some(Active { token: text(org, "token")?, org: text(org, "login") });
+        return Some(Active {
+            token: text(org, "token")?,
+            org: text(org, "login"),
+        });
     }
     text(login, "token").map(|token| Active { token, org: None })
 }
@@ -88,7 +97,9 @@ impl Store {
             Ok(Value::Object(logins)) => Ok(logins),
             Ok(_) => Ok(Map::new()),
             Err(_) => {
-                note(format_args!("ignoring {self}: it is not valid JSON (`kyora vms login` writes a fresh one)"));
+                note(format_args!(
+                    "ignoring {self}: it is not valid JSON (`kyora vms login` writes a fresh one)"
+                ));
                 Ok(Map::new())
             }
         }
@@ -98,12 +109,22 @@ impl Store {
         let logins = self.read()?;
         for origin in login_origins(url) {
             if let Some(stored) = logins.get(&origin).and_then(readable) {
-                return Ok(Found { origin, stored: Some(stored) });
+                return Ok(Found {
+                    origin,
+                    stored: Some(stored),
+                });
             }
         }
         // a new kyora cloud login goes where every version of the CLI looks for it
         let origin = origin_of(url);
-        Ok(Found { origin: if is_cloud(&origin) { LEGACY_CLOUD_URL.into() } else { origin }, stored: None })
+        Ok(Found {
+            origin: if is_cloud(&origin) {
+                LEGACY_CLOUD_URL.into()
+            } else {
+                origin
+            },
+            stored: None,
+        })
     }
 
     pub fn save(&self, origin: &str, login: Login) -> Result<()> {
@@ -135,14 +156,20 @@ impl Store {
         if logins.is_empty() {
             return Ok(fs::remove_file(&self.0)?);
         }
-        let temp = dir.join(format!(".credentials.{}.{}.tmp", std::process::id(), super::units::now_ms()));
+        let temp = dir.join(format!(
+            ".credentials.{}.{}.tmp",
+            std::process::id(),
+            super::units::now_ms()
+        ));
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&temp)?;
         let text = serde_json::to_string_pretty(logins).unwrap_or_default();
-        let written = file.write_all(format!("{text}\n").as_bytes()).and_then(|()| fs::rename(&temp, &self.0));
+        let written = file
+            .write_all(format!("{text}\n").as_bytes())
+            .and_then(|()| fs::rename(&temp, &self.0));
         if written.is_err() {
             let _ = fs::remove_file(&temp);
         }
@@ -158,9 +185,14 @@ impl fmt::Display for Store {
 
 /// `login` without the tokens known to be another person's
 pub fn tokens_of(login: Login, person: Option<&str>) -> Login {
-    let known = |name: Option<&str>| name.filter(|name| *name != "?" && !name.is_empty()).map(str::to_lowercase);
+    let known = |name: Option<&str>| {
+        name.filter(|name| *name != "?" && !name.is_empty())
+            .map(str::to_lowercase)
+    };
     let person_known = known(person);
-    let other = |name: Option<&str>| known(name).is_some_and(|name| person_known.as_ref().is_some_and(|person| *person != name));
+    let other = |name: Option<&str>| {
+        known(name).is_some_and(|name| person_known.as_ref().is_some_and(|person| *person != name))
+    };
     let mut kept = login;
     let mut mine = orgs(&kept);
     mine.retain(|_, org| !other(org.get("actor").and_then(Value::as_str)));

@@ -45,11 +45,36 @@ pub fn print_json(value: &impl Serialize) {
 pub fn table(rows: &[Vec<String>]) {
     let width = |cell: &str| cell.encode_utf16().count();
     let columns = rows.first().map_or(0, Vec::len);
-    let widths: Vec<usize> = (0..columns).map(|column| rows.iter().map(|row| width(&row[column])).max().unwrap_or(0)).collect();
+    let widths: Vec<usize> = (0..columns)
+        .map(|column| {
+            rows.iter()
+                .map(|row| width(&row[column]))
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
     for row in rows {
-        let cells: Vec<String> = row.iter().zip(&widths).map(|(cell, most)| format!("{cell}{}", " ".repeat(most - width(cell)))).collect();
+        let cells: Vec<String> = row
+            .iter()
+            .zip(&widths)
+            .map(|(cell, most)| format!("{cell}{}", " ".repeat(most - width(cell))))
+            .collect();
         println(cells.join("  ").trim_end());
     }
+}
+
+/// one line from the terminal, the question on stderr; an end of input is an empty answer
+pub async fn prompt(question: &str) -> Result<String> {
+    let _ = write!(io::stderr(), "{question}");
+    let answer = tokio::task::spawn_blocking(|| {
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer).map(|_| answer)
+    });
+    Ok(answer
+        .await
+        .unwrap_or_else(|error| Err(io::Error::other(error)))?
+        .trim()
+        .to_owned())
 }
 
 #[derive(Debug)]
@@ -95,7 +120,14 @@ impl Error {
     }
 
     pub fn exit_code(&self) -> i32 {
-        if self.api().is_some_and(|error| error.is("image_unavailable")) { IMAGE_UNAVAILABLE } else { FAILED }
+        if self
+            .api()
+            .is_some_and(|error| error.is("image_unavailable"))
+        {
+            IMAGE_UNAVAILABLE
+        } else {
+            FAILED
+        }
     }
 
     pub fn report(&self) {

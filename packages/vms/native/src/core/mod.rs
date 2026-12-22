@@ -1,9 +1,13 @@
 pub mod args;
+pub mod browser;
 pub mod client;
 pub mod config;
 pub mod credentials;
+pub mod desktop;
 pub mod interrupt;
 pub mod names;
+pub mod net;
 pub mod output;
+pub mod sandboxes;
 pub mod units;
 pub mod update;

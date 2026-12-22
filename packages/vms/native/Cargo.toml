@@ -15,12 +15,22 @@ path = "src/main.rs"
 
 [dependencies]
 flate2 = "1"
+futures.workspace = true
+gethostname = "1"
+httpdate = "1"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+psl = "2"
 reqwest.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
 tokio.workspace = true
+tokio-util.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }

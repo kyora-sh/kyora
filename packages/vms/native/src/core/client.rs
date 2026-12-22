@@ -41,12 +41,19 @@ pub struct ApiError {
     pub retryable: Option<bool>,
     /// the failed connection's errno name, as Node reports it
     pub transport: Option<&'static str>,
+    /// an answer began and broke off
+    pub partial: bool,
     pub body: Option<Value>,
 }
 
 impl ApiError {
     pub fn new(message: impl Into<String>, status: u16, code: Option<&str>) -> Self {
-        Self { message: message.into(), status, code: code.map(str::to_owned), ..Self::default() }
+        Self {
+            message: message.into(),
+            status,
+            code: code.map(str::to_owned),
+            ..Self::default()
+        }
     }
 
     pub fn is(&self, code: &str) -> bool {
@@ -65,7 +72,11 @@ impl ApiError {
 
     /// worth asking again: nothing answered, or something in front of kyora cloud did
     pub fn is_transient(&self) -> bool {
-        !self.is_final() && (matches!(self.status, 0 | 502 | 504) || (self.status >= 500 && self.code.is_none()) || self.is("internal") || self.is_reset())
+        !self.is_final()
+            && (matches!(self.status, 0 | 502 | 504)
+                || (self.status >= 500 && self.code.is_none())
+                || self.is("internal")
+                || self.is_reset())
     }
 }
 
@@ -81,7 +92,9 @@ pub fn ended_in_words(ended: Option<&str>, cause: Option<&str>) -> Option<&'stat
         "deleted" if ended == Some("idle") => "its idle timeout (idleSeconds) ran out",
         "deleted" if matches!(ended, Some("deleted" | "destroyed")) => "it was deleted",
         "expired" => "its lifetime (ttlSeconds) ran out",
-        "reaped" => "its machine stopped it: an idle timeout, or the machine ran out of memory or restarted",
+        "reaped" => {
+            "its machine stopped it: an idle timeout, or the machine ran out of memory or restarted"
+        }
         "lost" => "its machine was lost, and what ran in it with it",
         "revoked" => "its machine was taken out of service",
         "evicted" => "its machine was needed for another sandbox",
@@ -91,7 +104,13 @@ pub fn ended_in_words(ended: Option<&str>, cause: Option<&str>) -> Option<&'stat
 }
 
 /// what an agent reading the error should do next
-fn hint(kind: Kind, action: &str, status: u16, code: Option<&str>, is_final: bool) -> Option<&'static str> {
+fn hint(
+    kind: Kind,
+    action: &str,
+    status: u16,
+    code: Option<&str>,
+    is_final: bool,
+) -> Option<&'static str> {
     const SNAPSHOT_QUOTA: &str = "delete snapshots you no longer need: `kyora vms snapshot ls`, then `kyora vms snapshot rm <snap>`";
     let code = code.unwrap_or_default();
     // these refusals say themselves what to do; a status's hint would mislead
@@ -100,27 +119,49 @@ fn hint(kind: Kind, action: &str, status: u16, code: Option<&str>, is_final: boo
     }
     let platform = kind == Kind::Platform;
     let by_code = match code {
-        "image_unavailable" if platform => "`kyora vms images` shows availability; choose an available region or ask an admin to build the profile",
+        "image_unavailable" if platform => {
+            "`kyora vms images` shows availability; choose an available region or ask an admin to build the profile"
+        }
         "image_unavailable" => "build this profile on the host before retrying",
         "quota_exceeded" if action.starts_with("snapshot ") => SNAPSHOT_QUOTA,
-        "unschedulable" if platform => "the requested size exceeds available capacity, so waiting would not help; ask for less (--cpus, --memory, --disk)",
-        "queue_limit" if platform => "you already have that many creates waiting for capacity; let them finish or stop some",
+        "unschedulable" if platform => {
+            "the requested size exceeds available capacity, so waiting would not help; ask for less (--cpus, --memory, --disk)"
+        }
+        "queue_limit" if platform => {
+            "you already have that many creates waiting for capacity; let them finish or stop some"
+        }
         "queue_full" if platform => "the queue for capacity is full; retry in a minute",
         "region_unavailable" if platform => {
             "capacity is unavailable in that region; `kyora vms regions` lists the regions; --region global uses capacity in any region"
         }
         "unknown_region" if platform => "`kyora vms regions` lists the regions there are",
-        "region_conflict" if platform => "a create pinned to a machine runs in that machine's region; leave out --region",
-        "macos_not_enabled" | "windows_not_enabled" if platform => "leave out --os for a Linux sandbox",
-        "exec_limit" => "the sandbox has reached its concurrent exec limit; wait for a command to finish or cancel it",
-        "sandbox_limit" => "you are at your limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`",
+        "region_conflict" if platform => {
+            "a create pinned to a machine runs in that machine's region; leave out --region"
+        }
+        "macos_not_enabled" | "windows_not_enabled" if platform => {
+            "leave out --os for a Linux sandbox"
+        }
+        "exec_limit" => {
+            "the sandbox has reached its concurrent exec limit; wait for a command to finish or cancel it"
+        }
+        "sandbox_limit" => {
+            "you are at your limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`"
+        }
         "rate_limited" => return None,
-        "share_disabled" => "sharing is fixed when a sandbox is created (--no-share), and its snapshots and session sandboxes keep it",
+        "share_disabled" => {
+            "sharing is fixed when a sandbox is created (--no-share), and its snapshots and session sandboxes keep it"
+        }
         "vmd_update_required" => "update the machine software, then retry",
         "snapshot_quota" => SNAPSHOT_QUOTA,
-        "full_snapshots_not_allowed" => "take a filesystem snapshot (leave out --full), or ask an admin to allow full snapshots",
-        "snapshot_busy" => "a snapshot of that sandbox is being taken; `kyora vms snapshot ls` shows when it is done",
-        "snapshot_not_ready" => "the snapshot is still being taken; `kyora vms snapshot show <snap>` shows when it is ready",
+        "full_snapshots_not_allowed" => {
+            "take a filesystem snapshot (leave out --full), or ask an admin to allow full snapshots"
+        }
+        "snapshot_busy" => {
+            "a snapshot of that sandbox is being taken; `kyora vms snapshot ls` shows when it is done"
+        }
+        "snapshot_not_ready" => {
+            "the snapshot is still being taken; `kyora vms snapshot show <snap>` shows when it is ready"
+        }
         _ => "",
     };
     if !by_code.is_empty() {
@@ -130,17 +171,35 @@ fn hint(kind: Kind, action: &str, status: u16, code: Option<&str>, is_final: boo
         return None;
     }
     Some(match (kind, status) {
-        (Kind::Vmd, 401) => "the API key was not accepted; check KYORA_VMS_KEY or ~/.config/kyora-vms/env",
-        (Kind::Vmd, 403) => "this key is not allowed to do that (--network open needs a key with allowOpenNetwork)",
+        (Kind::Vmd, 401) => {
+            "the API key was not accepted; check KYORA_VMS_KEY or ~/.config/kyora-vms/env"
+        }
+        (Kind::Vmd, 403) => {
+            "this key is not allowed to do that (--network open needs a key with allowOpenNetwork)"
+        }
         (Kind::Vmd, 409) => "the sandbox is already running a command; it takes one exec at a time",
-        (Kind::Vmd, 413) => "that is over this key's upload limit; keep build output and caches out of the upload (.gitignore them) or push less",
-        (Kind::Vmd, 429) => "this key is at its limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`",
+        (Kind::Vmd, 413) => {
+            "that is over this key's upload limit; keep build output and caches out of the upload (.gitignore them) or push less"
+        }
+        (Kind::Vmd, 429) => {
+            "this key is at its limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`"
+        }
         (Kind::Vmd, 503) => "the host is out of capacity or restarting; retry in a minute",
-        (Kind::Platform, 401) => "a KYORA_TOKEN or KYORA_VMS_KEY that is set comes before a stored login",
-        (Kind::Platform, 403) => "this account may not do that (--network open is for admins; an admin grants vms access)",
-        (Kind::Platform, 409) => "the sandbox is busy with an exclusive operation or still starting; older sandboxes take one exec at a time",
-        (Kind::Platform, 429) => "you are at your limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`",
-        (Kind::Platform, 503) => "no capacity is available for that right now; `kyora vms regions` shows the room in each region; ask for less or retry later",
+        (Kind::Platform, 401) => {
+            "a KYORA_TOKEN or KYORA_VMS_KEY that is set comes before a stored login"
+        }
+        (Kind::Platform, 403) => {
+            "this account may not do that (--network open is for admins; an admin grants vms access)"
+        }
+        (Kind::Platform, 409) => {
+            "the sandbox is busy with an exclusive operation or still starting; older sandboxes take one exec at a time"
+        }
+        (Kind::Platform, 429) => {
+            "you are at your limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`"
+        }
+        (Kind::Platform, 503) => {
+            "no capacity is available for that right now; `kyora vms regions` shows the room in each region; ask for less or retry later"
+        }
         _ => return None,
     })
 }
@@ -151,36 +210,63 @@ fn retry_after_ms(headers: &HeaderMap) -> Option<u64> {
         return (seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1000.0).round() as u64);
     }
     let at = httpdate::parse_http_date(value).ok()?;
-    Some(at.duration_since(std::time::SystemTime::now()).unwrap_or_default().as_millis() as u64)
+    Some(
+        at.duration_since(std::time::SystemTime::now())
+            .unwrap_or_default()
+            .as_millis() as u64,
+    )
 }
 
 /// the error an answer stands for, as the API words it, with the hint for it
 pub async fn api_error(action: &str, response: Response, kind: Kind, hints: bool) -> ApiError {
     let status = response.status().as_u16();
     let after = retry_after_ms(response.headers());
-    let text = response.bytes().await.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
-    let mut error = ApiError { status, retry_after_ms: after, ..ApiError::default() };
+    let text = response
+        .bytes()
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let mut error = ApiError {
+        status,
+        retry_after_ms: after,
+        ..ApiError::default()
+    };
     let mut message = None;
     if let Ok(body) = serde_json::from_str::<Value>(&text) {
         let field = |name: &str| body.get(name).and_then(Value::as_str);
         error.code = field("error").map(str::to_owned);
         if status == 404 {
-            error.ended = field("ended").filter(|ended| !ended.is_empty()).map(str::to_owned);
-            error.ended_cause = field("endedCause").filter(|cause| !cause.is_empty()).map(str::to_owned);
+            error.ended = field("ended")
+                .filter(|ended| !ended.is_empty())
+                .map(str::to_owned);
+            error.ended_cause = field("endedCause")
+                .filter(|cause| !cause.is_empty())
+                .map(str::to_owned);
         }
         error.retryable = body.get("retryable").and_then(Value::as_bool);
         message = field("message").or(field("error")).map(str::to_owned);
         if let Some(message) = message.as_mut().filter(|message| !message.is_empty()) {
-            if let Some(words) = ended_in_words(error.ended.as_deref(), error.ended_cause.as_deref()) {
+            if let Some(words) =
+                ended_in_words(error.ended.as_deref(), error.ended_cause.as_deref())
+            {
                 message.push_str(&format!(": {words}"));
             }
             // the line in kyora cloud's logs that says what happened
-            let is_ref = |id: &&str| (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+            let is_ref = |id: &&str| {
+                (1..=64).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            };
             if let Some(id) = field("ref").filter(is_ref) {
                 message.push_str(&format!(" (ref {id})"));
             }
         }
-        if let Some(ms) = body.get("retryAfterMs").and_then(Value::as_f64).filter(|ms| *ms >= 0.0) {
+        if let Some(ms) = body
+            .get("retryAfterMs")
+            .and_then(Value::as_f64)
+            .filter(|ms| *ms >= 0.0)
+        {
             error.retry_after_ms = Some(ms.round() as u64);
         }
         error.body = Some(body);
@@ -189,8 +275,21 @@ pub async fn api_error(action: &str, response: Response, kind: Kind, hints: bool
         message = Some(text.trim().chars().take(200).collect());
     }
     let message = message.unwrap_or_else(|| format!("the server request failed (HTTP {status})"));
-    let hint = if hints { hint(kind, action, status, error.code.as_deref(), error.is_final()) } else { None };
-    error.message = format!("{action}: {message}{}", hint.map(|hint| format!("; {hint}")).unwrap_or_default());
+    let hint = if hints {
+        hint(
+            kind,
+            action,
+            status,
+            error.code.as_deref(),
+            error.is_final(),
+        )
+    } else {
+        None
+    };
+    error.message = format!(
+        "{action}: {message}{}",
+        hint.map(|hint| format!("; {hint}")).unwrap_or_default()
+    );
     error
 }
 
@@ -202,7 +301,9 @@ pub fn transport_code(error: &(dyn std::error::Error + 'static)) -> Option<&'sta
         if let Some(io) = error.downcast_ref::<std::io::Error>() {
             let code = match io.kind() {
                 ErrorKind::ConnectionRefused => "ECONNREFUSED",
-                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof => "ECONNRESET",
+                ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::UnexpectedEof => "ECONNRESET",
                 ErrorKind::BrokenPipe => "EPIPE",
                 ErrorKind::TimedOut => "ETIMEDOUT",
                 ErrorKind::NetworkUnreachable => "ENETUNREACH",
@@ -222,7 +323,13 @@ pub fn transport_code(error: &(dyn std::error::Error + 'static)) -> Option<&'sta
     if said(&["dns error", "failed to lookup address"]) {
         return Some("ENOTFOUND");
     }
-    said(&["connection closed before message completed", "error reading a body from connection", "connection error", "end of file before message length"]).then_some("ECONNRESET")
+    said(&[
+        "connection closed before message completed",
+        "error reading a body from connection",
+        "connection error",
+        "end of file before message length",
+    ])
+    .then_some("ECONNRESET")
 }
 
 /// what went wrong, without the URL: the innermost error says it
@@ -236,8 +343,15 @@ fn detail(error: &(dyn std::error::Error + 'static)) -> String {
 
 /// a body that broke off or was not JSON
 fn unread(action: &str, error: reqwest::Error) -> ApiError {
-    let message = format!("{action}: the answer could not be read ({})", detail(&error));
-    ApiError { transport: transport_code(&error), ..ApiError::new(message, 0, None) }
+    let message = format!(
+        "{action}: the answer could not be read ({})",
+        detail(&error)
+    );
+    ApiError {
+        transport: transport_code(&error),
+        partial: true,
+        ..ApiError::new(message, 0, None)
+    }
 }
 
 /// percent-encoded as encodeURIComponent does
@@ -245,7 +359,18 @@ pub fn encode(part: &str) -> String {
     let mut encoded = String::new();
     for byte in part.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => encoded.push(byte as char),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => encoded.push(byte as char),
             _ => encoded.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -282,8 +407,14 @@ pub struct Api {
 
 fn http(reuse: bool) -> reqwest::Client {
     // a redirect would carry the bearer key to wherever it points
-    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).user_agent(concat!("kyora-vms/", env!("CARGO_PKG_VERSION")));
-    let builder = if reuse { builder } else { builder.pool_max_idle_per_host(0) };
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("kyora-vms/", env!("CARGO_PKG_VERSION")));
+    let builder = if reuse {
+        builder
+    } else {
+        builder.pool_max_idle_per_host(0)
+    };
     builder.build().unwrap_or_default()
 }
 
@@ -309,7 +440,11 @@ impl Api {
 
     /// which server this is when that is clear without asking, from the key's prefix or the default URL
     fn guess(&self) -> Option<Kind> {
-        if let Some(kind) = *self.detected.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        if let Some(kind) = *self
+            .detected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
             return Some(kind);
         }
         match self.key.as_deref() {
@@ -332,10 +467,26 @@ impl Api {
         self.health_with(|request| request).await
     }
 
-    pub async fn health_with<'a>(&'a self, change: impl FnOnce(Request<'a>) -> Request<'a>) -> Result<Value> {
-        let health: Value = change(self.request("health", Method::GET, "/v1/health").no_auth().timeout(SHORT)).json().await?;
-        let kind = if health["version"] == "kyora-cloud" { Kind::Platform } else { Kind::Vmd };
-        *self.detected.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(kind);
+    pub async fn health_with<'a>(
+        &'a self,
+        change: impl FnOnce(Request<'a>) -> Request<'a>,
+    ) -> Result<Value> {
+        let health: Value = change(
+            self.request("health", Method::GET, "/v1/health")
+                .no_auth()
+                .timeout(SHORT),
+        )
+        .json()
+        .await?;
+        let kind = if health["version"] == "kyora-cloud" {
+            Kind::Platform
+        } else {
+            Kind::Vmd
+        };
+        *self
+            .detected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(kind);
         Ok(health)
     }
 
@@ -348,7 +499,12 @@ impl Api {
     }
 
     /// One request; `action` opens every error message. A GET or HEAD answered `503 do_reset` is asked again, a write never.
-    pub fn request<'a>(&'a self, action: impl Into<String>, method: Method, path: impl Into<String>) -> Request<'a> {
+    pub fn request<'a>(
+        &'a self,
+        action: impl Into<String>,
+        method: Method,
+        path: impl Into<String>,
+    ) -> Request<'a> {
         let retry_reset = method == Method::GET || method == Method::HEAD;
         Request {
             api: self,
@@ -454,7 +610,10 @@ impl<'a> Request<'a> {
     pub async fn json<T: DeserializeOwned>(self) -> Result<T> {
         let action = self.action.clone();
         let response = self.send().await?;
-        Ok(response.json().await.map_err(|error| unread(&action, error))?)
+        Ok(response
+            .json()
+            .await
+            .map_err(|error| unread(&action, error))?)
     }
 
     pub async fn send(mut self) -> Result<Response> {
@@ -463,7 +622,13 @@ impl<'a> Request<'a> {
         }
         let mut deadline: Option<Instant> = None;
         for attempt in 1.. {
-            let late = || Error::from(ApiError::new(format!("{}: reset retry deadline exceeded", self.action), 0, None));
+            let late = || {
+                Error::from(ApiError::new(
+                    format!("{}: reset retry deadline exceeded", self.action),
+                    0,
+                    None,
+                ))
+            };
             let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
             if left.is_some_and(|left| left.is_zero()) {
                 return Err(late());
@@ -485,13 +650,24 @@ impl<'a> Request<'a> {
     async fn send_once(&mut self, left: Option<Duration>) -> Result<Response> {
         let api = self.api;
         let action = &self.action;
-        let client = if self.fresh { api.fresh.get_or_init(|| http(false)) } else { &api.http };
+        let client = if self.fresh {
+            api.fresh.get_or_init(|| http(false))
+        } else {
+            &api.http
+        };
         let mut request = client.request(self.method.clone(), format!("{}{}", api.url, self.path));
         for (name, value) in &self.headers {
             request = request.header(*name, value);
         }
         if self.auth {
-            let Some(key) = &api.key else { return Err(ApiError::new(format!("{action}: {}", api.missing_key().await), 0, None).into()) };
+            let Some(key) = &api.key else {
+                return Err(ApiError::new(
+                    format!("{action}: {}", api.missing_key().await),
+                    0,
+                    None,
+                )
+                .into());
+            };
             request = request.bearer_auth(key);
         }
         if let Some(json) = &self.json {
@@ -509,7 +685,9 @@ impl<'a> Request<'a> {
 
         let answer = async {
             match self.headers_timeout {
-                Some(limit) => tokio::time::timeout(limit, request.send()).await.map_err(|_| limit),
+                Some(limit) => tokio::time::timeout(limit, request.send())
+                    .await
+                    .map_err(|_| limit),
                 None => Ok(request.send().await),
             }
         };
@@ -525,24 +703,50 @@ impl<'a> Request<'a> {
                 api.answered.store(true, Ordering::Relaxed);
                 return self.check(response).await;
             }
-            Ok(Err(error)) if error.is_timeout() => (format!("no answer after {}s", timeout.unwrap_or_default().as_secs_f64()), None),
+            Ok(Err(error)) if error.is_timeout() => (
+                format!(
+                    "no answer after {}s",
+                    timeout.unwrap_or_default().as_secs_f64()
+                ),
+                None,
+            ),
             Err(limit) => (format!("no answer after {}s", limit.as_secs_f64()), None),
             Ok(Err(error)) => (detail(&error), transport_code(&error)),
         };
-        Err(ApiError { transport, ..ApiError::new(format!("{action}: can't reach {} ({detail})", api.url), 0, None) }.into())
+        Err(ApiError {
+            transport,
+            ..ApiError::new(
+                format!("{action}: can't reach {} ({detail})", api.url),
+                0,
+                None,
+            )
+        }
+        .into())
     }
 
     async fn check(&self, response: Response) -> Result<Response> {
         let status = response.status();
         if status.is_redirection() {
-            let to = response.headers().get("location").map_or("?".into(), |to| String::from_utf8_lossy(to.as_bytes()).into_owned());
-            let message = format!("{}: {} redirected to {to}; check KYORA_VMS_URL", self.action, self.api.url);
+            let to = response.headers().get("location").map_or("?".into(), |to| {
+                String::from_utf8_lossy(to.as_bytes()).into_owned()
+            });
+            let message = format!(
+                "{}: {} redirected to {to}; check KYORA_VMS_URL",
+                self.action, self.api.url
+            );
             return Err(ApiError::new(message, status.as_u16(), None).into());
         }
         if status.is_success() || self.accept.contains(&status.as_u16()) {
             return Ok(response);
         }
-        Err(api_error(&self.action, response, self.api.guess().unwrap_or(Kind::Vmd), self.hints).await.into())
+        Err(api_error(
+            &self.action,
+            response,
+            self.api.guess().unwrap_or(Kind::Vmd),
+            self.hints,
+        )
+        .await
+        .into())
     }
 }
 
@@ -551,10 +755,14 @@ pub async fn read_json(action: &str, response: Response) -> Result<Value> {
     if response.status() == StatusCode::NO_CONTENT {
         return Ok(Value::Null);
     }
-    Ok(response.json().await.map_err(|error| unread(action, error))?)
+    Ok(response
+        .json()
+        .await
+        .map_err(|error| unread(action, error))?)
 }
 
 /// whether a stored token's `expiresAt` leaves it usable for another minute
 pub fn is_live(expires_at: Option<&str>) -> bool {
-    expires_at.is_none_or(|at| parse_time(at).is_some_and(|at| at > super::units::now_ms() + 60_000))
+    expires_at
+        .is_none_or(|at| parse_time(at).is_some_and(|at| at > super::units::now_ms() + 60_000))
 }
