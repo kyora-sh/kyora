@@ -286,7 +286,7 @@ impl Api {
                 .iter()
                 .map(|carried| carried.as_bytes())
                 .eq([key.as_bytes()]);
-            let error = api_error("create sandbox", response, Kind::Platform, true).await;
+            let error = api_error("create sandbox", response, Kind::Platform, true, None).await;
             if error.is_final()
                 || !carried
                 || !(error.is("do_reset") || error.is("internal"))

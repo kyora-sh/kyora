@@ -217,15 +217,24 @@ fn retry_after_ms(headers: &HeaderMap) -> Option<u64> {
     )
 }
 
-/// the error an answer stands for, as the API words it, with the hint for it
-pub async fn api_error(action: &str, response: Response, kind: Kind, hints: bool) -> ApiError {
+/// the error an answer stands for, as the API words it, with the hint for it; a body still arriving at `until` is left out
+pub async fn api_error(
+    action: &str,
+    response: Response,
+    kind: Kind,
+    hints: bool,
+    until: Option<Instant>,
+) -> ApiError {
     let status = response.status().as_u16();
     let after = retry_after_ms(response.headers());
-    let text = response
-        .bytes()
-        .await
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+    let bytes = match until {
+        Some(until) => tokio::time::timeout_at(until.into(), response.bytes())
+            .await
+            .ok()
+            .and_then(|read| read.ok()),
+        None => response.bytes().await.ok(),
+    };
+    let text = String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned();
     let mut error = ApiError {
         status,
         retry_after_ms: after,
@@ -617,21 +626,12 @@ impl<'a> Request<'a> {
 
     pub async fn send(mut self) -> Result<Response> {
         if !self.retry_reset {
-            return self.send_once().await;
+            return self.send_once(None).await;
         }
         let mut deadline: Option<Instant> = None;
         for attempt in 1.. {
             let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            let once = self.send_once();
-            let answer = match left {
-                Some(left) => tokio::time::timeout(left, once).await.ok(),
-                None => Some(once.await),
-            };
-            let Some(answer) = answer else {
-                let message = format!("{}: reset retry deadline exceeded", self.action);
-                return Err(ApiError::new(message, 0, None).into());
-            };
-            let error = match answer {
+            let error = match self.send_once(left).await {
                 Err(Error::Api(error)) if error.is_reset() && attempt < RESET_TRIES => error,
                 answer => return answer,
             };
@@ -648,12 +648,14 @@ impl<'a> Request<'a> {
         unreachable!("the last attempt returns")
     }
 
-    /// one try, up to an answer's headers or the whole of an error
-    async fn send_once(&mut self) -> Result<Response> {
-        until_cancelled(self.cancel, self.exchange()).await
+    /// One try, up to an answer's headers or the whole of an error. `left` is what remains for the retries of a restarting server: it
+    /// shortens the request's own timeout, and without one it bounds everything but a body that is arriving.
+    async fn send_once(&mut self, left: Option<Duration>) -> Result<Response> {
+        until_cancelled(self.cancel, self.exchange(left)).await
     }
 
-    async fn exchange(&mut self) -> Result<Response> {
+    async fn exchange(&mut self, left: Option<Duration>) -> Result<Response> {
+        let until = left.map(|left| Instant::now() + left);
         let api = self.api;
         let action = &self.action;
         let client = if self.fresh {
@@ -684,24 +686,33 @@ impl<'a> Request<'a> {
         if self.fresh {
             request = request.header("connection", "close");
         }
-        if let Some(timeout) = self.timeout {
+        let within = |limit: Duration| left.map_or(limit, |left| limit.min(left));
+        let timeout = self.timeout.map(within);
+        if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
-        let answer = match self.headers_timeout {
+        let answer = match self.headers_timeout.map(within).or(left) {
             Some(limit) => tokio::time::timeout(limit, request.send())
                 .await
                 .map_err(|_| limit),
             None => Ok(request.send().await),
         };
+        let late = match &answer {
+            Ok(Ok(_)) => false,
+            Ok(Err(error)) => error.is_timeout() && timeout == left,
+            Err(limit) => Some(*limit) == left,
+        };
+        if late {
+            let message = format!("{action}: reset retry deadline exceeded");
+            return Err(ApiError::new(message, 0, None).into());
+        }
         let silent = |limit: Duration| format!("no answer after {}s", limit.as_secs_f64());
         let (detail, transport) = match answer {
             Ok(Ok(response)) => {
                 api.answered.store(true, Ordering::Relaxed);
-                return self.check(response).await;
+                return self.check(response, until).await;
             }
-            Ok(Err(error)) if error.is_timeout() => {
-                (silent(self.timeout.unwrap_or_default()), None)
-            }
+            Ok(Err(error)) if error.is_timeout() => (silent(timeout.unwrap_or_default()), None),
             Err(limit) => (silent(limit), None),
             Ok(Err(error)) => (detail(&error), transport_code(&error)),
         };
@@ -713,7 +724,7 @@ impl<'a> Request<'a> {
         .into())
     }
 
-    async fn check(&self, response: Response) -> Result<Response> {
+    async fn check(&self, response: Response, until: Option<Instant>) -> Result<Response> {
         let status = response.status();
         if status.is_redirection() {
             let to = response.headers().get("location").map_or("?".into(), |to| {
@@ -733,6 +744,7 @@ impl<'a> Request<'a> {
             response,
             self.api.guess().unwrap_or(Kind::Vmd),
             self.hints,
+            until,
         )
         .await
         .into())

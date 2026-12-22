@@ -105,7 +105,7 @@ async fn device_poll(api: &Api, code: &str) -> Result<Poll> {
         .await?;
     let status = response.status().as_u16();
     if matches!(status, 428 | 429) {
-        let refusal = api_error("login", response, Kind::Platform, false).await;
+        let refusal = api_error("login", response, Kind::Platform, false, None).await;
         if refusal.is_final() {
             return Err(refusal.into());
         }

@@ -98,13 +98,13 @@ fn config_base() -> Result<PathBuf> {
             .map(PathBuf::from)
     };
     if let Some(base) = dir("XDG_CONFIG_HOME") {
-        return Ok(normalized(&base));
+        return Ok(base);
     }
     let home = dir("HOME")
         .or_else(std::env::home_dir)
         .filter(|home| !home.as_os_str().is_empty())
         .ok_or_else(|| Error::failed("cannot find your home directory; set HOME"))?;
-    Ok(normalized(&home.join(".config")))
+    Ok(home.join(".config"))
 }
 
 /// KEY=VALUE lines; `#` comments, an optional `export ` and matching quotes are allowed
@@ -162,7 +162,7 @@ struct Setting {
 /// refused: the directory about to be uploaded must never pick the server our key goes to, or whose account our code lands in.
 pub fn load() -> Result<Config> {
     let base = config_base()?;
-    let file = base.join("kyora-vms").join("env");
+    let file = normalized(&base.join("kyora-vms").join("env"));
     let stored = read_env_file(&file)?;
     let cwd = std::env::current_dir().unwrap_or_default();
 
@@ -217,7 +217,7 @@ pub fn load() -> Result<Config> {
         &format!("KYORA_VMS_URL from {}", picked.source),
     )?;
 
-    let credentials = Store::new(base.join("kyora").join("credentials.json"));
+    let credentials = Store::new(normalized(&base.join("kyora").join("credentials.json")));
     let mut org = None;
     if key.is_none()
         && let Some(login) = credentials.login(&url)?.stored

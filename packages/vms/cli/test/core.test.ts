@@ -34,6 +34,24 @@ test("a create answered without a sandbox fails, and destroys nothing", async ()
   expect(server.requests.filter((route) => route.startsWith("DELETE "))).toEqual([])
 })
 
+test("the deadline of a restarting server's retries covers a listing and an error still arriving", async () => {
+  await Promise.all([200, 403].map(async (status) => {
+    let tries = 0
+    const { vms } = await scenario({
+      intercept: (route) => {
+        if (route !== "GET /v1/sandboxes") return null
+        if (++tries === 1) return new Response(JSON.stringify({ error: "do_reset", message: "restarting" }), { status: 503, headers: { "retry-after": "0" } })
+        return new Response(new ReadableStream({ start: (controller) => controller.enqueue(new TextEncoder().encode("{")) }), { status })
+      },
+    })
+    const started = Date.now()
+    const { code, stdout, stderr } = await vms("ls")
+    expect({ status, code, stdout, tries }).toEqual({ status, code: 125, stdout: "", tries: 2 })
+    expect(stderr.includes("403")).toBe(status === 403)
+    expect(Date.now() - started).toBeLessThan(20_000)
+  }))
+}, 45_000)
+
 test("options of a create are checked before anything is sent", async () => {
   const { server, vms } = await scenario()
   const first = async (...args: string[]) => notes((await vms("create", ...args)).stderr)[0]
