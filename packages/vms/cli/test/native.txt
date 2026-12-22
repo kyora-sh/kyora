@@ -11,5 +11,7 @@ test/orgs.test.ts
 test/output-exit.test.ts
 test/ranged.test.ts
 test/regions.test.ts
+test/reset-retry.test.ts
+test/sandbox-ended.test.ts
 test/update.test.ts
 test/usage.test.ts
