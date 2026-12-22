@@ -87,6 +87,8 @@ pub enum Error {
     Api(Box<ApiError>),
     /// a signal ended the call; [`Interrupt::code`](super::interrupt::Interrupt::code) has the exit code
     Interrupted,
+    /// the server stayed out of reach for as long as it was worth waiting, unlike a failure on this computer
+    Unreachable(String),
     Failed(String),
 }
 
@@ -141,7 +143,9 @@ impl Error {
 impl Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage { message, .. } | Self::Failed(message) => f.write_str(message),
+            Self::Usage { message, .. } | Self::Unreachable(message) | Self::Failed(message) => {
+                f.write_str(message)
+            }
             Self::Api(error) => f.write_str(&error.message),
             Self::Interrupted => f.write_str("interrupted"),
         }

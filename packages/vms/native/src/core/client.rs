@@ -342,7 +342,7 @@ pub fn transport_code(error: &(dyn std::error::Error + 'static)) -> Option<&'sta
 }
 
 /// what went wrong, without the URL: the innermost error says it
-fn detail(error: &(dyn std::error::Error + 'static)) -> String {
+pub fn detail(error: &(dyn std::error::Error + 'static)) -> String {
     let mut innermost = error;
     while let Some(source) = innermost.source() {
         innermost = source;
@@ -447,8 +447,13 @@ impl Api {
         self.answered.load(Ordering::Relaxed)
     }
 
+    /// for an answer that another client received, such as the SDK's
+    pub fn mark_answered(&self) {
+        self.answered.store(true, Ordering::Relaxed);
+    }
+
     /// which server this is when that is clear without asking, from the key's prefix or the default URL
-    fn guess(&self) -> Option<Kind> {
+    pub fn guess(&self) -> Option<Kind> {
         if let Some(kind) = *self
             .detected
             .lock()
@@ -697,9 +702,11 @@ impl<'a> Request<'a> {
                 .map_err(|_| limit),
             None => Ok(request.send().await),
         };
+        // reqwest also calls it a timeout when the system gives up on a connection, which is the network's failure
+        let ours = |error: &reqwest::Error| error.is_timeout() && transport_code(error).is_none();
         let late = match &answer {
             Ok(Ok(_)) => false,
-            Ok(Err(error)) => error.is_timeout() && timeout == left,
+            Ok(Err(error)) => ours(error) && timeout == left,
             Err(limit) => Some(*limit) == left,
         };
         if late {
@@ -709,10 +716,10 @@ impl<'a> Request<'a> {
         let silent = |limit: Duration| format!("no answer after {}s", limit.as_secs_f64());
         let (detail, transport) = match answer {
             Ok(Ok(response)) => {
-                api.answered.store(true, Ordering::Relaxed);
+                api.mark_answered();
                 return self.check(response, until).await;
             }
-            Ok(Err(error)) if error.is_timeout() => (silent(timeout.unwrap_or_default()), None),
+            Ok(Err(error)) if ours(&error) => (silent(timeout.unwrap_or_default()), None),
             Err(limit) => (silent(limit), None),
             Ok(Err(error)) => (detail(&error), transport_code(&error)),
         };
@@ -783,4 +790,25 @@ pub async fn read_json<T: DeserializeOwned>(
 pub fn is_live(expires_at: Option<&str>) -> bool {
     expires_at
         .is_none_or(|at| parse_time(at).is_some_and(|at| at > super::units::now_ms() + 60_000))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_connection_the_system_gave_up_on_is_the_networks_failure() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let api = Api::with(&url, Some("kvms_test"));
+        let mut request = api.request("upload", Method::POST, "/v1/files");
+        let broken = futures::stream::once(async {
+            Err::<Vec<u8>, _>(std::io::Error::from(ErrorKind::TimedOut))
+        });
+        request.body = Some((Body::wrap_stream(broken), "text/plain".into()));
+        let error = request.send().await.unwrap_err();
+        assert_eq!(error.api().unwrap().transport, Some("ETIMEDOUT"));
+        assert!(error.to_string().contains("can't reach"), "{error}");
+        assert!(!error.to_string().contains("no answer after"), "{error}");
+    }
 }
