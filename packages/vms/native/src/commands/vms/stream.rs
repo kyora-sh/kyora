@@ -88,6 +88,13 @@ pub enum Stream {
 impl Stream {
     const BOTH: [Self; 2] = [Self::Stdout, Self::Stderr];
 
+    fn is_terminal(self) -> bool {
+        match self {
+            Self::Stdout => io::stdout().is_terminal(),
+            Self::Stderr => io::stderr().is_terminal(),
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Stdout => "stdout",
@@ -236,8 +243,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// starts a resumable command and returns its event stream; dropping that leaves the command running. It is sent under a key, so no retry
-/// starts a second one, and `start_by` shortens the timeout of each further try.
+/// starts a resumable command and returns its event stream; dropping that leaves the command running. Without a key of its own a retry may
+/// start it twice. `start_by` shortens the timeout of each further try.
 pub async fn start(
     api: &Api,
     id: &str,
@@ -245,9 +252,6 @@ pub async fn start(
     start_by: Option<Instant>,
 ) -> Result<Response> {
     command.resumable = true;
-    command
-        .key
-        .get_or_insert_with(|| format!("kyora-vms:{}", uuid::Uuid::new_v4()));
     send(api, id, command, start_by).await
 }
 
@@ -446,7 +450,10 @@ pub async fn collect(api: &Api, id: &str, mut command: Command) -> Result<Collec
     if end.is_ok() {
         lock(&ENDED).insert(id.to_owned(), Instant::now());
     }
-    let [stdout, stderr] = output.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let [stdout, stderr] = output.map(|bytes| {
+        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        String::from_utf8_lossy(text).into_owned()
+    });
     Ok(Collected {
         code: end.as_ref().map_or(FAILED, Exit::code),
         exited: end.is_ok(),
@@ -456,31 +463,24 @@ pub async fn collect(api: &Api, id: &str, mut command: Command) -> Result<Collec
     })
 }
 
-/// hands `data` to our own stdout or stderr. A closed pipe drops it: that must not keep a sandbox from being destroyed. A pipe that is
-/// full for now is waited for, also when whoever made it left it non-blocking.
-fn write_out(stream: Stream, data: &[u8]) {
-    fn retried<T>(mut write: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-        loop {
-            match write() {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                done => return done,
+/// `io` again while a signal interrupts it, or while a pipe that someone made non-blocking is not ready
+pub fn retried<T>(mut io: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match io() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(1));
             }
+            done => return done,
         }
     }
-    let (mut out, terminal): (Box<dyn Write>, _) = match stream {
-        Stream::Stdout => (Box::new(io::stdout().lock()), io::stdout().is_terminal()),
-        Stream::Stderr => (Box::new(io::stderr().lock()), io::stderr().is_terminal()),
-    };
-    // a Windows console takes nothing but UTF-8
-    let text;
-    let mut data = if cfg!(windows) && terminal {
-        text = String::from_utf8_lossy(data).into_owned();
-        text.as_bytes()
-    } else {
-        data
+}
+
+/// hands `data` to our own stdout or stderr. A closed pipe drops it: that must not keep a sandbox from being destroyed.
+fn write_out(stream: Stream, mut data: &[u8]) {
+    let mut out: Box<dyn Write> = match stream {
+        Stream::Stdout => Box::new(io::stdout().lock()),
+        Stream::Stderr => Box::new(io::stderr().lock()),
     };
     while !data.is_empty() {
         match retried(|| out.write(data)) {
@@ -489,6 +489,20 @@ fn write_out(stream: Stream, data: &[u8]) {
         }
     }
     let _ = retried(|| out.flush());
+}
+
+/// `data` for a Windows console, which takes nothing but UTF-8: a character that is cut off at the end waits in `cut` for its rest
+fn console_text(cut: &mut Vec<u8>, data: &[u8]) -> String {
+    cut.extend_from_slice(data);
+    let is_cut = |from: usize| {
+        std::str::from_utf8(&cut[from..])
+            .is_err_and(|error| error.valid_up_to() == 0 && error.error_len().is_none())
+    };
+    let end = (cut.len().saturating_sub(3)..cut.len())
+        .find(|from| is_cut(*from))
+        .unwrap_or(cut.len());
+    let rest = cut.split_off(end);
+    String::from_utf8_lossy(&std::mem::replace(cut, rest)).into_owned()
 }
 
 /// where a command's output goes instead of this process's stdout and stderr
@@ -510,7 +524,7 @@ pub struct Options<'a> {
 pub async fn run<'a>(
     api: &'a Api,
     id: &'a str,
-    command: Command,
+    mut command: Command,
     options: Options<'a>,
 ) -> Result<Outcome> {
     let policy = Policy::from_env(None);
@@ -525,6 +539,9 @@ pub async fn run<'a>(
     let Options {
         deadline, cancel, ..
     } = options;
+    command
+        .key
+        .get_or_insert_with(|| format!("kyora-vms:{}", uuid::Uuid::new_v4()));
     let breaks = Breaks::default();
     let mut relay = Relay {
         api,
@@ -533,6 +550,7 @@ pub async fn run<'a>(
         idle: policy.idle,
         output: options.output,
         written: Offsets::default(),
+        cut: Default::default(),
         exec: None,
         label: None,
         history: None,
@@ -833,7 +851,7 @@ impl Breaks {
             let Some(current) = current.as_mut().filter(|now| now.next_note == next) else {
                 continue;
             };
-            current.next_note += STILL_RECONNECTING;
+            current.next_note = Instant::now() + STILL_RECONNECTING;
             if !network.is_offline() {
                 note(format_args!(
                     "still reconnecting to the command in {id} ({} so far: {})",
@@ -936,6 +954,8 @@ struct Relay<'a> {
     idle: Duration,
     output: Option<Output<'a>>,
     written: Offsets,
+    /// the start of a character of each stream that a console waits for
+    cut: [Vec<u8>; 2],
     /// the id to reattach by
     exec: Option<String>,
     /// what names the command in a failure, unless `history` does
@@ -1163,6 +1183,10 @@ impl Relay<'_> {
                 match &mut self.output {
                     Some(output) => output(stream, &data),
                     None if self.json => {}
+                    None if cfg!(windows) && stream.is_terminal() => {
+                        let text = console_text(&mut self.cut[stream as usize], &data);
+                        write_out(stream, text.as_bytes());
+                    }
                     None => write_out(stream, &data),
                 }
                 *self.written.of(stream) += data.len() as u64;
@@ -1261,6 +1285,23 @@ mod tests {
         ] {
             assert_eq!(Exit(exit.clone()).code(), code, "{exit}");
         }
+    }
+
+    #[test]
+    fn a_console_gets_whole_characters() {
+        let mut cut = Vec::new();
+        let text: Vec<String> = [
+            &b"a\xe2"[..],
+            b"\x82",
+            b"\xacb\xff",
+            b"\xf0\x9f",
+            b"c",
+            b"d",
+        ]
+        .into_iter()
+        .map(|data| console_text(&mut cut, data))
+        .collect();
+        assert_eq!(text, ["a", "", "\u{20ac}b\u{fffd}", "", "\u{fffd}c", "d"]);
     }
 
     #[test]
