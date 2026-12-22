@@ -70,6 +70,15 @@ fn base36(mut number: u32) -> String {
 
 /// `path` with `from` swapped for `to` when it is `from` or under it
 pub fn rebase(path: &str, from: &str, to: &str) -> Option<String> {
+    // a repo on Windows is spelled with either separator, and the VM's is not
+    if cfg!(windows) {
+        let rel = relative(from, path)?;
+        return Some(match rel.as_str() {
+            "" => to.to_owned(),
+            rel if to.contains('\\') => format!(r"{to}\{}", rel.replace('/', r"\")),
+            rel => format!("{}/{rel}", to.trim_end_matches('/')),
+        });
+    }
     let root = if from.len() > 1 {
         from.trim_end_matches('/')
     } else {
@@ -128,11 +137,11 @@ fn normal(path: &str) -> String {
 /// `path` relative to `root`: empty when it is `root`, None when it is not inside it
 pub fn relative(root: &str, path: &str) -> Option<String> {
     let (root, path) = (normal(root), normal(path));
-    if path == root {
-        return Some(String::new());
+    let (start, rest) = path.split_at_checked(root.len())?;
+    if start != root && !(cfg!(windows) && start.eq_ignore_ascii_case(&root)) {
+        return None;
     }
-    let rest = path.strip_prefix(&root)?;
-    if root == "/" {
+    if rest.is_empty() || root == "/" {
         return Some(rest.to_owned());
     }
     rest.strip_prefix('/').map(str::to_owned)
@@ -140,6 +149,14 @@ pub fn relative(root: &str, path: &str) -> Option<String> {
 
 pub fn within(root: &str, path: &str) -> bool {
     relative(root, path).is_some()
+}
+
+/// `path` as it is spelled, without the `rel` it ends in
+pub fn without_end<'a>(path: &'a str, rel: &str) -> Option<&'a str> {
+    let (root, end) = path.split_at_checked(path.len().checked_sub(rel.len() + 1)?)?;
+    let end = end.strip_prefix(is_separator)?;
+    let same = |end: &str| end.replace('\\', "/").eq_ignore_ascii_case(rel);
+    (end == rel || cfg!(windows) && same(end)).then_some(root)
 }
 
 pub fn basename(path: &str) -> &str {
@@ -185,6 +202,42 @@ mod tests {
         assert_eq!(join(dirname(file), "b"), "//host/share/me/b");
         assert_eq!(basename(file), "a.jsonl");
         assert_eq!(join(r"C:\me", "b"), "C:/me/b");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_move_to_the_vm_and_back() {
+        let repo = r"C:\my code\repo";
+        for (local, remote) in [
+            (repo, "/work"),
+            (r"C:\my code\repo\src\a.rs", "/work/src/a.rs"),
+            (r"C:\my code\repo\my docs\a b.md", "/work/my docs/a b.md"),
+        ] {
+            let there = |path: &str| rebase(path, repo, REMOTE_WORK);
+            for path in [local, &local.replace('\\', "/"), &local.replace("C:", "c:")] {
+                assert_eq!(there(path).as_deref(), Some(remote), "{path}");
+            }
+            let back = rebase(remote, REMOTE_WORK, repo);
+            assert_eq!(back.as_deref(), Some(local));
+        }
+        for path in [
+            r"C:\my code\repo2\a.rs",
+            r"D:\my code\repo\a.rs",
+            r"C:\my code",
+        ] {
+            assert_eq!(rebase(path, repo, REMOTE_WORK), None);
+        }
+    }
+
+    #[test]
+    fn a_path_without_its_end_keeps_its_spelling() {
+        assert_eq!(without_end("/repo/a/b", "a/b"), Some("/repo"));
+        for path in ["/repo/a/b/", "/repo/xa/b", "a/b", "b"] {
+            assert_eq!(without_end(path, "a/b"), None);
+        }
+        let windows = cfg!(windows).then_some(r"C:\repo");
+        assert_eq!(without_end(r"C:\repo\a\b", "a/b"), windows);
+        assert_eq!(without_end(r"C:\repo\A\b", "a/b"), windows);
     }
 
     #[test]
