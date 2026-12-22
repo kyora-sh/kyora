@@ -1,5 +1,29 @@
 # kyora
 
+## 0.8.0
+
+### Minor Changes
+
+- b8d69f7: `kyora run` and `kyora tui` are removed. The agent harness behind them is retired and no longer part of this repository.
+
+### Patch Changes
+
+- c3db0f3: Under Node.js 22.15 and 23.11, a request that gets no answer, or only part of one, times out, as it already did under Bun, Deno and the other supported Node.js versions. Before, commands such as `kyora vms ls` could wait for ever.
+- 6223c80: Under Node.js, an upload whose reply the connection cut off is sent again, as it already was under Bun.
+- 1524cda: A pull keeps the local file until the new one has arrived, so a download that breaks off for good no longer loses it.
+- 280f9e7: A pull is stricter about the link targets, the file names on Windows and the headers of the archive it unpacks.
+- ee88cb1: What `kyora vms push` and `kyora vms run` send from a repository:
+  
+  - Untracked files in a nested repository or a submodule stay here when the repository around it ignores them.
+  - Files behind a symlink that took a tracked directory's place stay here, as `git status` has them deleted.
+  - `--git` sends the history only when the git directory is the directory's own: its `.git`, or one that names it, as those of linked worktrees and submodules do.
+  - Objects a partial clone lacks are not fetched on the way: `--git` says how to get them.
+- 9cc3787: When the network goes away without a word while `kyora vms exec` or `kyora vms run` follows a command, the reattach and the requests after it no longer wait up to 30 seconds for another connection that went away with it.
+- a2a00b5: Under Node.js 22, `kyora vms shell` acts on a refused terminal attach at once instead of after 30 seconds, and under Deno an upload whose reply was cut off is sent again.
+- d8804b2: When `kyora back --pr` or `kyora session pull --pr` can't push the branch, the next pull goes on from what came back, instead of making a second copy of the conversation.
+- 49a4957: Under Bun, `kyora vms shell`, `attach` and `new` come back up to 30 seconds sooner when the network went away without a word: a reattach no longer waits for another connection that went away with it.
+- 29bb0f0: `kyora switch`: usage is attributed to slots again after a crash cut off a line of the switch history, and token URL overrides follow the same rules as the usage ones.
+
 ## 0.7.1
 
 ### Patch Changes
