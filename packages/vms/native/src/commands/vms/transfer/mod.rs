@@ -123,9 +123,10 @@ pub fn report_pull(pulled: &Pulled) -> bool {
     !refused.is_empty() || !failed.is_empty()
 }
 
-/// a path from the command line, made absolute
+/// a path from the command line, made absolute; on Windows `C:..\out` starts at that drive's own directory
 pub fn local(path: &str) -> Result<PathBuf> {
-    Ok(fs::resolve(&std::env::current_dir()?, path))
+    let path = std::path::absolute(if path.is_empty() { "." } else { path })?;
+    Ok(fs::resolve(&path, ""))
 }
 
 /// `kyora vms push <id> [dir]`
@@ -302,4 +303,21 @@ pub async fn pull_verb(ctx: &Ctx) -> Result<i32> {
         print_json(&json!({ "downloads": results }));
     }
     Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_path_starts_at_the_current_directory_or_its_drives() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(local("a/../b/.").unwrap(), here.join("b"));
+        assert_eq!(local("").unwrap(), here);
+        if cfg!(windows) {
+            let drive = &here.to_string_lossy()[..2];
+            let out = local(&format!("{drive}..\\out")).unwrap();
+            assert_eq!(out, here.with_file_name("out"));
+        }
+    }
 }
