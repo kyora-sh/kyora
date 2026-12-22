@@ -287,7 +287,7 @@ function tree(dir: string, prefix = ""): string[] {
   const stamps = names.filter((name) => /^\d{4}-\d\d-\d\dT/.test(name))
   return names.flatMap((name) => {
     const info = lstatSync(`${dir}/${name}`)
-    const mode = m.mode(`${dir}/${name}`).toString(8)
+    const mode = m.mode(name, info).toString(8)
     const shown = `${prefix}${stamps.includes(name) ? `<${stamps.indexOf(name)}>` : name}`
     if (!info.isDirectory()) return [`${shown} ${mode}`]
     expect([shown, mode]).toEqual([shown, "700"])

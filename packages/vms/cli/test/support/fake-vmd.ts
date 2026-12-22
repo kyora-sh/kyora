@@ -2,7 +2,7 @@ import type { Server } from "bun"
 import { randomBytes } from "node:crypto"
 import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, join, posix } from "node:path"
+import { join, posix } from "node:path"
 import { fakeTty, type FakeTty } from "./fake-tty"
 import { ACCOUNT_IMAGE_NAME, CHUNK_SIZE, chunkLength, isReservedAccountImageName, MAX_STORED_CHUNK, type ManifestChunk, parseChunkList, SHA256_HEX } from "../../../shared/image-chunks"
 
@@ -416,8 +416,10 @@ function outputEvent(type: "stdout" | "stderr", chunk: Uint8Array): Record<strin
 
 /** ends what Git's bash still runs in a folder: a child it forks while taskkill is at work gets away from that */
 function endIn(path: string): void {
-  const script = 'for p in /proc/[0-9]*; do cd -P "$p/cwd" 2>/dev/null && case "$PWD/" in */"$1"/*) kill -9 "${p#/proc/}" ;; esac; done'
-  Bun.spawnSync(["C:\\Program Files\\Git\\usr\\bin\\bash.exe", "-c", script, "end", basename(path)], { stdout: "ignore", stderr: "ignore" })
+  const script = 'for p in /proc/[0-9]*; do case "$(readlink "$p/cwd")/" in */"$1"/*) kill -9 "${p#/proc/}" ;; esac; done'
+  // from the name mkdtemp made on, which no other folder has
+  const own = path.slice(path.lastIndexOf("kyora-")).replaceAll("\\", "/")
+  Bun.spawnSync(["C:\\Program Files\\Git\\usr\\bin\\bash.exe", "-c", script, "end", own], { stdout: "ignore", stderr: "ignore" })
 }
 
 /** rm -rf; Windows refuses while a program still works in the folder, and for a moment after it was killed */
@@ -1507,7 +1509,8 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
         case "GET ":
           return Response.json(describe(sandbox))
         case "DELETE ":
-          for (const exec of vmd.execs) if (exec.id === sandbox.id) killGroup(exec.pid, "SIGKILL")
+          // Windows gives the id of a process that ended to the next one
+          for (const exec of vmd.execs) if (exec.id === sandbox.id && (process.platform !== "win32" || running.has(exec.pid))) killGroup(exec.pid, "SIGKILL")
           vmd.sandboxes.delete(sandbox.id)
           vmd.destroyed.push(sandbox.id)
           await removeTree(sandbox.root)

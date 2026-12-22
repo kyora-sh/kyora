@@ -1,6 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { lstat, mkdir, readdir, readlink, rm, stat, symlink } from "node:fs/promises"
-import { join } from "node:path"
+import { join, sep } from "node:path"
 import { hostileTar } from "./support/archive"
 import { env, root, useCli, useQueuedPlatform, vmd } from "./support/cli"
 import { KEY, startFakeVmd } from "./support/fake-vmd"
@@ -85,7 +85,7 @@ describe("kyora vms run", () => {
 
     const refused = await cli(["run", "--", "true"], { cwd: repo, env: noGit })
     expect(refused.code).toBe(125)
-    expect(refused.stderr).toMatch(/is in the git repo at \S*[\\/]repo, but git could not list its files \(.*git/)
+    expect(refused.stderr).toMatch(new RegExp(`is in the git repo at \\S*\\${sep}repo, but git could not list its files \\(.*git`))
     expect(refused.stderr).toContain("pass --no-git")
     expect(vmd.created).toHaveLength(0)
 
