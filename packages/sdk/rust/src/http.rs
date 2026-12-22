@@ -37,7 +37,24 @@ pub(crate) enum BodyKind {
 pub(crate) enum ResponseMode {
     Standard,
     Accept404,
-    Exec { until: Instant, recover: bool },
+    Exec {
+        until: Instant,
+        recover: bool,
+    },
+    #[cfg(feature = "terminal")]
+    Upgrade,
+}
+
+impl ResponseMode {
+    fn accepts(self, status: reqwest::StatusCode) -> bool {
+        status.is_success()
+            || match self {
+                Self::Accept404 => status.as_u16() == 404,
+                #[cfg(feature = "terminal")]
+                Self::Upgrade => status.as_u16() == 101,
+                _ => false,
+            }
+    }
 }
 
 pub(crate) struct Operation {
@@ -670,9 +687,7 @@ impl Client {
                         }
                     })?;
                     let status = response.status();
-                    if status.is_success()
-                        || (matches!(mode, ResponseMode::Accept404) && status.as_u16() == 404)
-                    {
+                    if mode.accepts(status) {
                         return reader(response, attempt).await;
                     }
                     if status.is_redirection() {

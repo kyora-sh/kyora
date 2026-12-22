@@ -13,6 +13,9 @@ macro_rules! redacted_debug {
     )+};
 }
 
+#[cfg(any(feature = "cli", feature = "terminal"))]
+#[macro_use]
+mod answers;
 #[cfg(feature = "cli")]
 mod cause;
 mod error;
@@ -22,6 +25,8 @@ mod http;
 mod resources;
 mod sandbox;
 mod storage;
+#[cfg(feature = "terminal")]
+pub mod terminal;
 mod transfer;
 #[cfg(feature = "transfer")]
 pub mod transfers;
