@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use super::agents::{Agent, env, home, listing, names, read_text, sha256, write_atomic};
+use super::jsonl::lenient;
 use super::paths::join;
 use crate::core::output::{Error, Result};
 use crate::core::units::now_ms;
@@ -110,7 +111,8 @@ pub fn mark_cloud_owned(provider: Agent, name: &str, fingerprint: &str) -> Resul
 /// the broker let go of it: kyora-switch's again. A slot that is gone needs no clearing.
 pub fn clear_cloud_owned(provider: Agent, name: &str) -> Result<()> {
     let dir = dir(provider, name)?;
-    if !std::path::Path::new(&join(&dir, "slot.json")).exists() {
+    let found = std::fs::metadata(join(&dir, "slot.json"));
+    if found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
         return Ok(());
     }
     rewrite_meta(&dir, |meta| {
@@ -270,7 +272,7 @@ pub fn live_claude_fingerprint() -> Option<String> {
                 )
             })?
         })?;
-    let login: Value = serde_json::from_str(&blob).ok()?;
+    let login = lenient(&blob)?;
     login["claudeAiOauth"]["refreshToken"]
         .as_str()
         .map(fingerprint_of)

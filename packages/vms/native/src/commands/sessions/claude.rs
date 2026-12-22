@@ -7,7 +7,7 @@ use super::agents::{
     is_transcript, names, read_text, session_root, walk,
 };
 use super::instructions::{self, read_inside};
-use super::jsonl::{Edit, Entry, moved};
+use super::jsonl::{Edit, Entry, lenient, moved};
 use super::mcp::{self, Approval};
 use super::paths::{
     PathMap, REMOTE_HOME, basename, claude_project_name, dirname, join, relative, within,
@@ -126,7 +126,7 @@ pub fn cut(text: &str, max: usize) -> String {
 }
 
 fn json_object(text: Option<String>, what: &str, dropped: &mut Vec<String>) -> Option<Settings> {
-    let parsed = serde_json::from_str(&text?).ok();
+    let parsed = lenient(&text?).and_then(|value| value.as_object().cloned());
     if parsed.is_none() {
         dropped.push(format!("{what}: not a JSON object, left out"));
     }

@@ -59,7 +59,7 @@ fn pattern(text: &str) -> Regex {
 /// what a token looks like on a command line: the common prefixes, a bearer, a JWT
 static SECRET_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(gh[pousr]_[A-Za-z0-9]{8,}|github_pat_|glpat-|sk-[A-Za-z0-9_-]{8,}|sk_live_|rk_live_|xox[abprs]-|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|lin_api_|Bearer[\s\x{a0}]+\S{6,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})",
+        r"(gh[pousr]_[A-Za-z0-9]{8,}|github_pat_|glpat-|sk-[A-Za-z0-9_-]{8,}|sk_live_|rk_live_|xox[abprs]-|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|lin_api_|Bearer[\s\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]+\S{6,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})",
     )
 });
 /// a flag or assignment whose value is a secret
@@ -276,7 +276,7 @@ mod tests {
     fn values_of_their_own_stay_here_whatever_holds_them() {
         let config = json!({ "mcpServers": {
             "a": { "command": "npx", "headers": ["literal"], "env": { "K": "literal", "T": "${T}" } },
-            "b": { "command": "npx", "args": ["Bearer\u{a0}sample-value"] },
+            "b": { "command": "npx", "args": ["Bearer\u{202f}sample-value"] },
         } });
         let user = json!({ "enableAllProjectMcpServers": true });
         let approval = Approval::new(user.as_object(), None, None);

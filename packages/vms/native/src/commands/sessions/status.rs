@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::attach::{End, follow};
 use super::creds::{behind, note_behind, rotated, stdin_text};
+use super::jsonl::lenient;
 use super::pull::{is_cloud_session, is_resumed_here, remote_state};
 use super::{cloud, git, state};
 use crate::core::client::Api;
@@ -210,8 +211,7 @@ pub fn list(json: bool) -> Result<i32> {
 /// A Claude Code SessionStart hook: resuming a conversation here that a cloud session is driving
 /// prints a warning, and tells the model. Never fails a session start.
 pub async fn guard() -> Result<i32> {
-    let input: Value =
-        serde_json::from_str(&stdin_text().await.unwrap_or_default()).unwrap_or_default();
+    let input = lenient(&stdin_text().await.unwrap_or_default()).unwrap_or_default();
     let Some(id) = input["session_id"].as_str().filter(|id| !id.is_empty()) else {
         return Ok(0);
     };

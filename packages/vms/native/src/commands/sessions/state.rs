@@ -25,7 +25,8 @@ impl State {
 
     /// a text inside an object, such as the transcript's `file` in `local`
     pub fn inner(&self, field: &str, name: &str) -> Option<&str> {
-        self.0.get(field)?.get(name)?.as_str()
+        let text = self.0.get(field)?.get(name)?.as_str();
+        text.filter(|text| !text.is_empty())
     }
 
     pub fn set(&mut self, field: &str, value: impl Into<Value>) {

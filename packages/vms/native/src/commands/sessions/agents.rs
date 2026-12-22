@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -378,7 +377,5 @@ fn copy_extra(from: &str, to: &str, change: impl Fn(String) -> String) -> Result
 }
 
 pub fn is_transcript(name: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .is_some_and(|extension| extension == "jsonl")
+    name.ends_with(".jsonl")
 }

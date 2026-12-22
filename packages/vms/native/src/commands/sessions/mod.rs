@@ -179,7 +179,7 @@ pub async fn main(group: &str, args: &[String]) -> Result<i32> {
 
     let api = Api::new(&config::load()?);
     let name = rest.first().cloned();
-    let repo = || git::repo_top(values.text("repo").unwrap_or(".")).ok();
+    let repo = || git::repo_top(given(&values, "repo").as_deref().unwrap_or(".")).ok();
     let json = values.has("json");
     match verb {
         "up" | "detach" => {

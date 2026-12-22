@@ -1,3 +1,5 @@
+use std::path::is_separator;
+
 /// Where a session's repo lives on each side. Claude Code keys its sessions by the directory it
 /// was started in, so the VM has the repo at the laptop's own path when it can (same-path);
 /// where it can't, the repo stays at /work and the transcript's `cwd`s are rewritten (mapped).
@@ -137,11 +139,11 @@ pub fn within(root: &str, path: &str) -> bool {
 }
 
 pub fn basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+    path.rsplit(is_separator).next().unwrap_or(path)
 }
 
 pub fn dirname(path: &str) -> &str {
-    match path.rsplit_once('/') {
+    match path.rsplit_once(is_separator) {
         Some(("", _)) => "/",
         Some((dir, _)) => dir,
         None => ".",
