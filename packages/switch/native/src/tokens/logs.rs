@@ -5,7 +5,7 @@ use crate::json::{self, Object, Value, text};
 use crate::tokens::{codex, count};
 use crate::types::ProviderId;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Take};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Take};
 use std::path::Path;
 
 /// what a log says about one session it holds: the session that started it, whether it is a subagent, and its working
@@ -94,16 +94,17 @@ impl Iterator for Rows<'_> {
     }
 }
 
-/// a small file's document, None when it is too large or no JSON
+/// a small file's document, None when it is too large, unreadable or no JSON; a file that is gone is an error
 fn document(path: &Path, end: u64) -> Result<Option<Object>> {
     if end > MAX_RECORD {
         return Ok(None);
     }
-    let read = |error: std::io::Error| Error::io(&error, "open", path);
     let mut bytes = Vec::new();
-    let file = fs::File::open(path).map_err(read)?;
-    file.take(end).read_to_end(&mut bytes).map_err(read)?;
-    Ok(object(&bytes))
+    match fs::File::open(path).and_then(|file| file.take(end).read_to_end(&mut bytes)) {
+        Ok(_) => Ok(object(&bytes)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Err(Error::io(&error, "open", path)),
+        Err(_) => Ok(None),
+    }
 }
 
 fn at<'a>(value: Option<&'a Value>, field: &str) -> Option<&'a Value> {
@@ -178,6 +179,10 @@ fn valid(value: Option<&Value>) -> bool {
 /// verbatim copy of its parent's turns, which share their keys and so count once; a subagent's own file is skipped, since
 /// its parent's turns already fold it in
 fn grok(file: &mut File, path: &Path, end: u64) -> Result<()> {
+    if end > MAX_RECORD {
+        file.skip();
+        return Ok(());
+    }
     let summary = fs::read(path.with_file_name("summary.json")).ok();
     let summary = summary
         .and_then(|summary| object(&summary))
