@@ -508,7 +508,7 @@ describe("what goes up", () => {
     expect(await json(join(box, ".kyora-session/mcp.json"))).toEqual({ mcpServers: {
       docs: { command: "npx", args: ["-y", "@acme/docs-mcp"], env: { TOKEN: "${DOCS_TOKEN}" } },
       remote: { type: "http", url: "https://mcp.example.com/mcp", headers: { Authorization: "${AUTH}" } },
-      repo: { command: "bun", args: [`${repo}/tools/mcp.ts`] },
+      ...(WINDOWS ? {} : { repo: { command: "bun", args: [`${repo}/tools/mcp.ts`] } }),
     } })
     expect(dropped).toEqual([
       ".claude/settings.json: permissions (rules are command lines, and can carry tokens; the VM runs with its own --permission-mode)",
@@ -525,6 +525,7 @@ describe("what goes up", () => {
       ".mcp.json: dev (http://localhost:3000/mcp is this laptop's)",
       ".mcp.json: remote headers X-Key (a value of its own, not a ${VAR} reference: secrets stay here)",
       ".mcp.json: remote url's user, password and query (where tokens go)",
+      ...(WINDOWS ? [`.mcp.json: repo (names ${repo}/tools/mcp.ts, which is on this laptop only)`] : []),
       ".mcp.json: arg (its command line carries a secret: API_KEY=…; pass it as a ${VAR} in env instead)",
       ".mcp.json: flag (its command line carries a secret: --token …; pass it as a ${VAR} in env instead)",
       ".mcp.json: path (its URL's path carries a credential: such a server stays here)",

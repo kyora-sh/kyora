@@ -68,7 +68,7 @@ fn is_auth_env(name: &str) -> bool {
 }
 
 /// Absolute paths (and ~, $HOME) a command names that aren't the project's own: what a hook or an
-/// MCP server would find missing in the VM.
+/// MCP server would find missing in the VM. One with a drive always is: the VM has the repo at /work then.
 pub fn local_paths(command: &str, project: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut at = 0;
@@ -98,7 +98,7 @@ pub fn local_paths(command: &str, project: &str) -> Vec<String> {
     found
 }
 
-/// the path a text starts with: `~`, `$HOME`, `${HOME}`, or an absolute one to its end
+/// the path a text starts with: `~`, `$HOME`, `${HOME}`, or an absolute one (on Windows, with a drive) to its end
 fn named_path(text: &str) -> Option<&str> {
     let ends = |rest: &str, is_end: fn(char) -> bool| rest.chars().next().is_none_or(is_end);
     if text.starts_with("${HOME}") {
@@ -112,7 +112,9 @@ fn named_path(text: &str) -> Option<&str> {
         return ends(rest, |next| next.is_whitespace() || "/'\"".contains(next))
             .then_some(&text[..1]);
     }
-    if !text.starts_with('/') {
+    let has_drive = cfg!(windows)
+        && matches!(text.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+    if !text.starts_with('/') && !has_drive {
         return None;
     }
     text.split(|next: char| next.is_whitespace() || "'\"`;|&)".contains(next))
