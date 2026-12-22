@@ -82,6 +82,14 @@ pub async fn main(args: &[String]) -> Result<i32> {
         Install::Store => Err(Error::failed(
             "this kyora is in pnpm's store: update it with pnpm add -g kyora@latest, or in the project that uses it",
         )),
+        Install::Fetched(run) => Err(Error::failed(format!(
+            "this kyora was fetched to be run, not installed: run {run}kyora@{}",
+            if run.ends_with(':') {
+                &release.version
+            } else {
+                "latest"
+            }
+        ))),
     }
 }
 
@@ -93,6 +101,8 @@ enum Install {
     Project(PathBuf),
     /// pnpm's store, which global installs and projects both link to
     Store,
+    /// a runner's cache, with what runs a package from there; Deno keeps to the version it has unless one is named
+    Fetched(&'static str),
 }
 
 impl Install {
@@ -106,10 +116,24 @@ impl Install {
                 .windows(names.len())
                 .position(|window| window == names)
         };
-        if !parts.windows(3).any(|dirs| {
-            dirs[0] == "node_modules" && dirs[1] == "@kyora-sh" && dirs[2].starts_with("cli-")
-        }) {
+        let Some(scope) = parts
+            .windows(2)
+            .rposition(|dirs| dirs[0] == "@kyora-sh" && dirs[1].starts_with("cli-"))
+        else {
             return Self::Script;
+        };
+        // Deno's cache: npm/<registry>/@kyora-sh/cli-linux-x64/0.7.1/bin/kyora
+        if scope == 0 || parts[scope - 1] != "node_modules" {
+            return Self::Fetched("deno run -A --no-config npm:");
+        }
+        if within(&["_npx"]).is_some() {
+            return Self::Fetched("npx ");
+        }
+        if parts
+            .iter()
+            .any(|dir| dir.trim_start_matches('.').starts_with("bunx-"))
+        {
+            return Self::Fetched("bunx ");
         }
         if within(&["install", "global", "node_modules"]).is_some() {
             return Self::Global(["bun", "add", "-g", "kyora@latest"]);
@@ -507,6 +531,22 @@ mod tests {
             (
                 "/home/a/.bun/install/global/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
                 bun,
+            ),
+            (
+                "/home/a/.npm/_npx/3f1c/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
+                Install::Fetched("npx "),
+            ),
+            (
+                "/tmp/bunx-1000-kyora@latest/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
+                Install::Fetched("bunx "),
+            ),
+            (
+                "/home/a/.bun/install/cache/.bunx-1000/kyora@latest/node_modules/@kyora-sh/cli-linux-x64/bin/kyora",
+                Install::Fetched("bunx "),
+            ),
+            (
+                "/home/a/.cache/deno/npm/registry.npmjs.org/@kyora-sh/cli-linux-x64/0.7.1/bin/kyora",
+                Install::Fetched("deno run -A --no-config npm:"),
             ),
         ] {
             assert_eq!(Install::of(Path::new(path)), expected, "{path}");

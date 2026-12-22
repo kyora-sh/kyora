@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { cli, ENTRY, KYORA_ENTRY, sh, TEST_HOME } from "./support/fixtures"
+import { cli, ENTRY, KYORA_ENTRY, sh, TEST_HOME, UNDER_NATIVE } from "./support/fixtures"
 
 const env = { HOME: TEST_HOME, PATH: process.env.PATH }
 const { version } = await Bun.file(join(import.meta.dir, "..", "package.json")).json()
@@ -13,7 +13,10 @@ test("--version and -v print the package's version", async () => {
 
 test("help is the text of the TypeScript CLI, whichever way it is asked for", async () => {
   const source = (...args: string[]) => `${sh([process.execPath, "--no-env-file", KYORA_ENTRY, ...args])}\n`
-  const [root, vms] = [source("--help"), source("vms", "--help")]
+  const [typescript, vms] = [source("--help"), source("vms", "--help")]
+  const root = UNDER_NATIVE ? await Bun.file(join(import.meta.dir, "../../native/src/commands/help/kyora.txt")).text() : typescript
+  // the one line the TypeScript CLI does not have
+  expect(root.replace(/^  kyora update .*\n/m, "")).toBe(typescript)
   for (const args of [[], ["help"], ["--help"], ["-h"]]) expect(await cli(args, { env, entry: KYORA_ENTRY })).toEqual({ code: 0, stdout: root, stderr: "" })
   for (const args of [["vms"], ["vms", "help"], ["vms", "-h"], ["vms", "ls", "--help"]]) expect(await cli(args, { env, entry: KYORA_ENTRY })).toEqual({ code: 0, stdout: vms, stderr: "" })
   expect(await cli([], { env, entry: ENTRY })).toEqual({ code: 0, stdout: vms, stderr: "" })
