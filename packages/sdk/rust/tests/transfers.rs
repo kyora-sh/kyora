@@ -331,8 +331,12 @@ async fn a_failed_part_is_sent_again_from_where_it_was_kept() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_part_stops_every_shard_and_aborts_its_upload() {
-    let fault = |line: &str, _| {
-        line.ends_with("parts/2")
+    let asked = AtomicUsize::new(0);
+    let fault = move |line: &str, tries| {
+        if line == "POST uploads" {
+            asked.fetch_max(tries, SeqCst);
+        }
+        (line.contains("/parts/") && asked.load(SeqCst) == 3)
             .then(|| Reply::json(400, json!({"error": "storage_rejected", "message": "no"})))
     };
     let (cloud, fake) = Cloud::start(MIB, Box::new(fault)).await;
