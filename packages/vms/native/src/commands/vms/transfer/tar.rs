@@ -172,7 +172,10 @@ fn text(bytes: &[u8]) -> String {
 
 /// a header's number, octal or base-256; None when it takes more than 64 bits
 fn number(field: &[u8]) -> Option<u64> {
-    if field[0] & 0x80 != 0 {
+    if field[0] > 0x80 {
+        return None;
+    }
+    if field[0] == 0x80 {
         return field[1..].iter().try_fold(0u64, |value, byte| {
             Some(value.checked_mul(256)? | u64::from(*byte))
         });
@@ -481,6 +484,7 @@ mod tests {
         for data in [
             raw(b'0', huge([1, 0, 0, 0, 0, 0, 0, 0, 0])),
             raw(b'0', huge([0, 255, 255, 255, 255, 255, 255, 255, 255])),
+            raw(b'0', [0x81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
             raw(b'x', *b"00004000001\0"),
             raw(b'g', *b"77777777777\0"),
             pax("29 size=18446744073709551615\n"),

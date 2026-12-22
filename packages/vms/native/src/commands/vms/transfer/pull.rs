@@ -595,7 +595,7 @@ mod tests {
                 &["./src/main.rs", "Cargo.toml"],
             ),
             ("/tmp/log.txt", &["tmp/log.txt"], &["tmp/log.txt"]),
-            // never a way around the safety checks: a hostile name stays hostile
+            // a name the extractor refuses stays as it is
             (
                 "/work/target/app",
                 &["../escape", "target/app"],

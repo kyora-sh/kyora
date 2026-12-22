@@ -61,7 +61,7 @@ fn refuse<T>(why: impl Into<String>) -> Outcome<T> {
 
 /// a member's name as a clean relative path; None for an absolute one and any `..`
 fn clean(name: &str) -> Option<Vec<&str>> {
-    // on Windows a \ or a drive in a name would be a path of its own
+    // no file name on Windows has these
     if name.starts_with('/') || name.contains('\0') || cfg!(windows) && name.contains(['\\', ':']) {
         return None;
     }
@@ -162,8 +162,7 @@ fn clear(target: &Path) -> Outcome {
 
 /// Unpacks an untrusted tar with the rules of Python's `data` filter (the guest agent's own): no absolute names, no
 /// `..`, no links that resolve outside, no devices, no setuid or group/other-write bits. Every directory passed
-/// through is also checked on disk, so a symlink planted earlier in the archive, or already in the destination,
-/// cannot carry a later write out.
+/// through is also checked on disk.
 struct Extractor<'a, R> {
     root: PathBuf,
     rename: &'a mut dyn FnMut(&str) -> String,
@@ -244,8 +243,8 @@ impl<R: Read> Extractor<'_, R> {
         Ok(())
     }
 
-    /// Whether a link target stays inside. A `..` may only lead out of real directories: those are never replaced here, while
-    /// a name that is a link, or nothing yet, can lead somewhere else later.
+    /// Whether a link target stays inside. Every name before a `..` has to be a real directory: not a link, and not a name
+    /// that is not there yet.
     fn stays_inside(&self, parent: &Path, target: &str) -> bool {
         let (mut at, mut real) = (parent.to_owned(), true);
         for part in target.split('/').filter(|part| !matches!(*part, "" | ".")) {
@@ -266,9 +265,8 @@ impl<R: Read> Extractor<'_, R> {
         if link.is_empty() || is_absolute(&path) {
             return refuse(format!("symlink to absolute path {link}"));
         }
-        // on Windows a : names a stream of a file
-        let stream = cfg!(windows) && link.contains(':');
-        if stream || fs::link_escapes(name, &path) || !self.stays_inside(parent, &path) {
+        let colon = cfg!(windows) && link.contains(':');
+        if colon || fs::link_escapes(name, &path) || !self.stays_inside(parent, &path) {
             return refuse(format!("symlink to {link} leads outside the destination"));
         }
         clear(target)?;
@@ -426,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn a_symlink_cannot_carry_a_later_write_out() {
+    fn links_are_checked_on_disk_again() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
         std::fs::create_dir(dir.path().join("outside")).unwrap();
@@ -455,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn a_symlink_already_there_is_replaced_and_one_leading_out_is_not_followed() {
+    fn a_symlink_already_there_is_replaced_not_followed() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
         std::fs::create_dir(&out).unwrap();
@@ -478,12 +476,12 @@ mod tests {
     }
 
     #[test]
-    fn a_link_target_goes_up_only_through_real_directories() {
+    fn link_targets_pass_through_real_directories_only() {
         let refused = |entries: &[(&str, Kind, u32, &str)]| -> Vec<String> {
             let dir = tempfile::tempdir().unwrap();
             let out = dir.path().join("out");
             let done = unpack(entries, &out);
-            for name in ["esc", "a/esc"] {
+            for name in ["l", "a/l"] {
                 assert!(std::fs::symlink_metadata(out.join(name)).is_err(), "{name}");
             }
             let names = done.refused.iter();
@@ -492,17 +490,16 @@ mod tests {
                 .collect()
         };
         let up = ("a/s", Kind::Symlink, 0o777, "..");
-        let out = ("esc", Kind::Symlink, 0o777, "a/s/../victim");
-        assert_eq!(refused(&[up, out]), ["esc"]);
-        assert_eq!(refused(&[out, up]), ["esc"]);
-        // the link in the middle can still be replaced after the check
+        let through = ("l", Kind::Symlink, 0o777, "a/s/../t");
+        assert_eq!(refused(&[up, through]), ["l"]);
+        assert_eq!(refused(&[through, up]), ["l"]);
         let entries = [
             ("b/c", Kind::Dir, 0o755, ""),
             ("k", Kind::Symlink, 0o777, "b"),
-            ("esc", Kind::Symlink, 0o777, "k/c/../victim"),
-            ("a/esc", Kind::Symlink, 0o777, "../k/../victim"),
+            ("l", Kind::Symlink, 0o777, "k/c/../t"),
+            ("a/l", Kind::Symlink, 0o777, "../k/../t"),
         ];
-        assert_eq!(refused(&entries), ["esc", "a/esc"]);
+        assert_eq!(refused(&entries), ["l", "a/l"]);
     }
 
     #[test]
@@ -600,7 +597,7 @@ mod windows_tests {
     }
 
     #[test]
-    fn a_junction_that_leads_out_is_not_followed() {
+    fn a_junction_is_treated_as_a_link() {
         let dir = tempfile::tempdir().unwrap();
         let (out, outside) = (dir.path().join("out"), dir.path().join("outside"));
         for dir in [&out, &outside] {
