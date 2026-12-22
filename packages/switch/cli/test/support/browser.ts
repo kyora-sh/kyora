@@ -4,7 +4,7 @@ import type { Machine } from "./machine"
 
 export interface Browser {
   path: string
-  /** its command line and pid, then every DevTools method it was sent */
+  /** its command line and pid, then every DevTools method it was sent; only finished lines, as it may still be writing */
   log(): Record<string, any>[]
   methods(): string[]
   argv(): string[]
@@ -24,7 +24,7 @@ export function fakeBrowser(m: Machine, name: string, env: { cookies?: object[];
   }
   const exports = Object.entries(settings).map(([key, value]) => `export ${key}='${value}'`)
   const path = m.write(`browsers/${name}`, `#!/bin/sh\n${exports.join("\n")}\nexec '${process.execPath}' --no-env-file --config=/dev/null '${join(import.meta.dir, "fake-browser.ts")}' "$@"\n`, 0o755)
-  const log = () => (existsSync(logFile) ? m.read(logFile).trim().split("\n").map((line) => JSON.parse(line)) : [])
+  const log = () => (existsSync(logFile) ? m.read(logFile).split("\n").slice(0, -1).map((line) => JSON.parse(line)) : [])
   const argv = () => log()[0]!.argv as string[]
   return {
     path,
