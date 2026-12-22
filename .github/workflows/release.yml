@@ -4,6 +4,9 @@ name: Release
 # Once it merges (no changesets left), all preflights must pass before publishing. npm, crates.io,
 # PyPI and Maven publish from protected environments when KYORA_PUBLISH_NPM, KYORA_PUBLISH_CRATES,
 # KYORA_PUBLISH_PYPI and KYORA_PUBLISH_MAVEN respectively are "true". KYORA_PUBLISH_GO enables Go module tags when "true".
+# The CLI (npm's kyora, its @kyora-sh/cli-* packages and the GitHub release cli-v<version> with the archives) publishes
+# when KYORA_PUBLISH_CLI is "true", and only from the push that merges the release pull request: to finish an interrupted
+# release, or one from before the variable was set, re-run that push's workflow.
 
 on:
   push:
@@ -49,6 +52,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       npm: ${{ steps.npm.outputs.npm }}
+      cli: ${{ steps.cli.outputs.cli }}
       attestations: ${{ steps.npm.outputs.attestations }}
       crates: ${{ steps.crates.outputs.crates }}
       go: ${{ steps.go.outputs.go }}
@@ -70,6 +74,11 @@ jobs:
         run: bun .github/scripts/release.ts npm-preflight
         env:
           # reads GitHub releases, to finish a published version that has none
+          GH_TOKEN: ${{ github.token }}
+      - id: cli
+        if: "vars.KYORA_PUBLISH_CLI == 'true' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore: release (#')"
+        run: bun .github/scripts/release.ts cli-preflight
+        env:
           GH_TOKEN: ${{ github.token }}
       - id: crates
         if: vars.KYORA_PUBLISH_CRATES == 'true'
@@ -131,6 +140,48 @@ jobs:
       - run: npm install -g npm@^11.5.1
       - run: bun install --frozen-lockfile
       - run: bun .github/scripts/release.ts npm-publish
+        env:
+          # only for a package's first publish; trusted publishing needs no token
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+
+  cli-build:
+    needs: preflight
+    if: vars.KYORA_PUBLISH_CLI == 'true' && needs.preflight.outputs.cli == '1'
+    uses: ./.github/workflows/cli-build.yml
+    with:
+      release: true
+
+  cli:
+    needs: [preflight, cli-build]
+    if: vars.KYORA_PUBLISH_CLI == 'true' && needs.preflight.outputs.cli == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # trusted publishing (OIDC) needs npm 11.5.1 or later
+      - run: npm install -g npm@^11.5.1
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kyora-*
+          merge-multiple: true
+          path: dist
+      - run: bun packages/vms/native/scripts/pack.ts dist dist/npm "$GITHUB_SHA"
+      - run: bun .github/scripts/release.ts cli-publish dist dist/npm
         env:
           # only for a package's first publish; trusted publishing needs no token
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
