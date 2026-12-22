@@ -39,9 +39,10 @@ fn settings(path: &Path) -> Option<Object> {
 
 /// a path as `status` prints it, the home directory as `~`
 fn shown(path: &Path) -> String {
-    match path.strip_prefix(env::home()) {
-        Ok(rest) if !env::home().as_os_str().is_empty() => format!("~/{}", rest.display()),
-        _ => path.display().to_string(),
+    let path = path.display().to_string();
+    match path.strip_prefix(&format!("{}/", env::home().display())) {
+        Some(rest) => format!("~/{rest}"),
+        None => path,
     }
 }
 
