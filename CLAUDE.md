@@ -42,7 +42,7 @@ Use Bun, not Node.js: `bun <file>`, `bun test`, `bun build`, `bun install`, `bun
 ```
 packages/sdk/rust         `kyora`, the async Rust API client
 packages/vms/cli          `kyora` (bin; `kyora-vms` is its deprecated alias for `kyora vms`)
-packages/vms/native       the `kyora` CLI as one Rust binary, in progress and not published
+packages/vms/native       the `kyora` CLI as one Rust binary, and the scripts that install it
 packages/vms/shared       wire formats the CLI shares with kyora cloud: image chunks, deploy types, meter counters
 packages/vms/image        the image builder the CLI uploads into a builder VM (`kyora vms image build`, also `kyora image build`)
 packages/switch/cli       `kyora-switch`, also `kyora switch`

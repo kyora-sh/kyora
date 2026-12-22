@@ -67,12 +67,10 @@ Antigravity's terms rule out automated account rotation on consumer plans, so ag
 
 ## Install
 
-Requires [Bun](https://bun.sh) on your PATH. `npx` is not supported.
-
-It ships in the `kyora` CLI as `kyora switch`:
+It ships in the [`kyora` CLI](../../vms/cli/README.md) as `kyora switch`:
 
 ```bash
-bun add -g kyora
+curl -fsSL https://kyora.sh/install.sh | sh
 kyora switch status
 ```
 

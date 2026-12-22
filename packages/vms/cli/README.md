@@ -2,13 +2,29 @@
 
 Run commands in disposable VMs from your terminal.
 
-Install with Node.js 22.15 or later or Bun 1.2.19 or later. The command prefers Bun 1.3.3 or later on your `PATH`, then Node.js, then older Bun.
+On macOS or Linux:
 
 ```sh
-npm install -g kyora  # or bun add -g kyora
+curl -fsSL https://kyora.sh/install.sh | sh
 ```
 
-You can also run `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`.
+In PowerShell on Windows (x64):
+
+```powershell
+irm https://kyora.sh/install.ps1 | iex
+```
+
+Both check the download against the release's checksums and put `kyora` in `~/.local/bin`. Set `KYORA_VERSION` to install one version. `kyora update` installs the newest.
+
+npm has the same program:
+
+```sh
+npm install -g kyora  # or pnpm add -g kyora, bun add -g kyora
+```
+
+You can also run `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`. On Windows, npm's `kyora` works in Git Bash only: use the script for PowerShell and cmd.
+
+To call kyora cloud from TypeScript, use [@kyora-sh/sdk](https://www.npmjs.com/package/@kyora-sh/sdk).
 
 Run this from a directory you want to upload. Approve the login code in your browser.
 
@@ -23,7 +39,7 @@ The CLI connects to `https://api.kyora.sh` by default. Existing kyora cloud logi
 
 After the server has answered, `kyora vms run` waits up to 35 minutes for a local network or DNS outage to clear. If it loses the command's result, it exits 125. If the VM still exists, it keeps it and prints the `kyora vms pull` command for any requested outputs.
 
-On Node.js, closing the terminal stops `kyora vms run` and destroys the VM even with `nohup`. Use `nohup` on Bun or, on Linux with either runtime, start a detached run with `setsid -f kyora vms run --out result -- ./build.sh </dev/null >run.log 2>&1`.
+Closing the terminal stops `kyora vms run` and destroys the VM, unless you start it with `nohup`. On Linux, `setsid -f kyora vms run --out result -- ./build.sh </dev/null >run.log 2>&1` starts a detached run.
 
 ## Choose the guest OS
 
@@ -50,8 +66,6 @@ With `--stealth`, `--image desktop` selects the default GPU desktop for that OS.
 | `kyora vms exec dev -- find .` | List the files and directories under `/work`. |
 | `kyora vms attach dev` | Reconnect to the same shell. |
 | `kyora vms rm dev` | Destroy the VM. |
-
-`kyora switch` serializes changes to saved accounts across runtimes. Only Bun can take the native lock for Grok’s login file. Bun versions before 1.3.3 load a local `.env` even with `--no-env-file`.
 
 ## Publish a page
 
