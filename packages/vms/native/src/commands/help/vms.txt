@@ -1,4 +1,4 @@
-kyora vms: run commands in disposable VMs
+run commands in disposable VMs
 
 happy path:
   kyora vms new [name] [-- cmd…]            start a fresh VM and enter its shell

@@ -42,7 +42,7 @@ pub async fn computer(_ctx: &Ctx) -> Result<i32> {
     Err(Error::not_native("kyora vms computer"))
 }
 
-pub async fn completion(_ctx: &Ctx) -> Result<i32> {
+pub async fn completion(_positionals: &[String]) -> Result<i32> {
     Err(Error::not_native("kyora vms completion"))
 }
 

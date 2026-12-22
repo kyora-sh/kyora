@@ -50,10 +50,6 @@ impl Opt {
 #[derive(Debug, Default)]
 pub struct Values(Vec<(&'static str, Vec<String>)>);
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the commands that are not native yet")
-)]
 impl Values {
     pub fn has(&self, name: &str) -> bool {
         self.0.iter().any(|(given, _)| *given == name)
