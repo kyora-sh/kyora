@@ -5,7 +5,7 @@ mod run;
 pub mod sandbox;
 mod shell;
 pub mod stream;
-mod transfer;
+pub mod transfer;
 
 use super::groups::Group;
 use super::{account, help, images};
@@ -315,8 +315,8 @@ pub async fn main(args: &[String]) -> Result<i32> {
     match verb {
         "run" => run::run(&ctx).await,
         "exec" => exec::exec(&ctx).await,
-        "push" => transfer::push(&ctx).await,
-        "pull" => transfer::pull(&ctx).await,
+        "push" => transfer::push_verb(&ctx).await,
+        "pull" => transfer::pull_verb(&ctx).await,
         "shell" => shell::shell(&ctx).await,
         "attach" => shell::attach(&ctx).await,
         "new" => shell::new(&ctx).await,
