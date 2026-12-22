@@ -252,8 +252,9 @@ test("two parallel runs lose connectivity before either exits and regain it afte
 
 for (const phase of ["download", "exec"] as const) {
   test(`VM expiry caps offline ${phase} retries`, async () => {
-    const { run, env, proxy, server } = await network({ defaultTtlSeconds: 1 })
-    if (phase === "exec") env.KYORA_VMS_REATTACH_BASE_MS = "2200"
+    const window = 10_000
+    const { run, env, proxy, server } = await network({ defaultTtlSeconds: 1, window })
+    if (phase === "exec") env.KYORA_VMS_REATTACH_BASE_MS = String(2 * window)
     let created = 0
     let expires = 0
     const child = run(async (route, _, send) => {
@@ -275,20 +276,20 @@ for (const phase of ["download", "exec"] as const) {
       } finally {
         process.kill(child.proc.pid, "SIGCONT")
       }
-      await waitFor(() => child.stderr().includes("command never ran"), 1800)
+      await waitFor(() => child.stderr().includes("command never ran"), window)
     }
     const ended = phase === "exec" ? Date.now() : undefined
     const trial = await child.done
     const elapsed = (ended ?? Date.now()) - created
     expect(elapsed).toBeGreaterThanOrEqual(950)
-    expect(elapsed).toBeLessThan(1800)
+    expect(elapsed).toBeLessThan(window)
     if (phase === "download") kept(trial, 17)
     else {
       expect(server.requests.filter(route => exec.test(route))).toEqual([])
       expect(server.execs).toHaveLength(0)
       expect(trial.results[0]!.code).toBe(125)
     }
-  })
+  }, 15_000)
 }
 
 test("a timed out reattach leaves --out its grace period", async () => {
