@@ -440,29 +440,30 @@ impl Shell<'_> {
             if self.left.is_some() {
                 return exit.map_or(Outcome::Left, Outcome::Exit);
             }
+            // what is due is seen to here, and a timer only wakes this up: one set anew in every round may never fire
+            if opened.is_none() && now_ms() >= opens_by {
+                break "the terminal did not open".into();
+            }
+            if received - acked >= ACK_BYTES || ack_at.is_some_and(|at| Instant::now() >= at) {
+                ack_at = None;
+                acked = received;
+                let _ = up.send(Up::Ack(received));
+            }
             tokio::select! {
                 input = self.local.next() => if let Some(input) = self.take(input, opened) {
                     let _ = up.send(input);
                 },
                 written = self.screen.written() => {
                     received += written;
-                    if received - acked >= ACK_BYTES {
-                        ack_at = Some(Instant::now());
-                    } else if received > acked {
+                    if received > acked {
                         ack_at.get_or_insert_with(|| Instant::now() + ACK_DELAY);
                     }
                 }
-                () = sleep_until(ack_at.unwrap_or_else(Instant::now)), if ack_at.is_some() => {
-                    ack_at = None;
-                    acked = received;
-                    let _ = up.send(Up::Ack(received));
-                }
+                () = sleep_until(ack_at.unwrap_or_else(Instant::now)), if ack_at.is_some() => {}
                 _ = ping.tick() => {
                     let _ = up.send(Up::Ping);
                 }
-                () = sleep(Duration::from_millis((opens_by - now_ms()).max(0) as u64)), if opened.is_none() => {
-                    break "the terminal did not open".into();
-                }
+                () = sleep(Duration::from_millis((opens_by - now_ms()).max(0) as u64)), if opened.is_none() => {}
                 _ = look.tick() => {
                     if opened.is_some() && now_ms() - heard > MACHINE_SILENT.as_millis() as i64 {
                         break format!("nothing from the sandbox's machine for {}", format_duration(MACHINE_SILENT));

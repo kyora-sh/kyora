@@ -38,11 +38,12 @@ pub enum Input {
 
 /// This terminal in raw mode, with what is typed. Dropped, its modes are what they were.
 pub struct Raw {
-    keys: UnboundedReceiver<Input>,
-    signals: Signals,
-    _modes: Modes,
+    /// dropped first: what is typed once the modes are back is the next program's
     #[cfg(unix)]
     _reading: std::os::unix::net::UnixStream,
+    _modes: Modes,
+    keys: UnboundedReceiver<Input>,
+    signals: Signals,
 }
 
 impl Raw {
@@ -114,25 +115,22 @@ fn read_keys(keys: &UnboundedSender<Input>) {
         return;
     };
     let mut units: Vec<u16> = Vec::new();
-    loop {
-        let (Ok(first), Ok(more)) = (
-            console.read_single_input_event(),
-            console.read_console_input(),
-        ) else {
-            return;
-        };
-        for record in std::iter::once(first).chain(more) {
-            let InputRecord::KeyEvent(key) = record else {
-                continue;
-            };
+    while let Ok(event) = console.read_single_input_event() {
+        if let InputRecord::KeyEvent(key) = event {
             // a key without a character has 0, and so has Ctrl-Space; a character typed by its number comes as Alt goes up
             let typed = match key.u_char {
                 0 => key.key_down && matches!(key.virtual_key_code, 0 | SPACE),
                 _ => key.key_down || key.virtual_key_code == ALT,
             };
             if typed {
-                units.extend(std::iter::repeat_n(key.u_char, key.repeat_count.into()));
+                let times = key.repeat_count.max(1);
+                units.extend(std::iter::repeat_n(key.u_char, times.into()));
             }
+        }
+        // a paste goes up in as few messages as it can
+        let more = console.number_of_console_input_events().unwrap_or(0) > 0;
+        if more && units.len() < KEYS {
+            continue;
         }
         // half a character waits for its other half
         let half = units.pop_if(|unit| (0xd800..0xdc00).contains(unit));
@@ -179,7 +177,7 @@ impl Modes {
         use crossterm_winapi::{ConsoleMode, Handle};
         const PROCESSED_LINE_ECHO: u32 = 0x1 | 0x2 | 0x4;
         const VIRTUAL_TERMINAL_INPUT: u32 = 0x200;
-        const VIRTUAL_TERMINAL_OUTPUT: u32 = 0x4;
+        const PROCESSED_TERMINAL_OUTPUT: u32 = 0x1 | 0x4;
         const NO_AUTO_RETURN: u32 = 0x8;
         let mut modes = Self(Vec::new());
         for (handle, off, on) in [
@@ -191,7 +189,7 @@ impl Modes {
             (
                 Handle::current_out_handle()?,
                 0,
-                VIRTUAL_TERMINAL_OUTPUT | NO_AUTO_RETURN,
+                PROCESSED_TERMINAL_OUTPUT | NO_AUTO_RETURN,
             ),
         ] {
             let console = ConsoleMode::from(handle);
@@ -296,6 +294,27 @@ impl Signals {
     }
 }
 
+/// A Windows console takes only UTF-8: other bytes are shown as a �, and a character cut in two waits in `cut` for the rest of it.
+#[cfg(any(windows, test))]
+fn console_text(bytes: &[u8], cut: &mut Vec<u8>) -> String {
+    cut.extend_from_slice(bytes);
+    let bytes = std::mem::take(cut);
+    let mut text = String::with_capacity(bytes.len());
+    let mut chunks = bytes.utf8_chunks().peekable();
+    while let Some(chunk) = chunks.next() {
+        text.push_str(chunk.valid());
+        let other = chunk.invalid();
+        let unfinished = chunks.peek().is_none()
+            && std::str::from_utf8(other).is_err_and(|error| error.error_len().is_none());
+        if unfinished {
+            cut.extend_from_slice(other);
+        } else if !other.is_empty() {
+            text.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
+    text
+}
+
 /// Everything on its way to the terminal, in order and beside all else: one that takes it slowly, or not at all, holds up no key.
 pub struct Screen {
     waiting: UnboundedSender<Chunk>,
@@ -318,6 +337,8 @@ impl Screen {
         tokio::spawn(async move {
             let (mut stdout, mut stderr) = (tokio::io::stdout(), tokio::io::stderr());
             let mut batch = Vec::new();
+            #[cfg(windows)]
+            let mut cut = Vec::new();
             while let Some(mut chunk) = chunks.recv().await {
                 let (mut merged, mut counted, mut own) = (1, 0, None);
                 batch.clear();
@@ -337,8 +358,10 @@ impl Screen {
                     chunk = next;
                     merged += 1;
                 }
+                #[cfg(windows)]
+                let batch = console_text(&batch, &mut cut);
                 // a terminal that is gone takes nothing, and the session goes on
-                let _ = stdout.write_all(&batch).await;
+                let _ = stdout.write_all(batch.as_ref()).await;
                 let _ = stdout.flush().await;
                 if let Some(line) = own {
                     let _ = stderr.write_all(&line).await;
@@ -393,5 +416,27 @@ impl Screen {
         while self.is_behind() {
             self.written().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_console_gets_whole_characters() {
+        let mut cut = Vec::new();
+        for (bytes, text) in [
+            (&b"plain"[..], "plain"),
+            (b"a\xf0\x9f", "a"),
+            (b"\x98", ""),
+            (b"\x80b", "\u{1f600}b"),
+            (b"\xffhello\n", "\u{fffd}hello\n"),
+            (b"\xe2\x94", ""),
+            (b"x", "\u{fffd}x"),
+        ] {
+            assert_eq!(console_text(bytes, &mut cut), text, "{bytes:?}");
+        }
+        assert!(cut.is_empty());
     }
 }
