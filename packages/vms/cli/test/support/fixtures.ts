@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { KEY, TOKEN } from "./fake-vmd"
 
 export const ENTRY = join(import.meta.dir, "..", "..", "src", "index.ts")
@@ -9,27 +9,30 @@ export const ENTRY = join(import.meta.dir, "..", "..", "src", "index.ts")
 export const KYORA_ENTRY = join(import.meta.dir, "..", "..", "src", "kyora.ts")
 
 const native = process.env.KYORA_TEST_BIN && resolve(process.env.KYORA_TEST_BIN)
+/** what runs KYORA_TEST_BIN when that is a script: ["node"] for npm's dist/kyora.js */
+const runtime: string[] = native && process.env.KYORA_TEST_RUNTIME ? JSON.parse(process.env.KYORA_TEST_RUNTIME) : []
 export const UNDER_NATIVE = Boolean(native)
 export const UNDER_DENO = !UNDER_NATIVE && (process.env.KYORA_TEST_RUNTIME ?? "").includes("deno")
 
 let alias: string | undefined
 
+/** the kyora-vms npm put beside its kyora, else a link of that name to the binary */
 function nativeAlias(bin: string): string {
   if (!alias) {
-    const path = join(TEST_HOME, "kyora-vms")
-    symlinkSync(bin, path)
-    alias = path
+    const installed = join(dirname(bin), basename(bin).replace("kyora", "kyora-vms"))
+    alias = existsSync(installed) ? installed : join(TEST_HOME, "kyora-vms")
+    if (alias !== installed) symlinkSync(bin, alias)
   }
   return alias
 }
 
-/** run KYORA_TEST_BIN first, else the built bin under KYORA_TEST_RUNTIME (JSON argv), else Bun on source */
+/** KYORA_TEST_BIN when given, else Bun on source */
 export function cliCommand(entry = ENTRY, loadDotenv = false): string[] {
-  if (native) return entry === ENTRY ? [nativeAlias(native)] : [native]
-  const runtime = process.env.KYORA_TEST_RUNTIME
-  // the runtime by its full path: some tests narrow PATH (no git) for the CLI they start
-  const [bin, ...flags] = runtime ? (JSON.parse(runtime) as string[]) : []
-  if (bin && (entry === ENTRY || entry === KYORA_ENTRY)) return [Bun.which(bin) ?? bin, ...flags, join(import.meta.dir, "..", "..", "dist", entry === ENTRY ? "index.js" : "kyora.js")]
+  if (native) {
+    // the runtime by its full path: some tests narrow PATH (no git) for the CLI they start
+    const [bin, ...flags] = runtime
+    return [...(bin ? [Bun.which(bin) ?? bin, ...flags] : []), entry === ENTRY ? nativeAlias(native) : native]
+  }
   return [process.execPath, ...(loadDotenv ? [] : ["--no-env-file"]), entry]
 }
 

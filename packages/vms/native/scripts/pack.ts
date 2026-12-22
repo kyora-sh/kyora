@@ -1,8 +1,9 @@
-// Builds the per-platform npm packages of the native CLI from its release archives and dry-runs npm pack on each.
-//   bun packages/vms/native/scripts/pack.ts <archives dir> <output dir>
-// Also writes SHA256SUMS next to the archives, which `kyora update` checks a download against.
+// Packs npm's kyora and the per-platform packages it installs, from the native CLI's release archives.
+//   bun packages/vms/native/scripts/pack.ts <archives dir> <output dir> [<commit>]
+// The tarballs go to the output dir, SHA256SUMS next to the archives: `kyora update` and the install scripts check a
+// download against it. The commit is recorded as gitHead, which npm keeps in the registry's metadata.
 import { $ } from "bun"
-import { chmod, copyFile, mkdir, rm } from "node:fs/promises"
+import { chmod, copyFile, cp, mkdir, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
 const TARGETS = [
@@ -13,47 +14,79 @@ const TARGETS = [
   { target: "x86_64-pc-windows-msvc", os: "win32", cpu: "x64" },
 ]
 
+export const platformPackages = TARGETS.map(({ os, cpu }) => `@kyora-sh/cli-${os}-${cpu}`)
+
 const cli = join(import.meta.dir, "../../cli")
-const [archives, out] = Bun.argv.slice(2).map((dir) => resolve(dir))
-if (!archives || !out) throw new Error("usage: bun pack.ts <archives dir> <output dir>")
 
-const { version, license, author, homepage, repository, publishConfig } = await Bun.file(join(cli, "package.json")).json()
-const sums: string[] = []
+/** npm's name for a package's tarball */
+export const tarballName = (name: string, version: string) => `${name.replace("@", "").replace("/", "-")}-${version}.tgz`
 
-for (const { target, os, cpu } of TARGETS) {
-  const windows = os === "win32"
-  const archive = `kyora-${target}.${windows ? "zip" : "tar.gz"}`
-  const program = windows ? "kyora.exe" : "kyora"
-  const name = `@kyora-sh/cli-${os}-${cpu}`
-  const dir = join(out, name)
-  await rm(dir, { recursive: true, force: true })
-  await mkdir(join(dir, "bin"), { recursive: true })
-  sums.push(`${new Bun.CryptoHasher("sha256").update(await Bun.file(join(archives, archive)).bytes()).digest("hex")}  ${archive}`)
-
-  if (windows) await $`unzip -q ${join(archives, archive)} ${program} -d ${join(dir, "bin")}`
-  else await $`tar -xzf ${join(archives, archive)} -C ${join(dir, "bin")} ${program}`
-  await chmod(join(dir, "bin", program), 0o755)
-  for (const file of ["LICENSE", "NOTICE"]) await copyFile(join(cli, file), join(dir, file))
-  const manifest = {
-    name,
-    version,
-    description: `The kyora CLI for ${os} ${cpu}: install kyora, which picks this package`,
-    license,
-    author,
-    homepage,
-    repository: { ...repository, directory: "packages/vms/native" },
-    os: [os],
-    cpu: [cpu],
-    files: ["bin", "NOTICE"],
-    publishConfig,
-  }
+/** npm pack of a staged directory, once it holds these files and nothing else */
+async function pack(dir: string, out: string, manifest: { name: string; version: string }, expected: string[]) {
   await Bun.write(join(dir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`)
-
-  const [packed] = await $`npm pack --dry-run --json`.cwd(dir).quiet().json()
+  const [packed] = await $`npm pack --json --pack-destination ${out}`.cwd(dir).quiet().json()
   const files = packed.files.map((file: { path: string }) => file.path).sort()
-  const expected = ["LICENSE", "NOTICE", `bin/${program}`, "package.json"]
-  if (packed.name !== name || packed.version !== version || !Bun.deepEquals(files, expected)) throw new Error(`${name}: packed ${packed.name}@${packed.version} with ${files.join(", ")}`)
-  console.log(`${name}@${version}: ${(packed.size / 1e6).toFixed(1)} MB packed, ${(packed.unpackedSize / 1e6).toFixed(1)} MB unpacked`)
+  if (!Bun.deepEquals(files, [...expected, "LICENSE", "NOTICE", "package.json"].sort())) throw new Error(`${manifest.name}: packed ${files.join(", ")}`)
+  if (packed.filename !== tarballName(manifest.name, manifest.version)) throw new Error(`${manifest.name}: packed as ${packed.filename}`)
+  console.log(`${manifest.name}@${manifest.version}: ${(packed.size / 1e6).toFixed(1)} MB packed, ${(packed.unpackedSize / 1e6).toFixed(1)} MB unpacked`)
 }
 
-await Bun.write(join(archives, "SHA256SUMS"), `${sums.join("\n")}\n`)
+async function main(archives: string, out: string, gitHead?: string) {
+  const { scripts: _scripts, devDependencies: _dev, ...shim } = await Bun.file(join(cli, "package.json")).json()
+  const { version, license, author, homepage, repository, publishConfig } = shim
+  const stage = join(out, "stage")
+  await rm(out, { recursive: true, force: true })
+  const staged = async (name: string) => {
+    const dir = join(stage, name)
+    await mkdir(dir, { recursive: true })
+    for (const file of ["LICENSE", "NOTICE"]) await copyFile(join(cli, file), join(dir, file))
+    return dir
+  }
+
+  const sums: string[] = []
+  for (const { target, os, cpu } of TARGETS) {
+    const windows = os === "win32"
+    const archive = `kyora-${target}.${windows ? "zip" : "tar.gz"}`
+    const program = windows ? "kyora.exe" : "kyora"
+    const name = `@kyora-sh/cli-${os}-${cpu}`
+    const dir = await staged(name)
+    await mkdir(join(dir, "bin"))
+    sums.push(`${new Bun.CryptoHasher("sha256").update(await Bun.file(join(archives, archive)).bytes()).digest("hex")}  ${archive}`)
+
+    if (windows) await $`unzip -q ${join(archives, archive)} ${program} -d ${join(dir, "bin")}`
+    else await $`tar -xzf ${join(archives, archive)} -C ${join(dir, "bin")} ${program}`
+    await chmod(join(dir, "bin", program), 0o755)
+    const manifest = {
+      name,
+      version,
+      description: `The kyora CLI for ${os} ${cpu}: install kyora, which picks this package`,
+      license,
+      author,
+      homepage,
+      repository: { ...repository, directory: "packages/vms/native" },
+      os: [os],
+      cpu: [cpu],
+      files: ["bin", "NOTICE"],
+      // Yarn keeps packages zipped, where a program cannot run
+      preferUnplugged: true,
+      publishConfig,
+      gitHead,
+    }
+    await pack(dir, out, manifest, [`bin/${program}`])
+  }
+  await Bun.write(join(archives, "SHA256SUMS"), `${sums.join("\n")}\n`)
+
+  await $`bun run build`.cwd(cli).quiet()
+  const dir = await staged(shim.name)
+  await cp(join(cli, "dist"), join(dir, "dist"), { recursive: true })
+  await copyFile(join(cli, "README.md"), join(dir, "README.md"))
+  const optionalDependencies = Object.fromEntries(platformPackages.map((name) => [name, version]))
+  await pack(dir, out, { ...shim, optionalDependencies, gitHead }, ["README.md", ...Object.values<string>(shim.bin).map((path) => path.replace("./", ""))])
+  await rm(stage, { recursive: true })
+}
+
+if (import.meta.main) {
+  const [archives, out, commit] = Bun.argv.slice(2)
+  if (!archives || !out) throw new Error("usage: bun pack.ts <archives dir> <output dir> [<commit>]")
+  await main(resolve(archives), resolve(out), commit)
+}

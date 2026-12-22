@@ -21,7 +21,7 @@
   "author": "Elia Hilse",
   "homepage": "https://kyora.sh",
   "bin": {
-    "kyora-vms": "./dist/index.js",
+    "kyora-vms": "./dist/kyora-vms.js",
     "kyora": "./dist/kyora.js"
   },
   "files": [
@@ -38,7 +38,7 @@
     "node": ">=22.15.0"
   },
   "scripts": {
-    "build": "rm -rf ./dist && bun build ./src/index.ts ./src/kyora.ts --outdir ./dist --target node --minify --splitting && bun scripts/launcher.ts ./dist/index.js ./dist/kyora.js",
+    "build": "rm -rf ./dist && bun build ./src/shim.ts --outfile ./dist/kyora.js --target node --minify && cp ./dist/kyora.js ./dist/kyora-vms.js && bun scripts/launcher.ts ./dist/kyora.js ./dist/kyora-vms.js",
     "check-types": "tsrs --noEmit",
     "test": "bun test",
     "bench": "bun --no-env-file src/testing/bench-transfers.ts",
