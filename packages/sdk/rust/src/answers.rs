@@ -2,7 +2,7 @@ use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 
 /// What a server answers, read as the TypeScript client reads it: nothing is checked, and a field
-/// that is missing, null or of another type is empty.
+/// that is missing, null or of another type is empty. A whole number may be written as 3.0.
 macro_rules! answers {
     ($(
         $(#[$meta:meta])*
@@ -29,6 +29,13 @@ where
     T: DeserializeOwned + Default,
     D: Deserializer<'de>,
 {
-    let value = Value::deserialize(deserializer)?;
+    let mut value = Value::deserialize(deserializer)?;
+    if let Some(number) = value.as_f64()
+        && value.is_f64()
+        && number.fract() == 0.0
+        && number.abs() < 2f64.powi(53)
+    {
+        value = (number as i64).into();
+    }
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
