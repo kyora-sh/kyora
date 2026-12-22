@@ -1032,6 +1032,12 @@ pub async fn install(
 mod tests {
     use super::*;
 
+    /// a checkout on Windows may turn line ends into CRLF, which sh in the sandbox cannot run
+    #[test]
+    fn the_setup_script_has_unix_line_ends() {
+        assert!(!SETUP.contains('\r'));
+    }
+
     #[test]
     fn a_remote_url_loses_its_credentials_or_stays_here() {
         let cases = [

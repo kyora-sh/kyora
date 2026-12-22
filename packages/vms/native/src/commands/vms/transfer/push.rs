@@ -275,11 +275,9 @@ fn read_as_missing(step: Step, error: &mut kyora::Error) -> Option<Value> {
             error.status = 502;
             error.message = "uploadPart: the reply carried no etag".into();
         }
-        // it may have been unpacked or not, so the archive goes up again
-        _ => {
-            error.code = "network_error".into();
-            error.status = 0;
-        }
+        // cut off, it may have been unpacked or not, so the archive goes up again; an answer that is no JSON ends the push
+        _ if error.status == 0 => error.code = "network_error".into(),
+        _ => {}
     }
     None
 }
@@ -358,14 +356,16 @@ pub async fn push(
             1
         }
     };
-    let items: Vec<Item<'_>> = (listing.entries.iter())
-        .map(|entry| Item {
-            path: &entry.rel,
-            dir: entry.kind == Type::Dir,
-            size: entry.size,
-        })
-        .collect();
-    let shards = plan(&items, options.shards.unwrap_or_else(by_size));
+    let shards = {
+        let items: Vec<Item<'_>> = (listing.entries.iter())
+            .map(|entry| Item {
+                path: &entry.rel,
+                dir: entry.kind == Type::Dir,
+                size: entry.size,
+            })
+            .collect();
+        plan(&items, options.shards.unwrap_or_else(by_size))
+    };
     // a directory that went up with several shards was unpacked, and counted, by each
     let packed: usize = shards.iter().map(|shard| shard.entries.len()).sum();
     let carried = packed.saturating_sub(listing.len());
