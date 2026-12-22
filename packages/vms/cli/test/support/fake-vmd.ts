@@ -414,26 +414,23 @@ function outputEvent(type: "stdout" | "stderr", chunk: Uint8Array): Record<strin
   }
 }
 
-/** ends what Git's bash still runs in a folder: a child it forks while taskkill is at work gets away from that */
-function endIn(path: string): void {
-  const script = 'for p in /proc/[0-9]*; do case "$(readlink "$p/cwd")/" in */"$1"/*) kill -9 "${p#/proc/}" ;; esac; done'
-  // from the name mkdtemp made on, which no other folder has
-  const own = path.slice(path.lastIndexOf("kyora-")).replaceAll("\\", "/")
-  Bun.spawnSync(["C:\\Program Files\\Git\\usr\\bin\\bash.exe", "-c", script, "end", own], { stdout: "ignore", stderr: "ignore" })
-}
-
-/** rm -rf; Windows refuses while a program still works in the folder, and for a moment after it was killed */
+/** rm -rf; Windows refuses for a moment while a program that was just killed still holds the folder */
 export async function removeTree(path: string): Promise<void> {
   for (let left = process.platform === "win32" ? 100 : 0; ; left--) {
     try {
       return await rm(path, { recursive: true, force: true })
     } catch (error) {
       if (left === 0 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error
-      if (left % 20 === 0) endIn(path)
       await Bun.sleep(100)
     }
   }
 }
+
+/**
+ * A command in a process group of its own, so that all of it can be killed. On Windows taskkill finds its children;
+ * without a console there, Git's bash starts a helper to get one, which outlives it and holds the folder.
+ */
+const OWN_GROUP = process.platform === "win32" ? { windowsHide: true } : { detached: true }
 
 function killGroup(pid: number, signal: NodeJS.Signals): void {
   try {
@@ -1045,7 +1042,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
       stdin: body.stdin !== undefined ? Buffer.from(body.stdin) : "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      detached: true,
+      ...OWN_GROUP,
     })
     running.add(proc.pid)
     vmd.execs.push({ id: sandbox.id, cmd: body.cmd, cwd: body.cwd ?? "/work", env: body.env ?? {}, timeoutSeconds: body.timeoutSeconds, stdin: body.stdin, pid: proc.pid })
@@ -1143,7 +1140,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
       stdin: body.stdin !== undefined ? Buffer.from(body.stdin) : "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      detached: true,
+      ...OWN_GROUP,
     })
     running.add(proc.pid)
     vmd.execs.push({ id: sandbox.id, cmd: body.cmd, cwd: body.cwd ?? "/work", env: body.env ?? {}, timeoutSeconds: body.timeoutSeconds, stdin: body.stdin, pid: proc.pid })
