@@ -286,7 +286,7 @@ impl Run {
             request = request.body_json(body);
         }
         let answer: Value = request.json().await?;
-        if answer.is_null() && !self.json {
+        if answer.is_null() {
             return Err(Error::failed("projects: the answer is empty"));
         }
         Ok(answer)

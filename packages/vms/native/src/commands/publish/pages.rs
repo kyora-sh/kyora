@@ -395,6 +395,9 @@ impl Pages {
             Ok(page) => page,
             Err(error) => self.switched_anyway(bucket, prefix, error).await?,
         };
+        if page.is_null() {
+            return Err(Error::failed("publish: the answer is empty"));
+        }
         let replaced = match &previous {
             Some(before) if !is_at(before, field(&page, "bucket"), field(&page, "prefix")) => {
                 self.delete_unserved(field(before, "bucket"), field(before, "prefix"))

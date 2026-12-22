@@ -137,12 +137,13 @@ pub async fn main(args: &[String]) -> Result<i32> {
     let answer: Value = request.json().await?;
     if parsed.values.has("json") {
         print_json(&answer);
-    } else if answer.get("tickets").is_some() {
-        let tickets = rows(&answer, "tickets");
+    } else if let Some(tickets) = answer.get("tickets") {
+        let tickets = tickets.as_array();
+        let tickets = tickets.ok_or_else(|| Error::failed("support: the answer has no tickets"))?;
         if tickets.is_empty() {
             println("No support tickets.");
         }
-        for ticket in &tickets {
+        for ticket in tickets {
             println(line(ticket));
         }
     } else {
