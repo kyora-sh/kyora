@@ -43,7 +43,8 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-const env = (extra: Record<string, string | undefined> = {}) => ({ HOME: root, PATH: `${join(root, "path")}:/usr/bin:/bin`, KYORA_UPDATE_URL: `${server.url.origin}/releases`, ...extra })
+// a PATH of stubs alone: a real package manager on this machine must never run
+const env = (extra: Record<string, string | undefined> = {}) => ({ HOME: root, PATH: join(root, "path"), KYORA_UPDATE_URL: `${server.url.origin}/releases`, ...extra })
 
 async function install(path: string): Promise<string> {
   const program = join(root, path)
@@ -96,8 +97,6 @@ describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
   })
 
   test("an npm, pnpm or bun install is updated by its package manager", async () => {
-    // the stubs alone: a real manager on this machine must never run
-    const PATH = join(root, "path")
     for (const [path, command] of [
       ["lib/node_modules/kyora/node_modules/@kyora-sh/cli-x/bin/kyora", "npm i -g kyora@latest"],
       ["pnpm/global/5/.pnpm/@kyora-sh+cli-x@1.0.0/node_modules/@kyora-sh/cli-x/bin/kyora", "pnpm add -g kyora@latest"],
@@ -105,15 +104,17 @@ describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
     ] as const) {
       const program = await install(path)
       const [manager] = command.split(" ")
-      expect(await run(program, ["update"], { PATH })).toEqual({ code: 125, stdout: "", stderr: `[kyora] ${command}\n[kyora] ${manager} is not on PATH; update with: ${command}\n` })
+      expect(await run(program, ["update"])).toEqual({ code: 125, stdout: "", stderr: `[kyora] ${command}\n[kyora] ${manager} is not on PATH; update with: ${command}\n` })
       await write(root, `path/${manager}`, `#!/bin/sh\necho "${manager} $*"\nexit 3\n`, 0o755)
-      expect(await run(program, ["update"], { PATH })).toEqual({ code: 3, stdout: `${command}\n`, stderr: `[kyora] ${command}\n` })
+      expect(await run(program, ["update"])).toEqual({ code: 3, stdout: `${command}\n`, stderr: `[kyora] ${command}\n` })
     }
   })
 
   test("a kyora in pnpm's store, which a project may share, is left to the person", async () => {
-    const program = await install("pnpm/store/v11/links/@kyora-sh/cli-x/1.0.0/5f0c/node_modules/@kyora-sh/cli-x/bin/kyora")
-    expect(await run(program, ["update"])).toEqual({ code: 125, stdout: "", stderr: "[kyora] this kyora is in pnpm's store: update it with pnpm add -g kyora@latest, or in the project that uses it\n" })
+    for (const store of ["pnpm/store", ".pnpm-store"]) {
+      const program = await install(`${store}/v11/links/@kyora-sh/cli-x/1.0.0/5f0c/node_modules/@kyora-sh/cli-x/bin/kyora`)
+      expect(await run(program, ["update"])).toEqual({ code: 125, stdout: "", stderr: "[kyora] this kyora is in pnpm's store: update it with pnpm add -g kyora@latest, or in the project that uses it\n" })
+    }
   })
 
   test("a project's own kyora is left to the project", async () => {
@@ -130,23 +131,24 @@ describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
   })
 
   test("a terminal hears of a new version once a day, from an earlier command's lookup", async () => {
-    const file = Bun.file(join(root, ".local/state/kyora/update-check.json"))
+    // opened afresh each time: Bun 1.4 keeps reading a file as empty once it has seen it missing
+    const file = () => Bun.file(join(root, ".local/state/kyora/update-check.json"))
     const show = async (args: string[], extra = {}) => {
-      const shown = terminal(args, env(extra), root, KYORA_ENTRY)
+      const shown = terminal(args, env({ PATH: "/usr/bin:/bin", ...extra }), root, KYORA_ENTRY)
       expect(await shown.done).toBe(0)
       return shown.output
     }
     const line = "kyora 99.0.0 is available"
     for (const extra of [{ CI: "true" }, { KYORA_NO_UPDATE_NOTIFIER: "1" }]) await show(["--version"], extra)
     await run(cliCommand(KYORA_ENTRY)[0]!, ["--version"])
-    expect(await file.exists()).toBe(false)
+    expect(await file().exists()).toBe(false)
 
     expect(await show(["--version"])).not.toContain(line)
     await waitFor(() => lookups === 2, 5_000, "the background lookup")
     let state = { checkedAt: 0, notifiedAt: 0, latest: null }
     for (let tries = 0; tries < 100 && state.latest === null; tries++) {
       await Bun.sleep(20)
-      state = await file.json()
+      state = await file().json()
     }
     expect(state).toMatchObject({ latest: "99.0.0", notifiedAt: 0 })
 
@@ -156,7 +158,7 @@ describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
     expect(await show(["--version"])).not.toContain(line)
 
     const yesterday = Date.now() - 25 * 60 * 60 * 1000
-    await Bun.write(file, JSON.stringify({ ...(await file.json()), notifiedAt: yesterday }))
+    await Bun.write(file(), JSON.stringify({ ...(await file().json()), notifiedAt: yesterday }))
     expect(await show(["--version"])).toContain(line)
     expect(lookups).toBe(2)
   })
