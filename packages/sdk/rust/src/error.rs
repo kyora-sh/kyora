@@ -82,6 +82,9 @@ pub struct Error {
     pub(crate) refused: bool,
     #[serde(skip)]
     pub(crate) incomplete_body: bool,
+    #[cfg(feature = "cli")]
+    #[serde(skip)]
+    pub(crate) cause: Option<Box<crate::cause::Cause>>,
 }
 
 impl fmt::Display for Error {
@@ -111,7 +114,34 @@ impl Error {
             retry_after_ms: None,
             refused: false,
             incomplete_body: false,
+            #[cfg(feature = "cli")]
+            cause: None,
         }
+    }
+
+    /// the message without the operation in front of it
+    #[cfg(any(feature = "cli", feature = "transfer"))]
+    pub fn detail(&self) -> &str {
+        self.operation
+            .and_then(|op| self.message.strip_prefix(op)?.strip_prefix(": "))
+            .unwrap_or(&self.message)
+    }
+
+    /// a failure on this side, which no retry goes on after
+    #[cfg(any(feature = "cli", feature = "transfer"))]
+    pub fn other(message: impl Into<String>) -> Self {
+        Self::caller(&message.into())
+    }
+    /// cut off on the way or by a gateway, not refused: sending it all again may work
+    #[cfg(feature = "transfer")]
+    pub(crate) fn cut_off(&self) -> bool {
+        !self.refused && (self.unanswered() || matches!(self.status, 502..=504))
+    }
+    #[cfg(feature = "transfer")]
+    pub(crate) fn unanswered(&self) -> bool {
+        self.status == 0
+            && !self.incomplete_body
+            && matches!(self.code.as_str(), "network_error" | "timeout")
     }
 
     pub(crate) fn caller(message: &str) -> Self {
@@ -142,6 +172,19 @@ impl Error {
     }
     pub(crate) fn network(op: &'static str) -> Self {
         Self::new(op, "network_error", 0, "request or response interrupted")
+    }
+    /// a `network_error` that keeps what broke, when that is asked for
+    pub(crate) fn interrupted(op: &'static str, error: &reqwest::Error, answered: bool) -> Self {
+        #[cfg(feature = "cli")]
+        return Self {
+            cause: Some(Box::new(crate::cause::Cause::transport(error, answered))),
+            ..Self::network(op)
+        };
+        #[cfg(not(feature = "cli"))]
+        {
+            let _ = (error, answered);
+            Self::network(op)
+        }
     }
 
     pub(crate) fn response(
@@ -184,6 +227,10 @@ impl Error {
             .filter(|n| *n >= 0.0)
             .map(|ms| ms.round() as u64)
             .or_else(|| retry_after(header?.trim()));
+        #[cfg(feature = "cli")]
+        if !fields.is_null() {
+            err.cause = Some(Box::new(crate::cause::Cause::body(client, fields)));
+        }
         err
     }
 }

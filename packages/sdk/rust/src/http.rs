@@ -424,16 +424,27 @@ pub(crate) fn decode<T: DeserializeOwned>(
 }
 
 pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> {
-    response.bytes().await.map_err(|_| Error::network(op))
+    response
+        .bytes()
+        .await
+        .map_err(|e| Error::interrupted(op, &e, true))
 }
 
 // observe failures during a reader pause while keeping read-ahead bounded
-fn response_stream(id: &'static str, mut response: Response, call: CallOptions) -> ByteStream {
+pub(crate) fn response_stream(
+    id: &'static str,
+    mut response: Response,
+    call: CallOptions,
+) -> ByteStream {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let consumer = call.clone();
     let reader = tokio::spawn(async move {
         let pump = async {
-            while let Some(chunk) = response.chunk().await.map_err(|_| Error::network(id))? {
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|e| Error::interrupted(id, &e, true))?
+            {
                 if tx.send(chunk).await.is_err() {
                     break;
                 }
@@ -556,8 +567,23 @@ impl Client {
         Fut: Future<Output = Result<T>>,
     {
         let op = operation(id)?;
-        let id = op.id;
         let url = url(&self.config.base_url, op, &input)?;
+        self.perform(op, url, input, options, mode, reader).await
+    }
+    pub(crate) async fn perform<T, F, Fut>(
+        &self,
+        op: &'static Operation,
+        url: Url,
+        input: Input,
+        options: &CallOptions,
+        mode: ResponseMode,
+        reader: F,
+    ) -> Result<T>
+    where
+        F: Fn(Response, u32) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let id = op.id;
         let mut headers = HeaderMap::new();
         let header =
             |s: &str| HeaderValue::from_str(s).map_err(|_| Error::caller("invalid header value"));
@@ -617,6 +643,7 @@ impl Client {
         let mut attempt = 1;
         loop {
             let next = request.try_clone();
+            let refused = AtomicBool::new(false);
             let result = options
                 .guard(id, async {
                     let send = self.http.execute(request);
@@ -632,14 +659,14 @@ impl Client {
                         }
                         _ => send.await,
                     }
-                    .map_err(|_| {
+                    .map_err(|e| {
                         if input_failed
                             .as_ref()
                             .is_some_and(|failed| failed.load(Ordering::Relaxed))
                         {
                             input_error()
                         } else {
-                            Error::network(id)
+                            Error::interrupted(id, &e, false)
                         }
                     })?;
                     let status = response.status();
@@ -649,8 +676,12 @@ impl Client {
                         return reader(response, attempt).await;
                     }
                     if status.is_redirection() {
-                        return Err(Error::bad(id, status.as_u16()));
+                        let error = Error::bad(id, status.as_u16());
+                        #[cfg(feature = "cli")]
+                        let error = error.redirected(self, response.headers());
+                        return Err(error);
                     }
+                    refused.store(true, Ordering::Relaxed);
                     let after = response
                         .headers()
                         .get("retry-after")
@@ -679,10 +710,13 @@ impl Client {
                     Err(error)
                 })
                 .await;
-            let err = match result {
+            let mut err = match result {
                 Ok(v) => return Ok(v),
                 Err(e) => e,
             };
+            if matches!(mode, ResponseMode::Standard) && err.code == "timeout" {
+                err.incomplete_body |= refused.into_inner();
+            }
             let Some(replay) = next else { return Err(err) };
             let wait = err
                 .retry_after_ms
