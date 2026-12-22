@@ -332,8 +332,9 @@ for (const kind of ["vmd", "platform"] as const) {
       expect(vmd.tty.sessions.size).toBe(1)
     })
 
-    // the TypeScript CLI still waits here, for the listing's 30 s timeout
-    test.skipIf(!UNDER_NATIVE)("a reattach does not wait for an idle connection that went silent in the same break", async () => {
+    // Node and Deno take an idle connection from the pool all the same; Node keeps one only for seconds
+    const POOLED = !UNDER_NATIVE && Boolean(process.env.KYORA_TEST_RUNTIME)
+    test.skipIf(POOLED)("a reattach does not wait for an idle connection that went silent in the same break", async () => {
       const { vmd, id, run } = await setup()
       const proxy = await startSilentProxy(vmd.url)
       try {
@@ -347,6 +348,28 @@ for (const kind of ["vmd", "platform"] as const) {
         vmd.tty.cut()
         await waitFor(() => /no (such )?sandbox/.test(io.output), 10_000, "the refusal")
         expect(await io.done).toBe(125)
+      } finally {
+        proxy.stop()
+      }
+    })
+
+    test.skipIf(POOLED)("a reattach does not wait for the connection of a refused one that went silent", async () => {
+      const { vmd, run } = await setup()
+      const proxy = await startSilentProxy(vmd.url)
+      try {
+        const io = run([], { KYORA_VMS_URL: proxy.url, KYORA_VMS_REATTACH_BASE_MS: "500" })
+        await io.see(redraw)
+        let refusals = 0
+        vmd.tty.refuseAttach = { ...waking, get status() { return refusals++, waking.status } }
+        vmd.tty.cut()
+        await waitFor(() => refusals > 0, 10_000, "a refusal")
+        // the next attempt is a second away: the refusal is read, and its connection idle
+        await Bun.sleep(300)
+        proxy.silence()
+        vmd.tty.refuseAttach = null
+        await waitFor(() => vmd.tty.attaches.length === 2, 5_000, "the reattach")
+        io.type("\r~.")
+        expect(await io.done).toBe(0)
       } finally {
         proxy.stop()
       }
