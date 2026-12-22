@@ -26,6 +26,7 @@ const account = (email: string, token: string, extra?: Record<string, unknown>):
 /** resolves once a kyora-switch waits for the lock on the grok slots, which it does with a directory of its own beside the lock's */
 async function slotsAwaited(): Promise<void> {
   while (!readdirSync(m.slot("grok")).some((name) => name.startsWith(".switch.lock.d-"))) await Bun.sleep(5)
+  await Bun.sleep(100)
 }
 
 async function save(name: string, entries: Entries): Promise<void> {

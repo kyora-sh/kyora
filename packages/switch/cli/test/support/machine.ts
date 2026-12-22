@@ -27,7 +27,8 @@ const VENDOR_URLS = [
  * the Keychain exists on macOS only: the TypeScript CLI is told it runs there, a native binary has to. One that
  * bypassed the fake `security` would reach the login keychain of whoever runs the tests, so natively this is for CI's Macs
  */
-export const keychainTest = test.skipIf(UNDER_NATIVE && !(process.platform === "darwin" && process.env.CI))
+export const NO_KEYCHAIN = UNDER_NATIVE && !(process.platform === "darwin" && process.env.CI === "true")
+export const keychainTest = test.skipIf(NO_KEYCHAIN)
 
 /** a throwaway machine per test: its own HOME, login locations, slot store, and a PATH with nothing but fake tools */
 export class Machine {

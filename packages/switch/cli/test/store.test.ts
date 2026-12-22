@@ -165,6 +165,7 @@ test("a re-save and a rename keep the marker and any field another tool put in s
 const lockDir = () => m.slot("codex", ".switch.lock.d")
 const waiter = async () => {
   while (!readdirSync(m.slot("codex")).some((name) => name.startsWith(".switch.lock.d-"))) await Bun.sleep(5)
+  await Bun.sleep(100)
 }
 const hold = (pid: number) => m.write(`${lockDir()}/${pid}-0199a000-0000-7000-8000-000000000001`, "")
 

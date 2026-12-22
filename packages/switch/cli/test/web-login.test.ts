@@ -2,8 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdirSync, rmSync, symlinkSync, utimesSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fakeBrowser, profiles } from "./support/browser"
-import { UNDER_NATIVE } from "./support/command"
-import { Machine } from "./support/machine"
+import { Machine, NO_KEYCHAIN } from "./support/machine"
 import { apiKey, inAnHour, putMuseSlot, putWebSession, startPortal, webSessionFile, type Portal } from "./support/muse"
 import { startVendor } from "./support/vendor"
 
@@ -247,7 +246,7 @@ test.concurrent.skipIf(process.platform === "darwin")("the browser is Chrome or 
   expect((await m.runWith({ PLAYWRIGHT_BROWSERS_PATH: m.at("playwright") }, "muse", "web-login", "work")).err).toBe(opening(elsewhere) + CLOSED)
 }), 30_000)
 
-test.concurrent.skipIf(UNDER_NATIVE && process.platform !== "darwin")("on macOS a session goes into the keychain, and one too long for its stdin into the private file instead, never both", on(async (m, portal) => {
+test.concurrent.skipIf(NO_KEYCHAIN)("on macOS a session goes into the keychain, and one too long for its stdin into the private file instead, never both", on(async (m, portal) => {
   const item = (slot: string) => m.keychainItem(`kyora-switch.muse-web.${slot}`)
   const inKeychain = (slot: string) => `muse "${slot}" web session saved: macOS keychain: kyora-switch.muse-web.${slot}\n`
   const long = "v".repeat(2000)
