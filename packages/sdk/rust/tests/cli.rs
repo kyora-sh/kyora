@@ -578,7 +578,7 @@ async fn what_an_answer_leaves_out_or_changes_is_empty() {
     let server = Script::json([
         json!({"id": "d1", "sequence": null, "error": 7, "events": "none", "createdAt": "now"}),
         json!({"token": "t"}),
-        json!({"destroyed": ["sb"]}),
+        json!({"destroyed": ["sb"], "session": {"ttlSeconds": 3600.0}}),
         json!({"value": "v", "credential": {"provider": "claude", "identity": null}}),
         json!({"orgs": [{"login": "acme"}]}),
         json!({}),
@@ -603,6 +603,7 @@ async fn what_an_answer_leaves_out_or_changes_is_empty() {
     );
     let ended = sessions.end("s", true, "done", call()).await.unwrap();
     assert_eq!(ended.destroyed, ["sb"]);
+    assert_eq!(ended.session.ttl_seconds, 3600);
 
     let credentials = client.credentials();
     let returned = credentials.take_back("claude", "main", call());
