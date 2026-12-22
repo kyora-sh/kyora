@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import { chmodSync, mkdirSync, readdirSync, rmSync } from "node:fs"
+import { chmodSync, mkdirSync, readdirSync } from "node:fs"
 import { PROGRAM } from "./support/command"
-import { holdFlock } from "./support/flock"
+import { holdFlock, holdSlots } from "./support/flock"
 import { cloudOwned, codexAuth, codexLive, codexTokens, fingerprint, logIntoCodex, putCodexSlot } from "./support/login"
 import { useMachine } from "./support/machine"
 
@@ -162,12 +162,10 @@ test("a re-save and a rename keep the marker and any field another tool put in s
 
 // ── the slot lock: a directory naming its holder, then a flock on the file grok and older versions take ──
 
-const lockDir = () => m.slot("codex", ".switch.lock.d")
 const waiter = async () => {
   while (!readdirSync(m.slot("codex")).some((name) => name.startsWith(".switch.lock.d-"))) await Bun.sleep(5)
   await Bun.sleep(100)
 }
-const hold = (pid: number) => m.write(`${lockDir()}/${pid}-0199a000-0000-7000-8000-000000000001`, "")
 
 test("a change leaves only the lock file behind, stamped with its pid and time", async () => {
   logIntoCodex(m, "me@work.dev", "RT")
@@ -181,7 +179,7 @@ test("a change leaves only the lock file behind, stamped with its pid and time",
 
 test("a change waits for the one holding the lock; other providers do not", async () => {
   logIntoCodex(m, "me@work.dev", "RT")
-  hold(process.pid)
+  const release = holdSlots(m, "codex")
   const waiting = m.spawn(["codex", "save", "work"])
   m.putSlot("claude", "old", { account: "claude@work.dev" })
   expect((await m.run("claude", "rm", "old", "--yes")).code).toBe(0)
@@ -189,7 +187,7 @@ test("a change waits for the one holding the lock; other providers do not", asyn
   await waiter()
   expect(waiting.proc.exitCode).toBeNull()
   expect(m.exists(m.slot("codex", "work"))).toBe(false)
-  rmSync(lockDir(), { recursive: true })
+  release()
   expect((await waiting.done).code).toBe(0)
   expect(m.exists(m.slot("codex", "work", "auth.json"))).toBe(true)
 })
@@ -198,7 +196,7 @@ test("a lock whose holder is gone is taken over", async () => {
   const gone = Bun.spawn(["/bin/sh", "-c", "exit 0"])
   await gone.exited
   logIntoCodex(m, "me@work.dev", "RT")
-  hold(gone.pid)
+  holdSlots(m, "codex", gone.pid)
   expect((await m.run("codex", "save", "work")).code).toBe(0)
   expect(readdirSync(m.slot("codex")).sort()).toEqual([".switch.lock", "work"])
 })
@@ -206,12 +204,12 @@ test("a lock whose holder is gone is taken over", async () => {
 test("reading gives up on a held lock after two seconds and shows the slots unsynced", async () => {
   putCodexSlot(m, "work", "me@work.dev", "OLD")
   logIntoCodex(m, "me@work.dev", "NEW")
-  hold(process.pid)
+  const releaseDirectory = holdSlots(m, "codex")
   const started = Date.now()
   const byDirectory = await m.run("codex", "list")
   expect(Date.now() - started).toBeGreaterThanOrEqual(1_900)
   expect(byDirectory).toMatchObject({ code: 0, out: "work     me@work.dev · pro  (active)\n" })
-  rmSync(lockDir(), { recursive: true })
+  releaseDirectory()
   mkdirSync(m.slot("codex"), { recursive: true })
   const release = holdFlock(m.slot("codex", ".switch.lock"))
   const again = Date.now()
