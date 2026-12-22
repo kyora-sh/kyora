@@ -210,6 +210,7 @@ mod tests {
 
     /// a template literal of the TypeScript CLI's, as it reads once evaluated
     fn literal(source: &str, start: &str) -> String {
+        let source = source.replace("\r\n", "\n");
         let text = &source[source.find(start).unwrap() + start.len()..];
         let mut out = String::new();
         let mut letters = text.chars();

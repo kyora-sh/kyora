@@ -222,7 +222,7 @@ pub async fn up(api: &Api, options: &Options) -> Result<i32> {
         Ok(()) => Ok(0),
         Err(error) => {
             undo.run(api).await;
-            interrupt.code().map_or(Err(error), Ok)
+            interrupt.code().ok_or(error)
         }
     }
 }

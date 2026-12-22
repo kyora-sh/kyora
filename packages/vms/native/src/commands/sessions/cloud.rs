@@ -1,11 +1,11 @@
+//! kyora cloud's sessions API
+
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
 
 use super::agents::Agent;
 use crate::core::client::{Api, LONG, encode};
 use crate::core::output::{Error, Result};
-
-/// kyora cloud's sessions API
 
 fn session(id: &str) -> String {
     format!("/v1/sessions/{}", encode(id))

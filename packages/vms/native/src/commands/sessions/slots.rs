@@ -37,8 +37,6 @@ pub struct Slot {
     pub provider: Agent,
     pub identity: Value,
     pub files: BTreeMap<String, String>,
-    /// the mark of a slot kyora cloud's broker owns: when, by what, and the login's fingerprint then
-    pub cloud_owned: Option<Value>,
 }
 
 pub fn list(provider: Agent) -> Vec<String> {
@@ -76,11 +74,6 @@ pub fn read(provider: Agent, name: &str) -> Result<Option<Slot>> {
             identity => identity.clone(),
         },
         files,
-        cloud_owned: match &meta["cloudOwned"] {
-            Value::Null | Value::Bool(false) => None,
-            owned if owned.is_object() => Some(owned.clone()),
-            _ => Some(json!({ "at": 0, "by": "unknown", "fingerprint": "" })),
-        },
     }))
 }
 

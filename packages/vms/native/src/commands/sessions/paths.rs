@@ -106,7 +106,11 @@ fn normal(path: &str) -> String {
     } else {
         path.to_owned()
     };
-    let rooted = path.starts_with('/');
+    let root = match path.as_str() {
+        share if cfg!(windows) && share.starts_with("//") => "//",
+        rooted if rooted.starts_with('/') => "/",
+        _ => "",
+    };
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -114,11 +118,11 @@ fn normal(path: &str) -> String {
             ".." if parts.last().is_some_and(|last| *last != "..") => {
                 parts.pop();
             }
-            ".." if rooted => {}
+            ".." if !root.is_empty() => {}
             _ => parts.push(part),
         }
     }
-    format!("{}{}", if rooted { "/" } else { "" }, parts.join("/"))
+    format!("{root}{}", parts.join("/"))
 }
 
 /// `path` relative to `root`: empty when it is `root`, None when it is not inside it
@@ -173,6 +177,15 @@ mod tests {
     use super::*;
 
     const LONG: &str = "-Users-me----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x----x--il89y7";
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_keep_their_root_and_name() {
+        let file = r"\\host\share\me\a.jsonl";
+        assert_eq!(join(dirname(file), "b"), "//host/share/me/b");
+        assert_eq!(basename(file), "a.jsonl");
+        assert_eq!(join(r"C:\me", "b"), "C:/me/b");
+    }
 
     #[test]
     fn project_names_are_claude_codes() {

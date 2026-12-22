@@ -64,10 +64,6 @@ impl State {
     pub fn save(&self) -> Result<()> {
         write_atomic(&file_of(self.repo(), self.name()), pretty(&self.0))
     }
-
-    pub fn remove(&self) -> Result<()> {
-        remove(&file_of(self.repo(), self.name()))
-    }
 }
 
 fn root() -> String {
@@ -113,11 +109,6 @@ fn files() -> Result<Vec<String>> {
         remove(&path)?;
     }
     Ok(names(&dir()).into_iter().filter(is_state).collect())
-}
-
-pub fn load(name: &str, repo: &str) -> Result<Option<State>> {
-    files()?;
-    Ok(read(&file_of(repo, name)).map(State))
 }
 
 pub fn list() -> Result<Vec<State>> {
