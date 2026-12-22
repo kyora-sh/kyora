@@ -51,10 +51,7 @@ pub fn subscription_prints(snapshot: &Snapshot) -> json::Object {
 fn open(path: &Path) -> Result<File> {
     let mut options = fsx::private_options();
     options.read(true).append(true).create(true);
-    fsx::never_wait(&mut options);
-    let file = options
-        .open(path)
-        .map_err(|error| Error::io(&error, "open", path))?;
+    let file = fsx::open_unlinked(&mut options, path)?;
     let info = file
         .metadata()
         .map_err(|error| Error::io(&error, "fstat", path))?;

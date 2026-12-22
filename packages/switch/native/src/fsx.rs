@@ -99,27 +99,27 @@ pub fn private(path: &Path) -> Result<()> {
 
 /// opens a regular file to read: never waits on a FIFO and never follows a link
 pub fn open_regular(path: &Path) -> Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    never_wait(&mut options);
-    let file = options
-        .open(path)
-        .map_err(|error| Error::io(&error, "open", path))?;
+    let file = open_unlinked(OpenOptions::new().read(true), path)?;
     if file.metadata().is_ok_and(|info| info.is_file()) {
         return Ok(file);
     }
     Err(Error::coded("ENOTREG", "not a regular file"))
 }
 
-/// opening neither waits on a FIFO nor follows a link
-pub fn never_wait(options: &mut OpenOptions) {
+/// opens a file, but neither waits on a FIFO nor follows a link
+pub fn open_unlinked(options: &mut OpenOptions, path: &Path) -> Result<File> {
     #[cfg(unix)]
     {
         use nix::fcntl::OFlag;
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW).bits());
     }
-    let _ = options;
+    if cfg!(windows) && path.is_symlink() {
+        return Err(Error::coded("ELOOP", "not a regular file"));
+    }
+    options
+        .open(path)
+        .map_err(|error| Error::io(&error, "open", path))
 }
 
 /// replaces a file in one step, so a running CLI never reads a half-written one; without a `mode` the
