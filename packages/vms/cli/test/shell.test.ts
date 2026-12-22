@@ -386,7 +386,7 @@ for (const kind of ["vmd", "platform"] as const) {
       io.type("second-line\r")
       await waitFor(() => io.output.endsWith("second-line\r"), 5_000, "the echo after the reattach")
       vmd.tty.cut()
-      await waitFor(() => vmd.tty.attaches.length === 3, 5_000, "the third attach")
+      await waitFor(() => vmd.tty.attaches.length === 3 && io.output.split("\x1b[H\x1b[2J").length === 4, 5_000, "the third attach and its redraw")
       expect(io.output.match(/reconnecting…/g)).toHaveLength(2)
       io.type("\r~.")
       expect(await io.done).toBe(0)
