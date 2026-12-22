@@ -243,7 +243,7 @@ pub fn write_snapshot(name: &str, snapshot: &Snapshot, written: Written) -> Resu
 
     // written whole beside the slot first, so a failed write leaves the slot as it was
     let staged = provider_dir(provider).join(format!(".{}", env::uuid()));
-    let replaced = PathBuf::from(format!("{}.old", staged.display()));
+    let replaced = fsx::beside(&staged, ".old");
     // a rename would move a read-only slot that a delete refuses to touch
     if existing.is_some() {
         check_writable(&dir)?;

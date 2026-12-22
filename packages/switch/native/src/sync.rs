@@ -160,7 +160,7 @@ fn write_copy(provider: &dyn Provider, mut state: LiveState, copy: Copy) -> Resu
         }
     }
     let written = Written {
-        live: copy.live,
+        live: copy.live.or_else(|| slot.live.clone()),
         renewed_from: None,
     };
     write_snapshot(&slot.name, active, written)?;

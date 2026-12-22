@@ -27,6 +27,13 @@ pub fn read_json(path: &Path) -> Result<Option<Object>> {
     }
 }
 
+/// a path beside another: the same name with an ending
+pub fn beside(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(ending);
+    name.into()
+}
+
 pub fn not_json(path: &Path) -> Error {
     Error::new(format!("{} is not valid JSON", path.display()))
 }
@@ -108,9 +115,7 @@ pub fn write_atomic(path: &Path, contents: &str, mode: Option<u32>) -> Result<()
     {
         make_dir(parent)?;
     }
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(".kyora-switch.{}.tmp", env::uuid()));
-    let temp = PathBuf::from(name);
+    let temp = beside(path, &format!(".kyora-switch.{}.tmp", env::uuid()));
     let mut file = private_options()
         .write(true)
         .create_new(true)
@@ -138,9 +143,10 @@ pub fn remove_file(path: &Path) -> Result<()> {
     }
 }
 
-/// deletes a directory and everything in it; one that is not there is no error
+/// deletes a directory and everything in it, or a file in its place; one that is not there is no error
 pub fn remove_dir(path: &Path) -> Result<()> {
     match fs::remove_dir_all(path) {
+        Err(error) if error.kind() == ErrorKind::NotADirectory => remove_file(path),
         Err(error) if error.kind() != ErrorKind::NotFound => Err(Error::io(&error, "rm", path)),
         _ => Ok(()),
     }
