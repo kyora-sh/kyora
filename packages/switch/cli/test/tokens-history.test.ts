@@ -185,12 +185,12 @@ test("a switch after a line cut off by a crash sets the file aside, and usage be
   const whole = m.read(historyPath(m))
   const cut = '{"provider":"claude","at":'
   m.write(historyPath(m), whole + cut)
-  m.write(gapsPath(m), gapLine(T) + cut)
+  m.write(gapsPath(m), gapLine(T + 3500) + cut)
   expect((await m.run("codex", "load", "work")).code).toBe(0)
-  expect(segments().map((name) => m.read(m.slot(name)))).toEqual([gapLine(T) + cut, whole + cut])
+  expect(segments().map((name) => m.read(m.slot(name)))).toEqual([gapLine(T + 3500) + cut, whole + cut])
   const [at] = times(historyPath(m)) as [number]
   expect([lines(gapsPath(m)).length, lines(historyPath(m)).length]).toEqual([1, 1])
-  await counted({ slots: { home: HOME, work: WORK }, unattributed: BEFORE, skipped: 1 })
+  await counted({ slots: { home: NONE, work: WORK }, unattributed: sum(BEFORE, HOME), skipped: 1 })
   codexUsed(at + 1)
   await codexCounted({ work: 1 }, 0, { since: at + 1, skipped: 1 })
   // the new files end in whole lines, so the next switch adds to them
