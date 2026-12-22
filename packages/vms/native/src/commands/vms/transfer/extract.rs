@@ -200,13 +200,13 @@ fn remove(path: &Path, found: &std::fs::Metadata) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileTypeExt;
-        if found.file_type().is_symlink_dir() {
-            return std::fs::remove_dir(path);
-        }
         let mut permissions = found.permissions();
         if permissions.readonly() {
             permissions.set_readonly(false);
             std::fs::set_permissions(path, permissions)?;
+        }
+        if found.file_type().is_symlink_dir() {
+            return std::fs::remove_dir(path);
         }
     }
     let _ = found;
