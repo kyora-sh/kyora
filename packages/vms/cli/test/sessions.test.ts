@@ -535,6 +535,36 @@ describe("what goes up", () => {
     expect(stderr).toContain("[kyora] untracked files that look like secrets went up with the snapshot: .mcp.json. They are in the VM and on kyora/up, and `pull --pr` would push them; add them to .gitignore")
   })
 
+  // the VM has the repo at /work, so there even the repo's own path with a drive is missing
+  test.if(WINDOWS)("a hook, a skill or an MCP server that names a path with a drive stays on this laptop", async () => {
+    await makeRepo()
+    linkLogin()
+    await conversation()
+    const hook = (command: string) => ({ hooks: [{ type: "command", command }] })
+    const own = "bun $CLAUDE_PROJECT_DIR/scripts/check.ts --to=dist:/tmp"
+    await write(repo, ".claude/settings.json", JSON.stringify({ hooks: { Stop: ["C:\\Users\\me\\bin\\notify.exe --done", "c:/tools/x.exe", 'node "D:\\x.js"', `bun ${repo}\\x.ts`, own].map(hook) } }))
+    await write(repo, ".claude/skills/notify/SKILL.md", "---\nname: notify\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: C:\\Users\\me\\bin\\notify.exe\n---\n")
+    await write(home, ".claude/settings.json", JSON.stringify({ enabledMcpjsonServers: ["local", "arg", "fine"] }))
+    await write(repo, ".mcp.json", JSON.stringify({ mcpServers: {
+      local: { command: "C:\\Users\\me\\bin\\mcp.exe" },
+      arg: { command: "node", args: ["--config=C:/tools/mcp.json"] },
+      fine: { command: "npx", args: ["-y", "@acme/docs-mcp"] },
+    } }))
+    const { dropped, box } = await sent()
+    const stays = (what: string, path: string) => `${what}names ${path}, which is on this laptop only)`
+    expect(dropped).toEqual([
+      stays(".claude/settings.json: Stop hook `C:\\Users\\me\\bin\\notify.exe --done` (", "C:\\Users\\me\\bin\\notify.exe"),
+      stays(".claude/settings.json: Stop hook `c:/tools/x.exe` (", "c:/tools/x.exe"),
+      stays('.claude/settings.json: Stop hook `node "D:\\x.js"` (', "D:\\x.js"),
+      stays(`.claude/settings.json: Stop hook \`${`bun ${repo}\\x.ts`.slice(0, 80)}\` (`, `${repo}\\x.ts`),
+      stays(".mcp.json: local (", "C:\\Users\\me\\bin\\mcp.exe"),
+      stays(".mcp.json: arg (", "C:/tools/mcp.json"),
+      stays(".claude/skills/notify/ (a hook ", "C:\\Users\\me\\bin\\notify.exe"),
+    ])
+    expect((await json(join(box, ".claude/settings.json"))).hooks).toEqual({ Stop: [hook(own)] })
+    expect(await json(join(box, ".kyora-session/mcp.json"))).toEqual({ mcpServers: { fine: { command: "npx", args: ["-y", "@acme/docs-mcp"] } } })
+  })
+
   test("untracked personal settings stay here, tracked ones go as they are; files named like secrets are pointed out", async () => {
     await makeRepo()
     linkLogin()
