@@ -9,9 +9,10 @@ use crate::core::output::{
 };
 use crate::core::sandboxes::{CreateOptions, describe, memory, queue_notes, region_note};
 use crate::core::units::{
-    disk_gb, fixed, format_ms, json_number, now_ms, parse_seconds, parse_time, relative_time,
+    disk_gb, fixed, format_ms, now_ms, parse_seconds, parse_time, plain, relative_time,
 };
 use futures::StreamExt;
+use kyora_switch::json::number;
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::io::{IsTerminal, stdin, stdout};
@@ -22,11 +23,6 @@ const MACHINE_SILENT_MS: i64 = 45_000;
 
 fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value[name].as_str().filter(|text| !text.is_empty())
-}
-
-/// a number as JavaScript prints it
-fn plain(value: f64) -> String {
-    json_number(value).to_string()
 }
 
 /// Prints only the id on stdout, so `id=$(kyora vms create)` works. A Ctrl-C while in line takes the create out of it, and a sandbox
@@ -206,7 +202,7 @@ async fn list(api: &Api, sandboxes: &[Value], as_json: bool) {
             or("image", "default"),
             format!(
                 "{}/{}",
-                sandbox["vcpus"],
+                plain(&sandbox["vcpus"]),
                 memory(sandbox["memoryMb"].as_f64().unwrap_or(0.0))
             ),
             or("network", "-"),
@@ -368,7 +364,7 @@ pub async fn resize(ctx: &Ctx) -> Result<i32> {
         println(format_args!(
             "{}: {}G disk",
             id_of(&sandbox),
-            sandbox["diskGb"]
+            plain(&sandbox["diskGb"])
         ));
     }
     Ok(0)
@@ -434,7 +430,7 @@ pub async fn health(ctx: &Ctx) -> Result<i32> {
     ));
     if let Some(capacity) = status["capacity"].as_object() {
         let free = |name: &str| capacity.get(name).and_then(Value::as_f64);
-        let vcpus = free("vcpusFree").map_or_else(|| "?".into(), plain);
+        let vcpus = free("vcpusFree").map_or_else(|| "?".into(), number);
         let ram = free("memoryMbFree").map_or_else(|| "?".into(), memory);
         println(format_args!("capacity: {vcpus} vCPU, {ram} RAM free"));
     }
@@ -542,11 +538,11 @@ pub async fn nodes(ctx: &Ctx) -> Result<i32> {
         let or = |name: &str| node[name].as_str().unwrap_or("-").to_owned();
         let middle = [
             machine_status(node).to_owned(),
-            room(node, "vcpus", plain),
+            room(node, "vcpus", number),
             room(node, "memoryMb", memory),
-            room(node, "diskGb", |gb| format!("{}G", plain(gb))),
+            room(node, "diskGb", |gb| format!("{}G", number(gb))),
         ];
-        let running = node["running"].as_f64().map_or_else(|| "-".into(), plain);
+        let running = node["running"].as_f64().map_or_else(|| "-".into(), number);
         rows.push(row(
             or("name"),
             or("region"),
@@ -573,7 +569,7 @@ pub async fn nodes(ctx: &Ctx) -> Result<i32> {
         "{} of {} taking sandboxes · {} vCPU, {} RAM free",
         taking.len(),
         machines.len(),
-        plain(sum("vcpus")),
+        number(sum("vcpus")),
         memory(sum("memoryMb"))
     ));
     Ok(0)
@@ -650,7 +646,7 @@ pub async fn regions(ctx: &Ctx) -> Result<i32> {
         rows.push(vec![
             region["id"].as_str().unwrap_or_default().to_owned(),
             region["label"].as_str().unwrap_or_default().to_owned(),
-            plain(free("vcpus")),
+            number(free("vcpus")),
             memory(free("memoryMb")),
             [yours, data]
                 .into_iter()

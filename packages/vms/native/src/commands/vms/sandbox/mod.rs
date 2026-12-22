@@ -24,7 +24,7 @@ pub use top::top;
 
 use super::transfer::file_error;
 use crate::core::output::Result;
-use crate::core::units::json_number;
+use crate::core::units::plain;
 use serde_json::Value;
 use std::path::Path;
 
@@ -41,19 +41,7 @@ fn is(value: &Value, name: &str) -> bool {
     value[name] == true
 }
 
-/// a value as JavaScript puts it into a string
-fn plain(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.as_f64().filter(|_| number.is_f64()).map_or_else(
-            || number.to_string(),
-            |value| json_number(value).to_string(),
-        ),
-        other => other.to_string(),
-    }
-}
-
-/// a field the same way, also when the server left it out
+/// a field as JavaScript puts it into a string, also when the server left it out
 pub fn shown(value: &Value, name: &str) -> String {
     value
         .get(name)

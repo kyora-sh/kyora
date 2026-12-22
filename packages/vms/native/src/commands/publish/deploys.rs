@@ -7,6 +7,7 @@ use crate::core::args::{Opt, Parsed, flag, parse, text};
 use crate::core::client::{Api, ApiError, Request, SHORT, detail, encode};
 use crate::core::config;
 use crate::core::output::{self, Error, FAILED, Result, note, print, print_json, println, prompt};
+use kyora_switch::json::stringify;
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use std::io::{IsTerminal, stdin};
@@ -419,7 +420,7 @@ impl Run {
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(file_error("mkdir", &dir))?;
-        tokio::fs::write(&path, format!("{link}\n"))
+        tokio::fs::write(&path, stringify(&link, 0) + "\n")
             .await
             .map_err(file_error("open", &path))?;
         if self.json {

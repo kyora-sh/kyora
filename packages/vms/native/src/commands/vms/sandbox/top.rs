@@ -167,18 +167,6 @@ fn show(text: &str) -> io::Result<()> {
     out.flush()
 }
 
-/// macOS leaves a mark on the terminal's modes when raw mode ends, until someone asks whether input is waiting
-#[cfg(unix)]
-fn ask_for_input() {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let stdin = io::stdin();
-    let at_once = Timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    let _ = poll(&mut [PollFd::new(&stdin, PollFlags::IN)], Some(&at_once));
-}
-
 /// the terminal's other screen, without a cursor, until this is dropped
 struct Screen;
 
@@ -192,19 +180,16 @@ impl Screen {
 impl Drop for Screen {
     fn drop(&mut self) {
         let _ = show("\x1b[0m\x1b[?25h\x1b[?1049l");
-        // last: a Ctrl-Z typed meanwhile takes effect here
-        #[cfg(unix)]
-        ask_for_input();
     }
 }
 
 async fn watch(api: &Api, state: &mut State, interval: Duration, signals: Signals) -> Result<i32> {
-    // dropped after the raw mode: the last thing written is the way back to the first screen
-    let _screen = Screen::enter();
     let mut keyboard = Keyboard {
         raw: Raw::enter(signals)?,
         keys: Keys::default(),
     };
+    // dropped before the raw mode, which has to end on the first screen
+    let _screen = Screen::enter();
     let mut left = state.draw();
     while left.is_ok() {
         match keyboard.during(stats(api), state).await {

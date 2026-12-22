@@ -1,4 +1,5 @@
 use super::client::ApiError;
+use kyora_switch::json::stringify;
 use serde::Serialize;
 use std::fmt::{self, Display};
 use std::io::{self, BufRead, Write};
@@ -37,12 +38,12 @@ pub fn println(text: impl Display) {
 
 /// one compact line
 pub fn json(value: &impl Serialize) {
-    println(serde_json::to_string(value).unwrap_or_default());
+    println(stringify(value, 0));
 }
 
 /// one pretty-printed document, for the commands that are not event streams
 pub fn print_json(value: &impl Serialize) {
-    println(serde_json::to_string_pretty(value).unwrap_or_default());
+    println(stringify(value, 2));
 }
 
 /// columns padded to their widest cell, counted as JavaScript counts a string's length

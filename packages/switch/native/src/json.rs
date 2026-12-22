@@ -1,6 +1,5 @@
 use serde::Serialize;
-use serde_json::ser::{Formatter, PrettyFormatter};
-use std::io::{self, Write};
+use std::iter::repeat_n;
 
 pub use serde_json::{Map, Value, json};
 
@@ -90,103 +89,89 @@ pub fn number(value: f64) -> String {
     format!("{sign}{text}")
 }
 
-struct Script<F>(F);
+/// a key JavaScript takes for an array index, which its objects list first and in order
+pub fn index(key: &str) -> Option<u32> {
+    let index: u32 = key.parse().ok()?;
+    (index < u32::MAX && index.to_string() == key).then_some(index)
+}
 
-impl<F: Formatter> Formatter for Script<F> {
-    fn write_f64<W: ?Sized + Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
-        writer.write_all(number(value).as_bytes())
-    }
+/// `JSON.stringify(value, null, indent)`
+pub fn stringify(value: &impl Serialize, indent: usize) -> String {
+    let mut out = String::new();
+    let value = serde_json::to_value(value).unwrap_or_default();
+    write(&mut out, &value, indent, 0);
+    out
+}
 
-    fn write_u64<W: ?Sized + Write>(&mut self, writer: &mut W, value: u64) -> io::Result<()> {
-        if value > EXACT {
-            return self.write_f64(writer, value as f64);
+fn write(out: &mut String, value: &Value, indent: usize, depth: usize) {
+    let line = |out: &mut String, depth: usize| {
+        if indent > 0 {
+            out.push('\n');
+            out.extend(repeat_n(' ', indent * depth));
         }
-        self.0.write_u64(writer, value)
-    }
-
-    fn write_i64<W: ?Sized + Write>(&mut self, writer: &mut W, value: i64) -> io::Result<()> {
-        if value.unsigned_abs() > EXACT {
-            return self.write_f64(writer, value as f64);
+    };
+    let next = |out: &mut String, at: usize| {
+        if at > 0 {
+            out.push(',');
         }
-        self.0.write_i64(writer, value)
-    }
-
-    fn write_string_fragment<W: ?Sized + Write>(
-        &mut self,
-        writer: &mut W,
-        fragment: &str,
-    ) -> io::Result<()> {
-        let half = |c: char| (HALVES + 0xd800..HALVES + 0xe000).contains(&(c as u32));
-        let mut rest = fragment;
-        while let Some(at) = rest.find(half) {
-            writer.write_all(&rest.as_bytes()[..at])?;
-            let kept = rest[at..].chars().next().unwrap_or_default();
-            write!(writer, "\\u{:04x}", kept as u32 - HALVES)?;
-            rest = &rest[at + kept.len_utf8()..];
+        line(out, depth + 1);
+    };
+    match value {
+        Value::Array(items) if !items.is_empty() => {
+            out.push('[');
+            for (at, item) in items.iter().enumerate() {
+                next(out, at);
+                write(out, item, indent, depth + 1);
+            }
+            line(out, depth);
+            out.push(']');
         }
-        writer.write_all(rest.as_bytes())
-    }
-
-    fn begin_array<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.0.begin_array(writer)
-    }
-
-    fn end_array<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.0.end_array(writer)
-    }
-
-    fn begin_array_value<W: ?Sized + Write>(
-        &mut self,
-        writer: &mut W,
-        first: bool,
-    ) -> io::Result<()> {
-        self.0.begin_array_value(writer, first)
-    }
-
-    fn end_array_value<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.0.end_array_value(writer)
-    }
-
-    fn begin_object<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.0.begin_object(writer)
-    }
-
-    fn end_object<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.0.end_object(writer)
-    }
-
-    fn begin_object_key<W: ?Sized + Write>(
-        &mut self,
-        writer: &mut W,
-        first: bool,
-    ) -> io::Result<()> {
-        self.0.begin_object_key(writer, first)
-    }
-
-    fn begin_object_value<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.0.begin_object_value(writer)
-    }
-
-    fn end_object_value<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.0.end_object_value(writer)
+        Value::Object(entries) if !entries.is_empty() => {
+            let mut entries: Vec<(&String, &Value)> = entries.iter().collect();
+            entries.sort_by_key(|(key, _)| index(key).map_or((1, 0), |at| (0, at)));
+            out.push('{');
+            for (at, (key, value)) in entries.into_iter().enumerate() {
+                next(out, at);
+                out.push_str(&Value::from(key.as_str()).to_string());
+                out.push_str(if indent > 0 { ": " } else { ":" });
+                write(out, value, indent, depth + 1);
+            }
+            line(out, depth);
+            out.push('}');
+        }
+        Value::Number(given) => match given.as_i64() {
+            Some(whole) if whole.unsigned_abs() <= EXACT => out.push_str(&whole.to_string()),
+            _ => out.push_str(&number(given.as_f64().unwrap_or(f64::NAN))),
+        },
+        value => out.push_str(&value.to_string()),
     }
 }
 
-fn write(value: &impl Serialize, formatter: impl Formatter) -> String {
-    let mut out = Vec::new();
-    let mut serializer = serde_json::Serializer::with_formatter(&mut out, Script(formatter));
-    let _ = value.serialize(&mut serializer);
-    String::from_utf8_lossy(&out).into_owned()
+/// the halves [`parse`] kept, as the escapes they were
+fn escape_halves(text: String) -> String {
+    let half = |c: char| (HALVES + 0xd800..HALVES + 0xe000).contains(&(c as u32));
+    if !text.contains(half) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if half(c) {
+            out.push_str(&format!("\\u{:04x}", c as u32 - HALVES));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// `JSON.stringify(value)`
 pub fn compact(value: &impl Serialize) -> String {
-    write(value, serde_json::ser::CompactFormatter)
+    escape_halves(stringify(value, 0))
 }
 
 /// `JSON.stringify(value, null, 2)`
 pub fn pretty(value: &impl Serialize) -> String {
-    write(value, PrettyFormatter::new())
+    escape_halves(stringify(value, 2))
 }
 
 /// a string that is there and not empty
@@ -266,6 +251,12 @@ mod tests {
             ("1.25e-9", "1.25e-9"),
             ("-0", "0"),
             ("-0.5", "-0.5"),
+            ("9000000000000000.0", "9000000000000000"),
+            ("9007199254740992.0", "9007199254740992"),
+            ("9223372036854775808", "9223372036854776000"),
+            ("1.5e16", "15000000000000000"),
+            ("0.00001", "0.00001"),
+            ("0.0000015", "0.0000015"),
             ("2.50", "2.5"),
             ("100.0", "100"),
             ("2251799813685248.5", "2251799813685248.5"),
@@ -282,6 +273,22 @@ mod tests {
             assert_eq!(compact(&parse(text).unwrap()), printed, "{text}");
         }
         assert_eq!(number(1_797_936_261_978.406_2), "1797936261978.4062");
+    }
+
+    /// what `JSON.stringify(JSON.parse(text))` gives in Node.js, Bun and Deno alike
+    #[test]
+    fn array_indices_come_first() {
+        let text = r#"{"b":1,"10":2,"2":{"z":1,"0":2},"01":4,"4294967295":5,"4294967294":6,"-1":7,"+3":8,"":9}"#;
+        let printed = r#"{"2":{"0":2,"z":1},"10":2,"4294967294":6,"b":1,"01":4,"4294967295":5,"-1":7,"+3":8,"":9}"#;
+        assert_eq!(compact(&parse(text).unwrap()), printed);
+    }
+
+    #[test]
+    fn strings_are_escaped_as_in_javascript() {
+        let text = "\u{1}\u{8}\u{c}\n\r\t\u{1f}\u{7f}\u{2028}\"\\/\u{e9}\u{1f600}\u{10d83d}";
+        let printed =
+            "\"\\u0001\\b\\f\\n\\r\\t\\u001f\u{7f}\u{2028}\\\"\\\\/\u{e9}\u{1f600}\u{10d83d}\"";
+        assert_eq!(stringify(&text, 0), printed);
     }
 
     #[test]
@@ -303,8 +310,8 @@ mod tests {
         assert_eq!(parse("{broken"), None);
         assert_eq!(parse(r#"{"\u":1}"#), None);
         assert_eq!(
-            pretty(&json!({"a": [], "b": {"c": 1}})),
-            "{\n  \"a\": [],\n  \"b\": {\n    \"c\": 1\n  }\n}"
+            pretty(&json!({"a": [], "b": {"c": [1, {}]}})),
+            "{\n  \"a\": [],\n  \"b\": {\n    \"c\": [\n      1,\n      {}\n    ]\n  }\n}"
         );
     }
 }
