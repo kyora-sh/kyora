@@ -51,8 +51,19 @@ fn is_image_name(text: &str) -> bool {
     )
 }
 
+/// a --size: its vCPUs, and its RAM in MB
+pub fn preset(size: &str) -> Option<(u64, u64)> {
+    Some(match size {
+        "s" => (2, 4096),
+        "m" => (4, 8192),
+        "l" => (8, 16384),
+        "xl" => (16, 32768),
+        _ => return None,
+    })
+}
+
 /// what `--image` boots: a name that kyora.image.lock pins here is the pinned version, never whatever is newest
-fn locked_image(image: &str, dir: &Path) -> Result<String> {
+pub fn locked_image(image: &str, dir: &Path) -> Result<String> {
     if !is_account_image_name(image) || is_reserved(image) {
         return Ok(image.to_owned());
     }
@@ -221,13 +232,7 @@ pub fn sandbox_spec(values: &Values, with_image: bool) -> Result<Spec> {
         spec.insert("name".into(), valid_name(name)?.into());
     }
     if let Some(size) = values.text("size") {
-        let (vcpus, memory) = match size {
-            "s" => (2, 4096),
-            "m" => (4, 8192),
-            "l" => (8, 16384),
-            "xl" => (16, 32768),
-            _ => return Err(usage("--size takes s, m, l or xl")),
-        };
+        let (vcpus, memory) = preset(size).ok_or_else(|| usage("--size takes s, m, l or xl"))?;
         spec.insert("vcpus".into(), vcpus.into());
         spec.insert("memoryMb".into(), memory.into());
     }

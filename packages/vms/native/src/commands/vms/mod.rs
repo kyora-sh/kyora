@@ -1,5 +1,5 @@
 mod basic;
-mod exec;
+pub mod exec;
 pub mod options;
 mod run;
 pub mod sandbox;
