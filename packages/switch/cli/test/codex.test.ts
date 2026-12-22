@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test"
+import { join, sep } from "node:path"
 import { useMachine } from "./support/machine"
 import { startVendor } from "./support/vendor"
 
 const m = useMachine()
 
-const authPath = () => `${m.env.CODEX_HOME}/auth.json`
+const authPath = () => join(m.env.CODEX_HOME!, "auth.json")
 const jwt = (payload: object) => `h.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.s`
 const auth = (email: string) => JSON.stringify({ OPENAI_API_KEY: null, tokens: { id_token: jwt({ email, "https://api.openai.com/auth": { chatgpt_plan_type: "pro" } }), account_id: "acct-1" } })
 
@@ -14,7 +15,7 @@ test("the login is read from CODEX_HOME, else from ~/.codex", async () => {
   expect(moved.code).toBe(0)
   expect(moved.out).toContain(`\ncodex: Codex\n  ${m.at("elsewhere", "auth.json")}\n  status:  work@acme.dev · pro\n  running: no\n  slots:   0\n`)
   const home = await m.runWith({ CODEX_HOME: undefined }, "doctor")
-  expect(home.out).toContain(`\ncodex: Codex\n  ${m.env.HOME}/.codex/auth.json\n  status:  not logged in: run \`codex login\`\n`)
+  expect(home.out).toContain(`\ncodex: Codex\n  ${join(m.env.HOME!, ".codex", "auth.json")}\n  status:  not logged in: run \`codex login\`\n`)
 })
 
 test("without auth.json there is no login to save", async () => {
@@ -32,7 +33,7 @@ test("save keeps the login as it is, and load writes it back byte for byte at 06
   m.write(authPath(), auth("home@me.dev"), 0o644)
   const loaded = await m.run("codex", "load", "work")
   expect(loaded).toMatchObject({ code: 0, out: 'codex → "work": work@acme.dev · pro\n' })
-  expect(loaded.err).toStartWith(`[kyora-switch] the login you just replaced (home@me.dev · pro) was in no slot; it is in ${m.slot("backups", "codex")}/`)
+  expect(loaded.err).toStartWith(`[kyora-switch] the login you just replaced (home@me.dev · pro) was in no slot; it is in ${m.slot("backups", "codex")}${sep}`)
   expect(m.read(authPath())).toBe(auth("work@acme.dev"))
   expect(m.mode(authPath())).toBe(0o600)
 })
@@ -48,7 +49,7 @@ test("a slot with no auth file is not loaded, and the live login stays", async (
   m.write(authPath(), auth("home@me.dev"))
   const refused = await m.run("codex", "load", "empty")
   expect(refused).toMatchObject({ code: 2, out: "" })
-  expect(refused.err.replace(/(backups\/codex\/)\S+/, "$1<stamp>")).toBe(`[kyora-switch] the login you just replaced (home@me.dev · pro) was in no slot; it is in ${m.slot("backups", "codex")}/<stamp>\n[kyora-switch] slot has no Codex credentials\n`)
+  expect(refused.err.replace(/(backups[\\/]codex[\\/])\S+/, "$1<stamp>")).toBe(`[kyora-switch] the login you just replaced (home@me.dev · pro) was in no slot; it is in ${m.slot("backups", "codex")}${sep}<stamp>\n[kyora-switch] slot has no Codex credentials\n`)
   expect(m.read(authPath())).toBe(auth("home@me.dev"))
 })
 

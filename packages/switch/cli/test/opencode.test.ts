@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
+import { join, sep } from "node:path"
 import { useMachine } from "./support/machine"
 import { startVendor } from "./support/vendor"
 
@@ -11,7 +12,7 @@ const OTHERS = {
 }
 const go = (key: string) => ({ type: "api", key })
 const named = (key: string) => `key …${key.slice(-4)} #${createHash("sha256").update(key).digest("hex").slice(0, 8)}`
-const authPath = () => `${m.env.XDG_DATA_HOME}/opencode/auth.json`
+const authPath = () => join(m.env.XDG_DATA_HOME!, "opencode", "auth.json")
 const writeAuth = (auth: object) => m.write(authPath(), JSON.stringify(auth, null, 2))
 const slotFile = (auth: object) => `${JSON.stringify(auth, null, 2)}\n`
 const putSlot = (name: string, auth: Record<string, { key: string }>, plan: string) => m.putSlot("opencode", name, { account: named(Object.values(auth)[0]!.key), plan }, { "auth.json": slotFile(auth) })
@@ -25,7 +26,7 @@ test("the login is read from XDG_DATA_HOME, else from ~/.local/share, and doctor
     `\nopencode: OpenCode\n  ${m.at("elsewhere", "opencode", "auth.json")}\n  OPENCODE_AUTH_CONTENT is set, so opencode reads that instead of the file\n  status:  ${named("sk-go-key-1234")} · Go\n  running: no\n  slots:   0\n`,
   )
   const home = await m.runWith({ XDG_DATA_HOME: undefined }, "doctor")
-  expect(home.out).toContain(`\nopencode: OpenCode\n  ${m.env.HOME}/.local/share/opencode/auth.json\n  status:  not logged in: run \`opencode auth login\` and pick OpenCode Go\n`)
+  expect(home.out).toContain(`\nopencode: OpenCode\n  ${join(m.env.HOME!, ".local", "share", "opencode", "auth.json")}\n  status:  not logged in: run \`opencode auth login\` and pick OpenCode Go\n`)
 })
 
 test("without auth.json, or with only other providers in it, there is no login to save", async () => {
@@ -54,7 +55,7 @@ test("load swaps the Go key and leaves every other provider untouched, at 0600",
   m.write(authPath(), JSON.stringify({ ...OTHERS, "opencode-go": go("sk-go-home-0002") }), 0o644)
   const loaded = await m.run("opencode", "load", "work")
   expect(loaded).toMatchObject({ code: 0, out: `opencode → "work": ${named("sk-go-work-0001")} · Go\n` })
-  expect(loaded.err).toStartWith(`[kyora-switch] the login you just replaced (${named("sk-go-home-0002")} · Go) was in no slot; it is in ${m.slot("backups", "opencode")}/`)
+  expect(loaded.err).toStartWith(`[kyora-switch] the login you just replaced (${named("sk-go-home-0002")} · Go) was in no slot; it is in ${m.slot("backups", "opencode")}${sep}`)
   expect(m.read(authPath())).toBe(JSON.stringify({ ...OTHERS, "opencode-go": go("sk-go-work-0001") }, null, 2))
   expect(m.mode(authPath())).toBe(0o600)
 })
@@ -74,7 +75,7 @@ test("a slot with no Go or Zen entry is not loaded, and the live login stays", a
   for (const name of ["empty", "others"]) {
     const refused = await m.run("opencode", "load", name)
     expect(refused).toMatchObject({ code: 2, out: "" })
-    expect(refused.err.replace(/(backups\/opencode\/)\S+/, "$1<stamp>")).toBe(`[kyora-switch] the login you just replaced (${named("sk-go-home-0002")} · Go) was in no slot; it is in ${m.slot("backups", "opencode")}/<stamp>\n[kyora-switch] slot has no OpenCode credentials\n`)
+    expect(refused.err.replace(/(backups[\\/]opencode[\\/])\S+/, "$1<stamp>")).toBe(`[kyora-switch] the login you just replaced (${named("sk-go-home-0002")} · Go) was in no slot; it is in ${m.slot("backups", "opencode")}${sep}<stamp>\n[kyora-switch] slot has no OpenCode credentials\n`)
     expect(m.read(authPath())).toBe(live)
   }
 })
@@ -107,7 +108,7 @@ test("clear removes only the Go and Zen entries", async () => {
     code: 0,
     out: `opencode signed out locally: ${named("sk-go-work-0001")} · Go + Zen\n  the account keeps its session, so a saved slot still loads; run \`opencode auth login\` and pick OpenCode Go for another one\n`,
   })
-  expect(cleared.err).toStartWith(`[kyora-switch] ${named("sk-go-work-0001")} · Go + Zen was in no slot; it is in ${m.slot("backups", "opencode")}/`)
+  expect(cleared.err).toStartWith(`[kyora-switch] ${named("sk-go-work-0001")} · Go + Zen was in no slot; it is in ${m.slot("backups", "opencode")}${sep}`)
   expect(m.read(authPath())).toBe(JSON.stringify(OTHERS, null, 2))
   expect(m.mode(authPath())).toBe(0o600)
   expect((await m.run("opencode", "sync")).out).toBe("opencode not logged in: nothing to sync\n")

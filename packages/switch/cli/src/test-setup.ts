@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, sep } from "node:path"
 
 /**
  * Belt for the NODE_ENV guard in `keychainSupported`. Preloaded from both the root
@@ -18,7 +18,7 @@ process.env.KYORA_SWITCH_NO_KEYCHAIN = "1"
 const sandbox = mkdtempSync(join(tmpdir(), "kyora-switch-sandbox-"))
 for (const name of ["HOME", "XDG_CONFIG_HOME", "KYORA_SWITCH_DIR", "XDG_DATA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "ANTIGRAVITY_GEMINI_DIR"]) {
   process.env[name] = join(sandbox, name.toLowerCase())
-  if (!process.env[name]?.startsWith(`${sandbox}/`)) throw new Error("test sandbox was not applied")
+  if (!process.env[name]?.startsWith(`${sandbox}${sep}`)) throw new Error("test sandbox was not applied")
 }
 // a developer shell's Muse override must never point a test at the real login
 delete process.env.META_API_KEY

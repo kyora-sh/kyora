@@ -69,7 +69,7 @@ test("a load swaps the credentials and the account, and nothing else of Claude C
   expect(m.read(liveCredentials(m))).toBe(work)
   expect(m.mode(liveCredentials(m))).toBe(0o600)
   expect(m.read(claudeConfig(m))).toBe(pretty(machineState(oauthAccount)))
-  expect(m.mode(claudeConfig(m))).toBe(0o644)
+  if (process.platform !== "win32") expect(m.mode(claudeConfig(m))).toBe(0o644)
   for (const [file, text] of Object.entries(own)) expect(m.read(`${m.env.CLAUDE_CONFIG_DIR}/${file}`)).toBe(text)
   expect(readdirSync(m.env.CLAUDE_CONFIG_DIR!).sort()).toEqual([".claude.json", ".credentials.json", "policy-limits.json", "remote-settings.json"])
 })

@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import { createHash } from "node:crypto"
 import { readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
-import { cli } from "./fixtures"
+import { cli, WINDOWS } from "./fixtures"
 import { BUILD, cloud, env, root } from "./images"
 
 export const REMOTE_DIR = "/work/.kyora-image-build"
@@ -14,6 +14,9 @@ const LOG = [
   { t: "t", phase: "run", step: 2, stream: "out", data: "Progress: resolved 412, reused 0" },
   { fsBytes: 4 * 1024 * 1024, digest: "sha256:" + "e".repeat(64), rootfs: { digest: "sha256:" + "f".repeat(64) } },
 ].map((record) => JSON.stringify(record)).join("\n") + "\n"
+
+/** what of the builder is a program, for Windows, whose files have no mode that says so */
+const PROGRAMS = ["kyora-image-build", "lib/chroot-install.sh"]
 
 const sha = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex")
 
@@ -30,13 +33,13 @@ async function recorded(dir: string) {
   const files = []
   const uploaded = new Map<string, string>()
   const builder = createHash("sha256")
-  for (const path of (await readdir(dir, { recursive: true })).sort()) {
+  for (const path of (await readdir(dir, { recursive: true })).map((name) => name.replaceAll("\\", "/")).sort()) {
     const info = await stat(join(dir, path))
     if (!info.isFile()) continue
     const text = await read(path).text()
     uploaded.set(path, text)
     if (path === "kyora-image-build" || path.startsWith("lib/")) {
-      builder.update([path, info.mode & 0o777, text.length, text].join("\0"))
+      builder.update([path, WINDOWS ? (PROGRAMS.includes(path) ? 0o755 : 0o644) : info.mode & 0o777, text.length, text].join("\0"))
     }
   }
   for (const line of uploaded.get("files.list")!.split("\n").filter(Boolean)) {

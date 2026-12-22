@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync } from "node:fs"
 import { join } from "node:path"
+import { NO_BUNFIG } from "./command"
 import type { Machine } from "./machine"
 
 const SERVICE = "gemini"
@@ -57,7 +58,7 @@ export class Agy {
   /** puts the fake `agy` on the PATH */
   install(): void {
     this.m.env.FAKE_AGY_LOG = this.m.at("agy.log")
-    this.m.tool("agy", `exec "${process.execPath}" --no-env-file --config=/dev/null "${join(import.meta.dir, "fake-agy.ts")}" "$@"`)
+    this.m.tool("agy", `exec "${process.execPath}" --no-env-file --config=${NO_BUNFIG} "${join(import.meta.dir, "fake-agy.ts")}" "$@"`)
   }
 
   /** every `agy` command line so far */

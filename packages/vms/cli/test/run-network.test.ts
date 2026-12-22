@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { startCutProxy } from "./support/cut-proxy"
 import { breakAfter, type FakeOptions, type FakeVmd } from "./support/fake-vmd"
-import { waitFor, write } from "./support/fixtures"
+import { waitFor, write, WINDOWS } from "./support/fixtures"
 import { outageProxy, type RouteHandler } from "./support/outage"
 import { events, failure, ID, notes, useScenarios } from "./support/scenario"
 
@@ -506,7 +506,9 @@ for (const recent of [true, false]) {
 
 for (const status of [200, 404]) {
   test(`a health check (${status}) lets a slow transfer finish past the outage window`, async () => {
-    const { run, proxy } = await network({ window: 350 })
+    // Windows takes two seconds to refuse a connection
+    const window = WINDOWS ? 5000 : 350
+    const { run, proxy } = await network({ window })
     let probes = 0
     const previous = status === 200 ? part : exec
     const transfer = status === 200 ? complete : download
@@ -515,7 +517,7 @@ for (const status of [200, 404]) {
         probes++
         if (status === 404) return new Response(null, { status })
       }
-      if (transfer.test(route)) await Bun.sleep(450)
+      if (transfer.test(route)) await Bun.sleep(window + 100)
       const reply = await send()
       if (previous.test(route)) proxy.offline()
       return reply

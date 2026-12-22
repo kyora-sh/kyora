@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect } from "bun:test"
 import { rm } from "node:fs/promises"
 import { KEY, TOKEN } from "./fake-vmd"
-import { cliCommand, tempDir, transcripts } from "./fixtures"
+import { cliCommand, pressCtrlC, tempDir, transcripts, WINDOWS, withProfile } from "./fixtures"
 
 export let root: string
 
@@ -41,11 +41,13 @@ export function spawnRaw(args: string[], env: Record<string, string | undefined>
   const proc = Bun.spawn({
     cmd: [...cliCommand(), ...args],
     cwd,
-    env: Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined)) as Record<string, string>,
+    env: Object.fromEntries(Object.entries(withProfile(env)).filter(([, value]) => value !== undefined)) as Record<string, string>,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    windowsHide: true,
   })
+  if (WINDOWS) pressCtrlC(proc)
   const chunks: Buffer[] = []
   const errors: Buffer[] = []
   const collect = async (stream: ReadableStream<Uint8Array>, into: Buffer[]) => {

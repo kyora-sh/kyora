@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { randomBytes } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
-import { mkdir, rm, stat } from "node:fs/promises"
+import { existsSync, readFileSync, statSync } from "node:fs"
+import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
-import { KEY, MINTED, startFakePlatform, startFakeVmd, TOKEN, type FakeVmd } from "./support/fake-vmd"
-import { baseEnv, cli, makeRepo, platformEnv, rssOf, spawnCli, tempDir, transcripts, UNDER_DENO, waitFor, write } from "./support/fixtures"
+import { type FakeVmd, KEY, MINTED, removeTree, startFakePlatform, startFakeVmd, TOKEN } from "./support/fake-vmd"
+import { baseEnv, cli, makeRepo, platformEnv, rssOf, spawnCli, tempDir, transcripts, UNDER_DENO, waitFor, WINDOWS, write } from "./support/fixtures"
 
 // real processes over real HTTP, and a login that polls once a second
 setDefaultTimeout(30_000)
@@ -24,7 +24,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await cloud.stop()
-  await rm(root, { recursive: true, force: true })
+  await removeTree(root)
 })
 
 afterAll(() => {
@@ -402,8 +402,8 @@ describe("kyora vms login", () => {
   /** a BROWSER that notes the URL it was asked to open */
   async function browser(): Promise<{ command: string; opened: () => string | null }> {
     const file = join(root, "opened.txt")
-    await write(root, "browser.sh", `#!/bin/sh\nprintf '%s' "$1" > '${file}'\n`, 0o755)
-    return { command: join(root, "browser.sh"), opened: () => (existsSync(file) ? readFileSync(file, "utf8") : null) }
+    await write(root, "browser", `#!/bin/sh\nprintf '%s' "$1" > '${file}'\n`, 0o755)
+    return { command: join(root, WINDOWS ? "browser.exe" : "browser"), opened: () => (existsSync(file) ? readFileSync(file, "utf8") : null) }
   }
 
   const loginEnv = (config: string, extra: Record<string, string | undefined> = {}) => env({ KYORA_TOKEN: undefined, XDG_CONFIG_HOME: config, ...extra })
@@ -427,8 +427,7 @@ describe("kyora vms login", () => {
     expect(device.polls).toBeGreaterThanOrEqual(1)
 
     const file = join(config, "kyora", "credentials.json")
-    expect((await stat(file)).mode & 0o777).toBe(0o600)
-    expect((await stat(join(config, "kyora"))).mode & 0o777).toBe(0o700)
+    if (!WINDOWS) expect([file, join(config, "kyora")].map((path) => statSync(path).mode & 0o777)).toEqual([0o600, 0o700])
     const origin = new URL(cloud.url).origin
     const saved = JSON.parse(await Bun.file(file).text())
     expect(Object.keys(saved)).toEqual([origin])

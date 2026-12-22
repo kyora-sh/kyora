@@ -1,6 +1,5 @@
 import { afterAll, afterEach, beforeEach, expect } from "bun:test"
-import { rm } from "node:fs/promises"
-import { KEY, startFakeVmd, type FakeVmd } from "./fake-vmd"
+import { KEY, removeTree, startFakeVmd, type FakeVmd } from "./fake-vmd"
 import { baseEnv, cli, KYORA_ENTRY, tempDir, transcripts } from "./fixtures"
 
 export let root: string
@@ -14,7 +13,7 @@ export function useKyora() {
 
   afterEach(async () => {
     await vmd.stop()
-    await rm(root, { recursive: true, force: true })
+    await removeTree(root)
   })
 
   afterAll(() => {

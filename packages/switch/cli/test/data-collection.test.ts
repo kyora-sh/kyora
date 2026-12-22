@@ -55,7 +55,7 @@ test("agy: telemetry is on while enableTelemetry is unset, and follows it once s
 
 test("agy's settings follow an absolute ANTIGRAVITY_GEMINI_DIR only, and a path outside HOME is shown whole", async () => {
   const absolute = await collected("agy", { ANTIGRAVITY_GEMINI_DIR: m.at("gem") })
-  expect(absolute.detail).toStartWith(`telemetry on (default; enableTelemetry unset in ${m.at("gem")}/antigravity-cli/settings.json)`)
+  expect(absolute.detail).toStartWith(`telemetry on (default; enableTelemetry unset in ${m.at("gem", "antigravity-cli", "settings.json")})`)
   for (const ANTIGRAVITY_GEMINI_DIR of ["relative", "", undefined]) {
     expect((await collected("agy", { ANTIGRAVITY_GEMINI_DIR })).detail).toStartWith("telemetry on (default; enableTelemetry unset in ~/.gemini/antigravity-cli/settings.json)")
   }

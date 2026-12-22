@@ -264,7 +264,7 @@ test.skipIf(asRoot)("with neither file writable, a load or a clear goes through 
   const signedOut = "codex signed out locally: work@x.dev · pro\n  the account keeps its session, so a saved slot still loads; run `codex login` for another one\n"
   for (const [args, out] of [[["clear"], signedOut], [["load", "work"], 'codex → "work": work@x.dev · pro\n']] as const) {
     rmSync(m.slot(INVALID), { force: true })
-    expect(await m.runWith(DEBUG, "codex", ...args)).toMatchObject({ code: 0, out, err: failedWrites("EACCES") })
+    expect(await m.runWith(DEBUG, "codex", ...args)).toMatchObject({ code: 0, out, err: failedWrites(process.platform === "win32" ? "EPERM" : "EACCES") })
     expect(m.exists(codexLive(m))).toBe(args[0] === "load")
     expect(m.read(m.slot(INVALID))).toBe("invalid\n")
     expect(m.mode(m.slot(INVALID))).toBe(0o600)
@@ -305,11 +305,11 @@ test.skipIf(asRoot)("in a slot store that takes no new file, the mark goes besid
 test("a FIFO, a directory or a link at the history paths never hangs a switch or tokens, is not written through, and is named by its error alone", async () => {
   const elsewhere = m.write("elsewhere", "kept\n")
   const kinds: [string, (path: string) => unknown][] = [
-    ["ENXIO", (path) => Bun.spawnSync(["mkfifo", path])],
-    ["EISDIR", (path) => mkdirSync(path)],
     ["ELOOP", (path) => symlinkSync(elsewhere, path)],
+    [process.platform === "win32" ? "EPERM" : "EISDIR", (path) => mkdirSync(path)],
+    ["ENXIO", (path) => Bun.spawnSync(["mkfifo", path])],
   ]
-  for (const [code, make] of kinds) {
+  for (const [code, make] of kinds.slice(0, process.platform === "win32" ? 2 : 3)) {
     rmSync(m.slot(), { recursive: true, force: true })
     mkdirSync(m.slot(), { recursive: true })
     make(historyPath(m))

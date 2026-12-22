@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from "node:fs"
 import { join } from "node:path"
+import { NO_BUNFIG } from "./command"
 import type { Machine } from "./machine"
 
 export interface Browser {
@@ -23,11 +24,11 @@ export function fakeBrowser(m: Machine, name: string, env: { cookies?: object[];
     ...(env.stubborn ? { FAKE_BROWSER_STUBBORN: "1" } : {}),
   }
   const exports = Object.entries(settings).map(([key, value]) => `export ${key}='${value}'`)
-  const path = m.write(`browsers/${name}`, `#!/bin/sh\n${exports.join("\n")}\nexec '${process.execPath}' --no-env-file --config=/dev/null '${join(import.meta.dir, "fake-browser.ts")}' "$@"\n`, 0o755)
+  const path = m.write(`browsers/${name}`, `#!/bin/sh\n${exports.join("\n")}\nexec '${process.execPath}' --no-env-file --config=${NO_BUNFIG} '${join(import.meta.dir, "fake-browser.ts")}' "$@"\n`, 0o755)
   const log = () => (existsSync(logFile) ? m.read(logFile).split("\n").slice(0, -1).map((line) => JSON.parse(line)) : [])
   const argv = () => log()[0]!.argv as string[]
   return {
-    path,
+    path: process.platform === "win32" ? `${path}.exe` : path,
     log,
     methods: () => log().flatMap((entry) => entry.method ?? []),
     argv,

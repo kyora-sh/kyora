@@ -1,4 +1,5 @@
 import { afterEach, beforeEach } from "bun:test"
+import { join } from "node:path"
 import type { Machine } from "./machine"
 import { startVendor, type Seen, type Vendor } from "./vendor"
 
@@ -27,7 +28,7 @@ export const apiKey = (key: string): Record<string, unknown> => ({ mechanism: "a
 /** a slot's auth.json: the meta entry alone */
 export const slotText = (login: object): string => `${JSON.stringify({ providers: { meta: login } }, null, 2)}\n`
 
-export const authFile = (m: Machine): string => `${m.env.XDG_CONFIG_HOME}/muse/auth.json`
+export const authFile = (m: Machine): string => join(m.env.XDG_CONFIG_HOME!, "muse", "auth.json")
 export const logIntoMuse = (m: Machine, login: object): string => m.write(authFile(m), { providers: { meta: login } }, 0o600)
 export const slotFile = (m: Machine, name: string, file = "auth.json"): string => m.slot("muse", name, file)
 

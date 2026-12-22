@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { lstatSync, readdirSync } from "node:fs"
+import { join } from "node:path"
 import { credentials } from "./support/claude"
 import { PROGRAM } from "./support/command"
 import { cloudOwned, fingerprint, jwt } from "./support/login"
-import { useMachine } from "./support/machine"
+import { LOCK_FILE, useMachine } from "./support/machine"
 import { startVendor, type Vendor } from "./support/vendor"
 
 const m = useMachine()
@@ -139,11 +140,11 @@ const doctor = (claude: [string, number], codex: [string, number], opencode: [st
   const block = (title: string, lines: string[], [login, slots]: [string, number]) => [title, ...lines.map((line) => `  ${line}`), `  status:  ${login}`, "  running: no", `  slots:   ${slots}`].join("\n")
   return [
     `slots: ${m.slot()}`,
-    block("claude: Claude Code", [`${m.env.CLAUDE_CONFIG_DIR}/.credentials.json`, `${m.env.CLAUDE_CONFIG_DIR}/.claude.json`], claude),
-    block("codex: Codex", [`${m.env.CODEX_HOME}/auth.json`], codex),
-    block("opencode: OpenCode", [`${m.env.XDG_DATA_HOME}/opencode/auth.json`], opencode),
-    block("muse: Muse", [`${m.env.XDG_CONFIG_HOME}/muse/auth.json`], ["not logged in: run `muse login`", 0]),
-    block("grok: Grok Build", [`${m.env.GROK_HOME}/auth.json`, "precedence: GROK_AUTH, then the account login in auth.json, then XAI_API_KEY (else GROK_CODE_XAI_API_KEY), then the key `grok login --api-key` stored"], ["not logged in: run `grok login`", 0]),
+    block("claude: Claude Code", [join(m.env.CLAUDE_CONFIG_DIR!, ".credentials.json"), join(m.env.CLAUDE_CONFIG_DIR!, ".claude.json")], claude),
+    block("codex: Codex", [join(m.env.CODEX_HOME!, "auth.json")], codex),
+    block("opencode: OpenCode", [join(m.env.XDG_DATA_HOME!, "opencode", "auth.json")], opencode),
+    block("muse: Muse", [join(m.env.XDG_CONFIG_HOME!, "muse", "auth.json")], ["not logged in: run `muse login`", 0]),
+    block("grok: Grok Build", [join(m.env.GROK_HOME!, "auth.json"), "precedence: GROK_AUTH, then the account login in auth.json, then XAI_API_KEY (else GROK_CODE_XAI_API_KEY), then the key `grok login --api-key` stored"], ["not logged in: run `grok login`", 0]),
     block("agy: Antigravity", ["macOS keychain (not available on this platform)"], ["not logged in: run `agy` and sign in", 0]),
   ].join("\n\n")
 }
@@ -244,7 +245,7 @@ test("load, save, clear, rename and rm through three providers, and what they le
   await prints("opencode load work", `opencode → "work": ${KEY_A}`)
   await prints("opencode list", `home     ${KEY_B}\nwork     ${KEY_A}  (active)`)
   await saves("opencode", "mirror", KEY_A!)
-  await clears("opencode", KEY_A!, opencodeLogin, `${KEY_A} was in no slot; it is in ${m.slot("backups", "opencode")}/<time>`)
+  await clears("opencode", KEY_A!, opencodeLogin, `${KEY_A} was in no slot; it is in ${m.slot("backups", "opencode", "<time>")}`)
   await prints("opencode clear", `opencode is already signed out: ${opencodeLogin}`)
   await prints("opencode save none", "", `OpenCode is not logged in: ${opencodeLogin}`, 2)
   await prints("opencode load mirror", `opencode → "mirror": ${KEY_A}`)
@@ -270,11 +271,12 @@ test("load, save, clear, rename and rm through three providers, and what they le
   // a backup of each login a load or clear replaced, and nothing only its owner may not read
   const files = { claude: ["account.json", "credentials.json", "slot.json"], codex: ["auth.json", "slot.json"], opencode: ["auth.json", "slot.json"] }
   const holds = (provider: keyof typeof files, ...dirs: string[]) => dirs.flatMap((dir) => files[provider].map((file) => `${dir}/${file} 600`))
+  const locks = (provider: string) => LOCK_FILE.map((file) => `${provider}/${file} 600`)
   expect(tree(m.slot())).toEqual([
     ...holds("claude", "backups/claude/<0>", "backups/claude/<1>"), ...holds("codex", "backups/codex/<0>"), ...holds("opencode", "backups/opencode/<0>", "backups/opencode/<1>"),
-    "claude/.switch.lock 600", ...holds("claude", "claude/cloud", "claude/copy", "claude/work"),
-    "codex/.switch.lock 600", ...holds("codex", "codex/home", "codex/spare", "codex/work"),
-    "opencode/.switch.lock 600", ...holds("opencode", "opencode/home", "opencode/mirror", "opencode/work"),
+    ...locks("claude"), ...holds("claude", "claude/cloud", "claude/copy", "claude/work"),
+    ...locks("codex"), ...holds("codex", "codex/home", "codex/spare", "codex/work"),
+    ...locks("opencode"), ...holds("opencode", "opencode/home", "opencode/mirror", "opencode/work"),
     "settings.json 600", "switch-history.gaps.jsonl 600", "switch-history.jsonl 600",
   ])
 }, 20_000)
@@ -285,7 +287,7 @@ function tree(dir: string, prefix = ""): string[] {
   const stamps = names.filter((name) => /^\d{4}-\d\d-\d\dT/.test(name))
   return names.flatMap((name) => {
     const info = lstatSync(`${dir}/${name}`)
-    const mode = (info.mode & 0o777).toString(8)
+    const mode = m.mode(name, info).toString(8)
     const shown = `${prefix}${stamps.includes(name) ? `<${stamps.indexOf(name)}>` : name}`
     if (!info.isDirectory()) return [`${shown} ${mode}`]
     expect([shown, mode]).toEqual([shown, "700"])

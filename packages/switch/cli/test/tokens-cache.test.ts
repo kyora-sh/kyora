@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { NO_BUNFIG } from "./support/command"
 import { useMachine } from "./support/machine"
 import {
   agyConversation, agyGeneration, agyStep, cachePath, changeCache, claudeFixture, claudeLog, codexArchive, codexLog, concat, counter, fixture, grokLog, grokTurn, historyPath, iso, jsonl, localTokens,
@@ -275,7 +276,7 @@ test("a run that has counted waits for a process still reading the cache, then w
   await counted(usage())
   mark()
   appendFileSync(path, "{}\n")
-  const reader = Bun.spawn([process.execPath, "--no-env-file", "--config=/dev/null", "-e", READER, cachePath(m)], { stdin: "pipe", stdout: "pipe" })
+  const reader = Bun.spawn([process.execPath, "--no-env-file", `--config=${NO_BUNFIG}`, "-e", READER, cachePath(m)], { stdin: "pipe", stdout: "pipe" })
   await reader.stdout.getReader().read()
   const run = m.spawn(["claude", "tokens", "--json"])
   // once a run is about to commit, SQLite lets no new reader in

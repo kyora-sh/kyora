@@ -1,0 +1,62 @@
+# What the native kyora is not run against on Windows, and why: a test file, or `file > describe > test` for one test of it.
+# Every group of them has its reason above it.
+
+# == The test needs what Windows does not have: a gap in the tests ==
+
+# A `ps` that is started by the CLI itself, not by the program that stands in for a script
+test/cloud-owned.test.ts > Claude Code run by node or bun from an npm install counts as running; this process and look-alikes do not
+
+# A folder its owner may not write to
+test/store.test.ts > a save into a slot that cannot be written fails, leaving it as it was and nothing beside it
+test/tokens-history.test.ts > in a slot store that takes no new file, the mark goes beside the provider's slots, and the login still loads
+
+# flock(2)
+test/store.test.ts > a change leaves only the lock file behind, stamped with its pid and time
+test/store.test.ts > reading gives up on a held lock after two seconds and shows the slots unsynced
+
+# A file time finer than the 100 ns NTFS keeps
+test/tokens-cache.test.ts > the cache holds each log's replies by a key every copy of them shares, with their model and session, and what the log says of its sessions
+
+# A folder with `?` in its name
+test/tokens.test.ts > agy: a conversation of an unknown layout, or that is no database, is partial, and its folder's name can hold any character
+
+# A file its owner may not read
+test/tokens.test.ts > a log or a log directory that cannot be read is partial until it can be, and a slot store that cannot be used fails, naming its path only outside private mode
+
+# == The native kyora differs on Windows: known, and left so for now ==
+
+# The native CLI takes no file locks on Windows, so it leaves grok's auth.json alone
+test/grok.test.ts > a running grok is looked for by its launcher's name and the versioned binary's it links to
+test/grok.test.ts > a load swaps the session and key as a pair and keeps every other scope
+test/grok.test.ts > a load of the login already live leaves auth.json byte for byte
+test/grok.test.ts > a load writes through a symlinked auth.json to its target, and signing out empties the target and keeps the link
+test/grok.test.ts > a load grok would refuse fails before the switch begins, so attribution stays with the live slot
+test/grok.test.ts > a legacy login loads where grok would read it: not under a web login of today's scope that grok refuses first
+test/grok.test.ts > a load follows GROK_AUTH_PATH, its lock beside it, and refuses a slot with no credentials or unreadable ones
+test/grok.test.ts > clear signs out the active scope alone, as grok's logout does, then the key, and deletes the file with the last one
+test/grok.test.ts > GROK_AUTH beats every slot and an environment key beats a stored one; neither value is read into a slot
+test/grok.test.ts > a load and a clear take grok's login lock, stamp it as grok does and leave the file in place
+test/grok.test.ts > while grok holds its login lock past ten seconds, load, clear and refresh leave auth.json and the lock file as they are
+test/grok.test.ts > a grok holding its login lock makes refresh wait, and a renewal grok made meanwhile is kept, not spent again
+test/grok.test.ts > save, switch and load back round-trips both accounts, and the live login syncs into its slot
+test/grok.test.ts > a load during a slow refresh of its slot waits for it, and puts the rotated token live and in the slot
+test/grok.test.ts > a load of a slot sharing a grant being renewed gets the renewal, not the spent token
+test/grok.test.ts > clear copies a token grok rotated since the last sync into its slot before signing out
+test/grok.test.ts > refresh renews an idle grok's expired live login under its lock, live and in its slot, keeping every other scope
+test/grok.test.ts > a live login is due five minutes before it expires, or GROK_AUTH_EARLY_INVALIDATION_SECS before
+test/grok.test.ts > while grok runs, refresh and usage leave its live login to it, and no hint says to load the slot already live; idle, only refresh renews it
+test/grok.test.ts > a renewal that fails says why, live or not, never with a token
+test/grok.test.ts > a renewal that cannot be written live fails loudly and keeps the rotated token in the slot
+
+# `web-login` does not work on Windows yet
+test/web-login.test.ts > the throwaway profiles of a web-login that died are swept by the next, live ones and others kept
+test/web-login.test.ts > web-login opens a headful browser on a throwaway profile, waits for the login, keeps the site's own cookies and cleans up
+test/web-login.test.ts > a slot removed during the login gets no session
+test/web-login.test.ts > a session the site refuses, or answers with a redirect, is not kept, nor asked about again while it stays the same
+test/web-login.test.ts > a browser closed before the login ends with nothing kept, what was stored untouched and the profile deleted
+test/web-login.test.ts > a browser that answers nothing and ignores SIGTERM is killed, five seconds a step, and its profile still deleted
+test/web-login.test.ts > KYORA_SWITCH_BROWSER is the browser, and nothing else is tried when it is not a usable one: Firefox never is
+test/web-login.test.ts > the browser is Chrome or Chromium on the PATH, else Playwright's newest Chromium, else Edge or Brave
+test/web-login.test.ts > SIGINT during the login stops the browser and deletes the profile, saving nothing
+test/web-login.test.ts > SIGTERM during the login stops the browser and deletes the profile, saving nothing
+test/web-login.test.ts > SIGHUP during the login stops the browser and deletes the profile, saving nothing

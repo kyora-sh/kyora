@@ -175,6 +175,50 @@ jobs:
         working-directory: packages/switch/cli
         run: bun test $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
 
+  cli-native-windows:
+    name: cli-native-windows (${{ matrix.suite }} ${{ matrix.shard }})
+    needs: native-build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: vms, shard: 1/2 }
+          - { suite: vms, shard: 2/2 }
+          - { suite: switch, shard: 1/1 }
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      KYORA_TEST_BIN: ${{ github.workspace }}\dist\kyora.exe
+      KYORA_TEST_TOOLS: ${{ github.workspace }}\dist
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - run: git config --system core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kyora-x86_64-pc-windows-msvc
+          path: dist
+      - run: 7z x -odist dist/kyora-x86_64-pc-windows-msvc.zip
+      - name: Programs that stand in for what Windows lacks
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          for tool in shim ctrlc fresh; do
+            /c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo "/out:dist\\$tool.exe" "packages\\vms\\cli\\test\\support\\windows\\$tool.cs"
+          done
+      # Git's tar takes the C: of a path for a host
+      - run: mkdir dist/path && cp /c/Windows/System32/tar.exe dist/path/
+      - name: Tests
+        working-directory: packages/${{ matrix.suite }}/cli
+        run: PATH="$(cygpath "$GITHUB_WORKSPACE")/dist/path:$PATH" bun ../../../.github/scripts/test-windows.ts --timeout 20000
+
   native-pack:
     needs: native-build
     runs-on: ubuntu-latest
@@ -366,10 +410,10 @@ jobs:
 
   ci-ok:
     if: ${{ always() }}
-    needs: [ts, cli-runtimes, native, native-build, cli-native, native-pack, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
+    needs: [ts, cli-runtimes, native, native-build, cli-native, cli-native-windows, native-pack, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs['cli-runtimes'].result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['native-pack'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
+          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs['cli-runtimes'].result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['cli-native-windows'].result == 'success' && needs['native-pack'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
         run: test "$CHECKS_PASSED" = true

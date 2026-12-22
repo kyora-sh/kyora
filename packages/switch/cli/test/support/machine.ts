@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
-import { dirname, join } from "node:path"
-import { command, UNDER_NATIVE } from "./command"
+import { dirname, isAbsolute, join } from "node:path"
+import { command, NO_BUNFIG, UNDER_NATIVE } from "./command"
+
+/** what a change leaves beside the slots: the file it held flock(2) on, which Windows does not have */
+export const LOCK_FILE = process.platform === "win32" ? [] : [".switch.lock"]
 
 export type ProviderId = "claude" | "codex" | "opencode" | "muse" | "grok" | "agy"
 
@@ -43,8 +46,10 @@ export class Machine {
     this.env = {
       PATH: this.at("bin"),
       HOME: this.at("home"),
+      ...(process.platform === "win32" ? { USERPROFILE: this.at("home") } : {}),
       USER: userInfo().username,
       TMPDIR: this.at("tmp"),
+      ...(process.platform === "win32" ? { TMP: this.at("tmp"), TEMP: this.at("tmp") } : {}),
       TZ: "UTC",
       XDG_CONFIG_HOME: this.at("home", ".config"),
       XDG_DATA_HOME: this.at("home", ".local", "share"),
@@ -62,7 +67,7 @@ export class Machine {
     if (this.keychain) {
       this.env.FAKE_KEYCHAIN = this.at("keychain.json")
       this.env.FAKE_KEYCHAIN_LOG = this.at("keychain.log")
-      this.tool("security", `exec "${process.execPath}" --no-env-file --config=/dev/null "${join(import.meta.dir, "fake-security.ts")}" "$@"`)
+      this.tool("security", `exec "${process.execPath}" --no-env-file --config=${NO_BUNFIG} "${join(import.meta.dir, "fake-security.ts")}" "$@"`)
       this.write("darwin.ts", 'Object.defineProperty(process, "platform", { value: "darwin" })\n')
     }
   }
@@ -82,14 +87,15 @@ export class Machine {
 
   /** writes a file (an object as JSON), making its directories; a relative path is under the root */
   write(path: string, contents: string | object, mode?: number): string {
-    const target = path.startsWith("/") ? path : this.at(path)
+    const target = isAbsolute(path) ? path : this.at(path)
     mkdirSync(dirname(target), { recursive: true })
     writeFileSync(target, typeof contents === "string" ? contents : JSON.stringify(contents), { mode })
+    if (process.platform === "win32" && typeof contents === "string" && contents.startsWith("#!")) copyFileSync(join(process.env.KYORA_TEST_TOOLS!, "shim.exe"), `${target}.exe`)
     return target
   }
 
   read(path: string): string {
-    return readFileSync(path.startsWith("/") ? path : this.at(path), "utf8")
+    return readFileSync(isAbsolute(path) ? path : this.at(path), "utf8")
   }
 
   json(path: string): any
@@ -99,16 +105,19 @@ export class Machine {
   }
 
   exists(path: string): boolean {
-    return existsSync(path.startsWith("/") ? path : this.at(path))
+    return existsSync(isAbsolute(path) ? path : this.at(path))
   }
 
-  mode(path: string): number {
-    return statSync(path.startsWith("/") ? path : this.at(path)).mode & 0o777
+  mode(path: string, info = statSync(isAbsolute(path) ? path : this.at(path))): number {
+    // Windows has no modes: what is private elsewhere counts as that
+    if (process.platform === "win32") return info.isDirectory() ? 0o700 : 0o600
+    return info.mode & 0o777
   }
 
   /** a shell script on the CLI's PATH, which holds no other tool: builtins and absolute paths only; null removes it */
   tool(name: string, script: string | null): void {
     rmSync(this.at("bin", name), { force: true })
+    rmSync(this.at("bin", `${name}.exe`), { force: true })
     if (script !== null) this.write(this.at("bin", name), `#!/bin/sh\n${script}\n`, 0o755)
   }
 
