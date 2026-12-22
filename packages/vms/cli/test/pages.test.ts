@@ -7,6 +7,7 @@ import { cli, KYORA_ENTRY, platformEnv, tempDir, write } from "./support/fixture
 setDefaultTimeout(30_000)
 
 const MAX_FILES = 2000
+const IN_FLIGHT = 8
 let cloud: FakeCloud
 let root: string
 let notes: string[]
@@ -159,11 +160,20 @@ describe("pages", () => {
     expect(cloud.pages.get("report")!.prefix).toBe(second.page.prefix)
   })
 
+  // the third upload fails after two were stored, and the ones in flight are answered a second later
   test("a failed upload stops the rest and leaves nothing behind", async () => {
     for (let i = 0; i < 40; i++) await write(root, `many/${i}.txt`, String(i))
     cloud.failPut = 3
+    let puts = 0
+    const failed = Promise.withResolvers<void>()
+    cloud.respond = async (request) => {
+      if (request.method !== "PUT") return null
+      if (++puts === 3) setTimeout(failed.resolve, 1_000)
+      else if (puts > 3) await failed.promise
+      return null
+    }
     await expect(publish({ source: join(root, "many"), name: "many" })).rejects.toThrow("the store failed")
-    expect(cloud.requests.filter((line) => line.startsWith("PUT ")).length).toBeLessThan(15)
+    expect(puts).toBeLessThanOrEqual(2 + IN_FLIGHT)
     expect(keys("pages/")).toEqual([])
     expect(cloud.pages.size).toBe(0)
   })
