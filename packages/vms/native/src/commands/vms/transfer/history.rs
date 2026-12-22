@@ -1,4 +1,4 @@
-use super::pack::{Entry, GitOptions, Listing, Mode, git, git_command};
+use super::pack::{Entry, GitOptions, Listing, Mode, git, git_command, partial_clone_hint};
 use crate::commands::vms::stream::{Command, collect, timeout_grace};
 use crate::core::client::Api;
 use crate::core::config::env;
@@ -104,7 +104,8 @@ fn clean_remote_url(raw: &str) -> Option<String> {
             return None;
         }
         let url = Url::parse(url).ok()?;
-        let host = url.host_str().filter(|host| !host.is_empty())?;
+        let named = |host: &&str| !host.is_empty() && !host.starts_with('-') && !host.contains('%');
+        let host = url.host_str().filter(named)?;
         let git =
             scheme == "ssh" && url.username() == "git" && url.password().unwrap_or("").is_empty();
         let user = if git { "git@" } else { "" };
@@ -118,14 +119,16 @@ fn clean_remote_url(raw: &str) -> Option<String> {
         if url.contains("::") || url.starts_with(['/', '.']) {
             return None;
         }
-        // [user@]host:path, no slash before the colon
+        // [user@]host:path, no slash before the colon; a host of one letter is a Windows drive
         let (server, path) = url.split_once(':')?;
+        let path = path.split(['?', '#']).next().unwrap_or_default();
         let (user, host) = match server.split_once('@') {
             Some((user, host)) => (Some(user), host),
             None => (None, server),
         };
         let bad = |part: &str| part.is_empty() || part.contains(['@', '/']);
-        if user.is_some_and(bad) || bad(host) || path.is_empty() {
+        let no_server = host.len() == 1 || host.starts_with('-') || host.contains('\\');
+        if user.is_some_and(bad) || bad(host) || no_server || path.is_empty() {
             return None;
         }
         let user = if user == Some("git") { "git@" } else { "" };
@@ -211,6 +214,132 @@ async fn git_lines(
     }
 }
 
+/// the symlinks in a directory and below it, or the directory itself when it is one
+fn links_in(dir: PathBuf) -> Vec<PathBuf> {
+    let (mut links, mut paths) = (Vec::new(), vec![dir]);
+    while let Some(path) = paths.pop() {
+        match path.symlink_metadata() {
+            Ok(stats) if stats.is_symlink() => links.push(path),
+            Ok(stats) if stats.is_dir() => {
+                let found = std::fs::read_dir(path).into_iter().flatten().flatten();
+                paths.extend(found.map(|found| found.path()));
+            }
+            _ => {}
+        }
+    }
+    links
+}
+
+/// The history that goes up is this directory's own. A git dir that is not its `.git` has to name it, as git makes the ones
+/// it puts elsewhere: a linked worktree's names the worktree's .git, a submodule's names its work tree. What git reads
+/// HEAD, the index and the refs from is in the git dir, with no directory behind a link. HEAD, the base and every symbolic
+/// ref end at one under refs/, as git writes them, or at one like `ORIG_HEAD` in the git dir itself.
+async fn check_own_history(top: &Path, base: Option<&str>, options: GitOptions<'_>) -> Result<()> {
+    let find = async |args: &[&str], cwd: &Path| {
+        let found = git_out(args, cwd, "finding the repo", options).await?;
+        let found = found.strip_suffix('\n').unwrap_or(&found);
+        let found = cwd.join(found.strip_suffix('\r').unwrap_or(found));
+        let real = found.canonicalize()?;
+        Ok::<_, Error>((found, real))
+    };
+    let shown = |path: &Path| {
+        let path = path.display().to_string();
+        path.strip_prefix(r"\\?\")
+            .map_or(path.clone(), str::to_owned)
+    };
+    let root = top.canonicalize()?;
+    let (git_dir, own) = find(&["rev-parse", "--absolute-git-dir"], top).await?;
+    let (_, common) = find(&["rev-parse", "--git-common-dir"], top).await?;
+
+    if own != common {
+        let named = std::fs::read_to_string(own.join("gitdir")).unwrap_or_default();
+        // not from the `\\?\` form, in which Windows takes neither `/` nor `..`
+        let named = super::fs::resolve(Path::new(&shown(&own)), named.trim());
+        let named = named.parent().and_then(|dir| dir.canonicalize().ok());
+        if own.parent() != Some(&common.join("worktrees")) || named.as_ref() != Some(&root) {
+            return Err(refused(format_args!(
+                "the history of {} is in {}, which does not have it as a worktree, so it is not sent; if it was moved, run git worktree repair in it",
+                shown(&root),
+                shown(&common)
+            )));
+        }
+    } else if own != root.join(".git") {
+        let args = ["--git-dir", ".", "rev-parse", "--show-toplevel"];
+        if find(&args, &git_dir).await?.1 != root {
+            return Err(refused(format_args!(
+                "the history of {} is in {}, which does not name it as its work tree, so it is not sent; if it belongs there, say so in it with git config core.worktree {}",
+                shown(&root),
+                shown(&own),
+                Value::from(shown(&root))
+            )));
+        }
+    }
+
+    let linked = |link: &Path| {
+        refused(format_args!(
+            "{} is a link that leads out of the git directory, so the history is not sent",
+            shown(link)
+        ))
+    };
+    let outside = |path: &Path| {
+        (path.canonicalize())
+            .is_ok_and(|target| !target.starts_with(&own) && !target.starts_with(&common))
+    };
+    for dir in [&own, &common] {
+        for file in ["HEAD", "index", "packed-refs"].map(|file| dir.join(file)) {
+            if outside(&file) {
+                return Err(linked(&file));
+            }
+        }
+        let refs = ["refs", "logs", "reftable"].map(|refs| links_in(dir.join(refs)));
+        for link in refs.concat() {
+            if outside(&link) || link.is_dir() {
+                return Err(linked(&link));
+            }
+        }
+    }
+    let astray = |from: &str, name: &str| {
+        refused(format_args!(
+            "{from} leads to {name}, which is not under refs/, so the history is not sent"
+        ))
+    };
+    let args = ["for-each-ref", "--format=%(symref)"];
+    let targets = git_out(&args, top, "reading the refs", options).await?;
+    let strays = |target: &&str| !target.is_empty() && !target.starts_with("refs/");
+    if let Some(target) = targets.lines().find(strays) {
+        return Err(astray(&format!("a ref in {}", shown(&common)), target));
+    }
+
+    let mut names = vec!["HEAD"];
+    let mut name = base.and_then(|base| base.split(['~', '^', ':']).next());
+    while let Some(some) = name.filter(|name| !name.is_empty()) {
+        names.push(some);
+        name = some.rfind("@{").map(|end| &some[..end]);
+    }
+    for name in names {
+        // the one git takes when several refs have the name; nothing for a commit id or an entry of a reflog
+        let one = "core.warnAmbiguousRefs=false";
+        let args = [
+            "-c",
+            one,
+            "rev-parse",
+            "--verify",
+            "--symbolic-full-name",
+            name,
+        ];
+        let found = git(&args, top, options).await?;
+        let target = found.stdout.trim();
+        if !found.ok || !strays(&target) {
+            continue;
+        }
+        let elsewhere = || [&own, &common].iter().any(|dir| outside(&dir.join(target)));
+        if target.contains('/') || elsewhere() {
+            return Err(astray(name, target));
+        }
+    }
+    Ok(())
+}
+
 async fn commit_of(rev: &str, top: &Path, options: GitOptions<'_>) -> Result<Option<String>> {
     let rev = format!("{rev}^{{commit}}");
     let found = git(&["rev-parse", "--verify", "--quiet", &rev], top, options).await?;
@@ -250,7 +379,8 @@ struct Index {
 impl Index {
     async fn read(top: &Path, options: GitOptions<'_>) -> Result<Self> {
         // plumbing: no renames, no external diff, whatever diff.* says; submodule pointers are left alone
-        const DIFF: [&str; 8] = [
+        const DIFF: [&str; 9] = [
+            "--no-replace-objects",
             "diff-index",
             "--cached",
             "--raw",
@@ -731,6 +861,7 @@ pub async fn prepare(
             dir.display()
         )));
     }
+    check_own_history(top, options.base.as_deref(), mine).await?;
     let at = options.at.as_ref();
     let head = commit_of(at.map_or("HEAD", |at| &at.commit), top, mine).await?;
     let head = head.ok_or_else(|| {
@@ -837,7 +968,14 @@ pub async fn prepare(
         bundle_arg,
         "--all",
     ];
-    git_out(&args, tmp, "bundling the history", own).await?;
+    match git_out(&args, tmp, "bundling the history", own).await {
+        Ok(_) => {}
+        Err(Error::Interrupted) => return Err(Error::Interrupted),
+        Err(error) => {
+            let hint = partial_clone_hint(top, mine).await?;
+            return Err(Error::failed(format!("{error}{hint}")));
+        }
+    }
     let bytes = bundle.metadata()?.len();
     if bytes > options.max_bytes {
         let scope = match (&base, options.depth) {
@@ -1081,6 +1219,17 @@ mod tests {
                 "gitlab.example.com:group/w.git",
                 Some("gitlab.example.com:group/w.git"),
             ),
+            (
+                "git@github.com:acme/widgets.git?access_token=SECRET#frag",
+                Some("git@github.com:acme/widgets.git"),
+            ),
+            ("-x:acme/widgets.git", None),
+            ("git@-x:acme/widgets.git", None),
+            ("ssh://-x/acme/widgets.git", None),
+            ("C:/src/widgets", None),
+            (r"C:\src\widgets", None),
+            (r"\\server\C:\widgets", None),
+            ("ssh://%2dx/acme/widgets.git", None),
             ("user:SECRET@github.com:acme/widgets.git", None),
             ("https://github.com/SECRET@acme/widgets.git", None),
             ("/src/widgets", None),
