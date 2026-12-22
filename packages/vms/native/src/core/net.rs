@@ -166,8 +166,8 @@ impl<'a> NetworkWait<'a> {
                     if options.probe && outage_end.is_some() {
                         self.probe(earliest([end, outage_end]), cancel).await?;
                         if past(until) {
-                            return Err(Error::failed(
-                                "the sandbox expired while waiting for the network",
+                            return Err(Error::Unreachable(
+                                "the sandbox expired while waiting for the network".into(),
                             ));
                         }
                     }
@@ -223,7 +223,7 @@ impl<'a> NetworkWait<'a> {
             .outage()
             .as_ref()
             .map_or(Duration::ZERO, |outage| outage.since.elapsed());
-        Error::failed(format!(
+        Error::Unreachable(format!(
             "{}, still unreachable after {}",
             error.message,
             format_duration(offline)
