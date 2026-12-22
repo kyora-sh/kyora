@@ -75,7 +75,7 @@ impl Plan {
         self.spec.get("idleSeconds").and_then(Value::as_u64)
     }
 
-    /// The idle timeout a run with --out asks for when nobody chose one. It outlasts the keep: the TTL update after a failed download is
+    /// the idle timeout a run with --out asks for when nobody chose one. It outlasts the keep: the TTL update after a failed download is
     /// no activity, and the last activity may be a retry window back.
     fn idle_for_outs(&self, policy: Policy) -> Option<u64> {
         let chosen = self.asked_idle().is_some() || self.spec.get("ttlSeconds") == Some(&0.into());
@@ -135,7 +135,7 @@ struct Timings {
     download: Option<Duration>,
 }
 
-/// The exit code is the remote command's. 125 means kyora itself failed, and a failed download turns a remote success into 125, so a
+/// the exit code is the remote command's. 125 means kyora itself failed, and a failed download turns a remote success into 125, so a
 /// missing artifact is never mistaken for a build. A download that failed, a stream that was lost or a command refused on every try keeps
 /// the sandbox for a while; anything else destroys it.
 pub async fn run(ctx: &Ctx) -> Result<i32> {
@@ -151,7 +151,7 @@ pub async fn run(ctx: &Ctx) -> Result<i32> {
         timings: Timings::default(),
         uploaded: (0, 0),
         downloaded: 0,
-        sent_at: Instant::now(),
+        sent_at: now_ms(),
         sandbox: Value::Null,
         idle: None,
         history: None,
@@ -195,8 +195,8 @@ struct Run<'a> {
     /// bytes on the wire, and entries
     uploaded: (u64, u64),
     downloaded: u64,
-    /// when the create was sent
-    sent_at: Instant,
+    /// when the create was sent, by the clock that goes on while this computer sleeps
+    sent_at: i64,
     /// null until there is one
     sandbox: Value,
     /// the idle timeout the create asked for
@@ -290,7 +290,8 @@ impl Run<'_> {
             cancel: Some(self.interrupt.token()),
             on_queued: Some(&on_queued),
         };
-        self.sent_at = Instant::now();
+        self.sent_at = now_ms();
+        let started = Instant::now();
         let mut idle = plan.idle_for_outs(self.policy);
         let shorter = DEFAULT_IDLE.max(keep_seconds() + seconds(self.policy.window));
         self.sandbox = loop {
@@ -313,7 +314,7 @@ impl Run<'_> {
             let left = Duration::from_millis((expiry - now_ms()).max(0) as u64);
             self.network.limit = Instant::now().checked_add(left);
         }
-        self.timings.create = Some(self.sent_at.elapsed());
+        self.timings.create = Some(started.elapsed());
         let queued = queued.lock().unwrap_or_else(|error| error.into_inner());
         self.timings.queued = queued.map(|(since, _)| since.elapsed());
         if plan.json {
@@ -695,7 +696,7 @@ impl Run<'_> {
         ));
     }
 
-    /// Keeps the sandbox for a while instead of destroying it: outputs did not come down, or the command may still be making them. A TTL
+    /// keeps the sandbox for a while instead of destroying it: outputs did not come down, or the command may still be making them. A TTL
     /// counts from a sandbox's creation, so it is set to the time since the create was sent and that much more. The note says only what the
     /// server stated: the expiry it answered, or, with no answer, the earliest the sandbox may go. False after a Ctrl-C.
     async fn keep_for_now(&self) -> bool {
@@ -703,7 +704,8 @@ impl Run<'_> {
             .name()
             .filter(|name| self.left_to_fetch().is_empty() && !name.starts_with('-'))
             .unwrap_or(self.id());
-        let ttl = seconds(self.sent_at.elapsed()) + keep_seconds();
+        let since = Duration::from_millis((now_ms() - self.sent_at).max(0) as u64);
+        let ttl = seconds(since) + keep_seconds();
         let updated = tokio::select! {
             biased;
             () = self.cancel().cancelled() => return false,
