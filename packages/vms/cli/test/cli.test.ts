@@ -1,10 +1,10 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { lstat, mkdir, readdir, readlink, rm, stat, symlink } from "node:fs/promises"
-import { join } from "node:path"
+import { join, sep } from "node:path"
 import { hostileTar } from "./support/archive"
 import { env, root, useCli, useQueuedPlatform, vmd } from "./support/cli"
 import { KEY } from "./support/fake-vmd"
-import { alive, cli, LONG_NAME, makeRepo, platformEnv, spawnCli, waitFor, write } from "./support/fixtures"
+import { alive, cli, LONG_NAME, makeRepo, platformEnv, spawnCli, waitFor, WINDOWS, write } from "./support/fixtures"
 
 // every test spawns the CLI several times over real HTTP; bun's 5s default is too tight on a busy runner
 setDefaultTimeout(30_000)
@@ -86,7 +86,7 @@ describe("kyora vms run", () => {
 
     const refused = await cli(["run", "--", "true"], { cwd: repo, env: noGit })
     expect(refused.code).toBe(125)
-    expect(refused.stderr).toMatch(/is in the git repo at \S*\/repo, but git could not list its files \(.*git/)
+    expect(refused.stderr).toMatch(new RegExp(`is in the git repo at \\S*\\${sep}repo, but git could not list its files \\(.*git`))
     expect(refused.stderr).toContain("pass --no-git")
     expect(vmd.created).toHaveLength(0)
 
@@ -113,7 +113,7 @@ describe("kyora vms run", () => {
     expect(result.code).toBe(0)
     const app = join(repo, "target/release/app")
     expect(await Bun.file(app).text()).toBe("binary")
-    expect((await stat(app)).mode & 0o777).toBe(0o755)
+    if (!WINDOWS) expect((await stat(app)).mode & 0o777).toBe(0o755)
     expect(await Bun.file(join(repo, `${LONG_NAME}.out`)).text()).toBe("copy\n")
     expect(result.stderr).toMatch(/download \S+ \S+ \S+ · exit 0/)
     expect(vmd.destroyed).toHaveLength(1)
@@ -542,7 +542,7 @@ describe("kyora vms run", () => {
     expect(result.code).toBe(125)
     expect(result.stderr).toContain("refused 7 unsafe entries")
     expect(await Bun.file(join(to, "ok.txt")).text()).toBe("fine")
-    expect((await stat(join(to, "ok.txt"))).mode & 0o7777).toBe(0o755)
+    if (!WINDOWS) expect((await stat(join(to, "ok.txt"))).mode & 0o7777).toBe(0o755)
     expect(await readlink(join(to, "inner"))).toBe("ok.txt")
     expect(await readdir(outside)).toEqual([])
     expect((await readdir(join(root, "dest"))).sort()).toEqual(["to"])

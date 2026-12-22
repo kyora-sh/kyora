@@ -1,6 +1,7 @@
 import { afterEach, beforeEach } from "bun:test"
 import { dlopen, FFIType } from "bun:ffi"
 import { closeSync, constants, openSync } from "node:fs"
+import { join } from "node:path"
 import type { Machine } from "./machine"
 import { startVendor, type Vendor } from "./vendor"
 
@@ -41,7 +42,7 @@ export const slotText = (entries: Entries): string => `${JSON.stringify(entries,
 /** auth.json as grok writes it: scopes sorted, no newline at the end */
 export const liveText = (entries: Entries): string => JSON.stringify(Object.fromEntries(Object.entries(entries).sort(([a], [b]) => (a < b ? -1 : 1))), null, 2)
 
-export const authFile = (m: Machine): string => `${m.env.GROK_HOME}/auth.json`
+export const authFile = (m: Machine): string => join(m.env.GROK_HOME!, "auth.json")
 export const loginLock = (m: Machine): string => `${authFile(m)}.lock`
 export const logIntoGrok = (m: Machine, entries: Entries): string => m.write(authFile(m), slotText(entries), 0o600)
 export const liveLogin = (m: Machine): Entries => m.json(authFile(m))

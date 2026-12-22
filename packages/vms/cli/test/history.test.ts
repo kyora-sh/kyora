@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { lstat, mkdir, readdir, readFile, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { cli, sh, tempDir, write } from "./support/fixtures"
-import { commitOn, env, everything, expectNoSecrets, makeHistoryRepo, root, run, SECRETS, shallowClone, useHistory, vmd } from "./support/history"
+import { commitOn, env, everything, expectNoSecrets, makeHistoryRepo, root, run, SECRETS, shallowClone, STAGED, useHistory, vmd } from "./support/history"
 
 // each test runs git and the CLI for real, several times
 setDefaultTimeout(60_000)
@@ -49,7 +49,7 @@ describe("kyora vms run --git", () => {
     expect(view).toBe(here)
     // the sandbox shows the local changes, so there are some
     expect(here).toContain(" M src/m1.txt\n")
-    expect(here).toContain('A  "staged [x]*.txt"\n')
+    expect(here).toContain(`A  "${STAGED}"\n`)
     expect(here).toContain("M  src/m2.txt\n")
     expect(here).toContain("MM src/shared.txt\n")
     expect(here).toContain("D  src/m3.txt\n")
@@ -331,9 +331,9 @@ describe("the history sent by push --git", () => {
     const repo = await makeHistoryRepo(root)
     const { work, archives, git, rawBytes, setup, bundle, file } = await received(repo)
     const names = archives.flat()
-    expect(names.filter((name) => name.startsWith(".git/"))).toEqual(["history.bundle", "index", "refs", "shallow", "skip-worktree", "unstage"].map((name) => join(IMPORT, name)))
+    expect(names.filter((name) => name.startsWith(".git/"))).toEqual(["history.bundle", "index", "refs", "shallow", "skip-worktree", "unstage"].map((name) => `${IMPORT}/${name}`))
     expect(names).not.toContain(".env")
-    expect(names.filter((name) => !name.startsWith(".git/")).sort()).toEqual([".gitignore", "feature2.txt", "notes/todo.txt", "src/m1.txt", "src/m2.txt", "src/shared.txt", "staged [x]*.txt"])
+    expect(names.filter((name) => !name.startsWith(".git/")).sort()).toEqual([".gitignore", "feature2.txt", "notes/todo.txt", "src/m1.txt", "src/m2.txt", "src/shared.txt", STAGED])
     const raw = Buffer.concat(await Promise.all(names.map((name) => readFile(join(work, name)))))
     expect(rawBytes).toBe(raw.length)
     expectNoSecrets(raw.toString("latin1"))
@@ -346,7 +346,7 @@ describe("the history sent by push --git", () => {
     sh(["git", "bundle", "unbundle", join(bundle)], scratch)
     expectNoSecrets(run(["git", "cat-file", "--batch-all-objects", "--batch"], scratch))
     const blob = (path: string) => sh(["git", "rev-parse", `:${path}`], repo)
-    for (const path of ["src/m2.txt", "src/shared.txt", "staged [x]*.txt"]) expect(sh(["git", "cat-file", "-t", blob(path)], scratch)).toBe("blob")
+    for (const path of ["src/m2.txt", "src/shared.txt", STAGED]) expect(sh(["git", "cat-file", "-t", blob(path)], scratch)).toBe("blob")
 
     expect(git).toMatchObject({
       branch: "refs/heads/feature",
@@ -356,7 +356,7 @@ describe("the history sent by push --git", () => {
       staged: 4,
     })
     expect(git.head).toBe(sh(["git", "rev-parse", "HEAD"], repo))
-    expect(await file("index")).toBe(["src/m2.txt", "src/shared.txt", "staged [x]*.txt"].map((path) => `100644 ${blob(path)}\t${path}\0`).join(""))
+    expect(await file("index")).toBe(["src/m2.txt", "src/shared.txt", STAGED].map((path) => `100644 ${blob(path)}\t${path}\0`).join(""))
     expect(await file("unstage")).toBe("src/m3.txt\0")
     expect(await file("refs")).toBe(`${git.head} refs/heads/feature\n`)
     expect(await file("shallow")).toBe("")
@@ -366,7 +366,7 @@ describe("the history sent by push --git", () => {
   test("a big bundle goes up as a shard of its own", async () => {
     const repo = await makeHistoryRepo(root)
     const { archives } = await received(repo, { shards: 16 })
-    const bundle = join(IMPORT, "history.bundle")
+    const bundle = `${IMPORT}/history.bundle`
     expect(archives.filter((names) => names.includes(bundle))).toEqual([[bundle]])
   })
 

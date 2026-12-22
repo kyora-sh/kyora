@@ -4,6 +4,9 @@ import { join } from "node:path"
 import { KEY, startFakeVmd, TOKEN, type FakeVmd } from "./fake-vmd"
 import { baseEnv, GIT_ENV, sh, tempDir, transcripts, write } from "./fixtures"
 
+/** a staged file named like a glob, as far as the disk takes one: Windows has no * in a name */
+export const STAGED = process.platform === "win32" ? "staged [x].txt" : "staged [x]*.txt"
+
 /** what a careless .git holds: every one must stay on this machine */
 export const SECRETS = {
   token: "ghp_T0kenInTheRemoteUrl0000000000000000",
@@ -101,10 +104,10 @@ export async function makeHistoryRepo(parent: string): Promise<string> {
   // staged modified, staged and then edited again, staged deletion, deleted in the worktree only
   await write(repo, "src/m1.txt", "main 1, edited here\n")
   await write(repo, "notes/todo.txt", "untracked\n")
-  await write(repo, "staged [x]*.txt", "staged new\n")
+  await write(repo, STAGED, "staged new\n")
   await write(repo, "src/m2.txt", "main 2, staged edit\n")
   await write(repo, "src/shared.txt", "shared, staged\n")
-  sh(["git", "add", "--", "staged [x]*.txt", "src/m2.txt", "src/shared.txt"], repo)
+  sh(["git", "add", "--", STAGED, "src/m2.txt", "src/shared.txt"], repo)
   await write(repo, "src/shared.txt", "shared, staged\nand then edited\n")
   sh(["git", "rm", "--quiet", "src/m3.txt"], repo)
   await rm(join(repo, "feature1.txt"))

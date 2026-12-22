@@ -2,6 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+if (process.platform === "win32") {
+  // a shell of the runner may have started this with Ctrl-C switched off, which every child would inherit
+  const { dlopen } = await import("bun:ffi")
+  dlopen("kernel32.dll", { SetConsoleCtrlHandler: { args: ["ptr", "i32"], returns: "i32" } }).symbols.SetConsoleCtrlHandler(null, 0)
+}
+
 /**
  * No test may read the developer's real ~/.config/kyora-vms/env or reach the real
  * host with the real key: HOME and XDG_CONFIG_HOME point at a throwaway, and the

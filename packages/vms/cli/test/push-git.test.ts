@@ -1,7 +1,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { appendFile, lstat, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { cli, sh, write } from "./support/fixtures"
+import { cli, sh, WINDOWS, write } from "./support/fixtures"
 import { env, makeHistoryRepo, root, run, useHistory, vmd } from "./support/history"
 
 // each test runs git and the CLI for real, several times
@@ -90,7 +90,8 @@ describe("the files of a push", () => {
     const nested = await repoOf("outer/nested", { "tracked.env": "1\n", ".gitignore": "*.log\n" })
     await write(nested, "own.env", "1\n")
     await write(nested, "own.log", "1\n")
-    await write(nested, "[x]*.txt", "1\n")
+    const glob = WINDOWS ? "[x].txt" : "[x]*.txt"
+    await write(nested, glob, "1\n")
     const inner = await repoOf("outer/nested/inner", { "file.txt": "1\n" })
     await write(inner, "deep.env", "1\n")
     await write(inner, "deep.log", "1\n")
@@ -105,7 +106,7 @@ describe("the files of a push", () => {
       ".gitmodules",
       ":(top)x/file.txt",
       "nested/.gitignore",
-      "nested/[x]*.txt",
+      `nested/${glob}`,
       "nested/inner/deep.txt",
       "nested/inner/file.txt",
       "nested/tracked.env",
@@ -196,7 +197,7 @@ describe("whose history --git sends", () => {
       const path = join(repo, ".git", name)
       await rm(path, { recursive: true })
       await symlink(join(other, ".git", name), path)
-      expect(await refused(repo)).toContain(`${name} is a link that leads out of the git directory`)
+      expect(await refused(repo)).toContain(`${join(name)} is a link that leads out of the git directory`)
     }
     const head = join(other, ".git/refs/heads/main")
     const layouts: [string, (git: string) => Promise<unknown>, string, string[]?][] = [
@@ -205,7 +206,7 @@ describe("whose history --git sends", () => {
         await symlink(head, join(git, "d/main"))
         await rm(join(git, "refs/heads"), { recursive: true })
         await symlink("../d", join(git, "refs/heads"))
-      }, "refs/heads is a link"],
+      }, `${join("refs/heads")} is a link`],
       ["symbolic-ref", async (git) => {
         await symlink(join(other, ".git"), join(git, "x"))
         await writeFile(join(git, "refs/heads/main"), "ref: x/refs/heads/main\n")

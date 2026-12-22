@@ -1,0 +1,68 @@
+# What the native kyora is not run against on Windows, and why: a test file, or `file > describe > test` for one test of it.
+# Every group of them has its reason above it.
+
+# == The test needs what Windows does not have: a gap in the tests ==
+
+# A terminal, which Python's pty module plays elsewhere
+test/shell.test.ts
+test/core.test.ts > Ctrl-D at the question of rm --all is no answer: the command fails and nothing is destroyed
+test/deploys.test.ts > project removal requires --yes off a TTY and honors TTY confirmation
+test/ergonomics.test.ts > real terminal: bare hints, new creates and attaches, attach picks the only sandbox
+test/ergonomics.test.ts > new creates with interactive defaults before attaching main, carrying a command
+test/ergonomics.test.ts > attach without an argument: none, one, several and a TTY picker
+test/stalled.test.ts > a shell gives up on reattaching when its window ends, though the server's answer stalls
+test/top.test.ts > top shows selection with and without color and restores the terminal on q, Ctrl-C, SIGTERM and poll failure
+test/update.test.ts > kyora update > a terminal hears of a new version once a day, from an earlier command's lookup
+
+# SIGHUP
+test/cli.test.ts > kyora vms run > SIGHUP cancels the command and destroys the sandbox
+
+# SIGHUP and nohup
+test/cli.test.ts > kyora vms run > under nohup, SIGHUP lets the command finish and download its output
+
+# A file its owner may not read
+test/config.test.ts > an env file that can't be read stops the command: the key must not go to the default server
+test/image-cli.test.ts > images check: what CI makes of .github/kyora.yml, exit 1 when it refuses a construct, no sandbox and no login
+
+# A folder named `:(top)x`
+test/push-git.test.ts > the files of a push > what is untracked in a nested repo is held to the ignore rules around it
+
+# A .git that is a link to a folder, which Git for Windows does not follow
+test/push-git.test.ts > whose history --git sends > a .git kept elsewhere has to name the directory
+
+# SIGSTOP
+test/reset-retry.test.ts > reset deadlines limit retries, leaving healthy downloads and successful streams alone
+test/run-network.test.ts > VM expiry caps offline exec retries
+test/run.test.ts > a wait that overshoots --timeout sends no further try and keeps the sandbox
+
+# The repo at the laptop's own path in the VM, which a path with a drive cannot be
+test/sessions.test.ts > a session's round trip > detach moves the repo and its newest conversation; attach shows the agent; back brings its work home and ends the VM
+
+# A path of more than 260 characters
+test/sessions.test.ts > what goes up > a deep path with letters of every kind is found by the name Claude Code gives it
+
+# A link named without .exe
+test/update.test.ts > kyora update > a kyora-vms link beside it keeps pointing at the updated program
+
+# A file named `12:30.txt`
+test/windows.test.ts > run --os windows refuses what a Windows guest can't take before it creates anything
+
+# == The fake VM runs its commands in Git's bash, which is not a Linux VM: a gap in the tests ==
+
+# A command that ends by a signal exits with 0 there
+test/cli.test.ts > kyora vms run > maps a timeout to 124 and a signal to 128+n
+
+# == The native kyora differs on Windows: known, and left so for now ==
+
+# Windows takes two seconds to refuse a connection to a port nobody listens on, and the native CLI waits for it
+test/run-network.test.ts > VM expiry caps offline download retries
+test/run-network.test.ts > a timed out reattach leaves --out its grace period
+test/run-network.test.ts > a never-sent exec is cleaned up at window with zero starts
+test/run-network.test.ts > a never-sent exec is cleaned up at timeout with zero starts
+test/run-network.test.ts > destroy still warns and preserves the command exit when the network stays down
+test/run-network.test.ts > exec keeps its original retries before the first answer
+test/run-network.test.ts > push keeps its original retries before the first answer
+test/run-network.test.ts > pull keeps its original retries before the first answer
+
+# `kyora update` prints the package manager's command there instead of running it
+test/update.test.ts > kyora update > an npm, pnpm or bun install is updated by its package manager

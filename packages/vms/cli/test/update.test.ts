@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { chmod, copyFile, mkdir, readdir, rm } from "node:fs/promises"
-import { dirname, join } from "node:path"
-import { cliCommand, KYORA_ENTRY, sh, tempDir, waitFor, write } from "./support/fixtures"
+import { dirname, join, sep } from "node:path"
+import { cliCommand, KYORA_ENTRY, sh, tempDir, waitFor, WINDOWS, windowsTool, write } from "./support/fixtures"
 import { terminal } from "./support/terminal"
 
 const NEW = "#!/bin/sh\necho 99.0.0\n"
-const target = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-${process.platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}`
-const archive = `kyora-${target}.tar.gz`
+const target = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-${process.platform === "darwin" ? "apple-darwin" : WINDOWS ? "pc-windows-msvc" : "unknown-linux-musl"}`
+const archive = `kyora-${target}.${WINDOWS ? "zip" : "tar.gz"}`
+const PROGRAM = WINDOWS ? "kyora.exe" : "kyora"
 
 let root: string
 let server: ReturnType<typeof Bun.serve>
@@ -19,7 +20,8 @@ beforeEach(async () => {
   lookups = 0
   newest = "cli-v99.0.0"
   await write(root, "release/kyora", NEW, 0o755)
-  sh(["tar", "-czf", join(root, archive), "-C", join(root, "release"), "kyora"])
+  if (WINDOWS) await copyFile(windowsTool("fresh"), join(root, "release/kyora.exe"))
+  sh(["tar", WINDOWS ? "-acf" : "-czf", join(root, archive), "-C", join(root, "release"), PROGRAM])
   sums = `${"0".repeat(64)}  kyora-other.tar.gz\n${new Bun.CryptoHasher("sha256").update(await Bun.file(join(root, archive)).bytes()).digest("hex")}  ${archive}\n`
   server = Bun.serve({
     port: 0,
@@ -47,7 +49,7 @@ afterEach(async () => {
 const env = (extra: Record<string, string | undefined> = {}) => ({ HOME: root, PATH: join(root, "path"), KYORA_UPDATE_URL: `${server.url.origin}/releases`, ...extra })
 
 async function install(path: string): Promise<string> {
-  const program = join(root, path)
+  const program = join(root, WINDOWS ? `${path}.exe` : path)
   await mkdir(dirname(program), { recursive: true })
   await copyFile(cliCommand(KYORA_ENTRY)[0]!, program)
   await chmod(program, 0o755)
@@ -66,7 +68,8 @@ describe("kyora update", () => {
     const { stdout: version } = await run(program, ["--version"])
     expect(await run(program, ["update"])).toEqual({ code: 0, stdout: `kyora is now 99.0.0 (was ${version.trim()})\n`, stderr: "" })
     expect((await run(program, ["--version"])).stdout).toBe("99.0.0\n")
-    expect(await readdir(dirname(program))).toEqual(["kyora"])
+    // a running program can be moved on Windows, not replaced: the old one stays until the next update
+    expect((await readdir(dirname(program))).sort()).toEqual(WINDOWS ? [expect.stringMatching(/^\.kyora-update-old-\d+\.exe$/), PROGRAM] : [PROGRAM])
   })
 
   test("a kyora-vms link beside it keeps pointing at the updated program", async () => {
@@ -84,7 +87,7 @@ describe("kyora update", () => {
     expect({ code, stdout }).toEqual({ code: 125, stdout: "" })
     expect(stderr).toBe(`[kyora] ${archive} does not match its checksum in SHA256SUMS; nothing was changed\n`)
     expect((await run(program, ["--version"])).stdout).not.toBe("99.0.0\n")
-    expect(await readdir(dirname(program))).toEqual(["kyora"])
+    expect(await readdir(dirname(program))).toEqual([PROGRAM])
   })
 
   test("--check only says what there is", async () => {
@@ -122,7 +125,7 @@ describe("kyora update", () => {
     await write(root, "app/package.json", "{}")
     const { code, stderr } = await run(program, ["update"])
     expect(code).toBe(125)
-    expect(stderr).toMatch(/^\[kyora\] this kyora is a dependency of .*\/app: update it there\n$/)
+    expect(stderr).toMatch(new RegExp(`^\\[kyora\\] this kyora is a dependency of .*\\${sep}app: update it there\n$`))
   })
 
   test("only a loopback server can stand in for the releases", async () => {

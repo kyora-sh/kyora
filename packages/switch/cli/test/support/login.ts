@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { join } from "node:path"
 import type { Machine } from "./machine"
 
 /** an unsigned token with these claims, which is all the CLI reads of one */
@@ -11,7 +12,7 @@ export const fingerprint = (secret: string): string => createHash("sha256").upda
 export const codexAuth = (email: string, refresh: string, access = `${refresh}-access`): string =>
   JSON.stringify({ tokens: { id_token: jwt({ email, "https://api.openai.com/auth": { chatgpt_plan_type: "pro" } }), access_token: access, refresh_token: refresh } })
 
-export const codexLive = (m: Machine): string => `${m.env.CODEX_HOME}/auth.json`
+export const codexLive = (m: Machine): string => join(m.env.CODEX_HOME!, "auth.json")
 
 export const logIntoCodex = (m: Machine, email: string, refresh: string, access?: string): string => m.write(codexLive(m), codexAuth(email, refresh, access))
 
