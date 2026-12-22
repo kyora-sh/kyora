@@ -65,16 +65,18 @@ pub fn json_number(value: f64) -> serde_json::Value {
     }
 }
 
-/// JavaScript's toFixed, which rounds an exact half up where Rust rounds it to even
+/// JavaScript's toFixed: an exact half goes away from zero where Rust takes the even digit, and zero has no sign
 pub fn fixed(value: f64, digits: i32) -> String {
     let scale = 10f64.powi(digits);
-    let half = (value * scale).fract() == 0.5 && (value * 2f64.powi(digits + 1)).fract() == 0.0;
-    let value = if half {
-        (value * scale + 0.5).floor() / scale
+    let size = value.abs();
+    let half = (size * scale).fract() == 0.5 && (size * 2f64.powi(digits + 1)).fract() == 0.0;
+    let size = if half {
+        (size * scale + 0.5).floor() / scale
     } else {
-        value
+        size
     };
-    format!("{value:.*}", digits as usize)
+    let sign = if value < 0.0 { "-" } else { "" };
+    format!("{sign}{size:.*}", digits as usize)
 }
 
 /// a century: longer than anything waits, and short enough to add to a clock
@@ -354,6 +356,12 @@ mod tests {
         }
         for (value, digits, text) in [
             (0.125, 2, "0.13"),
+            (0.25, 1, "0.3"),
+            (0.5, 0, "1"),
+            (2.5, 0, "3"),
+            (-0.125, 2, "-0.13"),
+            (-0.01, 1, "-0.0"),
+            (-0.0, 1, "0.0"),
             (1.005, 2, "1.00"),
             (1.45, 1, "1.4"),
             (2.25, 1, "2.3"),
