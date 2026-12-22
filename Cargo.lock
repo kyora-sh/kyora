@@ -756,12 +756,15 @@ dependencies = [
 name = "kyora-cli"
 version = "0.7.1"
 dependencies = [
+ "base64 0.22.1",
  "flate2",
  "form_urlencoded",
  "futures",
  "gethostname",
+ "http",
  "httpdate",
  "jiff",
+ "kyora",
  "libc",
  "psl",
  "reqwest",
@@ -769,6 +772,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tar",
+ "tempfile",
  "tokio",
  "tokio-util",
  "uuid",

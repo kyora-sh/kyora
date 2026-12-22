@@ -1,5 +1,3 @@
-#![expect(dead_code, reason = "the waits exec and the transfers go through")]
-
 use super::client::{Api, ApiError, pause};
 use super::output::{Error, Result, note};
 use super::units::{env_ms, format_duration};
