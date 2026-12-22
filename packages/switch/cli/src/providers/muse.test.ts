@@ -698,7 +698,7 @@ test("the web session is no slot file: a re-save and a sync keep it and never co
 async function fakeChrome(): Promise<string> {
   const path = join(dir, "fake-chrome")
   const cookies = JSON.stringify([{ name: "llama_dev_sess", value: "fake-web-session", domain: "dev.meta.ai", path: "/", expires: FAR_FUTURE, secure: true }])
-  await Bun.write(path, `#!/bin/sh\nexport FAKE_BROWSER_COOKIES='${cookies}'\nexec '${process.execPath}' '${join(import.meta.dir, "..", "fixtures", "fake-browser.ts")}' "$@"\n`)
+  await Bun.write(path, `#!/bin/sh\nexport FAKE_BROWSER_COOKIES='${cookies}'\nexec '${process.execPath}' '${join(import.meta.dir, "..", "..", "test", "support", "fake-browser.ts")}' "$@"\n`)
   await chmod(path, 0o755)
   return path
 }

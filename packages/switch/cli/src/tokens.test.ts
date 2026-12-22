@@ -16,7 +16,7 @@ const T = Date.parse("2026-01-01T00:00:00Z")
 let root: string
 let previous: Record<string, string | undefined>
 let server: ReturnType<typeof Bun.serve> | undefined
-const fixture = (name: string) => join(import.meta.dir, "fixtures", "tokens", name)
+const fixture = (name: string) => join(import.meta.dir, "..", "test", "fixtures", "tokens", name)
 
 function assertSandbox(env: Record<string, string | undefined> = process.env): void {
   for (const key of dirs) expect(env[key]?.startsWith(`${root}/`)).toBe(true)

@@ -156,7 +156,7 @@ async function fakeBrowser(env: Record<string, string>): Promise<{ path: string;
   const logPath = join(dir, "browser.log")
   const path = join(dir, "fake-chrome")
   const exports = Object.entries({ ...env, FAKE_BROWSER_LOG: logPath }).map(([key, value]) => `export ${key}='${value.replace(/'/g, `'\\''`)}'`)
-  await Bun.write(path, `#!/bin/sh\n${exports.join("\n")}\nexec '${process.execPath}' '${join(import.meta.dir, "fixtures", "fake-browser.ts")}' "$@"\n`)
+  await Bun.write(path, `#!/bin/sh\n${exports.join("\n")}\nexec '${process.execPath}' '${join(import.meta.dir, "..", "test", "support", "fake-browser.ts")}' "$@"\n`)
   await chmod(path, 0o755)
   return {
     path,
