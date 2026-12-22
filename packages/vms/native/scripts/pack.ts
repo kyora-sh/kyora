@@ -3,7 +3,7 @@
 // The tarballs go to the output dir, SHA256SUMS next to the archives: `kyora update` and the install scripts check a
 // download against it. The commit is recorded as gitHead, which npm keeps in the registry's metadata.
 import { $ } from "bun"
-import { chmod, copyFile, cp, mkdir, rm } from "node:fs/promises"
+import { chmod, copyFile, cp, mkdir, readFile, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
 const TARGETS = [
@@ -16,7 +16,8 @@ const TARGETS = [
 
 export const platformPackages = TARGETS.map(({ os, cpu }) => `@kyora-sh/cli-${os}-${cpu}`)
 
-const cli = join(import.meta.dir, "../../cli")
+const vms = join(import.meta.dir, "../..")
+const cli = join(vms, "cli")
 
 /** npm's name for a package's tarball */
 export const tarballName = (name: string, version: string) => `${name.replace("@", "").replace("/", "-")}-${version}.tgz`
@@ -31,6 +32,13 @@ async function pack(dir: string, out: string, manifest: { name: string; version:
   console.log(`${manifest.name}@${manifest.version}: ${(packed.size / 1e6).toFixed(1)} MB packed, ${(packed.unpackedSize / 1e6).toFixed(1)} MB unpacked`)
 }
 
+/** what every binary carries to run in Linux sandboxes, the same bytes whatever system built it */
+async function carried() {
+  const found = (pattern: string) => [...new Bun.Glob(pattern).scanSync(vms)].sort()
+  const files = ["image/builder/kyora-image-build", ...found("image/tools/*.py"), ...found("image/rootfs/**/*.sh"), ...found("native/src/**/*.sh")]
+  return Promise.all(files.map(async (file) => ({ file, bytes: await readFile(join(vms, file)) })))
+}
+
 async function main(archives: string, out: string, gitHead?: string) {
   const { scripts: _scripts, devDependencies: _dev, ...shim } = await Bun.file(join(cli, "package.json")).json()
   const { version, license, author, homepage, repository, publishConfig } = shim
@@ -43,6 +51,7 @@ async function main(archives: string, out: string, gitHead?: string) {
     return dir
   }
 
+  const scripts = await carried()
   const sums: string[] = []
   for (const { target, os, cpu } of TARGETS) {
     const windows = os === "win32"
@@ -56,6 +65,9 @@ async function main(archives: string, out: string, gitHead?: string) {
     if (windows) await $`unzip -q ${join(archives, archive)} ${program} -d ${join(dir, "bin")}`
     else await $`tar -xzf ${join(archives, archive)} -C ${join(dir, "bin")} ${program}`
     await chmod(join(dir, "bin", program), 0o755)
+    const binary = await readFile(join(dir, "bin", program))
+    const changed = scripts.filter(({ bytes }) => !binary.includes(bytes)).map(({ file }) => file)
+    if (changed.length > 0) throw new Error(`${archive}: carries these otherwise than the repository has them: ${changed.join(", ")}`)
     const manifest = {
       name,
       version,
