@@ -145,16 +145,16 @@ pub trait Hooks: Send + Sync {
 impl Hooks for () {}
 
 #[derive(Clone)]
-pub struct PushOptions {
+pub struct PushOptions<'h> {
     pub route: Route,
     /// all shards together, 1 to 32; by part size when unset
     pub parts_in_flight: Option<usize>,
     /// where parts wait for the network; the system's temporary directory when unset
     pub temp_dir: Option<PathBuf>,
-    pub hooks: Arc<dyn Hooks>,
+    pub hooks: Arc<dyn Hooks + 'h>,
     pub call: CallOptions,
 }
-impl Default for PushOptions {
+impl Default for PushOptions<'_> {
     fn default() -> Self {
         Self {
             route: Route::default(),
@@ -165,7 +165,7 @@ impl Default for PushOptions {
         }
     }
 }
-impl fmt::Debug for PushOptions {
+impl fmt::Debug for PushOptions<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PushOptions").finish_non_exhaustive()
     }
@@ -206,7 +206,7 @@ struct Push<'a> {
     archives: &'a [Archive],
     /// what the last try of each archive wrote
     written: Vec<Mutex<Arc<AtomicU64>>>,
-    options: &'a PushOptions,
+    options: &'a PushOptions<'a>,
     call: CallOptions,
     pool: OnceCell<Arc<Pool>>,
     disk_reported: std::sync::Once,
@@ -228,7 +228,7 @@ impl Transfers<'_> {
         sandbox: &str,
         dest: &str,
         archives: &[Archive],
-        options: PushOptions,
+        options: PushOptions<'_>,
     ) -> Result<Pushed> {
         if archives.is_empty() {
             return Err(Error::caller("nothing to push"));
