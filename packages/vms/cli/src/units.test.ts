@@ -4,9 +4,9 @@ import { join } from "node:path"
 import { parseEnvFile } from "./config"
 import { exitCodeOf } from "./exec"
 import { cleanName, extractTar, linkOrCopy, moveOver } from "./extract"
-import { listFiles, uploadBody } from "./pack"
+import { listFiles, unusable, uploadBody } from "./pack"
 import { END_OF_ARCHIVE, headerBlocks, padding, readTar, TarTruncated, type TarHeader } from "./tar"
-import { makeRepo, tempDir, write } from "../test/support/fixtures"
+import { makeRepo, sh, tempDir, write } from "../test/support/fixtures"
 import { layoutFor, remotePath } from "./transfer"
 import { diskGb, formatBytes, formatMs, memoryMb, parseSeconds } from "./units"
 import { decompressIfZstd, zstdAvailable } from "./zstd"
@@ -335,5 +335,27 @@ describe("packing", () => {
     const repo = await makeRepo(root)
     const listing = await listFiles(join(repo, "src"))
     expect(listing.entries.map((entry) => entry.rel)).toEqual(["main.rs"])
+  })
+
+  test("the paths git would not put in an index", () => {
+    const everywhere = ["/a", "../a", "a/../b", "a//b", "./a", ".git/config", "a/.GIT/b"]
+    const onWindows = ["a\\b", "C:/a", "C:a", "a/.. /b", ".git./config", ".git /config", "GIT~1/config", "GI0A1B~1/config"]
+    const fine = ["a", "a/b", "git~notes", ".gitignore", ".github/a", "a..b", "...a/b", "a/git"]
+    for (const windows of [true, false]) {
+      expect(everywhere.filter((path) => !unusable(path, windows))).toEqual([])
+      expect(onWindows.filter((path) => unusable(path, windows))).toEqual(windows ? onWindows : [])
+      expect(fine.filter((path) => unusable(path, windows))).toEqual([])
+    }
+  })
+
+  test("a file that became something else since it was listed is skipped", async () => {
+    const repo = await makeRepo(root)
+    const listing = await listFiles(join(repo, "src"))
+    await rm(join(repo, "src/main.rs"))
+    sh(["mkfifo", join(repo, "src/main.rs")])
+    const warnings: string[] = []
+    const { written } = await extractTar(await decompressIfZstd(uploadBody(listing.entries, (message) => warnings.push(message)).stream), join(root, "out"))
+    expect(written).toEqual([])
+    expect(warnings).toEqual(["skipped main.rs: it is not a file any more"])
   })
 })

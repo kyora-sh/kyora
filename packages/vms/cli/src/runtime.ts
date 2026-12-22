@@ -10,6 +10,9 @@ import { setTimeout as delay } from "node:timers/promises"
  * What the CLI needs from its runtime, on node: APIs only, so Node, Bun and Deno run one code path.
  */
 
+// Windows looks a program up in the current directory before PATH, unless told not to
+if (process.platform === "win32") process.env.NoDefaultCurrentDirectoryInExePath = "1"
+
 export const sleep = (ms: number): Promise<void> => delay(ms)
 
 export async function isFile(path: string): Promise<boolean> {
