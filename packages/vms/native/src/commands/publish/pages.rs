@@ -227,17 +227,23 @@ impl Pages {
         })
     }
 
+    /// what a call about one page answers; an empty answer says nothing about it
+    async fn ask(&self, action: String, method: Method, path: &str) -> Result<Value> {
+        let answer: Value = self.request(action.as_str(), method, path).json().await?;
+        if answer.is_null() {
+            return Err(Error::failed(format!("{action}: the answer is empty")));
+        }
+        Ok(answer)
+    }
+
     async fn page(&self, name: &str) -> Result<Value> {
         let path = format!("/{}", encode(name));
-        self.request(format!("page {name}"), Method::GET, &path)
-            .json()
-            .await
+        self.ask(format!("page {name}"), Method::GET, &path).await
     }
 
     async fn login(&self, name: &str) -> Result<Value> {
         let path = format!("/{}/login", encode(name));
-        self.request(format!("sign in to {name}"), Method::POST, &path)
-            .json()
+        self.ask(format!("sign in to {name}"), Method::POST, &path)
             .await
     }
 
