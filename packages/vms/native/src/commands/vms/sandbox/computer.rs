@@ -5,9 +5,9 @@ use crate::commands::vms::{Ctx, usage};
 use crate::core::client::{LONG, detail, sandbox_path};
 use crate::core::names::resolve_target;
 use crate::core::output::{Error, Result, note, print_json, println};
-use crate::core::units::{format_bytes, js_number, json_number, positive_int, quoted};
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
+use crate::core::units::{
+    base64_decoded, format_bytes, js_number, json_number, positive_int, quoted,
+};
 use reqwest::header::HeaderMap;
 use reqwest::{Method, Response};
 use serde_json::{Map, Value, json};
@@ -387,7 +387,7 @@ pub async fn computer(ctx: &Ctx) -> Result<i32> {
     if let Some(image) = blocks.iter().find(|block| is_image(block)) {
         let png = image["source"]["data"]
             .as_str()
-            .and_then(|data| BASE64_STANDARD.decode(data).ok())
+            .and_then(base64_decoded)
             .ok_or_else(|| Error::failed(format!("{label}: the screenshot could not be read")))?;
         let saved = save(&png, out, &id).await?;
         if !ctx.json {

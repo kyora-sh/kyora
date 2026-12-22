@@ -1,4 +1,7 @@
 use super::output::{Error, Result};
+use base64::Engine;
+use base64::alphabet::STANDARD;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> i64 {
@@ -10,6 +13,16 @@ pub fn now_ms() -> i64 {
 /// a string as JSON.stringify writes it, as messages quote what they were given
 pub fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string()
+}
+
+/// base64 that may have line breaks or other white space in it, and may lack its padding, as Buffer.from takes it
+pub fn base64_decoded(text: &str) -> Option<Vec<u8>> {
+    const UNPADDED_TOO: GeneralPurpose = GeneralPurpose::new(
+        &STANDARD,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    let text: String = text.split_whitespace().collect();
+    UNPADDED_TOO.decode(text).ok()
 }
 
 /// JavaScript's Number(): blank is 0, anything that is no number is NaN
@@ -233,6 +246,18 @@ pub fn relative_time(iso: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_needs_no_padding_and_may_be_wrapped() {
+        for text in ["aGVsbG8=", "aGVsbG8", "aGVs\r\nbG8=\n", " aGVs\tbG8"] {
+            assert_eq!(
+                base64_decoded(text).as_deref(),
+                Some(&b"hello"[..]),
+                "{text:?}"
+            );
+        }
+        assert_eq!(base64_decoded("aGV*sbG8="), None);
+    }
 
     #[test]
     fn durations_from_the_environment_never_overflow_a_clock() {
