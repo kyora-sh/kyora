@@ -303,6 +303,13 @@ describe("safe extraction", () => {
     await moveOver(fresh, target, refusing(1))
     expect(await Bun.file(target).text()).toBe("new")
     expect(await readdir(root)).toEqual(["target"])
+
+    await write(root, "fresh", "newer")
+    await expect(moveOver(fresh, target, refusing(3))).rejects.toThrow("what was there is")
+    expect(await Bun.file(`${fresh}-old`).text()).toBe("new")
+    await mkdir(target)
+    await expect(moveOver(fresh, target, refusing(1))).rejects.toThrow("not permitted")
+    expect((await stat(target)).isDirectory()).toBe(true)
   })
 
   test("a truncated archive is an error, not a silent partial success", async () => {

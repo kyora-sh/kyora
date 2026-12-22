@@ -177,6 +177,8 @@ export async function moveOver(path: string, target: string, move: typeof rename
   try {
     await move(path, target)
   } catch (refused) {
+    const old = await lstat(target).catch(() => null)
+    if (!old || old.isDirectory()) throw refused
     const aside = `${path}-old`
     await move(target, aside).catch(() => {
       throw refused
@@ -184,10 +186,13 @@ export async function moveOver(path: string, target: string, move: typeof rename
     try {
       await move(path, target)
     } catch (error) {
-      await move(aside, target)
+      await move(aside, target).catch(() => {
+        throw new Error(`cannot be replaced, what was there is ${aside} now`)
+      })
       throw error
     }
-    await unlink(aside).catch(async () => {
+    await unlink(aside).catch(async (error) => {
+      if (!old.isFile()) throw error
       await chmod(aside, 0o600)
       await unlink(aside)
     })
