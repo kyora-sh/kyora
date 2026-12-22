@@ -682,6 +682,30 @@ async fn an_upload_that_starts_after_the_caller_gave_up_is_aborted() {
     cloud.all_aborted(1).await;
 }
 
+#[tokio::test]
+async fn an_answer_may_leave_out_what_it_counted() {
+    for route in [Route::Direct, Route::Parts] {
+        for (shards, raw) in [
+            (1, json!({"entries": 1, "note": "new"})),
+            (2, json!({"bytes": 0, "entries": 2, "durationMs": 0})),
+        ] {
+            let fault: Fault = Box::new(|line, _| {
+                let last = line == "PUT files" || line.ends_with("/complete");
+                last.then(|| Reply::json(200, json!({"entries": 1, "note": "new"})))
+            });
+            let (_cloud, fake) = Cloud::start(MIB, fault).await;
+            let archives: Vec<_> = (0..shards).map(|_| archive(data(9, 1))).collect();
+            let options = PushOptions {
+                route,
+                ..Default::default()
+            };
+            let pushed = push(&fake.client(), &archives, options).await.unwrap();
+            assert_eq!(pushed.raw, raw);
+            assert_eq!((pushed.reply.entries, pushed.reply.bytes), (shards, 0));
+        }
+    }
+}
+
 /// counts in something of the caller's
 struct Borrows<'a>(&'a AtomicUsize);
 impl Hooks for Borrows<'_> {
