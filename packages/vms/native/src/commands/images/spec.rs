@@ -778,7 +778,9 @@ impl Spec {
                 "it now leads to {real}, not the file checked in the spec's directory"
             )));
         }
-        let mut from = File::open(&real).map_err(|_| changed("it can't be read"))?;
+        let is_file = |file: &File| file.metadata().is_ok_and(|info| info.is_file());
+        let from = File::open(&real).ok().filter(is_file);
+        let mut from = from.ok_or_else(|| changed("it can't be read"))?;
         let mut out = File::create(to).map_err(file_error("open", to))?;
         let copied = copy_hashed(&mut from, &mut out).map_err(file_error("write", to))?;
         if copied != (file.sha256.clone(), file.bytes) {
@@ -1015,5 +1017,11 @@ mod tests {
             panic!("a changed file went up");
         };
         assert!(message.contains("its content is not what was checked"));
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        let staged = spec.stage(&spec.files[0], &dir.path().join("staged"));
+        assert!(
+            matches!(staged, Err(Failure::Build(message, 2)) if message.contains("it can't be read"))
+        );
     }
 }
