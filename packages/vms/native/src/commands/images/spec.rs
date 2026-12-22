@@ -6,6 +6,7 @@ use crate::commands::vms::transfer::{file_error, local};
 use crate::core::output::Error;
 use crate::core::units::{disk_gb, js_number, json_number, parse_seconds, plain};
 use kyora_switch::json::stringify;
+use kyora_switch::plain_path;
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -731,6 +732,7 @@ fn read_file(given: &str, root: &Path, dir: &Path) -> Result<(PathBuf, String, u
         .canonicalize()
         .map_err(|_| format!("{given}: no such file, relative to the spec's directory ({dir})"))?;
     if !local.starts_with(root) {
+        let local = plain_path(local);
         let local = local.display();
         return Err(format!(
             "{given} is a link to {local}, outside the spec's directory: files are read relative to the spec's directory only"
@@ -787,6 +789,7 @@ impl Spec {
             .canonicalize()
             .map_err(|_| changed("it is gone"))?;
         if real != file.from || !real.starts_with(&self.root) {
+            let real = plain_path(real);
             let real = real.display();
             return Err(changed(&format!(
                 "it now leads to {real}, not the file checked in the spec's directory"
