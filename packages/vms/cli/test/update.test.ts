@@ -131,7 +131,8 @@ describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
   })
 
   test("a terminal hears of a new version once a day, from an earlier command's lookup", async () => {
-    const file = Bun.file(join(root, ".local/state/kyora/update-check.json"))
+    // opened afresh each time: Bun 1.4 keeps reading a file as empty once it has seen it missing
+    const file = () => Bun.file(join(root, ".local/state/kyora/update-check.json"))
     const show = async (args: string[], extra = {}) => {
       const shown = terminal(args, env({ PATH: "/usr/bin:/bin", ...extra }), root, KYORA_ENTRY)
       expect(await shown.done).toBe(0)
@@ -140,14 +141,14 @@ describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
     const line = "kyora 99.0.0 is available"
     for (const extra of [{ CI: "true" }, { KYORA_NO_UPDATE_NOTIFIER: "1" }]) await show(["--version"], extra)
     await run(cliCommand(KYORA_ENTRY)[0]!, ["--version"])
-    expect(await file.exists()).toBe(false)
+    expect(await file().exists()).toBe(false)
 
     expect(await show(["--version"])).not.toContain(line)
     await waitFor(() => lookups === 2, 5_000, "the background lookup")
     let state = { checkedAt: 0, notifiedAt: 0, latest: null }
     for (let tries = 0; tries < 100 && state.latest === null; tries++) {
       await Bun.sleep(20)
-      state = await file.json()
+      state = await file().json()
     }
     expect(state).toMatchObject({ latest: "99.0.0", notifiedAt: 0 })
 
@@ -157,7 +158,7 @@ describe.skipIf(!UNDER_NATIVE)("kyora update", () => {
     expect(await show(["--version"])).not.toContain(line)
 
     const yesterday = Date.now() - 25 * 60 * 60 * 1000
-    await Bun.write(file, JSON.stringify({ ...(await file.json()), notifiedAt: yesterday }))
+    await Bun.write(file(), JSON.stringify({ ...(await file().json()), notifiedAt: yesterday }))
     expect(await show(["--version"])).toContain(line)
     expect(lookups).toBe(2)
   })
