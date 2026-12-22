@@ -37,6 +37,7 @@ test/shell.test.ts
 test/snapshots.test.ts
 test/storage.test.ts
 test/tokens.test.ts
+test/top.test.ts
 test/update.test.ts
 test/usage.test.ts
 test/windows.test.ts

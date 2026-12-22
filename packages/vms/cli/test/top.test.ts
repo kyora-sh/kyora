@@ -74,6 +74,21 @@ test("non-TTY and JSON output take two samples when the second is fresh and comp
   }))
 }, 10_000)
 
+test("a number halfway between two is rounded up", async () => {
+  let calls = 0
+  const { kyora } = await scenario({ intercept: async () => {
+    const at = ++calls === 1 ? 1000 : 3000
+    const answer = await stats(at).json()
+    const [vm] = answer.sandboxes
+    Object.assign(vm, { memoryMb: 12_800 })
+    Object.assign(vm.sample, { cpuUsec: at === 1000 ? 0 : 500_000, netRxBytes: at === 1000 ? 0 : 4608, guest: { memUsedMb: 2304, diskUsedBytes: 6.25 * 2 ** 30, at } })
+    return Response.json(answer)
+  } })
+  const result = await kyora("top")
+  expect(result.code, result.stderr).toBe(0)
+  for (const text of ["| 13G RAM |", "4c/13G", "6.3%", "2.3G/13G", "6.3G/30G", "2.3K"]) expect(result.stdout).toContain(text)
+}, 10_000)
+
 test("top shows selection with and without color and restores the terminal on q, Ctrl-C, SIGTERM and poll failure", async () => {
   if (!Bun.which("python3")) return
   const script = String.raw`
