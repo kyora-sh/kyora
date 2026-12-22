@@ -18,6 +18,7 @@ import { getSession } from "./sessions/platform"
 import { resolveState } from "./sessions/state"
 import { redact, rememberSecret } from "./redact"
 import { fileBlob, writeStream } from "./runtime"
+import { anySignal } from "./signals"
 import { presignRequest, StorageClient, validBucket } from "./storage"
 import { top } from "./top"
 import { pull, push, remotePath, WORK, type PullResult } from "./transfer"
@@ -231,10 +232,10 @@ export class Tail {
 
 /** how long an upload or a download of a VM call may take before it is given up on */
 const TRANSFER_MS = 30 * 60_000
-const transfer = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(TRANSFER_MS)])
+const transfer = (signal: AbortSignal) => anySignal([signal, AbortSignal.timeout(TRANSFER_MS)])
 /** a storage request that moves no file */
 const STORAGE_MS = 2 * 60_000
-const quick = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(STORAGE_MS)])
+const quick = (signal: AbortSignal) => anySignal([signal, AbortSignal.timeout(STORAGE_MS)])
 
 /** creates sent and not answered yet: their VMs are destroyed once they come, so shutdown waits for them */
 let creating = 0
