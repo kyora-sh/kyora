@@ -192,6 +192,19 @@ async fn letting_go_closes_with_a_reason_and_dropping_cuts() {
 }
 
 #[tokio::test]
+async fn letting_go_does_not_wait_for_a_server_that_stopped_reading() {
+    let server = Server::new().await;
+    let (mut terminal, _socket) = server.attach().await;
+    let paste = vec![b'x'; 64 * 1024 * 1024];
+    let send = terminal.sender.data(&paste);
+    let stuck = tokio::time::timeout(Duration::from_millis(500), send).await;
+    assert!(stuck.is_err());
+    let close = terminal.sender.close("detached");
+    let closed = tokio::time::timeout(Duration::from_secs(10), close).await;
+    closed.expect("the close hangs").unwrap();
+}
+
+#[tokio::test]
 async fn a_cut_connection_or_text_is_an_error() {
     let server = Server::new().await;
     let (mut terminal, socket) = server.attach().await;

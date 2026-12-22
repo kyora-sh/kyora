@@ -13,7 +13,7 @@ use futures::{
 use reqwest::{Response, StatusCode, Upgraded, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fmt;
+use std::{fmt, time::Duration};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -29,6 +29,7 @@ const DATA: u8 = 0;
 const CONTROL: u8 = 1;
 /// the most terminal bytes one frame carries up
 const MAX_DATA: usize = 32 * 1024;
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 pub struct Terminals<'a>(&'a Client);
@@ -189,6 +190,8 @@ impl TerminalSender {
         self.frame(CONTROL, event.to_string().as_bytes()).await
     }
 
+    /// Keys, or whatever else goes to the session. Await it to its end: dropped, it may have sent
+    /// only the start.
     pub async fn data(&mut self, data: &[u8]) -> Result<()> {
         for chunk in data.chunks(MAX_DATA) {
             self.frame(DATA, chunk).await?;
@@ -207,15 +210,17 @@ impl TerminalSender {
     pub async fn ping(&mut self) -> Result<()> {
         self.control(json!({"type": "ping"})).await
     }
-    /// lets go of the session, which keeps running
+    /// Lets go of the session, which keeps running. A connection too full to take that is as good
+    /// as closed: dropping it cuts it.
     pub async fn close(&mut self, reason: &str) -> Result<()> {
         let frame = CloseFrame {
             code: CloseCode::Normal,
             reason: reason.into(),
         };
-        match self.0.send(Message::Close(Some(frame))).await {
-            Err(tungstenite::Error::Protocol(ProtocolError::SendAfterClosing)) => Ok(()),
-            Err(error) if !ended(&error) => Err(broken(error)),
+        let send = self.0.send(Message::Close(Some(frame)));
+        match tokio::time::timeout(CLOSE_GRACE, send).await {
+            Ok(Err(tungstenite::Error::Protocol(ProtocolError::SendAfterClosing))) => Ok(()),
+            Ok(Err(error)) if !ended(&error) => Err(broken(error)),
             _ => Ok(()),
         }
     }
