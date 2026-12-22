@@ -1,6 +1,6 @@
 use crate::env;
 use crate::error::{Error, Result};
-use crate::fsx::{self, PRIVATE_FILE, write_atomic};
+use crate::fsx;
 use crate::json::{self, Object, Value, json};
 use crate::process::alive;
 use crate::web_session::{Asked, Session, Site};
@@ -336,7 +336,7 @@ impl Profile {
         let made = nix::unistd::mkdtemp(&template);
         let profile = Self(made.map_err(|error| Error::io(&error.into(), "mkdtemp", &template))?);
         let owner = format!("{}\n", std::process::id());
-        write_atomic(&profile.0.join(OWNER), &owner, Some(PRIVATE_FILE))?;
+        fsx::write_atomic(&profile.0.join(OWNER), &owner, Some(fsx::PRIVATE_FILE))?;
         Ok(profile)
     }
 
