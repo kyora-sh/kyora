@@ -20,6 +20,7 @@ futures.workspace = true
 gethostname = "1"
 httpdate = "1"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
+kyora-switch = { path = "../../switch/native" }
 psl = "2"
 reqwest.workspace = true
 serde.workspace = true

@@ -1,0 +1,124 @@
+use crate::env;
+use crate::error::{Error, Result};
+use crate::json::{self, Object};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+pub const PRIVATE_FILE: u32 = 0o600;
+
+/// a regular file's text, or None when there is none
+pub fn read_text(path: &Path) -> Result<Option<String>> {
+    if !fs::metadata(path).is_ok_and(|info| info.is_file()) {
+        return Ok(None);
+    }
+    let bytes = fs::read(path).map_err(|error| Error::io(&error, "open", path))?;
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// a JSON file's object; a value of another kind counts as none
+pub fn read_json(path: &Path) -> Result<Option<Object>> {
+    let Some(text) = read_text(path)? else {
+        return Ok(None);
+    };
+    match json::parse(&text) {
+        None => Err(not_json(path)),
+        Some(_) => Ok(json::parse_object(&text)),
+    }
+}
+
+pub fn not_json(path: &Path) -> Error {
+    Error::new(format!("{} is not valid JSON", path.display()))
+}
+
+pub fn make_dir(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(path)
+        .map_err(|error| Error::io(&error, "mkdir", path))
+}
+
+/// options for a file only its owner can read
+pub fn private_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, PRIVATE_FILE);
+    options
+}
+
+#[cfg(unix)]
+fn copy_mode(temp: &Path, path: &Path, mode: Option<u32>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let existing = || Some(fs::metadata(path).ok()?.permissions().mode() & 0o777);
+    let mode = mode.or_else(existing).unwrap_or(PRIVATE_FILE);
+    fs::set_permissions(temp, fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn copy_mode(_temp: &Path, _path: &Path, _mode: Option<u32>) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// replaces a file in one step, so a running CLI never reads a half-written one; without a `mode` the
+/// file keeps the one it has
+pub fn write_atomic(path: &Path, contents: &str, mode: Option<u32>) -> Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        make_dir(parent)?;
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".kyora-switch.{}.tmp", env::uuid()));
+    let temp = PathBuf::from(name);
+    let mut file = private_options()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|error| Error::io(&error, "open", &temp))?;
+    let replaced = file
+        .write_all(contents.as_bytes())
+        .map_err(|error| Error::io(&error, "write", &temp))
+        .and_then(|()| {
+            drop(file);
+            copy_mode(&temp, path, mode).map_err(|error| Error::io(&error, "chmod", &temp))
+        })
+        .and_then(|()| fs::rename(&temp, path).map_err(|error| Error::rename(&error, &temp, path)));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    replaced
+}
+
+/// deletes a file; one that is not there is no error
+pub fn remove_file(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(Error::io(&error, "rm", path)),
+        _ => Ok(()),
+    }
+}
+
+/// deletes a directory and everything in it; one that is not there is no error
+pub fn remove_dir(path: &Path) -> Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(Error::io(&error, "rm", path)),
+        _ => Ok(()),
+    }
+}
+
+/// the names in a directory, sorted
+pub fn names(path: &Path) -> Result<Vec<String>> {
+    let entries = fs::read_dir(path).map_err(|error| Error::io(&error, "scandir", path))?;
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+pub fn is_dir(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|info| info.is_dir())
+}
