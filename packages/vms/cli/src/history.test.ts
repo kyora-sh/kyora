@@ -24,6 +24,12 @@ describe("cleanRemoteUrl", () => {
       ["git@github.com:acme/widgets.git", "git@github.com:acme/widgets.git"],
       [`${SECRETS.token}@github.com:acme/widgets.git`, "github.com:acme/widgets.git"],
       ["gitlab.example.com:group/w.git", "gitlab.example.com:group/w.git"],
+      [`git@github.com:acme/widgets.git?access_token=${SECRETS.token}#frag`, "git@github.com:acme/widgets.git"],
+      ["-x:acme/widgets.git", null],
+      ["git@-x:acme/widgets.git", null],
+      ["ssh://-x/acme/widgets.git", null],
+      ["C:/src/widgets", null],
+      ["C:\\src\\widgets", null],
       // what git would read as host "user", with the token in the path: an @ left over means no origin
       [`user:${SECRETS.token}@github.com:acme/widgets.git`, null],
       [`https://github.com/${SECRETS.token}@acme/widgets.git`, null],

@@ -1,9 +1,9 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
 import { ApiError, type ExecRequest, type VmsClient } from "./api"
 import { collectExec, timeoutGraceMs } from "./exec"
-import { git, type Listing, type PackEntry, type SpawnOptions } from "./pack"
+import { git, gitCommand, gitEnv, type Listing, type PackEntry, partialCloneHint, type SpawnOptions } from "./pack"
 import { spawn } from "./runtime"
 import { anySignal } from "./signals"
 import { formatBytes, formatMs, parseSize } from "./units"
@@ -107,14 +107,14 @@ export function cleanRemoteUrl(raw: string): string | null {
     } catch {
       return null
     }
-    if (!parsed.hostname) return null
+    if (!parsed.hostname || parsed.hostname.startsWith("-")) return null
     const user = protocol === "ssh" && parsed.username === "git" && !parsed.password ? "git@" : ""
     return clean(`${protocol}://${user}${parsed.hostname}${parsed.port ? `:${parsed.port}` : ""}${parsed.pathname}`)
   }
   // a remote helper (ext::, fd::, …) or a local path
   if (url.includes("::") || url.startsWith("/") || url.startsWith(".")) return null
-  // scp-like: [user@]host:path, no slash before the colon
-  const scp = /^(?:([^@/:]+)@)?([^@/:]+):(.+)$/.exec(url)
+  // scp-like: [user@]host:path, no slash before the colon; a host of one letter is a Windows drive
+  const scp = /^(?:([^@/:]+)@)?([^-@/:][^@/:]+):([^?#]+)/.exec(url)
   if (!scp) return null
   const [, user, host, path] = scp
   return clean(`${user === "git" ? "git@" : ""}${host}:${path}`)
@@ -138,6 +138,46 @@ async function gitOut(args: string[], cwd: string, what: string, options?: Spawn
   if (!result.ok) throw new HistoryError(`--git: ${what} failed: ${result.stderr.split("\n").find((line) => line.trim()) ?? `git ${args[0]} failed`}`)
   return result.stdout
 }
+
+/**
+ * The history that goes up is this directory's own. A git dir that is not its `.git` has to name it, as git makes
+ * the ones it puts elsewhere: a linked worktree's names the worktree's .git, a submodule's names its work tree. Its
+ * refs and index are in it, not behind links; a config, or a directory such as hooks, may be shared.
+ */
+async function checkOwnHistory(top: string, options: SpawnOptions): Promise<void> {
+  const real = (path: string) => realpath(path).catch(() => null)
+  const where = async (args: string[], cwd: string) => realpath(resolve(cwd, (await gitOut(args, cwd, "finding the repo", options)).replace(/\r?\n$/, "")))
+  const root = await realpath(top)
+  const gitDir = await where(["rev-parse", "--absolute-git-dir"], top)
+  const common = await where(["rev-parse", "--git-common-dir"], top)
+
+  if (gitDir !== common) {
+    const named = resolve(gitDir, (await readFile(join(gitDir, "gitdir"), "utf8").catch(() => "")).trim())
+    if (dirname(gitDir) !== join(common, "worktrees") || (await real(dirname(named))) !== root) {
+      throw new HistoryError(`--git: the history of ${root} is in ${common}, which does not have it as a worktree, so it is not sent; if it was moved, run git worktree repair in it`)
+    }
+  } else if (gitDir !== join(root, ".git") && (await where(["--git-dir", ".", "rev-parse", "--show-toplevel"], gitDir)) !== root) {
+    throw new HistoryError(`--git: the history of ${root} is in ${gitDir}, which does not name it as its work tree, so it is not sent; if it belongs there, say so in it with git config core.worktree ${JSON.stringify(root)}`)
+  }
+
+  for (const dir of new Set([gitDir, common])) {
+    const refs = ["refs", "reftable"]
+    const links = async (at: string, recursive = false) =>
+      (await readdir(at, { withFileTypes: true, recursive }).catch(() => [])).filter((entry) => entry.isSymbolicLink()).map((entry) => join(entry.parentPath, entry.name))
+    const outside = async (link: string) => {
+      const target = await real(link)
+      return target !== null && ![gitDir, common].some((own) => target.startsWith(own + sep)) ? target : null
+    }
+    for (const link of await links(dir)) {
+      const name = link.slice(dir.length + 1).toLowerCase()
+      const target = await outside(link)
+      if (target && name !== "config" && (refs.includes(name) || !(await lstat(target)).isDirectory())) throw linked(link)
+    }
+    for (const name of refs) for (const link of await links(join(dir, name), true)) if (await outside(link)) throw linked(link)
+  }
+}
+
+const linked = (link: string) => new HistoryError(`--git: ${link} is a link that leads out of the git directory, so the history is not sent`)
 
 /** the commit `rev` names, or null */
 async function commitOf(rev: string, cwd: string, options?: SpawnOptions): Promise<string | null> {
@@ -167,7 +207,7 @@ interface IndexState {
 async function indexState(top: string, options?: SpawnOptions): Promise<IndexState> {
   // plumbing: no renames, no external diff, whatever diff.* says; submodule pointers are left alone.
   // `:srcmode dstmode srcblob dstblob status` NUL path NUL, per entry
-  const out = await gitOut(["diff-index", "--cached", "--raw", "--no-abbrev", "--ignore-submodules=all", "-z", "HEAD", "--"], top, "reading the index", options)
+  const out = await gitOut(["--no-replace-objects", "diff-index", "--cached", "--raw", "--no-abbrev", "--ignore-submodules=all", "-z", "HEAD", "--"], top, "reading the index", options)
   const fields = out.split("\0")
   const state: IndexState = { staged: [], unstaged: [], skip: [] }
   for (let i = 0; i + 1 < fields.length; i += 2) {
@@ -194,6 +234,7 @@ export async function prepareHistory(dir: string, listing: Listing, options: His
     throw new HistoryError(`--git: .git goes at the top of the upload, so the directory must be the repo's top level (${top}), not ${dir}`)
   }
   const mine = { signal }
+  await checkOwnHistory(top, mine)
   const head = options.at ? await commitOf(options.at.commit, top, mine) : await commitOf("HEAD", top, mine)
   if (!head) throw new HistoryError(`--git: ${top} has no commits yet, so there is no history to send`)
   const branch = options.at ? options.at.branch : (await git(["symbolic-ref", "--quiet", "HEAD"], top, mine)).stdout.trim() || null
@@ -229,7 +270,9 @@ export async function prepareHistory(dir: string, listing: Listing, options: His
     const importDir = join(tmp, "import")
     await mkdir(importDir)
     const bundle = join(importDir, "history.bundle")
-    await gitOut(["--git-dir", repo, "bundle", "create", bundle, "--all"], tmp, "bundling the history", own)
+    await gitOut(["--git-dir", repo, "bundle", "create", bundle, "--all"], tmp, "bundling the history", own).catch(async (error: Error) => {
+      throw new HistoryError(error.message + (await partialCloneHint(top, mine)))
+    })
     const bytes = (await lstat(bundle)).size
     if (bytes > options.maxBytes) throw new HistoryError(tooBig(`the history ${scope(options, base)}`, bytes, options.maxBytes, "is"))
     const commits = await verifyBundle(bundle, selection, new Set(blobs), { objectFormat, dir: tmp, signal })
@@ -466,11 +509,7 @@ async function withinDepth(top: string, head: string, depth: number, options: Sp
 
 /** a git command's stdout line by line, until `onLine` says stop (the process is killed then) */
 async function streamLines(args: string[], cwd: string, what: string, options: SpawnOptions, onLine: (line: string) => boolean): Promise<void> {
-  const proc = spawn(["git", "-c", "core.fsmonitor=false", ...args], {
-    cwd,
-    env: { ...(options.env ?? process.env), GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
-    signal: options.signal,
-  })
+  const proc = spawn(gitCommand(args), { cwd, env: gitEnv(options), signal: options.signal })
   const stderr = new Response(proc.stderr).text()
   const reader = proc.stdout.getReader()
   const decoder = new TextDecoder()
@@ -580,7 +619,7 @@ if [ -s "$import/shallow" ]; then cp "$import/shallow" .git/shallow; fi
 git bundle unbundle "$import/history.bundle" >/dev/null
 while read -r commit ref; do git update-ref "$ref" "$commit"; done <"$import/refs"
 if [ -n "$branch" ]; then git symbolic-ref HEAD "$branch"; else git update-ref -m "checkout: moving from kyora vms to $head" --no-deref HEAD "$head"; fi
-if [ -n "$origin" ]; then git remote add origin "$origin"; fi
+if [ -n "$origin" ]; then git remote add -- origin "$origin"; fi
 git read-tree HEAD
 if [ -s "$import/index" ]; then git update-index -z --index-info <"$import/index"; fi
 if [ -s "$import/unstage" ]; then git update-index -z --force-remove --stdin <"$import/unstage"; fi

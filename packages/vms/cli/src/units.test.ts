@@ -6,7 +6,7 @@ import { exitCodeOf } from "./exec"
 import { cleanName, extractTar, linkOrCopy, moveOver } from "./extract"
 import { listFiles, uploadBody } from "./pack"
 import { END_OF_ARCHIVE, headerBlocks, padding, readTar, TarTruncated, type TarHeader } from "./tar"
-import { makeRepo, tempDir, write } from "../test/support/fixtures"
+import { makeRepo, sh, tempDir, write } from "../test/support/fixtures"
 import { layoutFor, remotePath } from "./transfer"
 import { diskGb, formatBytes, formatMs, memoryMb, parseSeconds } from "./units"
 import { decompressIfZstd, zstdAvailable } from "./zstd"
@@ -335,5 +335,16 @@ describe("packing", () => {
     const repo = await makeRepo(root)
     const listing = await listFiles(join(repo, "src"))
     expect(listing.entries.map((entry) => entry.rel)).toEqual(["main.rs"])
+  })
+
+  test("a file that became something else since it was listed is skipped", async () => {
+    const repo = await makeRepo(root)
+    const listing = await listFiles(join(repo, "src"))
+    await rm(join(repo, "src/main.rs"))
+    sh(["mkfifo", join(repo, "src/main.rs")])
+    const warnings: string[] = []
+    const { written } = await extractTar(await decompressIfZstd(uploadBody(listing.entries, (message) => warnings.push(message)).stream), join(root, "out"))
+    expect(written).toEqual([])
+    expect(warnings).toEqual(["skipped main.rs: it is not a file any more"])
   })
 })
