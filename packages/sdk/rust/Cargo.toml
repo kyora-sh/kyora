@@ -13,6 +13,11 @@ categories = ["api-bindings", "asynchronous"]
 publish = true
 include = ["src/**", "README.md", "LICENSE", "NOTICE"]
 
+# for the kyora cli; these may change in any release
+[features]
+cli = []
+transfer = ["dep:tempfile"]
+
 [dependencies]
 async-stream.workspace = true
 base64 = "0.22"
@@ -24,6 +29,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tar = { version = "0.4", default-features = false }
+tempfile = { version = "3", optional = true }
 tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
