@@ -3,7 +3,6 @@ use super::keys::Escapes;
 use super::terminal::{Input, Raw, Screen, Signals, is_terminal, size, status};
 use crate::commands::groups::Group;
 use crate::core::client::{Api, ApiError, Kind, SHORT, api_error, sandbox_path};
-use crate::core::names::sandbox_argument;
 use crate::core::net::Policy;
 use crate::core::output::{Error, FAILED, Result};
 use crate::core::units::{format_duration, now_ms};
@@ -15,7 +14,7 @@ use reqwest::Method;
 use serde_json::{Map, Value, json};
 use std::pin::pin;
 use std::time::Duration;
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, interval, interval_at, sleep, sleep_until, timeout};
 
 /// nothing from the machine itself this long is a dead connection: its own keepalive comes every 15 s
@@ -31,8 +30,7 @@ const ACK_DELAY: Duration = Duration::from_millis(20);
 const LEAVE_WITHIN: Duration = Duration::from_secs(1);
 /// what tmux may have left switched on in a terminal it did not get to put back: alternate screen, mouse, paste, focus, keypad, cursor
 const RESET: &str = "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b>\x1b[?25h\x1b[0m\r\n";
-const HELP: &str =
-    "escapes, after Enter: ~. detach (the session keeps running) · ~~ a ~ · ~? this";
+const HELP: &str = "escapes, after Enter: ~. detach (the session keeps running) · ~~ a ~ · ~? this";
 
 /// a command that runs in a new window of the session
 pub struct Window {
@@ -145,8 +143,8 @@ struct Break {
     why: String,
     /// the session opened on this connection
     opened: bool,
-    /// the server answered, and did not take the terminal
-    refusal: Option<ApiError>,
+    /// the server's words, when attaching again won't change its answer
+    refusal: Option<String>,
 }
 
 impl Break {
@@ -193,8 +191,11 @@ fn is_final(error: &ApiError) -> bool {
     error.is_final() || (matches!(error.status, 400 | 401 | 403 | 404 | 501) && !away)
 }
 
-/// the server's refusal in the words every other request's has
-async fn refusal(id: &str, error: &kyora::Error) -> Option<ApiError> {
+/// a final refusal, in the words every other request's has
+async fn refusal(id: &str, error: &kyora::Error) -> Option<String> {
+    if error.status == 0 {
+        return None;
+    }
     let body = match error.body() {
         Some(body) => body.to_string(),
         // the SDK's own words for an answer that has none
@@ -206,7 +207,8 @@ async fn refusal(id: &str, error: &kyora::Error) -> Option<ApiError> {
         .body(body)
         .ok()?;
     let action = format!("attach to {id}");
-    Some(api_error(&action, response.into(), Kind::Vmd, false, None).await)
+    let error = api_error(&action, response.into(), Kind::Vmd, false, None).await;
+    is_final(&error).then(|| format!("{} ({})", error.message, error.status))
 }
 
 struct Shell<'a> {
@@ -281,10 +283,8 @@ impl Shell<'_> {
                 Outcome::Left => return self.leave().await,
                 Outcome::Broken(broken) => broken,
             };
-            if let Some(refusal) = refusal.filter(is_final) {
-                return self
-                    .refused(&format!("{} ({})", refusal.message, refusal.status))
-                    .await;
+            if let Some(refusal) = refusal {
+                return self.refused(&refusal).await;
             }
             if opened {
                 since = None;
@@ -294,12 +294,12 @@ impl Shell<'_> {
                 status("reconnecting…");
                 now_ms()
             });
-            let left = || Duration::from_millis((since + window - now_ms()).max(0) as u64);
-            self.unless_left(sleep(delay.min(left()))).await;
+            let remaining = || Duration::from_millis((since + window - now_ms()).max(0) as u64);
+            self.unless_left(sleep(delay.min(remaining()))).await;
             delay = (delay * 2).min(policy.max_delay);
-            if self.left.is_none() && !left().is_zero() {
+            if !remaining().is_zero() {
                 let (api, id) = (self.api, self.id);
-                let listing = timeout(left(), api.tty_sessions(id, false));
+                let listing = timeout(remaining(), api.tty_sessions(id, false));
                 if let Some(Ok(listed)) = self.unless_left(listing).await
                     && let Some(code) = self.gone(listed).await
                 {
@@ -309,7 +309,7 @@ impl Shell<'_> {
             if self.left.is_some() {
                 return self.leave().await;
             }
-            if left().is_zero() {
+            if remaining().is_zero() {
                 self.reset().await;
                 status(&format!(
                     "gave up reattaching after {} ({why}); the session keeps running: {}",
@@ -366,17 +366,12 @@ impl Shell<'_> {
         let terminal = match self.unless_left(terminals.open(id, options)).await {
             None => return Outcome::Left,
             Some(Ok(terminal)) => terminal,
-            Some(Err(error)) if error.code == "timeout" => {
+            Some(Err(error)) if error.status == 0 && error.code == "timeout" => {
                 return Outcome::Broken(Break::unopened("the terminal did not open"));
             }
             Some(Err(error)) => {
-                let refusal = if error.status == 0 {
-                    None
-                } else {
-                    refusal(id, &error).await
-                };
                 return Outcome::Broken(Break {
-                    refusal,
+                    refusal: refusal(id, &error).await,
                     ..Break::unopened("the terminal's connection failed")
                 });
             }
@@ -387,11 +382,7 @@ impl Shell<'_> {
         let mut receiver = terminal.receiver;
         // the first word: the stream starts when the client is there, at its size
         let _ = up.send(Up::Resize);
-        let ended = self.relay(&up, &mut receiver, (cols, rows), opens_by).await;
-        let outcome = match ended {
-            Ok(outcome) => outcome,
-            Err(broken) => Outcome::Broken(broken),
-        };
+        let outcome = self.relay(&up, &mut receiver, (cols, rows), opens_by).await;
         if self.left.is_none() {
             sending.abort();
             self.screen.flush().await;
@@ -413,11 +404,11 @@ impl Shell<'_> {
     /// passes keys up and output down until the connection ends or is let go of
     async fn relay(
         &mut self,
-        up: &tokio::sync::mpsc::UnboundedSender<Up>,
+        up: &UnboundedSender<Up>,
         receiver: &mut TerminalReceiver,
         asked: (u16, u16),
         opens_by: i64,
-    ) -> Result<Outcome, Break> {
+    ) -> Outcome {
         let mut clipboard = (!self.options.clipboard).then(ClipboardFilter::default);
         let mut opened = false;
         let mut exit = None;
@@ -430,7 +421,7 @@ impl Shell<'_> {
         let mut ping = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
         let why = loop {
             if self.left.is_some() {
-                return Ok(exit.map_or(Outcome::Left, Outcome::Exit));
+                return exit.map_or(Outcome::Left, Outcome::Exit);
             }
             tokio::select! {
                 input = self.local.next() => if let Some(input) = self.take(input) && opened {
@@ -503,8 +494,8 @@ impl Shell<'_> {
             }
         };
         match exit {
-            Some(reason) => Ok(Outcome::Exit(reason)),
-            None => Err(Break {
+            Some(reason) => Outcome::Exit(reason),
+            None => Outcome::Broken(Break {
                 why,
                 opened,
                 refusal: None,
@@ -568,6 +559,15 @@ impl Shell<'_> {
                 self.again()
             ),
         });
+    }
+}
+
+/// a name that reads as an option goes after `--`
+fn sandbox_argument(name: &str) -> String {
+    if name.starts_with('-') {
+        format!("-- {name}")
+    } else {
+        name.to_owned()
     }
 }
 

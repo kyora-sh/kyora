@@ -208,7 +208,6 @@ pub struct Ctx {
     pub values: Values,
     pub positionals: Vec<String>,
     /// what follows `--`: the remote command, or a computer action's arguments
-    #[expect(dead_code, reason = "read by exec, run, new, shell and computer")]
     pub tail: Option<Vec<String>>,
     pub json: bool,
     /// `kyora vms` alone in a terminal, which lists the sandboxes

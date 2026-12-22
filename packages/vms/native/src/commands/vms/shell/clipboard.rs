@@ -74,8 +74,12 @@ mod tests {
         chunks
             .iter()
             .map(|chunk| {
-                String::from_utf8(filter.push(Bytes::copy_from_slice(chunk.as_bytes())).to_vec())
-                    .unwrap()
+                String::from_utf8(
+                    filter
+                        .push(Bytes::copy_from_slice(chunk.as_bytes()))
+                        .to_vec(),
+                )
+                .unwrap()
             })
             .collect()
     }

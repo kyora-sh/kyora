@@ -360,13 +360,19 @@ for (const kind of ["vmd", "platform"] as const) {
       io.type("kept screen\r")
       await io.see("kept screen")
       const handle = vmd.tty.handle
-      const refusals = [503, 502, 504, 503]
+      const reconnecting = { error: "node_disconnected", message: "machine reconnecting" }
+      const refusals = [
+        { status: 503, body: { error: "vmd_unavailable", message: "vmd is restarting" } },
+        { status: 502, body: reconnecting },
+        { status: 504, body: reconnecting },
+        { status: 503, body: reconnecting },
+      ]
+      let refusal: (typeof refusals)[number] | undefined
       vmd.tty.handle = (request, server, sandbox, rest) => {
-        if (rest === "/tty" && refusals.length) {
-          const status = refusals[0]!
-          const first = refusals.length === 4
-          if (!request.headers.get("upgrade")) refusals.shift()
-          return Response.json(first ? { error: "vmd_unavailable", message: "vmd is restarting" } : { error: "node_disconnected", message: "machine reconnecting" }, { status })
+        if (rest === "/tty") {
+          // each attempt is an upgrade; a client that then asks plainly gets that attempt's refusal again
+          if (request.headers.get("upgrade")) refusal = refusals.shift()
+          if (refusal) return Response.json(refusal.body, { status: refusal.status })
         }
         return handle(request, server, sandbox, rest)
       }

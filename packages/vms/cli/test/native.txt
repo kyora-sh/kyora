@@ -8,3 +8,4 @@ test/orgs.test.ts
 test/regions.test.ts
 test/update.test.ts
 test/usage.test.ts
+test/shell.test.ts

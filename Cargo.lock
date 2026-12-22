@@ -776,6 +776,7 @@ name = "kyora-cli"
 version = "0.7.1"
 dependencies = [
  "crossterm",
+ "crossterm_winapi",
  "flate2",
  "form_urlencoded",
  "futures",
