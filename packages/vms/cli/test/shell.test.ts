@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { realpath, rm } from "node:fs/promises"
-import { connect, createServer, type AddressInfo, type Socket } from "node:net"
 import { KEY, startFakePlatform, startFakeVmd, type FakeVmd } from "./support/fake-vmd"
 import { baseEnv, cli, cliCommand, platformEnv, tempDir, UNDER_NATIVE, waitFor } from "./support/fixtures"
 import { stripDenoLineClears, terminal } from "./support/terminal"
 import { refuseListings } from "./support/shell"
+import { startSilentProxy } from "./support/silent-proxy"
 
 setDefaultTimeout(30_000)
 
@@ -193,35 +193,6 @@ const TERMINAL_RESET = "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\
 const waking = { status: 503, error: "waking", message: "the sandbox is waking" }
 
 const redraw = "\x1b[H\x1b[2J"
-
-/** a proxy whose open connections can go silent: they carry nothing more and stay open, unless the server closes them */
-async function startSilentProxy(target: string) {
-  const { hostname, port } = new URL(target)
-  const open = new Set<Socket>()
-  const silent = new Set<Socket>()
-  const server = createServer((client) => {
-    const upstream = connect(Number(port), hostname)
-    open.add(client)
-    for (const [from, to] of [[client, upstream], [upstream, client]] as const) {
-      from.on("data", (chunk) => void (silent.has(client) || to.write(chunk)))
-      from.on("error", () => {})
-      from.on("close", () => void to.end())
-    }
-    client.on("close", () => void open.delete(client))
-  })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    silence() {
-      for (const socket of open) silent.add(socket)
-      return open.size
-    },
-    stop() {
-      for (const socket of open) socket.destroy()
-      server.close()
-    },
-  }
-}
 
 for (const kind of ["vmd", "platform"] as const) {
   async function setup(name?: string) {
