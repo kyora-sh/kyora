@@ -1,4 +1,5 @@
 use super::args::{self, flag};
+use super::client::body;
 use super::output::{Error, FAILED, Result, note, println};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
@@ -241,7 +242,7 @@ async fn newest(client: &Client) -> Result<Option<Release>> {
                 response.status().as_u16()
             )));
         }
-        let listed: Vec<Listed> = response.json().await.map_err(|error| unreachable(&error))?;
+        let listed: Vec<Listed> = body(response).await.map_err(|error| unreachable(&*error))?;
         if listed.is_empty() {
             break;
         }
@@ -266,7 +267,7 @@ async fn newest(client: &Client) -> Result<Option<Release>> {
     Ok(None)
 }
 
-fn unreachable(error: &reqwest::Error) -> Error {
+fn unreachable(error: &dyn std::error::Error) -> Error {
     Error::failed(format!("cannot look up kyora's releases: {error}"))
 }
 
