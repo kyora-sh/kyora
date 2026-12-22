@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// the hidden command the notice runs in the background
 pub const CHECK: &str = "__update-check";
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://api.github.com/repos/kyora-sh/kyora/releases";
 const TAG: &str = "cli-v";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;

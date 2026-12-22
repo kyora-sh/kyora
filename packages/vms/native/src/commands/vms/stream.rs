@@ -1,6 +1,6 @@
 use crate::core::client::{Api, ApiError, SHORT, detail, encode, sandbox_path};
 use crate::core::net::{self, NetworkWait, Policy};
-use crate::core::output::{Error, FAILED, Result, note};
+use crate::core::output::{Error, FAILED, Result, is_stdout_reserved, note, write_stderr};
 use crate::core::units::{base64_decoded, env_ms, format_bytes, format_duration};
 use kyora_switch::json;
 use reqwest::{Method, Response};
@@ -476,6 +476,9 @@ pub fn retried<T>(mut io: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 
 /// hands `data` to our own stdout or stderr. A closed pipe drops it: that must not keep a sandbox from being destroyed.
 pub fn write_out(stream: Stream, mut data: &[u8]) {
+    if is_stdout_reserved() {
+        return write_stderr(&String::from_utf8_lossy(data));
+    }
     let mut out: Box<dyn Write> = match stream {
         Stream::Stdout => Box::new(io::stdout().lock()),
         Stream::Stderr => Box::new(io::stderr().lock()),

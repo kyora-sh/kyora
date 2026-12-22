@@ -15,6 +15,8 @@ use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use view::State;
 
 const HELP: &str = include_str!("top.txt");
+/// how often the VMs' usage is asked for, unless --interval says it
+const INTERVAL: Duration = Duration::from_secs(2);
 /// how long --once waits for every VM's next report, at most
 const ONCE_WAIT: Duration = Duration::from_secs(20);
 /// how long the rest of a key's escape sequence may take, as in Node
@@ -44,7 +46,9 @@ pub async fn top(args: &[String]) -> Result<i32> {
     if !parsed.positionals.is_empty() {
         return Err(Error::failed("top takes no positional arguments"));
     }
-    let interval = values.text("interval").map_or(2.0, js_number);
+    let interval = values
+        .text("interval")
+        .map_or(INTERVAL.as_secs_f64(), js_number);
     if !(2.0..=3600.0).contains(&interval) {
         return Err(Error::failed("--interval takes seconds from 2 to 3600"));
     }
@@ -250,7 +254,46 @@ fn left_by(code: i32) -> i32 {
     if matches!(code, 130 | 143) { 0 } else { code }
 }
 
-/// two reports of every VM, or what there is when the time is up
+/// two reports of every VM, or what there is when `wait` is up
+async fn sample(api: &Api, state: &mut State, interval: Duration, wait: Duration) -> Result<()> {
+    state.take(stats(api).await?);
+    let first: HashMap<String, f64> = state
+        .rows
+        .iter()
+        .filter_map(|row| Some((row.id().to_owned(), row.sampled_at()?)))
+        .collect();
+    let deadline = Instant::now() + interval.max(wait);
+    while Instant::now() < deadline {
+        sleep_until(deadline.min(Instant::now() + interval)).await;
+        // a request still open at the deadline is dropped: what came before it is shown
+        let Ok(answer) = timeout_at(deadline, stats(api)).await else {
+            break;
+        };
+        state.take(answer?);
+        let is_old = |row: &view::Row| {
+            let before = first.get(row.id());
+            row.sampled_at()
+                .zip(before)
+                .is_some_and(|(at, before)| at <= *before)
+        };
+        if !state.rows.iter().any(is_old) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn visible_rows(state: &State) -> Vec<Value> {
+    state.visible().into_iter().map(view::Row::json).collect()
+}
+
+/// what `kyora top --once --json` prints
+pub async fn top_rows(api: &Api, region: Option<&str>, wait: Duration) -> Result<Vec<Value>> {
+    let mut state = State::new(region, now_ms() as f64);
+    sample(api, &mut state, INTERVAL, wait).await?;
+    Ok(visible_rows(&state))
+}
+
 async fn once(
     api: &Api,
     state: &mut State,
@@ -258,33 +301,6 @@ async fn once(
     mut signals: Signals,
     as_json: bool,
 ) -> Result<i32> {
-    let sampled = async {
-        state.take(stats(api).await?);
-        let first: HashMap<String, f64> = state
-            .rows
-            .iter()
-            .filter_map(|row| Some((row.id().to_owned(), row.sampled_at()?)))
-            .collect();
-        let deadline = Instant::now() + interval.max(ONCE_WAIT);
-        while Instant::now() < deadline {
-            sleep_until(deadline.min(Instant::now() + interval)).await;
-            // a request still open at the deadline is dropped: what came before it is shown
-            let Ok(answer) = timeout_at(deadline, stats(api)).await else {
-                break;
-            };
-            state.take(answer?);
-            let is_old = |row: &view::Row| {
-                let before = first.get(row.id());
-                row.sampled_at()
-                    .zip(before)
-                    .is_some_and(|(at, before)| at <= *before)
-            };
-            if !state.rows.iter().any(is_old) {
-                break;
-            }
-        }
-        Ok::<_, Error>(())
-    };
     let stopped = async {
         loop {
             if let Input::Signal(code) = signals.next().await {
@@ -293,12 +309,11 @@ async fn once(
         }
     };
     tokio::select! {
-        done = sampled => done?,
+        done = sample(api, state, interval, ONCE_WAIT) => done?,
         code = stopped => return Ok(code),
     }
     if as_json {
-        let rows: Vec<Value> = state.visible().into_iter().map(view::Row::json).collect();
-        print_json(&rows);
+        print_json(&visible_rows(state));
     } else {
         let width = Some(stdout())
             .filter(IsTerminal::is_terminal)

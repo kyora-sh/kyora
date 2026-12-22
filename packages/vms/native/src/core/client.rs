@@ -765,7 +765,7 @@ impl<'a> Request<'a> {
     }
 }
 
-async fn until_cancelled<T>(
+pub async fn until_cancelled<T>(
     cancel: Option<&CancellationToken>,
     work: impl Future<Output = Result<T>>,
 ) -> Result<T> {
