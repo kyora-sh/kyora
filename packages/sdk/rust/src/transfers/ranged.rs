@@ -33,14 +33,14 @@ static DOWNLOAD_RANGE: Operation = Operation {
 };
 
 /// asked only for a download that offers byte ranges: whether to use them
-pub type UseRanges = Arc<dyn Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync>;
+pub type UseRanges<'h> = Arc<dyn Fn() -> BoxFuture<'h, Result<bool>> + Send + Sync + 'h>;
 
 #[derive(Clone, Default)]
-pub struct DownloadOptions {
+pub struct DownloadOptions<'h> {
     /// ask for a zstd archive
     pub zstd: bool,
     /// unset: always
-    pub use_ranges: Option<UseRanges>,
+    pub use_ranges: Option<UseRanges<'h>>,
     pub call: CallOptions,
 }
 
@@ -51,7 +51,7 @@ pub struct Download {
     pub ranged: bool,
     pub body: ByteStream,
 }
-redacted_debug!(DownloadOptions, Download, Reader);
+redacted_debug!(DownloadOptions<'_>, Download, Reader);
 
 impl Transfers<'_> {
     /// The archive of the paths, in order. A large one the server offers in byte ranges comes as
@@ -60,7 +60,7 @@ impl Transfers<'_> {
         &self,
         sandbox: &str,
         paths: &[String],
-        options: DownloadOptions,
+        options: DownloadOptions<'_>,
     ) -> Result<Download> {
         let id = "pullFiles";
         let input = Input::id(sandbox)
@@ -208,11 +208,20 @@ impl Object {
         };
         let mode = ResponseMode::Standard;
         let url = self.url.clone();
-        self.client
+        let result = self
+            .client
             .perform(&DOWNLOAD_RANGE, url, input, &call, mode, |response, _| {
                 self.read(response, start, len, verdict)
             })
-            .await
+            .await;
+        result.map_err(|error| {
+            let what = format!("bytes {start}-{end}");
+            if error.operation.is_none() || error.detail().starts_with(&what) {
+                return error;
+            }
+            let message = format!("{RANGE}: {what}: {}", error.detail());
+            Error { message, ..error }
+        })
     }
 
     async fn read(
@@ -223,12 +232,20 @@ impl Object {
         verdict: &watch::Sender<Verdict>,
     ) -> Result<Bytes> {
         let status = response.status().as_u16();
-        let range = text(response.headers(), CONTENT_RANGE).and_then(parse_range);
-        let exact = range.is_some_and(|(from, to, size)| {
+        let what = format!("{RANGE}: bytes {start}-{}", start + len - 1);
+        let refused = |detail: String| Error {
+            message: format!("{what}: {detail}"),
+            ..Error::bad(RANGE, status)
+        };
+        let range = text(response.headers(), CONTENT_RANGE);
+        let exact = range.and_then(parse_range).is_some_and(|(from, to, size)| {
             from == start && to == start + len - 1 && size.is_none_or(|size| size == self.size)
         });
         if status != 206 || !exact {
-            return Err(Error::bad(RANGE, status));
+            let range = self
+                .client
+                .redact(range.unwrap_or("without a content-range"));
+            return Err(refused(format!("the server answered {status} {range}")));
         }
         verdict.send_if_modified(|verdict| {
             let open = *verdict == Verdict::Open;
@@ -238,17 +255,21 @@ impl Object {
             open
         });
         let mut data = BytesMut::with_capacity(len);
-        while let Some(chunk) =
-            (response.chunk().await).map_err(|e| Error::interrupted(RANGE, &e, true))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|cause| {
+            let error = Error::interrupted(RANGE, &cause, true);
+            let message = format!("{what} broke off: {}", error.detail());
+            Error { message, ..error }
+        })? {
             if data.len() + chunk.len() > len {
-                return Err(Error::bad(RANGE, status));
+                return Err(refused("more bytes came than were asked for".into()));
             }
             data.extend_from_slice(&chunk);
         }
         if data.len() < len {
-            let detail = format!("ended after {} of {len} bytes", data.len());
-            return Err(cut_short(RANGE, detail));
+            return Err(Error {
+                message: format!("{what} ended after {} of {len} bytes", data.len()),
+                ..Error::network(RANGE)
+            });
         }
         Ok(data.freeze())
     }

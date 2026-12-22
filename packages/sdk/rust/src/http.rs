@@ -691,7 +691,10 @@ impl Client {
                         return reader(response, attempt).await;
                     }
                     if status.is_redirection() {
-                        return Err(Error::bad(id, status.as_u16()));
+                        let error = Error::bad(id, status.as_u16());
+                        #[cfg(feature = "cli")]
+                        let error = error.redirected(self, response.headers());
+                        return Err(error);
                     }
                     refused.store(true, Ordering::Relaxed);
                     let after = response

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["packages/sdk/rust"]
+members = ["packages/sdk/rust", "packages/vms/native"]
 
 [workspace.package]
 version = "0.0.0"
@@ -27,3 +27,8 @@ unsafe_code = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true

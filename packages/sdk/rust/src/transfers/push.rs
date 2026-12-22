@@ -4,7 +4,7 @@ use super::{
     spool::Pool,
 };
 use crate::{
-    CallOptions, Error, Headers, Input, Result, RetryOptions,
+    CallOptions, Client, Error, Headers, Input, Result, RetryOptions,
     http::{Body, Cleanup, ResponseMode, decode, read},
     wire::{CreateUploadRequest, PushFilesResponse},
 };
@@ -21,7 +21,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -145,16 +145,16 @@ pub trait Hooks: Send + Sync {
 impl Hooks for () {}
 
 #[derive(Clone)]
-pub struct PushOptions {
+pub struct PushOptions<'h> {
     pub route: Route,
     /// all shards together, 1 to 32; by part size when unset
     pub parts_in_flight: Option<usize>,
     /// where parts wait for the network; the system's temporary directory when unset
     pub temp_dir: Option<PathBuf>,
-    pub hooks: Arc<dyn Hooks>,
+    pub hooks: Arc<dyn Hooks + 'h>,
     pub call: CallOptions,
 }
-impl Default for PushOptions {
+impl Default for PushOptions<'_> {
     fn default() -> Self {
         Self {
             route: Route::default(),
@@ -165,7 +165,7 @@ impl Default for PushOptions {
         }
     }
 }
-impl fmt::Debug for PushOptions {
+impl fmt::Debug for PushOptions<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PushOptions").finish_non_exhaustive()
     }
@@ -174,8 +174,11 @@ impl fmt::Debug for PushOptions {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Pushed {
-    /// the server's answer; over several shards summed, with the slowest unpack's time
+    /// the server's answer; over several shards summed, with the slowest unpack's time. What the
+    /// server left out is 0.
     pub reply: PushFilesResponse,
+    /// the same as JSON; a single shard's answer is as it came
+    pub raw: Value,
     /// bytes on the wire
     pub sent: u64,
     /// the parts of a multipart push
@@ -186,6 +189,8 @@ pub struct Pushed {
 #[derive(Default)]
 struct Open {
     ids: Mutex<BTreeSet<String>>,
+    /// set with `ids` locked, once the cleanup took them
+    over: AtomicBool,
     /// read by every start under way
     starting: Arc<RwLock<()>>,
 }
@@ -197,6 +202,20 @@ impl Open {
     fn any(&self) -> bool {
         self.starting.try_write().is_err() || !self.ids().is_empty()
     }
+    fn take(&self) -> BTreeSet<String> {
+        let mut ids = self.ids();
+        self.over.store(true, Ordering::Relaxed);
+        std::mem::take(&mut *ids)
+    }
+    /// false when the cleanup has begun without this one
+    fn add(&self, id: &str) -> bool {
+        let mut ids = self.ids();
+        let over = self.over.load(Ordering::Relaxed);
+        if !over {
+            ids.insert(id.into());
+        }
+        !over
+    }
 }
 
 struct Push<'a> {
@@ -206,7 +225,7 @@ struct Push<'a> {
     archives: &'a [Archive],
     /// what the last try of each archive wrote
     written: Vec<Mutex<Arc<AtomicU64>>>,
-    options: &'a PushOptions,
+    options: &'a PushOptions<'a>,
     call: CallOptions,
     pool: OnceCell<Arc<Pool>>,
     disk_reported: std::sync::Once,
@@ -228,7 +247,7 @@ impl Transfers<'_> {
         sandbox: &str,
         dest: &str,
         archives: &[Archive],
-        options: PushOptions,
+        options: PushOptions<'_>,
     ) -> Result<Pushed> {
         if archives.is_empty() {
             return Err(Error::caller("nothing to push"));
@@ -264,22 +283,40 @@ impl Transfers<'_> {
         let left = result.is_err() || push.open.any();
         cleanup.finish(left, Some(end)).await;
         let (replies, parts) = result?;
+        let (reply, raw) = combine(replies);
         Ok(Pushed {
-            reply: combine(replies),
+            reply,
+            raw,
             sent: push.sent(),
             parts,
         })
     }
 }
 
-fn combine(replies: Vec<PushFilesResponse>) -> PushFilesResponse {
+fn combine(replies: Vec<Value>) -> (PushFilesResponse, Value) {
     let mut all = PushFilesResponse::default();
-    for reply in replies {
-        all.bytes += reply.bytes;
-        all.entries += reply.entries;
-        all.duration_ms = all.duration_ms.max(reply.duration_ms);
+    let mut slowest = json!(0);
+    for reply in &replies {
+        all.bytes += reply["bytes"].as_i64().unwrap_or(0);
+        all.entries += reply["entries"].as_i64().unwrap_or(0);
+        let took = &reply["durationMs"];
+        if took.as_f64().is_some_and(|ms| ms > all.duration_ms) {
+            all.duration_ms = took.as_f64().unwrap_or(0.0);
+            slowest = took.clone();
+        }
     }
-    all
+    let raw = match <[Value; 1]>::try_from(replies) {
+        Ok([reply]) => reply,
+        Err(_) => json!({"bytes": all.bytes, "entries": all.entries, "durationMs": slowest}),
+    };
+    (all, raw)
+}
+
+fn object(op: &'static str, reply: Value) -> Result<Value> {
+    match reply.is_object() {
+        true => Ok(reply),
+        false => Err(Error::bad(op, 200)),
+    }
 }
 
 /// an answer that starts or stores nothing, treated as a gateway's
@@ -288,6 +325,11 @@ fn unusable(op: &'static str, detail: &str) -> Error {
         message: format!("{op}: {detail}"),
         ..Error::bad(op, 502)
     }
+}
+
+async fn abort(client: &Client, sandbox: &str, id: &str, options: CallOptions) -> Result<()> {
+    let input = Input::id(sandbox).path("upload", id);
+    client.void("abortUpload", input, options).await
 }
 
 impl Push<'_> {
@@ -322,19 +364,11 @@ impl Push<'_> {
         let options = Self::detached_options(&self.call);
         let open = self.open.clone();
         Cleanup::new(async move {
-            let abort = || async {
-                let ids = std::mem::take(&mut *open.ids());
-                join_all(ids.iter().map(|id| {
-                    let input = Input::id(&sandbox).path("upload", id.as_str());
-                    client.void("abortUpload", input, options.clone())
-                }))
-                .await;
-            };
-            let late = async {
-                drop(open.starting.write().await);
-                abort().await;
-            };
-            tokio::join!(abort(), late);
+            let ids = open.take();
+            let aborts = ids
+                .iter()
+                .map(|id| abort(&client, &sandbox, id, options.clone()));
+            let (_, _started) = tokio::join!(join_all(aborts), open.starting.write());
             Ok(())
         })
     }
@@ -361,7 +395,7 @@ impl Push<'_> {
             .await
     }
 
-    async fn in_parts(&self) -> Result<(Vec<PushFilesResponse>, Option<usize>)> {
+    async fn in_parts(&self) -> Result<(Vec<Value>, Option<usize>)> {
         let shards = (0..self.archives.len()).map(|shard| self.shard(shard));
         let (replies, parts): (Vec<_>, Vec<_>) = try_join_all(shards).await?.into_iter().unzip();
         Ok((replies, Some(parts.iter().sum())))
@@ -369,7 +403,7 @@ impl Push<'_> {
 
     /// Parts retry on their own. A start or a complete that was cut off is not repeated as such,
     /// since the server takes neither twice: the archive is packed and sent as a new upload.
-    async fn shard(&self, shard: usize) -> Result<(PushFilesResponse, usize)> {
+    async fn shard(&self, shard: usize) -> Result<(Value, usize)> {
         let mut attempt = 1;
         loop {
             let mut opened = None;
@@ -379,9 +413,8 @@ impl Push<'_> {
                 Err(Failure::Restart(e) | Failure::Final(e)) => return Err(e),
             };
             if let Some(id) = opened {
-                let input = Input::id(self.sandbox).path("upload", id.as_str());
                 let options = Self::detached_options(&self.call);
-                let aborted = (self.transfers.0).void("abortUpload", input, options).await;
+                let aborted = abort(self.transfers.0, self.sandbox, &id, options).await;
                 if aborted.is_ok() {
                     self.open.ids().remove(&id);
                 }
@@ -402,7 +435,7 @@ impl Push<'_> {
         &self,
         shard: usize,
         opened: &mut Option<String>,
-    ) -> Result<(PushFilesResponse, usize), Failure> {
+    ) -> Result<(Value, usize), Failure> {
         let hooks = &*self.options.hooks;
         let start = || -> BoxFuture<'_, _> { Box::pin(self.start(shard)) };
         let reply = hooks.attempt(Step::Start, &start).await;
@@ -421,12 +454,12 @@ impl Push<'_> {
         let reply = hooks.attempt(Step::Complete, &complete).await;
         let reply = reply.map_err(Failure::Restart)?;
         self.open.ids().remove(id);
-        let reply = serde_json::from_value(reply)
-            .map_err(|_| Failure::Final(Error::bad("completeUpload", 200)))?;
+        let reply = object("completeUpload", reply).map_err(Failure::Final)?;
         Ok((reply, parts.len()))
     }
 
-    /// Goes on when the caller gives up, since the answer names an upload to abort.
+    /// Goes on when the caller gives up, since the answer names an upload to abort. One that comes
+    /// after the cleanup began is aborted here, so that no start waits for another.
     async fn start(&self, shard: usize) -> Result<Value> {
         const OP: &str = "createUpload";
         let input = Input::id(self.sandbox).json(CreateUploadRequest {
@@ -436,12 +469,15 @@ impl Push<'_> {
         let client = self.transfers.0.clone();
         let options = Self::detached_options(&self.call);
         let open = self.open.clone();
+        let sandbox = self.sandbox.to_owned();
         let starting = open.starting.clone().read_owned().await;
         let start = tokio::spawn(async move {
             let _starting = starting;
-            let reply: Value = client.json(OP, input, options).await?;
-            if let Some(id) = upload_id(&reply) {
-                open.ids().insert(id.into());
+            let reply: Value = client.json(OP, input, options.clone()).await?;
+            if let Some(id) = upload_id(&reply)
+                && !open.add(id)
+            {
+                let _ = abort(&client, &sandbox, id, options).await;
             }
             Ok(reply)
         });
@@ -552,7 +588,7 @@ impl Push<'_> {
         etag.map_err(|error| failure.try_recv().unwrap_or(error))
     }
 
-    async fn direct(&self) -> Result<(Vec<PushFilesResponse>, Option<usize>)> {
+    async fn direct(&self) -> Result<(Vec<Value>, Option<usize>)> {
         let mut attempt = 1;
         loop {
             let shards = (0..self.archives.len()).map(|shard| async move {
@@ -561,9 +597,8 @@ impl Push<'_> {
             });
             match try_join_all(shards).await {
                 Ok(replies) => {
-                    let replies = replies.into_iter().map(serde_json::from_value).collect();
-                    let replies: serde_json::Result<_> = replies;
-                    return Ok((replies.map_err(|_| Error::bad("pushFiles", 200))?, None));
+                    let replies = replies.into_iter().map(|reply| object("pushFiles", reply));
+                    return Ok((replies.collect::<Result<_>>()?, None));
                 }
                 Err(error) if attempt < ATTEMPTS && error.cut_off() => {
                     self.options.hooks.restart(None, &error);
