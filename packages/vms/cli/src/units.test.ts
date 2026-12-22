@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { lstat, mkdir, readlink, rm, stat, symlink } from "node:fs/promises"
+import { lstat, mkdir, readdir, readlink, rename, rm, stat, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { parseEnvFile } from "./config"
 import { exitCodeOf } from "./exec"
-import { extractTar, linkOrCopy } from "./extract"
+import { cleanName, extractTar, linkOrCopy, moveOver } from "./extract"
 import { listFiles, uploadBody } from "./pack"
 import { END_OF_ARCHIVE, headerBlocks, padding, readTar, TarTruncated, type TarHeader } from "./tar"
 import { makeRepo, tempDir, write } from "../test/support/fixtures"
@@ -136,6 +136,12 @@ describe("tar", () => {
     }
   })
 
+  test("a header that describes the next one has a limit", async () => {
+    const header = (size: number) => new Blob(headerBlocks({ name: "x", type: "other", typeflag: "x", mode: 0o644, size, mtime: 0 })).stream()
+    await expect(readTar(header(1024 * 1024 + 1)).next()).rejects.toThrow("too large")
+    await expect(readTar(header(1024 * 1024)).next()).rejects.toThrow("truncated")
+  })
+
   test("reads what the system tar writes, long names included", async () => {
     const src = join(root, "src")
     const long = `${"deep-directory/".repeat(10)}file.txt`
@@ -205,6 +211,34 @@ describe("safe extraction", () => {
     expect(await Bun.file(join(outside, "escaped.txt")).exists()).toBe(false)
   })
 
+  test("link targets pass through real directories only", async () => {
+    const link = (name: string, linkname: string) => ({ header: { name, type: "symlink" as const, linkname, mode: 0o777, size: 0, mtime: 0 } })
+    const up = link("a/s", "..")
+    const through = link("l", "a/s/../t")
+    const deeper = [file("b/c/f", "x"), link("k", "b"), link("l", "k/c/../t"), link("a/l", "../k/../t")]
+    for (const [at, entries, refused] of [
+      ["one", [up, through], ["l"]],
+      ["two", [through, up], ["l"]],
+      ["three", deeper, ["l", "a/l"]],
+    ] as const) {
+      const result = await extractTar(archive([...entries]), join(root, at))
+      expect(result.refused.map((entry) => entry.split(" ")[0])).toEqual([...refused])
+      for (const name of refused) expect(await lstat(join(root, at, name)).catch(() => null)).toBeNull()
+    }
+    const inside = [link("lib/so", "so.1"), file("pkg/cli.js", "js"), link("bin/x/cli", "../../pkg/cli.js"), link("top", "./bin/x/../../pkg/"), link("current", "releases/1")]
+    const result = await extractTar(archive(inside), join(root, "inside"))
+    expect([result.written.length, result.refused, result.failed]).toEqual([5, [], []])
+    expect(await Bun.file(join(root, "inside/top/cli.js")).text()).toBe("js")
+  })
+
+  test("names Windows cannot hold are refused there", () => {
+    for (const name of ["..\\x", "a\\..\\..\\x", "C:x", "C:\\x", "a:stream"]) {
+      expect(cleanName(name, true)).toBeNull()
+      expect(cleanName(name, false)).toBe(name)
+    }
+    expect(cleanName("./a//b", true)).toBe("a/b")
+  })
+
   test("replaces an existing file or symlink instead of writing through it", async () => {
     const out = join(root, "out")
     const victim = join(root, "victim.txt")
@@ -224,6 +258,13 @@ describe("safe extraction", () => {
     )
     expect(result.refused).toEqual([])
     expect(await Bun.file(join(root, "out/target/release/app")).text()).toBe("elf")
+  })
+
+  test("a hard link that is already there leaves nothing beside it", async () => {
+    const link = { header: { name: "b", type: "hardlink", linkname: "a", mode: 0o644, size: 0, mtime: 0 } } as const
+    const result = await extractTar(archive([file("a", "one"), link, link]), join(root, "out"))
+    expect(result.failed).toEqual([])
+    expect((await readdir(join(root, "out"))).sort()).toEqual(["a", "b"])
   })
 
   test("an entry that cannot be written costs only that entry", async () => {
@@ -246,6 +287,29 @@ describe("safe extraction", () => {
     expect((await stat(join(root, "copy"))).mode & 0o777).toBe(0o755)
     expect(await Bun.file(join(root, "copy")).text()).toBe("#!/bin/sh\n")
     expect((await stat(join(root, "copy"))).ino).not.toBe((await stat(join(root, "tool"))).ino)
+  })
+
+  test("what a move cannot replace steps aside, and comes back when that does not help either", async () => {
+    const [fresh, target] = [join(root, "fresh"), join(root, "target")]
+    const refusing = (times: number) => async (from: Parameters<typeof rename>[0], to: Parameters<typeof rename>[1]) => {
+      if (to === target && times-- > 0) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" })
+      await rename(from, to)
+    }
+    await write(root, "fresh", "new")
+    await write(root, "target", "mine")
+    await expect(moveOver(fresh, target, refusing(2))).rejects.toThrow("not permitted")
+    expect(await Bun.file(target).text()).toBe("mine")
+    expect((await readdir(root)).sort()).toEqual(["fresh", "target"])
+    await moveOver(fresh, target, refusing(1))
+    expect(await Bun.file(target).text()).toBe("new")
+    expect(await readdir(root)).toEqual(["target"])
+
+    await write(root, "fresh", "newer")
+    await expect(moveOver(fresh, target, refusing(3))).rejects.toThrow("what was there is")
+    expect(await Bun.file(`${fresh}-old`).text()).toBe("new")
+    await mkdir(target)
+    await expect(moveOver(fresh, target, refusing(1))).rejects.toThrow("not permitted")
+    expect((await stat(target)).isDirectory()).toBe(true)
   })
 
   test("a truncated archive is an error, not a silent partial success", async () => {
