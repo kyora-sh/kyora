@@ -1,6 +1,6 @@
 use super::config::{DEFAULT_URL, LEGACY_CLOUD_URL, is_cloud, origin_of};
 use super::output::{Result, note};
-use kyora_switch::json::stringify;
+use kyora_switch::json::{self, pretty};
 use serde_json::{Map, Value};
 use std::fmt;
 use std::fs;
@@ -94,7 +94,7 @@ impl Store {
         if !self.0.is_file() {
             return Ok(Map::new());
         }
-        match serde_json::from_slice(&fs::read(&self.0)?) {
+        match json::read(&fs::read(&self.0)?) {
             Ok(Value::Object(logins)) => Ok(logins),
             Ok(_) => Ok(Map::new()),
             Err(_) => {
@@ -167,7 +167,7 @@ impl Store {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&temp)?;
-        let text = stringify(logins, 2);
+        let text = pretty(logins);
         let written = file
             .write_all(format!("{text}\n").as_bytes())
             .and_then(|()| fs::rename(&temp, &self.0));

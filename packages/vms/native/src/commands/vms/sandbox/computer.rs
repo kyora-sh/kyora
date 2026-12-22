@@ -8,7 +8,7 @@ use crate::core::output::{Error, Result, note, print_json, println};
 use crate::core::units::{
     base64_decoded, format_bytes, js_number, json_number, positive_int, quoted,
 };
-use kyora_switch::json::{number, stringify};
+use kyora_switch::json::{compact, number};
 use reqwest::header::HeaderMap;
 use reqwest::{Method, Response};
 use serde_json::{Map, Value, json};
@@ -425,7 +425,7 @@ pub async fn computer(ctx: &Ctx) -> Result<i32> {
         let said = blocks.iter().find(|block| block["type"] == "text");
         println(
             said.and_then(|block| block["text"].as_str())
-                .map_or_else(|| stringify(&result["desktop"], 0), str::to_owned),
+                .map_or_else(|| compact(&result["desktop"]), str::to_owned),
         );
     }
     if let Some(path) = path.filter(|path| path != "-") {
