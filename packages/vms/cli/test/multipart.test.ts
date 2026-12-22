@@ -28,7 +28,7 @@ test("equal parts except the last, retries resend identical bytes with backoff a
     return null
   }
   cloud.options.part = async (n, attempt) => {
-    if (n === 1) await waitFor(() => cloud.partPuts.length >= 2)
+    await waitFor(() => cloud.partPuts.length >= 2)
     if (n !== 3) return null
     times.push(Date.now())
     if (attempt === 1) return new Response("bad gateway", { status: 502 })
