@@ -114,7 +114,15 @@ impl Install {
         if within(&["install", "global", "node_modules"]).is_some() {
             return Self::Global(["bun", "add", "-g", "kyora@latest"]);
         }
-        if parts.contains(&"pnpm") && parts.contains(&"links") {
+        // `v11/links`, wherever the store itself is
+        let store_version = |dir: &str| {
+            dir.strip_prefix('v')
+                .is_some_and(|version| version.parse::<u32>().is_ok())
+        };
+        if parts
+            .windows(2)
+            .any(|dirs| store_version(dirs[0]) && dirs[1] == "links")
+        {
             return Self::Store;
         }
         if within(&["pnpm", "global"]).is_some() {
