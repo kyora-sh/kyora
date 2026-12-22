@@ -156,8 +156,6 @@ describe("a session's round trip", () => {
     expect(await json(join(box, ".claude.json"))).toEqual({ hasCompletedOnboarding: true, bypassPermissionsModeAccepted: true, projects: { [repo]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } })
     expect(await json(join(box, ".claude/settings.json"))).toEqual({})
     expect(await json(join(box, ".kyora-session/mcp.json"))).toEqual({ mcpServers: {} })
-    // grep's 1 is "no match"; a scan that failed is a 2
-    expect(Bun.spawnSync(["grep", "-rl", "sk-ant-", vmd.sandboxes.get(id)!.root]).exitCode).toBe(1)
     expect(existsSync(join(box, ".claude/.credentials.json"))).toBe(false)
     expect(JSON.stringify([execs, cloud.calls, vmd.created])).not.toContain("sk-ant-")
 
@@ -180,6 +178,8 @@ describe("a session's round trip", () => {
 
     await write(vmSession(id), "control/stop", "")
     await vmSays(id, "final=done")
+    // grep's 1 is "no match"; a scan that failed is a 2
+    expect(Bun.spawnSync(["grep", "-rl", "sk-ant-", vmd.sandboxes.get(id)!.root]).exitCode).toBe(1)
     const attached = await kyora(["session", "attach", "one"])
     expect(attached.code).toBe(0)
     expect(attached.stdout).toBe(`── ${SESSION} · ${MODEL}\nworking on it\n▸ Bash: bun test\n▸ Todo\n  ✗ exit 1 here\n── done · 3 turns · $0.42\nall done\nplain text\n{"no":"type"}\n`)
@@ -239,16 +239,20 @@ describe("a session's round trip", () => {
 
     await vmSays(id, "agent=exited")
     const went = original.trimEnd().split("\n")
+    const whole = async (path: string) => {
+      const all = await text(path)
+      expect(all).toEndWith("}\n")
+      return all.trimEnd().split("\n")
+    }
     /** the first two lines by what they say, the rest as they are */
     const lines_ = async (path: string) => {
-      expect(await text(path)).toEndWith("}\n")
-      const all = (await text(path)).trimEnd().split("\n")
+      const all = await whole(path)
       return { moved: all.slice(0, 2).map((line) => JSON.parse(line)), kept: all.slice(2, 5), added: all.slice(5).map((line) => JSON.parse(line)) }
     }
     const [first, second] = went.slice(0, 2).map((line) => JSON.parse(line))
     const done = { sessionId: SESSION, said: "done" }
     expect(await lines_(join(vmHome(id), saved.remoteFiles.file))).toEqual({ moved: [{ ...first, cwd: "/work" }, { ...second, cwd: "/work/src" }], kept: went.slice(2), added: [{ ...done, cwd: "/work/src" }] })
-    const subagent = async (extra: string) => (await text(join(extra, "subagents/agent-1.jsonl"))).trimEnd().split("\n").map((line) => JSON.parse(line))
+    const subagent = async (extra: string) => (await whole(join(extra, "subagents/agent-1.jsonl"))).map((line) => JSON.parse(line))
     expect(await subagent(join(vmHome(id), saved.remoteFiles.extra))).toEqual([{ sessionId: SESSION, cwd: "/work/sub" }, { cwd: "/work/sub", turn: 2 }])
 
     expect((await kyora(["back", "kyora/mapped"])).code).toBe(0)
@@ -393,7 +397,7 @@ describe("a session's round trip", () => {
     await write(bin, "gh", `#!/bin/sh\necho called > "${root}/gh-args"\necho "no default repo" >&2\nexit 1\n`, 0o755)
     const theirs = git("commit-tree", "-p", "main", "-m", "theirs", "main^{tree}")
     git("push", "-q", "origin", `${theirs}:refs/heads/kyora/pr`)
-    const over = await kyora(["session", "pull", "--pr"])
+    const over = await kyora(["back", "--pr"])
     expect(over).toMatchObject({ code: 125, stdout: "" })
     expect(over.stderr).toStartWith("[kyora] pushing kyora/pr to origin failed: ")
     expect(onOrigin()).toBe(`refs/heads/kyora/pr ${theirs}`)
@@ -408,7 +412,8 @@ describe("a session's round trip", () => {
     expect(onOrigin()).toBe(`refs/heads/kyora/pr ${rev("kyora/pr")}`)
 
     await write(bin, "gh", `#!/bin/sh\nprintf '%s\\n' "$@" > "${root}/gh-args"\necho Creating\necho https://example.com/pull/7\n`, 0o755)
-    // kyora/pr moved on here: what goes to origin is still the VM's, with what it did since
+    // gone from origin, and kyora/pr moved on here: what goes there is still the VM's
+    git("push", "-q", "origin", ":refs/heads/kyora/pr")
     git("update-ref", "refs/heads/kyora/pr", theirs)
     const opened = await kyora(["back", "--pr"])
     expect(opened.code).toBe(0)
