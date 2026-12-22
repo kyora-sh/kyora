@@ -125,7 +125,6 @@ impl Exit {
         self.0["timedOut"] == true
     }
 
-    #[expect(dead_code, reason = "for run")]
     pub fn was_killed(&self) -> bool {
         self.0["code"].as_f64().is_none_or(|code| code < 0.0)
     }
@@ -177,7 +176,6 @@ impl Exit {
 }
 
 /// how kyora's part in a command ended
-#[expect(dead_code, reason = "for run")]
 #[derive(Debug)]
 pub enum End {
     Exited(Exit),
@@ -198,7 +196,6 @@ pub struct Outcome {
     pub code: i32,
     /// what went wrong on the way; the caller prints it
     pub error: Option<String>,
-    #[expect(dead_code, reason = "for run")]
     pub end: End,
 }
 
@@ -625,7 +622,7 @@ async fn give_up(relay: &Relay<'_>, deadline: Deadline) -> Outcome {
     }
 }
 
-async fn until(time: Option<Instant>) {
+pub async fn until(time: Option<Instant>) {
     match time {
         Some(time) => sleep_until(time.into()).await,
         None => std::future::pending().await,

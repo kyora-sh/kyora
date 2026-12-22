@@ -3,6 +3,7 @@ use super::client::{
     read_json, sandbox_path,
 };
 use super::names::{friendly_name, resolve_destructive, valid_name};
+use super::net::{self, NetworkWait};
 use super::output::{Error, Result, note};
 use super::units::{env_ms, format_duration, json_number, relative_time};
 use reqwest::Method;
@@ -28,14 +29,15 @@ pub struct CreateOptions<'a> {
     /// seconds in line for room on kyora cloud; 0 fails at once
     pub wait: u64,
     pub cancel: Option<&'a CancellationToken>,
-    /// called with how many creates are ahead, each time the server says
-    pub on_queued: Option<&'a (dyn Fn(u64) + Sync)>,
+    /// called with the queued create's ticket each time the server answers one
+    pub on_queued: Option<&'a (dyn Fn(&Value) + Sync)>,
 }
 
 /// says a create's place in line each time it changes; the first line says how long it may wait
-pub fn queue_notes(wait: u64) -> impl Fn(u64) + Sync {
+pub fn queue_notes(wait: u64) -> impl Fn(&Value) + Sync {
     let last = std::sync::Mutex::new(None);
-    move |ahead| {
+    move |ticket| {
+        let ahead = ticket["ahead"].as_u64().unwrap_or(0);
         let mut last = last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -122,11 +124,9 @@ fn is_desktop(spec: &Spec) -> bool {
             && matches!(given("os"), None | Some("windows")))
 }
 
-/// a queued create's ticket and how many are ahead of it
-fn ticket(status: u16, body: &Value) -> Option<(&str, u64)> {
-    let id =
-        text(body, "ticket").filter(|_| status == 202 && text(body, "status") == Some("queued"))?;
-    Some((id, body["ahead"].as_u64().unwrap_or(0)))
+/// the id of a queued create's ticket
+fn ticket(status: u16, body: &Value) -> Option<&str> {
+    text(body, "ticket").filter(|_| status == 202 && text(body, "status") == Some("queued"))
 }
 
 fn invalid(message: String) -> Error {
@@ -232,7 +232,7 @@ impl Api {
         let status = response.status().as_u16();
         // not tied to Ctrl-C: it holds the id of a sandbox that runs
         let body = read_json("create sandbox", response, None).await?;
-        let Some((id, ahead)) = ticket(status, &body) else {
+        let Some(id) = ticket(status, &body) else {
             return Ok(body);
         };
         let grace = env_ms("KYORA_VMS_TIMEOUT_GRACE_MS").unwrap_or(if desktop {
@@ -242,7 +242,7 @@ impl Api {
         });
         let path = format!("/v1/queue/{}", encode(id));
         if let Some(on_queued) = options.on_queued {
-            on_queued(ahead);
+            on_queued(&body);
         }
         let answer = self
             .wait_in_line(
@@ -361,10 +361,11 @@ impl Api {
             failures = 0;
             let status = response.status().as_u16();
             let body = read_json("create sandbox", response, options.cancel).await?;
-            match (ticket(status, &body), options.on_queued) {
-                (None, _) => return Ok(body),
-                (Some((_, ahead)), Some(on_queued)) => on_queued(ahead),
-                _ => {}
+            if ticket(status, &body).is_none() {
+                return Ok(body);
+            }
+            if let Some(on_queued) = options.on_queued {
+                on_queued(&body);
             }
         }
     }
@@ -543,9 +544,23 @@ impl Api {
         }
     }
 
-    /// destroys what an interrupted or failed command leaves behind; says so when it may still be running
-    pub async fn destroy_quietly(&self, id: &str) -> bool {
-        let Err(first) = self.destroy(id).await else {
+    /// destroys what an interrupted or failed command leaves behind, waiting for the network when told how; says so when it may still be
+    /// running
+    pub async fn destroy_quietly(
+        &self,
+        id: &str,
+        network: Option<(&NetworkWait<'_>, &CancellationToken)>,
+    ) -> bool {
+        let destroy = async || match network {
+            Some((network, cancel)) => {
+                let options = net::Options::default();
+                network
+                    .retry(Some(cancel), options, async |_| self.destroy(id).await)
+                    .await
+            }
+            None => self.destroy(id).await,
+        };
+        let Err(first) = destroy().await else {
             return true;
         };
         if first.api().is_some_and(ApiError::is_final) {
@@ -555,7 +570,7 @@ impl Api {
             return false;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let Err(second) = self.destroy(id).await else {
+        let Err(second) = destroy().await else {
             return true;
         };
         note(format_args!(
