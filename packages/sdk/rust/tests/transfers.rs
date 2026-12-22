@@ -45,6 +45,8 @@ struct Cloud {
     together: AtomicUsize,
     /// the upload whose start is answered late
     slow_start: AtomicUsize,
+    /// the upload whose start is never answered
+    stuck_start: AtomicUsize,
     /// the upload whose abort is never answered
     stuck_abort: AtomicUsize,
     fault: Fault,
@@ -61,6 +63,7 @@ impl Cloud {
             most_in_flight: AtomicUsize::new(0),
             together: AtomicUsize::new(0),
             slow_start: AtomicUsize::new(usize::MAX),
+            stuck_start: AtomicUsize::new(usize::MAX),
             stuck_abort: AtomicUsize::new(usize::MAX),
             fault,
         });
@@ -112,6 +115,9 @@ impl Cloud {
                 };
                 if id == self.slow_start.load(SeqCst) {
                     tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                if id == self.stuck_start.load(SeqCst) {
+                    std::future::pending::<()>().await;
                 }
                 Reply::json(
                     201,
@@ -620,6 +626,26 @@ async fn an_abort_that_hangs_holds_up_no_other() {
     .unwrap_or_else(|_| panic!("{:?}", cloud.statuses()));
 }
 
+#[tokio::test]
+async fn a_start_that_hangs_holds_up_no_abort() {
+    let (cloud, fake) = Cloud::plain(MIB).await;
+    cloud.slow_start.store(0, SeqCst);
+    cloud.stuck_start.store(1, SeqCst);
+    let options = PushOptions::default();
+    let token = options.call.cancel.clone();
+    let cancel = async {
+        while cloud.statuses().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        token.cancel();
+    };
+    let client = fake.client();
+    let archives = [endless(), endless()];
+    let (pushed, ()) = tokio::join!(push(&client, &archives, options), cancel);
+    assert_eq!(pushed.unwrap_err().code, "cancelled");
+    assert_eq!(cloud.statuses(), ["aborted", "open"]);
+}
+
 /// gives a start up after a moment and asks again
 struct Impatient(AtomicUsize);
 impl Hooks for Impatient {
@@ -654,6 +680,30 @@ async fn an_upload_that_starts_after_the_caller_gave_up_is_aborted() {
     let error = push(&client, &archives, late).await.unwrap_err();
     assert_eq!(error.code, "timeout");
     cloud.all_aborted(1).await;
+}
+
+#[tokio::test]
+async fn an_answer_may_leave_out_what_it_counted() {
+    for route in [Route::Direct, Route::Parts] {
+        for (shards, raw) in [
+            (1, json!({"entries": 1, "note": "new"})),
+            (2, json!({"bytes": 0, "entries": 2, "durationMs": 0})),
+        ] {
+            let fault: Fault = Box::new(|line, _| {
+                let last = line == "PUT files" || line.ends_with("/complete");
+                last.then(|| Reply::json(200, json!({"entries": 1, "note": "new"})))
+            });
+            let (_cloud, fake) = Cloud::start(MIB, fault).await;
+            let archives: Vec<_> = (0..shards).map(|_| archive(data(9, 1))).collect();
+            let options = PushOptions {
+                route,
+                ..Default::default()
+            };
+            let pushed = push(&fake.client(), &archives, options).await.unwrap();
+            assert_eq!(pushed.raw, raw);
+            assert_eq!((pushed.reply.entries, pushed.reply.bytes), (shards, 0));
+        }
+    }
 }
 
 /// counts in something of the caller's
@@ -933,7 +983,7 @@ async fn a_range_that_failed_says_which_and_why() {
         body: vec![0; count],
         cut,
     };
-    let cases: [(Reply, &str); 5] = [
+    let cases: [(Reply, &str); 6] = [
         (
             Reply::json(200, json!("all")),
             ": the server answered 200 without a content-range",
@@ -944,6 +994,13 @@ async fn a_range_that_failed_says_which_and_why() {
                 ..Reply::json(206, json!("odd"))
             },
             ": the server answered 206 bytes 0-4/9",
+        ),
+        (
+            Reply {
+                headers: vec![("content-range", "test-credential".into())],
+                ..Reply::json(206, json!("odd"))
+            },
+            ": the server answered 206 [redacted]",
         ),
         (
             bytes(16 * MIB + 1, None),

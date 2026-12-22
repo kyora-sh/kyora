@@ -242,7 +242,9 @@ impl Object {
             from == start && to == start + len - 1 && size.is_none_or(|size| size == self.size)
         });
         if status != 206 || !exact {
-            let range = range.unwrap_or("without a content-range");
+            let range = self
+                .client
+                .redact(range.unwrap_or("without a content-range"));
             return Err(refused(format!("the server answered {status} {range}")));
         }
         verdict.send_if_modified(|verdict| {

@@ -4,7 +4,7 @@ use super::tar::Kind as Type;
 use crate::core::client::{Api, Kind};
 use crate::core::net::{self, NetworkWait, Policy};
 use crate::core::output::{Error, Result, note, note_prefix};
-use crate::core::units::{format_bytes, json_number};
+use crate::core::units::format_bytes;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
@@ -156,10 +156,8 @@ struct Watch<'a> {
     cancel: Option<&'a CancellationToken>,
     progress: Progress,
     shards: usize,
-    /// the server's own answer to the last archive it unpacked
-    reply: Mutex<Value>,
-    /// what ended the push, when that was no request's failure
-    stopped: Mutex<Option<Error>>,
+    /// failures that were no request's; the SDK gets their words, and ends the push with one of them or with another shard's
+    stopped: Mutex<Vec<Error>>,
     asks: mpsc::UnboundedSender<Ask>,
 }
 
@@ -224,22 +222,15 @@ impl Watch<'_> {
             last = Some(error);
             Err(words)
         };
-        let result = match self.network.retry(self.cancel, options, send).await {
-            Ok(reply) => {
-                if matches!(step, Step::Complete | Step::Direct) {
-                    lock(&self.reply).clone_from(&reply);
-                }
-                Ok(reply)
+        let result = self.network.retry(self.cancel, options, send).await;
+        let result = result.map_err(|error| match last.filter(|_| error.api().is_some()) {
+            Some(last) => last,
+            None => {
+                let words = error.to_string();
+                lock(&self.stopped).push(error);
+                kyora::Error::other(words)
             }
-            Err(error) => Err(match last.filter(|_| error.api().is_some()) {
-                Some(last) => last,
-                None => {
-                    let words = error.to_string();
-                    lock(&self.stopped).get_or_insert(error);
-                    kyora::Error::other(words)
-                }
-            }),
-        };
+        });
         let _ = ask.done.send(result);
     }
 
@@ -248,7 +239,9 @@ impl Watch<'_> {
         if is_cancelled(self.cancel) {
             return Error::Interrupted;
         }
-        if let Some(stopped) = lock(&self.stopped).take_if(|_| error.code == "caller_error") {
+        let mut stopped = std::mem::take(&mut *lock(&self.stopped)).into_iter();
+        let same = |stopped: &Error| stopped.to_string() == error.message;
+        if let Some(stopped) = stopped.find(same).filter(|_| error.code == "caller_error") {
             return stopped;
         }
         let words = self.words(&error);
@@ -406,7 +399,6 @@ pub async fn push(
         cancel,
         progress: Progress::new(archives.len()),
         shards: archives.len(),
-        reply: Mutex::default(),
         stopped: Mutex::default(),
         asks,
     });
@@ -445,17 +437,8 @@ pub async fn push(
         Ok(pushed) => pushed,
         Err(error) => return Err(watch.failure(error).await),
     };
-    let reply = std::mem::take(&mut *lock(&watch.reply));
-    let mut server = match reply {
-        Value::Object(reply) if archives.len() == 1 => reply,
-        _ => Map::from_iter([
-            ("bytes".to_owned(), pushed.reply.bytes.into()),
-            ("entries".to_owned(), pushed.reply.entries.into()),
-            (
-                "durationMs".to_owned(),
-                json_number(pushed.reply.duration_ms),
-            ),
-        ]),
+    let Value::Object(mut server) = pushed.raw else {
+        unreachable!("the SDK takes nothing but an object")
     };
     let mut entries = server.get("entries").and_then(Value::as_u64);
     if carried > 0 {

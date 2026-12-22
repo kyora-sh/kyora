@@ -1022,3 +1022,139 @@ pub async fn install(
     }
     Ok(started.elapsed())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remote_url_loses_its_credentials_or_stays_here() {
+        let cases = [
+            (
+                "https://x-access-token:SECRET@github.com/acme/widgets.git",
+                Some("https://github.com/acme/widgets.git"),
+            ),
+            (
+                "https://SECRET@github.com/acme/widgets.git",
+                Some("https://github.com/acme/widgets.git"),
+            ),
+            (
+                "https://github.com/acme/widgets.git?access_token=SECRET#frag",
+                Some("https://github.com/acme/widgets.git"),
+            ),
+            (
+                "http://localhost:8080/r.git",
+                Some("http://localhost:8080/r.git"),
+            ),
+            (
+                "ssh://git@github.com:2222/acme/widgets.git",
+                Some("ssh://git@github.com:2222/acme/widgets.git"),
+            ),
+            (
+                "ssh://deploy:SECRET@git.example.com/w.git",
+                Some("ssh://git.example.com/w.git"),
+            ),
+            (
+                "git://git.example.com/w.git",
+                Some("git://git.example.com/w.git"),
+            ),
+            (
+                "git@github.com:acme/widgets.git",
+                Some("git@github.com:acme/widgets.git"),
+            ),
+            (
+                "SECRET@github.com:acme/widgets.git",
+                Some("github.com:acme/widgets.git"),
+            ),
+            (
+                "gitlab.example.com:group/w.git",
+                Some("gitlab.example.com:group/w.git"),
+            ),
+            ("user:SECRET@github.com:acme/widgets.git", None),
+            ("https://github.com/SECRET@acme/widgets.git", None),
+            ("/src/widgets", None),
+            ("./widgets", None),
+            ("../widgets", None),
+            ("file:///src/widgets", None),
+            ("ext::ssh -i SECRET host %S 'repo'", None),
+            ("fd::17", None),
+            ("https://github.com/acme/w .git", None),
+            ("", None),
+        ];
+        for (raw, clean) in cases {
+            assert_eq!(clean_remote_url(raw).as_deref(), clean, "{raw}");
+        }
+    }
+
+    async fn run(args: &[&str], dir: &Path) -> String {
+        let id = [
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        let args = [&id, args].concat();
+        let done = git(&args, dir, GitOptions::default()).await.unwrap();
+        assert!(done.ok, "git {args:?}: {}", done.stderr);
+        done.stdout.trim().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_bundle_with_more_or_less_than_the_selection_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = &dir.path().join("graph");
+        std::fs::create_dir(repo).unwrap();
+        run(&["init", "--quiet", "-b", "main"], repo).await;
+        for subject in ["first", "second"] {
+            run(&["commit", "--quiet", "--allow-empty", "-m", subject], repo).await;
+        }
+        let bundle = dir.path().join("all.bundle");
+        run(
+            &[
+                "bundle",
+                "create",
+                "--quiet",
+                &bundle.to_string_lossy(),
+                "main",
+            ],
+            repo,
+        )
+        .await;
+        let first = &run(&["rev-parse", "main~1"], repo).await;
+        let second = &run(&["rev-parse", "main"], repo).await;
+        let verify = async |commits: &[&String], shallow: &[&String]| {
+            let selection = Selection {
+                objects: PathBuf::new(),
+                commits: commits
+                    .iter()
+                    .map(|id| ((*id).clone(), Vec::new()))
+                    .collect(),
+                shallow: shallow.iter().map(|id| (*id).clone()).collect(),
+                orphaned: Vec::new(),
+                split: Vec::new(),
+            };
+            let own = GitOptions {
+                home: Some(dir.path()),
+                ..GitOptions::default()
+            };
+            let blobs = BTreeSet::new();
+            verify_bundle(&bundle, &selection, &blobs, "sha1", dir.path(), own)
+                .await
+                .map_err(|error| error.to_string())
+        };
+        let refused = |why: String| {
+            Err(format!(
+                "--git: refusing to send the history: {why}; nothing was uploaded"
+            ))
+        };
+        assert_eq!(verify(&[first, second], &[]).await, Ok(2));
+        let outside = format!("the bundle holds 1 commit outside the history asked for ({first})");
+        assert_eq!(verify(&[second], &[second]).await, refused(outside));
+        let stray = verify(&[first], &[]).await.unwrap_err();
+        assert!(stray.contains(&format!("refs to {second}")), "{stray}");
+        let cut = format!(
+            "1 commit of the history asked for would not be reachable in the sandbox ({first})"
+        );
+        assert_eq!(verify(&[first, second], &[second]).await, refused(cut));
+    }
+}
