@@ -1,7 +1,7 @@
 import { afterEach, beforeEach } from "bun:test"
 import { createHash } from "node:crypto"
 import { existsSync, writeFileSync } from "node:fs"
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
 import { type ExecBody, type FakeVmd, removeTree, startFakePlatform, startFakeVmd } from "./fake-vmd"
@@ -131,6 +131,8 @@ export function projectName(cwd: string): string {
 
 /** a path as git prints it */
 export const asGit = (path: string) => (WINDOWS ? path.replaceAll("\\", "/") : path)
+/** a path as a JSON string has it, without the quotes */
+export const inJson = (path: string) => JSON.stringify(path).slice(1, -1)
 /** where the VM has a path of the repo: at the laptop's own, or in /work when that is a Windows one */
 export const inVm = (path: string) => (WINDOWS ? path.replace(repo, "/work").replaceAll("\\", "/") : path)
 export const transcriptPath = (cwd = repo, id = SESSION) => join(home, ".claude", "projects", projectName(cwd), `${id}.jsonl`)
@@ -144,7 +146,7 @@ export async function conversation(options: { cwd?: string; id?: string; lines?:
   ]
   const file = transcriptPath(cwd, id)
   await write(file, "", `${lines.map((line) => (typeof line === "string" ? line : JSON.stringify(line))).join("\n")}\n`)
-  await write(file.slice(0, -".jsonl".length), "subagents/agent-1.jsonl", `${JSON.stringify({ sessionId: id, cwd: `${cwd}/sub` })}\n`)
+  await write(file.slice(0, -".jsonl".length), "subagents/agent-1.jsonl", `${JSON.stringify({ sessionId: id, cwd: join(cwd, "sub") })}\n`)
   return file
 }
 
@@ -216,6 +218,8 @@ async function vmPrograms(): Promise<void> {
   for (const name of HOST_TOOLS) {
     const path = Bun.which(name)
     if (path && !WINDOWS) await symlink(path, join(vmBin(), name))
+    // Git's bash brings the rest, but its tar takes the C: of a path for a host
+    if (path && WINDOWS && name === "tar") await copyFile(path, join(vmBin(), "tar.exe"))
   }
   await agent("true")
   await program("sudo", "exit 0")

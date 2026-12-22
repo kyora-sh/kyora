@@ -4,7 +4,7 @@ import { rm, stat, symlink, utimes } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { sh, transcripts, waitFor, WINDOWS, write } from "./support/fixtures"
 import {
-  agent, asGit, bareSandbox, bin, callsTo, checkout, cloud, conversation, execs, fakeExport, fingerprint, git, hasRef, home, inVm, json, kyora, kyoraJson, linkLogin, login, makeRepo, MODEL,
+  agent, asGit, bareSandbox, bin, callsTo, checkout, cloud, conversation, execs, fakeExport, fingerprint, git, hasRef, home, inJson, inVm, json, kyora, kyoraJson, linkLogin, login, makeRepo, MODEL,
   open, program, projectName, repo, rev, root, saveState, SESSION, SESSION_TOKEN, setup, sha256, slot, slotFile, spawnKyora, state, stateFiles, statePath, supervisor, text, transcriptPath,
   uploadsPath, useSessions, vmd, vmHome, vmSays, vmSession,
 } from "./support/sessions"
@@ -218,8 +218,8 @@ describe("a session's round trip", () => {
     linkLogin()
     await program("sudo", "exit 1")
     // half a surrogate pair, as a tool result cut in the middle of an emoji leaves; a line that isn't an object, or ran elsewhere, stays byte for byte
-    const odd = `{ "cwd": "${repo}/src", "n": 1.0, "tiny": 1e-7, "s": "\\u00e9\\u2028\\/\\ud83d", "10": "b", "2": "a", "cwd2": "${repo}", "sessionId": "${SESSION}" }`
-    const lines = [{ type: "user", sessionId: SESSION, cwd: repo, version: "2.1.287", message: { content: `see ${repo}/README.md` } }, odd, "not json", `[ "${repo}" ]`, { sessionId: SESSION, cwd: `${repo}-other` }]
+    const odd = `{ "cwd": "${inJson(join(repo, "src"))}", "n": 1.0, "tiny": 1e-7, "s": "\\u00e9\\u2028\\/\\ud83d", "10": "b", "2": "a", "cwd2": "${inJson(repo)}", "sessionId": "${SESSION}" }`
+    const lines = [{ type: "user", sessionId: SESSION, cwd: repo, version: "2.1.287", message: { content: `see ${repo}/README.md` } }, odd, "not json", `[ "${inJson(repo)}" ]`, { sessionId: SESSION, cwd: `${repo}-other` }]
     const file = await conversation({ lines })
     const original = await text(file)
     await agent(`printf '%s\\n' '{"cwd":"/work/src","sessionId":"${SESSION}","said":"done"}' >> "$T"; echo '{"cwd":"/work/sub","turn":2}' >> "$HOME/$KYORA_SESSION_EXTRA/subagents/agent-1.jsonl"`)
@@ -256,8 +256,8 @@ describe("a session's round trip", () => {
     expect(await subagent(join(vmHome(id), saved.remoteFiles.extra))).toEqual([{ sessionId: SESSION, cwd: "/work/sub" }, { cwd: "/work/sub", turn: 2 }])
 
     expect((await kyora(["back", "kyora/mapped"])).code).toBe(0)
-    expect(await lines_(file)).toEqual({ moved: [first, second], kept: went.slice(2), added: [{ ...done, cwd: `${repo}/src` }] })
-    expect(await subagent(file.slice(0, -".jsonl".length))).toEqual([{ sessionId: SESSION, cwd: `${repo}/sub` }, { cwd: `${repo}/sub`, turn: 2 }])
+    expect(await lines_(file)).toEqual({ moved: [first, second], kept: went.slice(2), added: [{ ...done, cwd: join(repo, "src") }] })
+    expect(await subagent(file.slice(0, -".jsonl".length))).toEqual([{ sessionId: SESSION, cwd: join(repo, "sub") }, { cwd: join(repo, "sub"), turn: 2 }])
   })
 
   test("pull keeps a running session going; Ctrl-C lets go of attach; back interrupts the agent", async () => {
@@ -289,7 +289,7 @@ describe("a session's round trip", () => {
     const tip = rev("kyora/live")
     expect(pulled).toEqual({
       session: "live", source: "the sandbox", commits: { kind: "fast-forward", ref: "refs/heads/kyora/live", from: session.base, commit: tip, commits: 1 },
-      conversation: { kind: "unchanged", id: SESSION, file: transcriptPath(), hash: session.local.hash }, pr: null, destroyed: [], stopped: false,
+      conversation: { kind: "unchanged", id: SESSION, file: asGit(transcriptPath()), hash: session.local.hash }, pr: null, destroyed: [], stopped: false,
     })
     expect(git("show", "kyora/live:one.txt")).toBe("one")
     const kept = await kyora(["back", "--keep"])
@@ -347,7 +347,7 @@ describe("a session's round trip", () => {
     expect(forked).toContain(`{"sessionId":"${fork}","said":"in the vm"}`)
     expect(forked).not.toContain(SESSION)
     expect(await text(join(transcriptPath(repo, fork).slice(0, -".jsonl".length), "subagents/agent-1.jsonl"))).toContain(`"sessionId":"${fork}"`)
-    expect(saved).toMatchObject({ agentSession: SESSION, local: { file: transcriptPath(repo, fork), extra: transcriptPath(repo, fork).slice(0, -".jsonl".length), hash: sha256(forked) } })
+    expect(saved).toMatchObject({ agentSession: SESSION, local: { file: asGit(transcriptPath(repo, fork)), extra: asGit(transcriptPath(repo, fork)).slice(0, -".jsonl".length), hash: sha256(forked) } })
 
     // the next one goes on with the fork, and a branch that is only checked out is left alone too
     git("update-ref", "refs/heads/kyora/both", session.base)
@@ -447,11 +447,11 @@ describe("a pull whose pull request is refused", () => {
     expect(refused.stderr).toStartWith("[kyora] pushing kyora/no to origin failed: ")
     expect(await text(file)).toEndWith('"n":1}\n')
     const kept = await json(statePath("no"))
-    expect(kept).toMatchObject({ driver: "cloud", stoppedAt: null, local: { id: SESSION, file, hash: sha256(await text(file)) } })
+    expect(kept).toMatchObject({ driver: "cloud", stoppedAt: null, local: { id: SESSION, file: asGit(file), hash: sha256(await text(file)) } })
     expect(kept.pulledAt).not.toBeNull()
 
     expect((await kyoraJson(["session", "status"])).resumedHere).toBe(false)
-    expect((await kyoraJson(["back"])).conversation).toEqual({ kind: "unchanged", id: SESSION, file, hash: kept.local.hash })
+    expect((await kyoraJson(["back"])).conversation).toEqual({ kind: "unchanged", id: SESSION, file: asGit(file), hash: kept.local.hash })
     expect(await json(statePath("no"))).toMatchObject({ driver: "local" })
   })
 })
@@ -707,7 +707,7 @@ describe("a session that can't start", () => {
     const elsewhere = join(root, "elsewhere")
     await conversation({ cwd: elsewhere, id: "1a2b3c4d-1111-4222-8333-944455556666" })
     await refused(["--session", "1a2b3c4d-1111-4222-8333-944455556666"], `session 1a2b3c4d-1111-4222-8333-944455556666 ran in ${elsewhere}, which is not inside ${asGit(repo)}`)
-    await refused(["--repo", home], new RegExp(`\\[kyora\\] ${home} is not in a git repository: fatal: `))
+    await refused(["--repo", home], new RegExp(`\\[kyora\\] ${asGit(home)} is not in a git repository: fatal: `))
     expect(cloud.sessions.size).toBe(0)
     git("branch", "kyora/taken")
     await refused(["--name", "taken"], "kyora/taken exists already; pick another --name")

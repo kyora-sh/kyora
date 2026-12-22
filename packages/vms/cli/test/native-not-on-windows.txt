@@ -35,6 +35,9 @@ test/reset-retry.test.ts > reset deadlines limit retries, leaving healthy downlo
 test/run-network.test.ts > VM expiry caps offline exec retries
 test/run.test.ts > a wait that overshoots --timeout sends no further try and keeps the sandbox
 
+# The repo at the laptop's own path in the VM, which a path with a drive cannot be
+test/sessions.test.ts > a session's round trip > detach moves the repo and its newest conversation; attach shows the agent; back brings its work home and ends the VM
+
 # A path of more than 260 characters
 test/sessions.test.ts > what goes up > a deep path with letters of every kind is found by the name Claude Code gives it
 
@@ -48,19 +51,6 @@ test/windows.test.ts > run --os windows refuses what a Windows guest can't take 
 
 # A command that ends by a signal exits with 0 there
 test/cli.test.ts > kyora vms run > maps a timeout to 124 and a signal to 128+n
-
-# Its git writes other lines
-test/history.test.ts > kyora vms run --git > --git-depth 1: HEAD alone, shallow, still diffable
-
-# A session's supervisor script does not run to its end there
-test/sessions.test.ts > a session's round trip > detach moves the repo and its newest conversation; attach shows the agent; back brings its work home and ends the VM
-test/sessions.test.ts > a session's round trip > where the image can't have the laptop's path, the conversation moves to /work and back
-test/sessions.test.ts > a session's round trip > pull keeps a running session going; Ctrl-C lets go of attach; back interrupts the agent
-test/sessions.test.ts > a session's round trip > what moved on this laptop meanwhile stays: the VM's commits wait beside the branch, its conversation under a new id
-test/sessions.test.ts > a session's round trip > a sandbox that is gone: the last checkpoint kyora cloud kept stands in
-test/sessions.test.ts > a session's round trip > --pr pushes only kyora/<name> with the laptop's git, and opens the pull request through gh
-test/sessions.test.ts > a pull whose pull request is refused > what it brought back is remembered: the next pull goes on from there, with no second copy of the conversation
-test/sessions.test.ts > a session that can't start > a VM that can't keep a command running on its own is undone too
 
 # == The native kyora differs on Windows: known, and left so for now ==
 
