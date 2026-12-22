@@ -79,9 +79,10 @@ describe("kyora vms run", () => {
 
   test("inside a repo git cannot read it uploads nothing, rather than ignore .gitignore; --no-git walks on purpose", async () => {
     const repo = await makeRepo(root)
-    // no git on PATH: the CLI itself is started by absolute path and needs nothing else
-    const noGit = env({ PATH: join(root, "empty-bin") })
-    await mkdir(join(root, "empty-bin"))
+    // no git on PATH: the CLI itself is started by absolute path, and npm's kyora-vms needs no more than a runtime
+    const noGit = env({ PATH: join(root, "only-bun") })
+    await mkdir(join(root, "only-bun"))
+    await symlink(process.execPath, join(root, "only-bun", "bun"))
 
     const refused = await cli(["run", "--", "true"], { cwd: repo, env: noGit })
     expect(refused.code).toBe(125)
