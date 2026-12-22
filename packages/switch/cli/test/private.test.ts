@@ -1,6 +1,8 @@
 import { beforeEach, expect, test } from "bun:test"
 import { mkdirSync, readdirSync, rmSync } from "node:fs"
+import { PROGRAM } from "./support/command"
 import { useMachine } from "./support/machine"
+import { startVendor } from "./support/vendor"
 
 const m = useMachine()
 
@@ -23,6 +25,30 @@ test("--private and KYORA_SWITCH_PRIVATE=1 hide the email and org for one comman
   expect(json.out).not.toContain("alice")
   expect(JSON.parse(json.out)[0].identity).toEqual({ account: "•••", plan: "max" })
   expect((await list()).out).toContain("alice@example.com")
+})
+
+test("usage hides a name, an email, the org or an account id a vendor puts in its own words, for people and in --json", async () => {
+  const id = "123e4567-e89b-12d3-a456-426614174000"
+  const vendor = startVendor(({ path }) => Response.json(path === "/claude" ? { limits: [{ kind: `Acme Inc for Alice Adams, alice@example.com, acct ${id} bob@corp.io`, percent: 60 }] } : null))
+  try {
+    m.env.KYORA_CLAUDE_USAGE_URL = `${vendor.url}/claude`
+    m.env.KYORA_MUSE_USAGE_URL = vendor.url
+    m.putSlot("claude", "work", { account: "alice@example.com", name: "Alice Adams", org: "Acme Inc", plan: "max" }, { "credentials.json": { claudeAiOauth: { accessToken: "fake-access" } } })
+    m.putSlot("muse", "work", { account: "alice@example.com", plan: "pro" }, { "auth.json": { providers: { meta: { mechanism: "oauth", access_token: "fake-access" } } } }, { teamId: id })
+    const shown = async (...flags: string[]) => ({
+      lines: [await m.run("claude", "usage", ...flags), await m.run("muse", "usage", ...flags)].map((run) => run.out.split("\n")[1]!.trim()),
+      json: JSON.parse((await m.run("usage", "--json", ...flags)).out) as Record<string, { quota: object | null; unavailable?: string }[]>,
+    })
+    const hint = (team: string) => `dev.meta.ai returned no usage for team ${team}; fix it with \`${PROGRAM} muse team work <teamId>\` or clear it with \`${PROGRAM} muse team work unset\``
+    for (const [flags, label, team] of [[["--private"], "••• for •••, •••, acct ••• •••", "•••"], [[], `Acme Inc for Alice Adams, alice@example.com, acct ${id} bob@corp.io`, id]] as const) {
+      const { lines, json } = await shown(...flags)
+      expect(lines).toEqual([`40% left   ${label} 60% used`, hint(team)])
+      expect(json.claude![0]!.quota).toEqual({ remainingPct: 40, detail: `${label} 60% used`, windows: [{ label, usedPct: 60, active: false }] })
+      expect(json.muse![0]).toMatchObject({ quota: null, unavailable: hint(team) })
+    }
+  } finally {
+    vendor.stop()
+  }
 })
 
 test("`private on` persists (0600 settings), --reveal shows once, `private off` restores the old output exactly", async () => {
