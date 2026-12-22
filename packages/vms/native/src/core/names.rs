@@ -130,7 +130,7 @@ pub fn resolve_listed<'a>(sandboxes: &'a [Value], input: &str) -> Result<&'a Val
 }
 
 /// the id of the sandbox a request answered with; another request made without one would go to another path
-fn known_id(action: &str, sandbox: &Value) -> Result<String> {
+pub fn known_id(action: &str, sandbox: &Value) -> Result<String> {
     let id = id_of(sandbox);
     if id.is_empty() {
         let message = format!("{action}: the answer could not be read (no id)");
