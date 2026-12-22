@@ -16,6 +16,7 @@ include = ["src/**", "README.md", "LICENSE", "NOTICE"]
 # for the kyora cli; these may change in any release
 [features]
 cli = []
+terminal = ["dep:tokio-tungstenite"]
 transfer = ["dep:tempfile"]
 zstd = ["dep:zstd"]
 
@@ -32,6 +33,7 @@ serde_json.workspace = true
 tar = { version = "0.4", default-features = false }
 tempfile = { version = "3", optional = true }
 tokio.workspace = true
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
 tokio-util.workspace = true
 uuid.workspace = true
 zstd = { version = "0.13", default-features = false, optional = true }
