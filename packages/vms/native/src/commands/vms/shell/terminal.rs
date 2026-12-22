@@ -36,7 +36,8 @@ pub enum Input {
     Signal(i32),
 }
 
-/// This terminal in raw mode, with what is typed. Dropped, its modes are what they were.
+/// This terminal in raw mode, with what is typed. Dropped, its modes are what they were, and a Ctrl-Z typed late takes
+/// effect: whatever else is to be put back comes before.
 pub struct Raw {
     /// dropped first: what is typed once the modes are back is the next program's
     #[cfg(unix)]
@@ -162,7 +163,14 @@ impl Modes {
 #[cfg(unix)]
 impl Drop for Modes {
     fn drop(&mut self) {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
         let _ = crossterm::terminal::disable_raw_mode();
+        // macOS leaves a mark on the modes here, until someone asks whether input is waiting
+        let at_once = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let _ = poll(&mut [PollFd::new(&stdin(), PollFlags::IN)], Some(&at_once));
     }
 }
 

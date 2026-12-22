@@ -1,5 +1,6 @@
 use crate::commands::vms::sandbox::{padded, plain};
 use crate::core::units::{fixed, json_number, parse_time};
+use kyora_switch::json::number;
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -593,7 +594,7 @@ impl State {
             label(&self.account),
             label(self.region.as_deref().unwrap_or("all")),
             rows.len(),
-            json_number(sum("vcpus")),
+            number(sum("vcpus")),
             memory(Some(sum("memoryMb"))),
             updated(&rows, self.now)
         )];

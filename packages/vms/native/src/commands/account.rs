@@ -4,6 +4,7 @@ use crate::core::client::{Api, ApiError, Kind, SHORT, api_error, encode, is_live
 use crate::core::config::{Config, DEFAULT_URL, check_url, dashboard_origin, is_cloud, origin_of};
 use crate::core::credentials::{Login, active, login_origins, orgs, text, tokens_of};
 use crate::core::output::{Error, Result, note, print_json, println};
+use kyora_switch::json::number;
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
@@ -215,7 +216,7 @@ pub async fn login(ctx: &Ctx) -> Result<i32> {
     note(format_args!(
         "and check that it shows the code {} (good for {} min)",
         start.user_code,
-        (start.expires_in / 60.0).round().max(1.0)
+        number((start.expires_in / 60.0).round().max(1.0))
     ));
     note(if browser::open(&start.verify_url) {
         "opened it in your browser; waiting for you to approve…"
