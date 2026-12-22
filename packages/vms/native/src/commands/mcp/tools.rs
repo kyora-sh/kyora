@@ -1,6 +1,6 @@
 //! what the tools share: their list, the context of a call and its arguments
 
-use super::{account, deploys, domains};
+use super::{account, deploys, domains, machines, pages, storage};
 use crate::commands::vms::sandbox::top_rows;
 use crate::core::client::{Api, until_cancelled};
 use crate::core::config::{self, Config, env};
@@ -9,9 +9,13 @@ use crate::core::output::{Error, Result};
 use crate::core::redact::remember;
 use crate::core::units::parse_seconds;
 use serde_json::{Map, Value, json};
+use std::convert::Infallible;
+use std::fmt::{self, Display, Formatter};
+use std::future::pending;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 /// what tools/list answers, and what the arguments are checked against
@@ -24,6 +28,15 @@ pub enum Refusal {
     /// arguments the schema let through that still make no sense, which the client hears as invalid params
     Input(String),
     Failed(Error),
+}
+
+impl Display for Refusal {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input(problem) => f.write_str(problem),
+            Self::Failed(error) => error.fmt(f),
+        }
+    }
 }
 
 impl From<Error> for Refusal {
@@ -72,6 +85,31 @@ impl Context {
         })
     }
 
+    /// Ends `work` with the call, or when it takes longer than `limit`. It gets a token of its own for that, so that it can still clean up
+    /// after itself.
+    pub async fn within<T>(
+        &self,
+        limit: Duration,
+        work: impl AsyncFnOnce(CancellationToken) -> Answer<T>,
+    ) -> Answer<T> {
+        let token = self.cancel.child_token();
+        let timer = async {
+            sleep(limit).await;
+            token.cancel();
+            pending::<Infallible>().await
+        };
+        let done = tokio::select! {
+            done = work(token.clone()) => done,
+            never = timer => match never {},
+        };
+        match done {
+            Err(Refusal::Failed(Error::Interrupted)) if !self.cancel.is_cancelled() => {
+                Err(Error::failed("The operation timed out.").into())
+            }
+            done => done,
+        }
+    }
+
     /// ends a cancelled call before it goes on to its next step
     pub fn go_on(&self) -> Result<()> {
         if self.cancel.is_cancelled() {
@@ -91,6 +129,10 @@ impl From<Map<String, Value>> for Args {
 }
 
 impl Args {
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
     pub fn value(&self, name: &str) -> Value {
         self.0.get(name).cloned().unwrap_or_default()
     }
@@ -122,7 +164,7 @@ impl Args {
 }
 
 /// `none`, or a duration, in seconds
-fn lifetime(text: &str, name: &str) -> Result<u64> {
+pub fn lifetime(text: &str, name: &str) -> Result<u64> {
     if text == "none" {
         Ok(0)
     } else {
@@ -182,7 +224,22 @@ pub async fn run(name: &str, args: &Args, context: &Context) -> Answer {
         "expose" => domains::expose(args, context).await,
         "ports_list" => domains::ports(args, api).await,
         "unexpose" => domains::unexpose(args, context).await,
-        name => Err(Error::not_native(name).into()),
+        "vms_create" => machines::create(args, context).await,
+        "vms_exec" => machines::exec(args, context).await,
+        "vms_run" => machines::run(args, context).await,
+        "vms_push" => machines::push(args, context).await,
+        "vms_pull" => machines::pull(args, context).await,
+        "storage_buckets" => storage::buckets(context).await,
+        "storage_ls" => storage::list(args, context).await,
+        "storage_put" => storage::put(args, context).await,
+        "storage_get" => storage::get(args, context).await,
+        "storage_rm" => storage::remove(args, context).await,
+        "storage_presign" => storage::presign(args, context).await,
+        "publish" => pages::publish(args, context).await,
+        "pages_list" => pages::list(context).await,
+        "pages_delete" => pages::delete(args, context).await,
+        "pages_login_url" => pages::login_url(args, context).await,
+        name => Err(Error::failed(format!("no tool {name}")).into()),
     }
 }
 

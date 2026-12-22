@@ -185,10 +185,6 @@ impl Error {
         Self::Failed(message.into())
     }
 
-    pub fn not_native(command: &str) -> Self {
-        Self::Failed(format!("{command} is not in this native build yet"))
-    }
-
     pub fn api(&self) -> Option<&ApiError> {
         match self {
             Self::Api(error) => Some(error),
