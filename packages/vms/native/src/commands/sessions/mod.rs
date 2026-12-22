@@ -7,7 +7,6 @@ mod creds;
 mod git;
 mod instructions;
 mod jsonl;
-mod link;
 mod mcp;
 mod paths;
 mod pull;

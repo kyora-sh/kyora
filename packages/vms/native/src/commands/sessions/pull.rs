@@ -4,13 +4,13 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::agents::{Agent, Conversation, Copy, Staged, exists, read_text, restore, sha256};
-use super::link::transfer;
 use super::paths::{dirname, join};
 use super::remote::{CONTROL_DIR, RemoteState, STATUS_DIR, export_dir, is_whole};
 use super::state::{self, State};
 use super::temp::TempDir;
 use super::up::push_files;
 use super::{cloud, git, iso};
+use crate::commands::vms::transfer::{self, PullOptions};
 use crate::core::client::{Api, Kind};
 use crate::core::output::{Error, FAILED, Result, note, print_json, println};
 use crate::core::units::now_ms;
@@ -38,7 +38,7 @@ struct Fetched {
 /// None when the sandbox, or the path, is gone
 async fn fetch_dir(api: &Api, sandbox: &str, path: &str) -> Result<Option<Fetched>> {
     let tmp = TempDir::new("kyora-session-pull-")?;
-    match transfer::pull(api, sandbox, path, tmp.path()).await {
+    match transfer::pull(api, sandbox, path, tmp.path(), &PullOptions::default()).await {
         Ok(_) => Ok(Some(Fetched {
             dir: tmp.join(path),
             _tmp: tmp,

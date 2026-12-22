@@ -226,6 +226,8 @@ mod tests {
             ("CHECKPOINT_EVERY_S", "600"),
             ("CHECKPOINT_MIN_S", "60"),
             ("CHECKPOINT_MAX_BYTES", "90000000"),
+            ("EXPORT_KEEP_S", "300"),
+            ("EXPORT_KEEP_MAX", "6"),
             ("DEFAULT_PERMISSION_MODE", super::super::up::PERMISSION_MODE),
         ];
         constants.iter().fold(out, |text, (name, value)| {

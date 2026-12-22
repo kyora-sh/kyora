@@ -4,12 +4,12 @@ use serde_json::{Value, json};
 
 use super::agents::{Agent, Conversation, Launch, Staged, session_root, sha256, write_atomic};
 use super::attach::{last_lines, start_detached};
-use super::link::transfer::{self, UploadOptions, history};
 use super::paths::{PathMap, REMOTE_HOME, REMOTE_WORK, basename, is_mountable};
 use super::state::{self, State};
 use super::temp::TempDir;
 use super::{absolute, cloud, git, iso, remote, slots};
 use crate::commands::vms::stream;
+use crate::commands::vms::transfer::{self, UploadOptions, history};
 use crate::core::client::{Api, Kind};
 use crate::core::config::{DEFAULT_URL, origin_of};
 use crate::core::interrupt::Interrupt;
@@ -134,7 +134,7 @@ pub async fn push_files(
     }
     let listing = transfer::list_files(tmp.path(), false).await?;
     let token = interrupt.map(Interrupt::token);
-    transfer::push(api, id, &listing, dest, &UploadOptions::default(), token).await?;
+    transfer::push(api, id, &listing, dest, &UploadOptions::default(), token, None).await?;
     Ok(())
 }
 
@@ -466,7 +466,7 @@ impl Trip<'_> {
         };
         let history = history::prepare(dir, &mut listing, &options, token).await?;
         let upload = UploadOptions::default();
-        transfer::push(api, id, &listing, REMOTE_WORK, &upload, token).await?;
+        transfer::push(api, id, &listing, REMOTE_WORK, &upload, token, None).await?;
         history::install(api, id, &history, REMOTE_WORK, token).await?;
         Ok(())
     }
