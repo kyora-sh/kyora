@@ -21,6 +21,7 @@ test/login-hosts.test.ts
 test/macos.test.ts
 test/multipart.test.ts
 test/networks.test.ts
+test/numbers.test.ts
 test/orgs.test.ts
 test/output-exit.test.ts
 test/ports.test.ts

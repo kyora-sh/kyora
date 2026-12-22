@@ -10,7 +10,7 @@ use super::jsonl::lenient;
 use crate::commands::vms::stream::{self, Command, Lines, Offsets};
 use crate::core::client::{Api, detail, pause};
 use crate::core::output::{Error, Result, note, print};
-use crate::core::units::{base64_decoded, fixed};
+use crate::core::units::{base64_decoded, fixed, plain};
 
 /// a response's events, one JSON object a line
 struct Events {
@@ -191,7 +191,7 @@ fn render(line: &str) -> Option<String> {
                 how => how.unwrap_or("ended"),
             };
             let turns = match &event["num_turns"] {
-                Value::Number(turns) => format!(" · {turns} turns"),
+                turns @ Value::Number(_) => format!(" · {} turns", plain(turns)),
                 _ => String::new(),
             };
             let cost = event["total_cost_usd"]

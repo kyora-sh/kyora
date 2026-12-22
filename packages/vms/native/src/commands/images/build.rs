@@ -9,7 +9,8 @@ use crate::core::client::{Api, SHORT};
 use crate::core::names::id_of;
 use crate::core::output::{Error, FAILED, Result, note};
 use crate::core::sandboxes::CreateOptions;
-use crate::core::units::{format_bytes, format_duration, json_number};
+use crate::core::units::{format_bytes, format_duration, json_number, plain};
+use kyora_switch::json::{number, stringify};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -309,8 +310,8 @@ impl Build<'_> {
             place
                 .map(|place| format!(" in {place}"))
                 .unwrap_or_default(),
-            build.vcpus,
-            build.memory_mb / 1024.0,
+            plain(&build.vcpus),
+            number(build.memory_mb / 1024.0),
             build.disk_gb,
             build.network
         ));
@@ -469,7 +470,7 @@ fn stage(spec: &Spec, dir: &Path) -> Result<(), Failure> {
     for (path, mode, text) in BUILDER {
         write(&dir.join(path), text, *mode)?;
     }
-    let compiled = serde_json::to_string_pretty(&spec.compiled).unwrap_or_default();
+    let compiled = stringify(&spec.compiled, 2);
     write(&dir.join("spec.json"), &format!("{compiled}\n"), 0o644)?;
     let list: String = (spec.files.iter().enumerate())
         .map(|(at, file)| format!("{at} {} {}\n", file.mode, file.path))
@@ -563,7 +564,9 @@ fn render(line: &str) -> Line {
     }
     let phase = record["phase"].as_str().unwrap_or("build");
     let step = Some(&record["step"]).filter(|step| step.is_number());
-    let step = step.map(|step| format!(" {step}")).unwrap_or_default();
+    let step = step
+        .map(|step| format!(" {}", plain(step)))
+        .unwrap_or_default();
     Line::Text(format!("[{phase}{step}] {data}"))
 }
 
