@@ -9,16 +9,16 @@ mod tar;
 mod windows_names;
 
 pub use fs::failed as file_error;
-pub use pack::list_files;
+pub use pack::{Listing, list_files};
 pub use pull::{PullOptions, Pulled, pull};
 pub use push::{UploadOptions, push};
-#[expect(unused_imports, reason = "for run, sessions and mcp")]
+pub use sdk::is_transient;
+#[expect(unused_imports, reason = "for sessions and mcp")]
 pub use {
     extract::Check,
-    pack::{Git, GitOptions, Listing, git},
+    pack::{Git, GitOptions, git},
     pull::extract_tar,
     push::Pushed,
-    sdk::is_transient,
 };
 
 use super::exec::{WORK, remote_path};
