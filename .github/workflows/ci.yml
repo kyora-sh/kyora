@@ -176,12 +176,15 @@ jobs:
         run: bun test $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
 
   cli-native-windows:
-    name: cli-native-windows (${{ matrix.suite }})
+    name: cli-native-windows (${{ matrix.suite }} ${{ matrix.shard }})
     needs: native-build
     strategy:
       fail-fast: false
       matrix:
-        suite: [vms, switch]
+        include:
+          - { suite: vms, shard: 1/2 }
+          - { suite: vms, shard: 2/2 }
+          - { suite: switch, shard: 1/1 }
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -190,6 +193,7 @@ jobs:
     env:
       KYORA_TEST_BIN: ${{ github.workspace }}\dist\kyora.exe
       KYORA_TEST_TOOLS: ${{ github.workspace }}\dist
+      SHARD: ${{ matrix.shard }}
     steps:
       - run: git config --system core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
