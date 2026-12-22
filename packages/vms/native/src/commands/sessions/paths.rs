@@ -142,6 +142,13 @@ pub fn within(root: &str, path: &str) -> bool {
     relative(root, path).is_some()
 }
 
+/// `path` as it is spelled, without the `rel` it ends in
+pub fn without_end<'a>(path: &'a str, rel: &str) -> Option<&'a str> {
+    let (root, end) = path.split_at_checked(path.len().checked_sub(rel.len() + 1)?)?;
+    let end = end.strip_prefix(is_separator)?;
+    (end == rel || cfg!(windows) && end.replace('\\', "/") == rel).then_some(root)
+}
+
 pub fn basename(path: &str) -> &str {
     path.rsplit(is_separator).next().unwrap_or(path)
 }
@@ -185,6 +192,16 @@ mod tests {
         assert_eq!(join(dirname(file), "b"), "//host/share/me/b");
         assert_eq!(basename(file), "a.jsonl");
         assert_eq!(join(r"C:\me", "b"), "C:/me/b");
+    }
+
+    #[test]
+    fn a_path_without_its_end_keeps_its_spelling() {
+        assert_eq!(without_end("/repo/a/b", "a/b"), Some("/repo"));
+        for path in ["/repo/a/b/", "/repo/xa/b", "a/b", "b"] {
+            assert_eq!(without_end(path, "a/b"), None);
+        }
+        let windows = cfg!(windows).then_some(r"C:\repo");
+        assert_eq!(without_end(r"C:\repo\a\b", "a/b"), windows);
     }
 
     #[test]
