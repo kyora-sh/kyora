@@ -166,7 +166,7 @@ async function checkOwnHistory(top: string, options: SpawnOptions): Promise<void
       (await readdir(at, { withFileTypes: true, recursive }).catch(() => [])).filter((entry) => entry.isSymbolicLink()).map((entry) => join(entry.parentPath, entry.name))
     const outside = async (link: string) => {
       const target = await real(link)
-      return target !== null && ![gitDir, common].some((own) => target.startsWith(own + sep)) ? target : null
+      return target !== null && ![gitDir, common].some((own) => (target + sep).startsWith(own + sep)) ? target : null
     }
     for (const link of await links(dir)) {
       const name = link.slice(dir.length + 1).toLowerCase()

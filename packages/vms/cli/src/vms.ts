@@ -529,7 +529,7 @@ function historyOptions(values: Values): HistoryOptions | null {
   const options: HistoryOptions = { maxBytes: gitMax() }
   if (depth !== undefined) options.depth = positiveInt(depth, "--git-depth")
   if (base !== undefined) {
-    if (!base.trim() || base.startsWith("-")) usage(`--git-base takes a commit or ref, such as origin/main, not ${JSON.stringify(base)}`)
+    if (!base.trim() || base.trim().startsWith("-")) usage(`--git-base takes a commit or ref, such as origin/main, not ${JSON.stringify(base)}`)
     options.base = base.trim()
   }
   return options

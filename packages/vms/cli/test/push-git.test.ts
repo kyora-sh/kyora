@@ -237,6 +237,11 @@ describe("what --git reads", () => {
     expect(events.filter((event) => event.type === "stdout")).toEqual([])
   })
 
+  test("a --git-base is a commit or a ref, never an option", async () => {
+    const repo = await repoOf("base", { "a.txt": "a\n" })
+    for (const base of ["--all", " --all", " "]) expect(await refused(repo, [`--git-base=${base}`])).toContain("--git-base takes a commit or ref")
+  })
+
   test("an origin that names no server is left out", async () => {
     const repo = await makeHistoryRepo(root)
     for (const [url, origin] of [["-x:repo", ""], ["C:/src/repo", ""], ["git@example.com:a/b.git?token=1#x", "git@example.com:a/b.git"]] as const) {
