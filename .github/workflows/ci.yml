@@ -186,7 +186,7 @@ jobs:
           path: packages
       - name: Install from the local files
         run: |
-          npm install -g --offline --prefix "$RUNNER_TEMP/npm" packages/kyora-[0-9]*.tgz packages/kyora-sh-cli-linux-x64-*.tgz
+          npm install -g --offline --prefix "$RUNNER_TEMP/npm" ./packages/kyora-[0-9]*.tgz ./packages/kyora-sh-cli-linux-x64-*.tgz
           bin="$RUNNER_TEMP/npm/bin/kyora"
           [ "${{ matrix.command }}" = installed ] || bin=$(readlink -f "$bin")
           echo "KYORA_TEST_BIN=$bin" >> "$GITHUB_ENV"

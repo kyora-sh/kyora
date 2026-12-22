@@ -126,10 +126,12 @@ describe.skipIf(!packages || process.platform === "win32")("the npm package", ()
 })
 
 describe.skipIf(!packages || process.platform !== "win32")("the npm package on Windows", () => {
-  test("runs from Git Bash through its header, and under Node", async () => {
-    const root = await tempDir("npm")
+  test("runs from Git Bash and under Node, but not from cmd or PowerShell", async () => {
+    const root = await realpath(await tempDir("npm"))
     const registry = await startRegistry(packages!, join(root, "registry"))
-    const env = { ...process.env, NPM_CONFIG_REGISTRY: registry.url, NPM_CONFIG_PREFIX: join(root, "npm"), NPM_CONFIG_CACHE: join(root, "cache") }
+    // names count in any case here, and the runner sets some of its own
+    const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^npm_config_/i.test(name)))
+    const env = { ...inherited, NPM_CONFIG_REGISTRY: registry.url, NPM_CONFIG_PREFIX: join(root, "npm"), NPM_CONFIG_CACHE: join(root, "cache") }
     const run = async (cmd: string[]) => {
       const child = Bun.spawn(cmd, { cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
       const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
@@ -142,6 +144,12 @@ describe.skipIf(!packages || process.platform !== "win32")("the npm package on W
       for (const cmd of [["C:/Program Files/Git/bin/bash.exe", `${prefix}/kyora`], ["C:/Program Files/Git/bin/bash.exe", `${prefix}/kyora-vms`], ["node", `${prefix}/node_modules/kyora/dist/kyora.js`]]) {
         expect(await run([...cmd, "--version"])).toEqual({ code: 0, stdout: `${version}\n`, stderr: "" })
         expect((await run([...cmd, "no-such"])).code).toBe(125)
+      }
+      // npm's wrappers for these two start /bin/sh, so Windows is pointed to install.ps1
+      for (const cmd of [["cmd", "/c", join(root, "npm", "kyora.cmd")], ["pwsh", "-NoProfile", "-File", join(root, "npm", "kyora.ps1")]]) {
+        const { code, stdout, stderr } = await run([...cmd, "--version"])
+        expect({ failed: code !== 0, stdout }, stderr).toEqual({ failed: true, stdout: "" })
+        expect(stderr).toMatch(/cannot find the path|\/bin\/sh/)
       }
     } finally {
       await registry.stop()
