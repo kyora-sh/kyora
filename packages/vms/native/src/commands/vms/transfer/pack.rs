@@ -2,7 +2,7 @@ use super::fs::{self, failed};
 use super::tar::{self, Header, Kind};
 use super::windows_names::WindowsNames;
 use crate::core::output::{Error, Result};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -43,6 +43,8 @@ pub struct Entry {
     /// a regular file's size, 0 for anything else
     pub size: u64,
     pub mtime: i64,
+    /// a symlink's target, and whether that is outside the upload
+    link: Option<(String, bool)>,
     /// the file's device and inode
     id: (u64, u64),
     /// fails the upload when another file is at the path by the time it is packed
@@ -59,6 +61,7 @@ impl Entry {
             mode: mode(stats),
             size: if kind == Kind::File { stats.len() } else { 0 },
             mtime: mtime(stats),
+            link: None,
             id: id(stats),
             verify_identity: false,
         }
@@ -170,6 +173,7 @@ fn mtime(stats: &Metadata) -> i64 {
 #[derive(Debug, Default)]
 pub struct Git {
     pub ok: bool,
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -182,7 +186,12 @@ pub struct GitOptions<'a> {
     pub stdin: Option<&'a str>,
 }
 
-/// git with the user's config but never their fsmonitor; it is killed when dropped
+/// what keeps git to the objects and refs a repository holds: it has no transport, and fetches no object that is missing
+pub const LOCAL_ONLY: [(&str, &str); 2] =
+    [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "none")];
+
+/// Git with the user's config but never their fsmonitor, on what the repository holds: it has no transport, and fetches no
+/// object that is missing. It is killed when dropped.
 pub fn git_command(args: &[&str], cwd: &Path, home: Option<&Path>) -> Command {
     let mut command = Command::new("git");
     if let Some(home) = home {
@@ -205,6 +214,7 @@ pub fn git_command(args: &[&str], cwd: &Path, home: Option<&Path>) -> Command {
         // no index.lock from the refresh ls-files does, so the user's own git is never blocked
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(LOCAL_ONLY)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -234,6 +244,7 @@ pub async fn git(args: &[&str], cwd: &Path, options: GitOptions<'_>) -> Result<G
         }
         io::Result::Ok(Git {
             ok: output.status.success(),
+            code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         })
@@ -250,6 +261,16 @@ pub async fn git(args: &[&str], cwd: &Path, options: GitOptions<'_>) -> Result<G
         stderr: format!("spawn git {}", fs::code(&error)),
         ..Git::default()
     }))
+}
+
+/// what to do about a git failure in a partial clone, which may lack the objects it needed; empty in any other repo
+pub async fn partial_clone_hint(dir: &Path, options: GitOptions<'_>) -> Result<&'static str> {
+    let args = ["config", "--get-regexp", r"^remote\..*\.promisor$"];
+    Ok(if git(&args, dir, options).await?.ok {
+        "; this is a partial clone, get the objects it lacks with git fetch --refetch --no-filter"
+    } else {
+        ""
+    })
 }
 
 fn exists(path: &Path) -> bool {
@@ -289,45 +310,201 @@ async fn pack_mode(dir: &Path, use_git: bool) -> Result<Mode> {
     )))
 }
 
+/// A path git itself never puts in an index: one that leaves the directory, or is in a .git. Windows has more names for
+/// those: it drops dots and spaces at the end, and has short ones.
+fn unusable(path: &str, windows: bool) -> bool {
+    if windows && path.contains(['\\', ':']) {
+        return true;
+    }
+    path.split('/').any(|part| {
+        let part = part.to_ascii_lowercase();
+        if !windows {
+            return matches!(&*part, "" | "." | ".." | ".git");
+        }
+        let name = part.trim_end_matches(['.', ' ']);
+        let short = name.split_once('~').is_some_and(|(stem, count)| {
+            let hash = stem.strip_prefix("gi").unwrap_or_default();
+            let hashed = hash.len() == 4 && hash.bytes().all(|c| c.is_ascii_hexdigit());
+            let counted = !count.is_empty() && count.bytes().all(|c| c.is_ascii_digit());
+            counted && (stem == "git" || hashed)
+        });
+        matches!(name, "" | ".git") || short
+    })
+}
+
+/// whether every directory above `path` in `dir` is one itself, not a link to one; `known` keeps what was looked up
+fn in_directory(dir: &Path, path: &str, known: &mut HashMap<String, bool>) -> bool {
+    let Some((parent, _)) = path.rsplit_once('/') else {
+        return true;
+    };
+    if let Some(real) = known.get(parent) {
+        return *real;
+    }
+    let real = path.match_indices('/').all(|(end, _)| {
+        let above = &path[..end];
+        known.get(above).copied().unwrap_or_else(|| {
+            let stats = std::fs::symlink_metadata(dir.join(above));
+            let real = stats.is_ok_and(|stats| stats.is_dir());
+            known.insert(above.to_owned(), real);
+            real
+        })
+    });
+    known.insert(parent.to_owned(), real);
+    real
+}
+
+struct Repo {
+    dir: PathBuf,
+    prefix: String,
+    /// the repo around it, by its place in the list
+    outer: Option<usize>,
+    /// it, or a repo it is in, when untracked there, and the place of the repo that has it so
+    untracked: Option<(String, usize)>,
+}
+
 /// Tracked plus untracked-but-not-ignored files, exactly what `git status` would consider part of the worktree. Submodules
-/// and nested repos show up as a single directory entry, so those are listed with their own git.
+/// and nested repos show up as a single directory entry, so those are listed with their own git; what is untracked there is
+/// held to the ignore rules of the repos around it as well.
 fn git_entries(dir: &Path, runtime: &Handle) -> Result<Vec<Entry>> {
+    const LIST: [&str; 6] = [
+        "ls-files",
+        "-z",
+        "-t",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ];
     let mut entries = Vec::new();
-    let mut repos = vec![(dir.to_owned(), String::new())];
-    while let Some((dir, prefix)) = repos.pop() {
-        const LIST: [&str; 5] = [
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ];
+    // each with what is untracked, the file or a repo it is in, and the repo that has it so
+    let mut untracked: Vec<(Entry, String, usize)> = Vec::new();
+    let mut repos = vec![Repo {
+        dir: dir.to_owned(),
+        prefix: String::new(),
+        outer: None,
+        untracked: None,
+    }];
+    let mut at = 0;
+    while let Some(repo) = repos.get(at) {
+        let (dir, prefix, around) = (
+            repo.dir.clone(),
+            repo.prefix.clone(),
+            repo.untracked.clone(),
+        );
         let listed = runtime.block_on(git(&LIST, &dir, GitOptions::default()))?;
         if !listed.ok {
-            return Err(Error::failed(format!(
-                "git ls-files failed in {}: {}",
-                dir.display(),
-                listed.stderr
-            )));
+            return Err(git_failed("ls-files", &dir, &listed, runtime));
         }
-        let mut seen = HashSet::new();
-        for path in listed.stdout.split('\0') {
+        let (mut seen, mut known) = (HashSet::new(), HashMap::new());
+        for listed in listed.stdout.split('\0') {
+            // `H path`, or `? path` for an untracked one
+            let Some((tag, path)) = listed.split_once(' ') else {
+                continue;
+            };
             let path = path.trim_end_matches('/');
             if path.is_empty() || !seen.insert(path) {
+                continue;
+            }
+            if tag != "?" && unusable(path, cfg!(windows)) {
+                return Err(Error::failed(format!(
+                    "{}: git's index names {}, which is no path for a file in it; nothing was uploaded",
+                    dir.display(),
+                    serde_json::Value::from(path)
+                )));
+            }
+            // behind a symlink that took a directory's place it is deleted, as git status says
+            if !in_directory(&dir, path, &mut known) {
                 continue;
             }
             // gone from the worktree but still in the index
             let Ok(entry) = Entry::read(format!("{prefix}{path}"), dir.join(path)) else {
                 continue;
             };
+            let place = if tag == "?" {
+                Some((entry.rel.clone(), at))
+            } else {
+                around.clone()
+            };
             if entry.kind == Kind::Dir && exists(&entry.abs.join(".git")) {
-                repos.push((entry.abs, format!("{}/", entry.rel)));
+                repos.push(Repo {
+                    dir: entry.abs,
+                    prefix: format!("{}/", entry.rel),
+                    outer: Some(at),
+                    untracked: place,
+                });
+            } else if let Some((path, repo)) = place {
+                untracked.push((entry, path, repo));
             } else {
                 entries.push(entry);
             }
         }
+        at += 1;
     }
+
+    let mut asked = vec![BTreeSet::new(); repos.len()];
+    for (_, path, repo) in &untracked {
+        let mut outer = repos[*repo].outer;
+        while let Some(at) = outer {
+            asked[at].insert(&path[repos[at].prefix.len()..]);
+            outer = repos[at].outer;
+        }
+    }
+    let mut ignored = HashSet::new();
+    for (repo, paths) in repos.iter().zip(&asked) {
+        if paths.is_empty() {
+            continue;
+        }
+        // `./`, so that a name such as `:x` is not read as pathspec magic
+        let paths: String = paths.iter().flat_map(|path| ["./", path, "\0"]).collect();
+        let options = GitOptions {
+            stdin: Some(&paths),
+            ..GitOptions::default()
+        };
+        let args = ["check-ignore", "--no-index", "-z", "--stdin"];
+        let found = runtime.block_on(git(&args, &repo.dir, options))?;
+        // 1 is for none of them
+        if !found.ok && found.code != Some(1) {
+            return Err(git_failed("check-ignore", &repo.dir, &found, runtime));
+        }
+        let paths = found.stdout.split('\0');
+        let paths = paths.filter_map(|path| path.strip_prefix("./"));
+        ignored.extend(paths.map(|path| format!("{}{path}", repo.prefix)));
+    }
+    untracked.retain(|(_, path, _)| !ignored.contains(path));
+    entries.extend(untracked.into_iter().map(|(entry, ..)| entry));
     Ok(entries)
+}
+
+fn git_failed(command: &str, dir: &Path, done: &Git, runtime: &Handle) -> Error {
+    match runtime.block_on(partial_clone_hint(dir, GitOptions::default())) {
+        Ok(hint) => Error::failed(format!(
+            "git {command} failed in {}: {}{hint}",
+            dir.display(),
+            done.stderr
+        )),
+        Err(error) => error,
+    }
+}
+
+/// where the symlinks lead, each through the others
+fn read_links(entries: &mut [Entry]) {
+    let links: HashMap<String, String> = entries
+        .iter()
+        .filter(|entry| entry.kind == Kind::Symlink)
+        .filter_map(|entry| {
+            let target = std::fs::read_link(&entry.abs).ok()?;
+            let mut target = target.to_string_lossy().into_owned();
+            if cfg!(windows) {
+                target = target.replace('\\', "/");
+            }
+            Some((entry.rel.clone(), target))
+        })
+        .collect();
+    for entry in entries {
+        entry.link = links.get(&entry.rel).map(|target| {
+            let outside = fs::link_leads_out(&entry.rel, target, &links);
+            (target.clone(), outside)
+        });
+    }
 }
 
 fn walk_entries(root: &Path) -> Result<Vec<Entry>> {
@@ -363,10 +540,11 @@ pub async fn list_files(dir: &Path, git: bool) -> Result<Listing> {
     let mode = pack_mode(dir, git).await?;
     let (dir, runtime) = (dir.to_owned(), Handle::current());
     let listed = tokio::task::spawn_blocking(move || {
-        let entries = match mode {
+        let mut entries = match mode {
             Mode::Git => git_entries(&dir, &runtime),
             Mode::Walk => walk_entries(&dir),
         }?;
+        read_links(&mut entries);
         Ok(Listing::new(mode, entries))
     });
     listed
@@ -374,12 +552,15 @@ pub async fn list_files(dir: &Path, git: bool) -> Result<Listing> {
         .unwrap_or_else(|error| Err(Error::failed(error.to_string())))
 }
 
-/// a file swapped for a symlink since it was listed is not followed
+/// a file swapped for a symlink since it was listed is not followed, one swapped for a pipe not waited on
 fn open(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
     options.open(path)
 }
 
@@ -413,11 +594,10 @@ pub fn pack<'a>(
                 )?;
             }
             Kind::Symlink => {
-                let Ok(target) = std::fs::read_link(&entry.abs) else {
+                let Some((link, outside)) = &entry.link else {
                     continue;
                 };
-                let link = &*target.to_string_lossy();
-                if fs::link_escapes(&entry.rel, link) {
+                if *outside {
                     warn(format!(
                         "skipped symlink {} -> {link}: it points outside the upload",
                         entry.rel
@@ -457,6 +637,10 @@ fn pack_file(
     let stats = file.metadata()?;
     if entry.verify_identity && (!stats.is_file() || id(&stats) != entry.id) {
         return Err(io::Error::other(format!("{name} changed during upload")));
+    }
+    if !stats.is_file() {
+        warn(format!("skipped {name}: it is not a file any more"));
+        return Ok(());
     }
     let size = stats.len();
     let header = Header {
@@ -509,6 +693,50 @@ mod tests {
     async fn run_git(args: &[&str], dir: &Path) {
         let done = git(args, dir, GitOptions::default()).await.unwrap();
         assert!(done.ok, "git {args:?}: {}", done.stderr);
+    }
+
+    #[test]
+    fn the_paths_git_would_not_put_in_an_index() {
+        let everywhere = [
+            "/a",
+            "../a",
+            "a/../b",
+            "a//b",
+            "./a",
+            ".git/config",
+            "a/.GIT/b",
+        ];
+        let on_windows = [
+            "a\\b",
+            "C:/a",
+            "C:a",
+            "a/.. /b",
+            ".git./config",
+            ".git /config",
+            "GIT~1/config",
+            "GI0A1B~1/config",
+        ];
+        let fine = [
+            "a",
+            "a/b",
+            "git~notes",
+            ".gitignore",
+            ".github/a",
+            "a..b",
+            "...a/b",
+            "a/git",
+        ];
+        for windows in [true, false] {
+            for path in everywhere {
+                assert!(unusable(path, windows), "{path} {windows}");
+            }
+            for path in on_windows {
+                assert_eq!(unusable(path, windows), windows, "{path}");
+            }
+            for path in fine {
+                assert!(!unusable(path, windows), "{path} {windows}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -571,11 +799,14 @@ mod tests {
         write(root, "build.sh", "#!/bin/sh\n", 0o755);
         write(root, "big.bin", &"x".repeat(CHUNK + 700), 0o640);
         write(root, "swapped", "", 0o644);
+        write(root, "went", "", 0o644);
         symlink("build.sh", root.join("link")).unwrap();
         symlink("../../outside", root.join("escape")).unwrap();
         let listing = list_files(root, false).await.unwrap();
         std::fs::remove_file(root.join("swapped")).unwrap();
         symlink("/etc/passwd", root.join("swapped")).unwrap();
+        std::fs::remove_file(root.join("went")).unwrap();
+        std::fs::create_dir(root.join("went")).unwrap();
         let warnings = Mutex::new(Vec::new());
         let warn = |warning| warnings.lock().unwrap().push(warning);
         let mut archive = Vec::new();
@@ -584,7 +815,8 @@ mod tests {
             *warnings.lock().unwrap(),
             [
                 "skipped symlink escape -> ../../outside: it points outside the upload",
-                "skipped swapped: ELOOP"
+                "skipped swapped: ELOOP",
+                "skipped went: it is not a file any more"
             ]
         );
         let done = extract(&archive[..], &out, &mut str::to_owned, None);
