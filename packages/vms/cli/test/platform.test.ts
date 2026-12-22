@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { randomBytes } from "node:crypto"
 import { existsSync, readFileSync, statSync } from "node:fs"
-import { mkdir, rm, stat } from "node:fs/promises"
+import { mkdir, } from "node:fs/promises"
 import { join } from "node:path"
 import { type FakeVmd, KEY, MINTED, removeTree, startFakePlatform, startFakeVmd, TOKEN } from "./support/fake-vmd"
 import { baseEnv, cli, makeRepo, platformEnv, rssOf, spawnCli, tempDir, transcripts, UNDER_DENO, waitFor, WINDOWS, write } from "./support/fixtures"

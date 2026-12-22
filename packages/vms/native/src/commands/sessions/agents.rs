@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 
+use kyora_switch::plain_path;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::paths::{PathMap, basename, dirname, join, relative, within};
+use super::paths::{PathMap, basename, dirname, join, relative, within, without_end};
 use super::{claude, codex};
 use crate::core::output::{Error, Result};
 use crate::core::units::now_ms;
@@ -248,7 +249,8 @@ fn walk_into(dir: &str, prefix: &str, found: &mut Vec<String>) -> std::io::Resul
 }
 
 pub fn real(path: &str) -> Option<String> {
-    Some(fs::canonicalize(path).ok()?.to_string_lossy().into_owned())
+    let real = plain_path(fs::canonicalize(path).ok()?);
+    Some(real.to_string_lossy().into_owned())
 }
 
 /// the repo root as the agent spells it: its recorded cwd, less however deep inside the repo that was
@@ -260,7 +262,7 @@ pub fn session_root(cwd: &str, top: &str) -> Option<String> {
     }
     match relative(&real_top, &real_cwd)?.as_str() {
         "" => Some(cwd.to_owned()),
-        rel => Some(cwd.strip_suffix(rel)?.strip_suffix('/')?.to_owned()),
+        rel => without_end(cwd, rel).map(str::to_owned),
     }
 }
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach } from "bun:test"
 import { dlopen, FFIType } from "bun:ffi"
-import { closeSync, constants, openSync, rmdirSync, rmSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { closeSync, constants, openSync } from "node:fs"
+import { join } from "node:path"
 import type { Machine } from "./machine"
 import { startVendor, type Vendor } from "./vendor"
 
@@ -54,20 +54,6 @@ export function putGrokSlot(m: Machine, name: string, entries: Entries, identity
 
 export const slotFile = (m: Machine, name: string): string => m.slot("grok", name, "auth.json")
 export const slotLogin = (m: Machine, name: string): Entries => m.json(slotFile(m, name))
-
-/** takes kyora-switch's lock on the grok slots as another kyora-switch would, until the returned function is called */
-export function holdSlots(m: Machine): () => void {
-  const marker = m.write(m.slot("grok", ".switch.lock.d", `${process.pid}-0199a000-0000-7000-8000-000000000001`), "")
-  return () => {
-    rmSync(marker)
-    // from here on the directory may be the next holder's
-    try {
-      rmdirSync(dirname(marker))
-    } catch (error) {
-      if (!["ENOTEMPTY", "EEXIST", "ENOENT"].includes((error as NodeJS.ErrnoException).code!)) throw error
-    }
-  }
-}
 
 /** whether some process holds flock(2) on `path` */
 export function isLocked(path: string): boolean {
