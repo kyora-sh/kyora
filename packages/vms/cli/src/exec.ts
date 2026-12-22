@@ -2,6 +2,7 @@ import { ApiError, finalRefusal, endedInWords, errorCode, type ExecRequest, type
 import { NetworkUnavailable, NetworkWait } from "./network"
 import { pause } from "./multipart"
 import { FAILED, note, write } from "./output"
+import { anySignal } from "./signals"
 import { formatBytes, formatMs } from "./units"
 
 export interface ExitEvent {
@@ -517,7 +518,7 @@ class Relay {
  */
 function streamSignal(signal?: AbortSignal): { signal: AbortSignal; close: () => void } {
   const local = new AbortController()
-  return { signal: signal ? AbortSignal.any([signal, local.signal]) : local.signal, close: () => local.abort() }
+  return { signal: signal ? anySignal([signal, local.signal]) : local.signal, close: () => local.abort() }
 }
 
 /**
@@ -597,7 +598,7 @@ export async function runExec(
   const ended = (outcome: ExecOutcome, unnamed = false): ExecOutcome => ({ ...outcome, error: named(relay, outcome.error, unnamed) })
   const expires = options.deadline ? expiry(options.deadline.at) : null
   // every request, read and wait below ends at Ctrl-C or at the deadline; which one it was decides what follows
-  const signal = expires ? (options.signal ? AbortSignal.any([options.signal, expires.signal]) : expires.signal) : options.signal
+  const signal = expires ? (options.signal ? anySignal([options.signal, expires.signal]) : expires.signal) : options.signal
   let current = streamSignal(signal)
   relay.probe = async () => {
     const active = current.signal
@@ -669,7 +670,7 @@ export async function runExec(
           attached = await network.retry((last) => {
             if (last) return api.attach(id, execId, relay.bytes, next.signal)
             const attempt = expiry(episode!.deadline)
-            return api.attach(id, execId, relay.bytes, AbortSignal.any([next.signal, attempt.signal])).finally(attempt.clear)
+            return api.attach(id, execId, relay.bytes, anySignal([next.signal, attempt.signal])).finally(attempt.clear)
           }, next.signal, { until: options.deadline?.at, budget: episode })
           current = next
         } catch (error) {

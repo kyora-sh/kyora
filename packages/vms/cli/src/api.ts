@@ -3,6 +3,7 @@ import { version } from "../package.json"
 import { isCloudOrigin, originOf, PLATFORM_TOKEN_PREFIX, VMD_KEY_PREFIX, type Config } from "./client-config.js"
 import { formatMs } from "./units.js"
 import { notePrefix } from "./note-name.js"
+import { anySignal } from "./signals.js"
 import type { SandboxStatsResponse } from "./stats-types.js"
 import type { Deployment, DeploymentCreate, DeploymentList, DeploymentView, ProjectCreate, ProjectList, ProjectView } from "../../shared/deploys.js"
 export type { SandboxSample, SandboxStats, SandboxStatsResponse } from "./stats-types.js"
@@ -867,7 +868,7 @@ export class VmsClient {
         return await this.sendOnce(action, method, path, controller ? {
           ...options,
           timeout: options.timeout === undefined ? undefined : Math.min(options.timeout, remaining),
-          signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
+          signal: options.signal ? anySignal([options.signal, controller.signal]) : controller.signal,
         } : options)
       } catch (error) {
         if (!resetByServer(error) || attempt >= RESET_TRIES || options.signal?.aborted) throw error
@@ -910,7 +911,7 @@ export class VmsClient {
         body,
         // a redirect would carry the bearer key to wherever it points
         redirect: "manual",
-        signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
+        signal: signals.length > 0 ? anySignal(signals) : undefined,
         ...(options.fresh ? { keepalive: false } : {}),
         // Node's fetch refuses a stream body without it
         ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
