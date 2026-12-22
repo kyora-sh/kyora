@@ -15,8 +15,7 @@ const MAX_NESTED: usize = 200;
 /// the project's directories Claude Code reads from `.claude/`, as user-level ones
 const USER_SCOPE_DIRS: [&str; 4] = ["skills", "agents", "commands", "output-styles"];
 
-/// Whether a file of the repo's really is inside it, every symlink resolved: a committed symlink
-/// to ~/.ssh/id_ed25519 reads as nothing.
+/// whether a file is one of the repo's own, links resolved; any other reads as nothing
 fn is_inside(root: &str, path: &str) -> bool {
     match (real(root), real(path)) {
         (Some(root), Some(path)) => path

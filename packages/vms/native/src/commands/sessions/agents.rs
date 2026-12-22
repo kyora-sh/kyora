@@ -282,7 +282,7 @@ pub fn write_atomic(path: &str, contents: impl AsRef<[u8]>) -> Result<()> {
     Ok(())
 }
 
-/// a session id an agent made: a UUID, nothing that could walk out of its directory
+/// a session id an agent made: always a UUID
 pub fn is_session_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(at, byte)| match at {
