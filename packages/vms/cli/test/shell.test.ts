@@ -81,13 +81,17 @@ describe("kyora vms shell (the command)", () => {
       const script = `
 import os, pty, sys, termios, time, json, select, signal
 sig = getattr(signal, sys.argv[1])
+# the CLI starts once its terminal's modes are read
+go, start = os.pipe()
 pid, fd = pty.fork()
 if pid == 0:
+    os.read(go, 1)
     os.execvpe(sys.argv[2], sys.argv[2:], os.environ)
 def modes():
     attrs = termios.tcgetattr(fd)
     return {"echo": bool(attrs[3] & termios.ECHO), "icanon": bool(attrs[3] & termios.ICANON), "isig": bool(attrs[3] & termios.ISIG), "opost": bool(attrs[1] & termios.OPOST)}
 before = modes()
+os.write(start, b"1")
 seen = b""
 raw = None
 sent = None
@@ -144,13 +148,17 @@ print(json.dumps({"before": before, "raw": raw, "after": modes(), "exit": exited
       // python's pty: the CLI on a terminal of its own; the script reports that terminal's modes before and after
       const script = `
 import os, pty, sys, termios, time, json, select
+# the CLI starts once its terminal's modes are read
+go, start = os.pipe()
 pid, fd = pty.fork()
 if pid == 0:
+    os.read(go, 1)
     os.execvpe(sys.argv[1], sys.argv[1:], os.environ)
 def modes():
     attrs = termios.tcgetattr(fd)
     return {"echo": bool(attrs[3] & termios.ECHO), "icanon": bool(attrs[3] & termios.ICANON), "isig": bool(attrs[3] & termios.ISIG), "opost": bool(attrs[1] & termios.OPOST), "icrnl": bool(attrs[0] & termios.ICRNL)}
 before = modes()
+os.write(start, b"1")
 seen = b""
 deadline = time.time() + 15
 raw = None
