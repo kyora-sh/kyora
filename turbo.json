@@ -11,6 +11,11 @@
     "test": {
       "dependsOn": ["^build"],
       "outputs": []
+    },
+    "kyora-switch#test": {
+      "dependsOn": ["^build"],
+      "passThroughEnv": ["TMPDIR"],
+      "outputs": []
     }
   }
 }
