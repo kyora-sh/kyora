@@ -1,3 +1,4 @@
+import { join } from "node:path"
 import { afterEach, beforeEach } from "bun:test"
 import type { Machine } from "./machine"
 import { startVendor, type Vendor } from "./vendor"
@@ -16,8 +17,8 @@ export const credentials = (refresh: string, expiresAt: number): string =>
 /** the account slice of .claude.json, as a slot's account.json holds it */
 export const account = (email: string): string => `${JSON.stringify({ oauthAccount: { emailAddress: email } }, null, 2)}\n`
 
-export const liveCredentials = (m: Machine): string => `${m.env.CLAUDE_CONFIG_DIR}/.credentials.json`
-export const claudeConfig = (m: Machine): string => `${m.env.CLAUDE_CONFIG_DIR}/.claude.json`
+export const liveCredentials = (m: Machine): string => join(m.env.CLAUDE_CONFIG_DIR!, ".credentials.json")
+export const claudeConfig = (m: Machine): string => join(m.env.CLAUDE_CONFIG_DIR!, ".claude.json")
 
 export function logIntoClaude(m: Machine, email: string, refresh: string, expiresAt = inAnHour()): void {
   m.write(liveCredentials(m), credentials(refresh, expiresAt), 0o600)

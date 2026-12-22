@@ -7,6 +7,9 @@ import { useMachine } from "./support/machine"
 
 const m = useMachine()
 
+/** what a change leaves beside the slots: the file it held flock(2) on, which Windows does not have */
+const LOCK_FILE = process.platform === "win32" ? [] : [".switch.lock"]
+
 const listed = async (provider = "codex") => JSON.parse((await m.run(provider, "list", "--json")).out) as Record<string, unknown>[]
 
 test("slots live under KYORA_SWITCH_DIR, else ~/.kyora/switch", async () => {
@@ -68,7 +71,7 @@ test("a long slot name saves twice and leaves nothing beside it", async () => {
     expect((await m.run("codex", "save", name)).code).toBe(0)
     expect(codexTokens(m, name).refresh_token).toBe(refresh)
   }
-  expect(readdirSync(m.slot("codex")).sort()).toEqual([".switch.lock", name])
+  expect(readdirSync(m.slot("codex")).sort()).toEqual([...LOCK_FILE, name])
 })
 
 test.skipIf(process.getuid?.() === 0)("a save into a slot that cannot be written fails, leaving it as it was and nothing beside it", async () => {
@@ -193,12 +196,12 @@ test("a change waits for the one holding the lock; other providers do not", asyn
 })
 
 test("a lock whose holder is gone is taken over", async () => {
-  const gone = Bun.spawn(["/bin/sh", "-c", "exit 0"])
+  const gone = Bun.spawn([process.execPath, "--version"], { stdout: "ignore" })
   await gone.exited
   logIntoCodex(m, "me@work.dev", "RT")
   holdSlots(m, "codex", gone.pid)
   expect((await m.run("codex", "save", "work")).code).toBe(0)
-  expect(readdirSync(m.slot("codex")).sort()).toEqual([".switch.lock", "work"])
+  expect(readdirSync(m.slot("codex")).sort()).toEqual([...LOCK_FILE, "work"])
 })
 
 test("reading gives up on a held lock after two seconds and shows the slots unsynced", async () => {

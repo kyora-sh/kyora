@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { claudeConfig, liveCredentials, logIntoClaude } from "./support/claude"
 import { ACCOUNT, authFile as grokAuth, logIntoGrok, session } from "./support/grok"
 import { codexLive, logIntoCodex, putCodexSlot } from "./support/login"
@@ -572,7 +573,7 @@ test("tokens only reads: no slot, login or history changes, nor is a live login 
   m.write(opencodeData(m, "auth.json"), { "opencode-go": { type: "api", key: "fake-go" } })
   const logins = [liveCredentials(m), claudeConfig(m), codexLive(m), museAuth(m), grokAuth(m), opencodeData(m, "auth.json")]
   m.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"
-  const files = () => readdirSync(m.at("home"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && !entry.name.startsWith("token-cache")).map((entry) => `${entry.parentPath}/${entry.name}`).sort().map((path) => [path, m.read(path)])
+  const files = () => readdirSync(m.at("home"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && !entry.name.startsWith("token-cache")).map((entry) => join(entry.parentPath, entry.name)).sort().map((path) => [path, m.read(path)])
   const before = files()
   expect(before.map(([path]) => path)).toEqual(expect.arrayContaining(logins))
   for (const args of [["tokens"], ["tokens", "--local", "--json"], ["claude", "tokens", "--since", "2026-01-01"]]) expect((await m.run(...args)).code).toBe(0)
