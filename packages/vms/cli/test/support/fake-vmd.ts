@@ -76,6 +76,8 @@ export interface DeviceRecord {
   polls: number
 }
 
+export type ExecBody = { cmd: string[]; cwd?: string; env?: Record<string, string>; timeoutSeconds?: number; stdin?: string; resumable?: boolean }
+
 export interface FakeOptions {
   /** Add API warnings to successful creates, including queued creates. */
   createWarnings?: string[]
@@ -202,6 +204,8 @@ export interface FakeOptions {
   onUnpack?: (names: string[]) => void
   /** answers an exec instead of running it */
   onExec?: (id: string, body: { cmd: string[]; timeoutSeconds?: number }) => Response | Promise<Response>
+  /** what the guest makes of an exec before it runs (its own HOME, PATH and paths) */
+  guest?: (sandbox: { id: string; root: string; work: string }, body: ExecBody) => ExecBody
 }
 
 /** a command started with `resumable: true`: it outlives its stream, and its output is kept for reattaches */
@@ -856,14 +860,13 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     return new Response(Bun.file(object.path).slice(start, end + 1), { status: 206, headers: { ...headers, "content-range": `bytes ${start}-${end}/${object.size}` } })
   }
 
-  type ExecBody = { cmd: string[]; cwd?: string; env?: Record<string, string>; timeoutSeconds?: number; stdin?: string; resumable?: boolean }
-
   async function exec(sandbox: FakeSandbox, request: Request): Promise<Response> {
     if (sandbox.busy && (vmd.options.oldAgent || vmd.options.busyAfterExitMs)) return error(409, "exec_busy", `${sandbox.id} is already running a command`)
     if (sandbox.busy >= 32) return error(429, "exec_limit", "this sandbox's limit of 32 execs is reached")
     if (vmd.options.exec) return vmd.options.exec()
-    const body = (await request.json()) as ExecBody
-    if (vmd.options.onExec) return vmd.options.onExec(sandbox.id, body)
+    const asked = (await request.json()) as ExecBody
+    if (vmd.options.onExec) return vmd.options.onExec(sandbox.id, asked)
+    const body = vmd.options.guest?.(sandbox, asked) ?? asked
     const cwd = local(sandbox, body.cwd ?? "/work")
     if (!cwd) return error(400, "bad_cwd", "cwd must be under /work")
     const resumable = body.resumable === true && vmd.options.resumable !== false && !vmd.options.oldAgent
