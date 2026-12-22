@@ -193,11 +193,11 @@ impl Cloud {
     }
 }
 
-async fn push(client: &Client, archives: &[Archive], options: PushOptions) -> Result<Pushed> {
+async fn push(client: &Client, archives: &[Archive], options: PushOptions<'_>) -> Result<Pushed> {
     let transfers = client.transfers();
     transfers.push("sb", "/work", archives, options).await
 }
-async fn pull(client: &Client, paths: &[String], options: DownloadOptions) -> Result<Download> {
+async fn pull(client: &Client, paths: &[String], options: DownloadOptions<'_>) -> Result<Download> {
     client.transfers().download("sb", paths, options).await
 }
 
@@ -246,7 +246,7 @@ impl Hooks for Seen {
     }
 }
 
-fn options(hooks: Arc<dyn Hooks>) -> PushOptions {
+fn options<'h>(hooks: Arc<dyn Hooks + 'h>) -> PushOptions<'h> {
     PushOptions {
         hooks,
         ..Default::default()
@@ -656,6 +656,37 @@ async fn an_upload_that_starts_after_the_caller_gave_up_is_aborted() {
     cloud.all_aborted(1).await;
 }
 
+/// counts in something of the caller's
+struct Borrows<'a>(&'a AtomicUsize);
+impl Hooks for Borrows<'_> {
+    fn part(&self, _: usize, _: PartProgress) {
+        self.0.fetch_add(1, SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn hooks_may_borrow_from_the_caller() {
+    let (_cloud, fake) = Cloud::plain(MIB).await;
+    let count = AtomicUsize::new(0);
+    let client = fake.client();
+    let archives = [archive(data(2 * MIB, 1))];
+    let counts = options(Arc::new(Borrows(&count)));
+    push(&client, &archives, counts).await.unwrap();
+    assert_eq!(count.load(SeqCst), 2);
+
+    let fake = Stored::new(17 * MIB).serve().await;
+    let options = DownloadOptions {
+        use_ranges: Some(Arc::new(|| {
+            Box::pin(async { Ok(count.fetch_add(1, SeqCst) == 0) })
+        })),
+        ..Default::default()
+    };
+    let client = fake.client();
+    let paths = ["/work/out".to_owned()];
+    assert!(!pull(&client, &paths, options).await.unwrap().ranged);
+    assert_eq!(count.load(SeqCst), 3);
+}
+
 struct Refuses;
 impl Hooks for Refuses {
     fn started(&self, upload: &Started) -> Result<()> {
@@ -889,6 +920,62 @@ async fn an_object_that_changed_later_on_fails_the_download() {
     let (read, ranged, end) = stored.pull().await;
     assert!(ranged && read.len() == 96 * MIB);
     assert_eq!(end.unwrap_err().status, 412);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_that_failed_says_which_and_why() {
+    let bytes = |count: usize, cut| Reply {
+        status: 206,
+        headers: vec![(
+            "content-range",
+            format!("bytes {}-{}/*", 96 * MIB, 112 * MIB - 1),
+        )],
+        body: vec![0; count],
+        cut,
+    };
+    let cases: [(Reply, &str); 5] = [
+        (
+            Reply::json(200, json!("all")),
+            ": the server answered 200 without a content-range",
+        ),
+        (
+            Reply {
+                headers: vec![("content-range", "bytes 0-4/9".into())],
+                ..Reply::json(206, json!("odd"))
+            },
+            ": the server answered 206 bytes 0-4/9",
+        ),
+        (
+            bytes(16 * MIB + 1, None),
+            ": more bytes came than were asked for",
+        ),
+        (bytes(5, None), " ended after 5 of 16777216 bytes"),
+        (
+            Reply::json(412, json!({"error": "changed", "message": "it changed"})),
+            ": it changed",
+        ),
+    ];
+    for (reply, expected) in cases {
+        let Reply {
+            status,
+            headers,
+            body,
+            cut,
+        } = reply;
+        let stored = Stored::with(120 * MIB, "/v1/transfers/t1", move |start, _| {
+            (start == (96 * MIB).to_string()).then(|| Reply {
+                status,
+                headers: headers.clone(),
+                body: body.clone(),
+                cut,
+            })
+        });
+        let (_, _, end) = stored.pull().await;
+        let error = end.unwrap_err();
+        let detail = format!("bytes 100663296-117440511{expected}");
+        assert_eq!(error.detail(), detail);
+        assert_eq!(error.message, format!("downloadRange: {detail}"));
+    }
 }
 
 #[tokio::test]
