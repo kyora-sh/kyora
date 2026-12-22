@@ -107,10 +107,16 @@ fn opaque(harness: ProviderId, id: &str) -> String {
 
 /// where a path leads, or the path itself when nothing is there
 fn real(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| {
+    let Ok(real) = std::fs::canonicalize(path) else {
         let here = std::env::current_dir().unwrap_or_default();
-        env::join(here, &path.to_string_lossy())
-    })
+        return env::join(here, &path.to_string_lossy());
+    };
+    // Windows answers with `\\?\` before the drive, which a path that is gone has not
+    let plain = real.to_str().and_then(|path| path.strip_prefix(r"\\?\"));
+    match plain.filter(|path| !path.starts_with("UNC")) {
+        Some(plain) => plain.into(),
+        None => real,
+    }
 }
 
 type SessionKey = (ProviderId, String);
@@ -208,7 +214,7 @@ struct Report<'a> {
     untimed: Sum,
     models: IndexMap<ModelKey, Sum>,
     hours: BTreeMap<i64, Hour>,
-    sessions: IndexMap<(ProviderId, Option<String>), Session>,
+    sessions: IndexMap<SessionKey, Session>,
 }
 
 impl Report<'_> {
@@ -281,6 +287,7 @@ impl Report<'_> {
                 .entry((harness, provider, model.unwrap_or_else(|| "unknown".into())));
         let place = model.index();
         model.or_default().add(counts);
+        let session = session.unwrap_or_else(|| "unknown".into());
         let session = self.sessions.entry((harness, session));
         let hour = self
             .hours
@@ -451,17 +458,15 @@ impl Report<'_> {
         let mut main = 0;
         let by_session: Vec<Value> = by_session
             .into_iter()
-            .map(|((harness, id), session)| {
-                let about = id.clone().and_then(|id| self.about.get(&(*harness, id)));
+            .map(|(key, session)| {
+                let (harness, id) = key;
+                let about = self.about.get(key);
                 let subagent = about.is_some_and(|about| about.subagent);
                 main += usize::from(!subagent);
                 let parent = about.and_then(|about| json::filled(about.parent.as_deref()));
                 session.tokens.within(
                     [
-                        (
-                            "id",
-                            opaque(*harness, id.as_deref().unwrap_or("unknown")).into(),
-                        ),
+                        ("id", opaque(*harness, id).into()),
                         ("harness", harness.name().into()),
                         ("kind", if subagent { "subagent" } else { "main" }.into()),
                         (

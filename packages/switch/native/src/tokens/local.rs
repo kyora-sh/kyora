@@ -26,18 +26,21 @@ pub struct Local {
     pub days: Vec<(String, Counts)>,
 }
 
+/// four counts of a row; SQLite turns a sum past its integers into a float
 pub fn counts_at(row: &Row, first: usize) -> rusqlite::Result<Counts> {
+    let count = |at: usize| row.get::<_, f64>(first + at).map(|count| count as i64);
     Ok(Counts {
-        input: row.get(first)?,
-        output: row.get(first + 1)?,
-        cache_read: row.get(first + 2)?,
-        cache_write: row.get(first + 3)?,
+        input: count(0)?,
+        output: count(1)?,
+        cache_read: count(2)?,
+        cache_write: count(3)?,
     })
 }
 
 /// the slot a switch put live, when it is still the same one: by its name, else by the creation time the switch recorded
 fn slot_of(switch: &Switch, slots: &[Slot], keys: &[String]) -> Option<usize> {
-    let name = switch.slot.as_ref().filter(|_| !switch.gap)?;
+    let name = switch.slot.as_ref();
+    let name = name.filter(|name| !switch.gap && !name.is_empty())?;
     let made = |slot: &Slot| switch.created_at.is_none_or(|made| made == slot.created_at);
     let named = slots
         .iter()

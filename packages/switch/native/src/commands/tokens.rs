@@ -48,7 +48,10 @@ impl Known {
             sum += counts;
             sum
         });
-        self.total = self.total.zip(other.total).map(|(a, b)| a + b);
+        self.total = self
+            .total
+            .zip(other.total)
+            .map(|(a, b)| a.saturating_add(b));
     }
 
     fn json(&self) -> Value {
@@ -282,8 +285,9 @@ fn coverage(id: ProviderId) -> &'static str {
 fn machine_tokens(id: ProviderId) -> Result<Tool> {
     let slots = list_slots(id)?;
     let local = local_tokens(id, &slots)?;
-    let stats = claude_stats()
-        .filter(|_| id == ProviderId::Claude)
+    let stats = (id == ProviderId::Claude)
+        .then(claude_stats)
+        .flatten()
         .map(|stats| {
             let mut counts = stats.counts;
             for (_, lines) in local.days.iter().filter(|(day, _)| *day > stats.through) {

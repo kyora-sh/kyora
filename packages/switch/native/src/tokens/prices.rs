@@ -100,9 +100,10 @@ fn is_number(text: &str) -> bool {
 
 /// `claude-opus-4-5` is OpenRouter's `claude-opus-4.5`
 fn dotted(name: &str) -> Option<String> {
-    let (rest, minor) = name.strip_prefix("claude-")?.rsplit_once('-')?;
+    let (rest, minor) = name.rsplit_once('-')?;
     let (family, major) = rest.rsplit_once('-')?;
-    (is_number(major) && is_number(minor)).then(|| format!("claude-{family}-{major}.{minor}"))
+    let claude = name.starts_with("claude-");
+    (claude && is_number(major) && is_number(minor)).then(|| format!("{family}-{major}.{minor}"))
 }
 
 /// the OpenRouter ids a model's name maps to, in order: the name as it is, without a release date, and without an effort
@@ -166,6 +167,7 @@ mod tests {
                 "anthropic",
                 Some("anthropic/claude-opus-4.5"),
             ),
+            ("claude-3-5-high", "anthropic", Some("anthropic/claude-3.5")),
             ("GPT-5.2-tiered-xhigh", "openai", Some("openai/gpt-5.2")),
             ("grok-4", "xai", Some("x-ai/grok-4")),
             ("moonshotai/Kimi-K2", "opencode", Some("moonshotai/kimi-k2")),
