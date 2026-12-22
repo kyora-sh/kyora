@@ -1,6 +1,6 @@
 use super::client::{
-    Api, ApiError, Kind, LONG, RESET_MAX_WAIT, SHORT, api_error, encode, ended_in_words, pause,
-    read_json, sandbox_path,
+    Api, ApiError, Kind, LONG, RESET_MAX_WAIT, Request, SHORT, api_error, encode, ended_in_words,
+    pause, read_json, sandbox_path,
 };
 use super::names::{friendly_name, resolve_destructive, valid_name};
 use super::net::{self, NetworkWait};
@@ -607,21 +607,28 @@ impl Api {
 
     /// the sandbox's terminal sessions; `passive` asks without waking anything
     pub async fn tty_sessions(&self, id: &str, passive: bool) -> Result<Vec<Value>> {
+        self.tty_sessions_with(id, passive, |request| request).await
+    }
+
+    /// `change` goes for every request this takes
+    pub async fn tty_sessions_with<'a>(
+        &'a self,
+        id: &str,
+        passive: bool,
+        change: impl Fn(Request<'a>) -> Request<'a>,
+    ) -> Result<Vec<Value>> {
         let path = format!(
             "{}/tty/sessions{}",
             sandbox_path(id),
             if passive { "?passive=1" } else { "" }
         );
-        let listed: Result<Value> = self
-            .request(
-                format!("list the terminal sessions of {id}"),
-                Method::GET,
-                path,
-            )
-            .timeout(SHORT)
-            .json()
-            .await;
-        Ok(self.terminals(listed).await?["sessions"]
+        let request = self.request(
+            format!("list the terminal sessions of {id}"),
+            Method::GET,
+            path,
+        );
+        let listed: Result<Value> = change(request.timeout(SHORT)).json().await;
+        Ok(self.terminals_with(listed, change).await?["sessions"]
             .as_array()
             .cloned()
             .unwrap_or_default())
@@ -629,10 +636,18 @@ impl Api {
 
     /// a server from before terminals answers their routes 404, which would read as a missing sandbox
     pub async fn terminals<T>(&self, answer: Result<T>) -> Result<T> {
+        self.terminals_with(answer, |request| request).await
+    }
+
+    async fn terminals_with<'a, T>(
+        &'a self,
+        answer: Result<T>,
+        change: impl FnOnce(Request<'a>) -> Request<'a>,
+    ) -> Result<T> {
         if let Err(Error::Api(error)) = &answer
             && error.status == 404
             && error.is("not_found")
-            && let Ok(health) = self.health().await
+            && let Ok(health) = self.health_with(change).await
             && health["features"]
                 .as_array()
                 .is_some_and(|features| !features.contains(&"tty".into()))
