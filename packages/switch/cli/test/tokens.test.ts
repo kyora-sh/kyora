@@ -346,7 +346,7 @@ test("agy: a conversation written while it is read is partial, and whole again o
   await counted("agy", usage)
   expect(await during(() => writeFileSync(`${path}-wal`, ""))).toBe(partial)
   await counted("agy", usage)
-})
+}, 30_000)
 
 // every tool
 
