@@ -409,6 +409,7 @@ pub struct Api {
     pub key: Option<String>,
     http: reqwest::Client,
     fresh: OnceLock<reqwest::Client>,
+    only_new_connections: AtomicBool,
     detected: std::sync::Mutex<Option<Kind>>,
     /// any answer at all came from the server in this run
     answered: AtomicBool,
@@ -438,9 +439,16 @@ impl Api {
             key: key.map(str::to_owned),
             http: http(true),
             fresh: OnceLock::new(),
+            only_new_connections: AtomicBool::new(false),
             detected: std::sync::Mutex::default(),
             answered: AtomicBool::new(false),
         }
+    }
+
+    /// From now on every request opens a connection of its own. After a stream broke, any other open connection may be dead too
+    /// without a word, and a request on it would wait for its whole timeout.
+    pub fn use_only_new_connections(&self) {
+        self.only_new_connections.store(true, Ordering::Relaxed);
     }
 
     pub fn has_answered(&self) -> bool {
@@ -662,7 +670,8 @@ impl<'a> Request<'a> {
         let until = left.map(|left| Instant::now() + left);
         let api = self.api;
         let action = &self.action;
-        let client = if self.fresh {
+        let fresh = self.fresh || api.only_new_connections.load(Ordering::Relaxed);
+        let client = if fresh {
             api.fresh.get_or_init(|| http(false))
         } else {
             &api.http
@@ -687,7 +696,7 @@ impl<'a> Request<'a> {
         } else if let Some((body, content_type)) = self.body.take() {
             request = request.header("content-type", content_type).body(body);
         }
-        if self.fresh {
+        if fresh {
             request = request.header("connection", "close");
         }
         let within = |limit: Duration| left.map_or(limit, |left| limit.min(left));

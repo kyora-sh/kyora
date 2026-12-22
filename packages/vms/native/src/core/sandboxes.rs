@@ -580,10 +580,11 @@ impl Api {
     }
 
     /// Why the sandbox ended, when a look at it is answered so. Any other 404 proves nothing: a token that no longer covers a live
-    /// sandbox gets one too.
+    /// sandbox gets one too. The connection is closed, so that none is left idle beside a stream.
     pub async fn ended(&self, id: &str, cancel: Option<&CancellationToken>) -> Option<String> {
         let mut look = self
             .request(format!("get {id}"), Method::GET, sandbox_path(id))
+            .fresh()
             .timeout(SHORT);
         if let Some(cancel) = cancel {
             look = look.cancel(cancel);

@@ -7,6 +7,7 @@ test/desktop.test.ts
 test/domains.test.ts
 test/exec-gone.test.ts
 test/exec-retry.test.ts
+test/exec-silent.test.ts
 test/help.test.ts
 test/history.test.ts
 test/internal-error-ref.test.ts
