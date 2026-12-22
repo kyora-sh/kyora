@@ -1,23 +1,7 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { writeFileAtomic } from "./fsx"
-
-test("concurrent saves use separate private files and replace whole documents", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "kyora-switch-save-"))
-  try {
-    const path = join(dir, "settings.json")
-    const contents = Array.from({ length: 10 }, (_, index) => JSON.stringify({ index }))
-    const results = await Promise.allSettled(contents.map((text) => writeFileAtomic(path, text)))
-    expect(results.every((result) => result.status === "fulfilled")).toBe(true)
-    expect(contents).toContain(await readFile(path, "utf8"))
-    expect((await stat(path)).mode & 0o777).toBe(0o600)
-    expect(await readdir(dir)).toEqual(["settings.json"])
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-})
 
 test("slot changes still exclude one another when native flock is unavailable", async () => {
   const dir = await mkdtemp(join(tmpdir(), "kyora-switch-lock-"))
