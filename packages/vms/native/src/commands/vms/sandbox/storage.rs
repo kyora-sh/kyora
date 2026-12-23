@@ -43,7 +43,7 @@ const OPTIONS: &[Opt] = &[
 ];
 
 fn usage(message: impl Into<String>) -> Error {
-    Error::usage("kyora vms storage", message)
+    Error::usage("kyora vm storage", message)
 }
 
 fn refused(message: &str, code: &str) -> Error {
@@ -465,7 +465,7 @@ pub async fn storage(args: &[String]) -> Result<i32> {
     };
     let allowed = flags(verb).ok_or_else(|| {
         usage(format!(
-            "unknown storage command \"{verb}\"; run `kyora vms storage --help`"
+            "unknown storage command \"{verb}\"; run `kyora vm storage --help`"
         ))
     })?;
     if let Some(name) = values
@@ -482,7 +482,7 @@ pub async fn storage(args: &[String]) -> Result<i32> {
     }
     let config = config::load()?;
     let key = env("KYORA_STORAGE_KEY").or(config.key).ok_or_else(|| {
-        Error::failed("storage: no key; run kyora vms login, or set KYORA_STORAGE_KEY")
+        Error::failed("storage: no key; run kyora vm login, or set KYORA_STORAGE_KEY")
     })?;
     let run = Run {
         storage: Storage::new(&config.url, &key),
@@ -548,7 +548,7 @@ impl Run {
         if self.json {
             print_json(&json!({ "buckets": buckets }));
         } else if buckets.is_empty() {
-            note("no buckets yet: kyora vms storage mb <name>");
+            note("no buckets yet: kyora vm storage mb <name>");
         } else {
             for bucket in &buckets {
                 let [name, region, created] =
@@ -561,7 +561,7 @@ impl Run {
 
     async fn mb(&self, args: &[&str]) -> Result<()> {
         let [bucket] = args else {
-            return Err(usage("usage: kyora vms storage mb <bucket> [--region ID]"));
+            return Err(usage("usage: kyora vm storage mb <bucket> [--region ID]"));
         };
         let mut body = Map::new();
         body.insert("name".into(), bucket_arg(bucket, "mb")?.into());
@@ -587,7 +587,7 @@ impl Run {
     /// deletes the bucket; with `--force` the server empties it first, some objects a call
     async fn rb(&self, args: &[&str]) -> Result<()> {
         let [bucket] = args else {
-            return Err(usage("usage: kyora vms storage rb <bucket> [--force]"));
+            return Err(usage("usage: kyora vm storage rb <bucket> [--force]"));
         };
         let bucket = bucket_arg(bucket, "rb")?;
         let force = if self.values.has("force") {
@@ -619,9 +619,7 @@ impl Run {
 
     async fn put(&self, args: &[&str]) -> Result<i32> {
         let [bucket, key, source] = args else {
-            return Err(usage(
-                "usage: kyora vms storage put <bucket> <key> <file|->",
-            ));
+            return Err(usage("usage: kyora vm storage put <bucket> <key> <file|->"));
         };
         let path = Path::new(source);
         let (data, by_name) = if *source == "-" {
@@ -669,9 +667,7 @@ impl Run {
                 Some(*target).filter(|target| !matches!(*target, "" | "-")),
             ),
             _ => {
-                return Err(usage(
-                    "usage: kyora vms storage get <bucket> <key> [file|-]",
-                ));
+                return Err(usage("usage: kyora vm storage get <bucket> <key> [file|-]"));
             }
         };
         let response = self.storage.get(bucket_arg(bucket, "get")?, key).await?;
@@ -708,7 +704,7 @@ impl Run {
 
     async fn rm(&self, args: &[&str]) -> Result<()> {
         let [bucket, key] = args else {
-            return Err(usage("usage: kyora vms storage rm <bucket> <key>"));
+            return Err(usage("usage: kyora vm storage rm <bucket> <key>"));
         };
         self.storage.delete(bucket_arg(bucket, "rm")?, key).await?;
         if self.json {
@@ -720,7 +716,7 @@ impl Run {
     async fn presign(&self, args: &[&str]) -> Result<()> {
         let [bucket, key] = args else {
             return Err(usage(
-                "usage: kyora vms storage presign <bucket> <key> [--put [--length N]] [--ttl S]",
+                "usage: kyora vm storage presign <bucket> <key> [--put [--length N]] [--ttl S]",
             ));
         };
         let path = format!(

@@ -6,11 +6,11 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage:
-  kyora vms domain add <hostname> --to <label> [--dcv http|txt]   serve a public URL name on your hostname
-  kyora vms domain add <hostname> --page <name> [--dcv http|txt]  serve a public page (kyora publish) there
-  kyora vms domain ls                                             your custom domains
-  kyora vms domain status <hostname>                              current status and missing DNS records
-  kyora vms domain rm <hostname>                                  remove it (its certificate goes too)";
+  kyora vm domain add <hostname> --to <label> [--dcv http|txt]    serve a public URL name on your hostname
+  kyora vm domain add <hostname> --page <name> [--dcv http|txt]   serve a public page (kyora publish) there
+  kyora vm domain ls                                              your custom domains
+  kyora vm domain status <hostname>                               current status and missing DNS records
+  kyora vm domain rm <hostname>                                   remove it (its certificate goes too)";
 
 fn table(records: &[Value], needed: fn(&Value) -> &'static str) -> Vec<String> {
     let widest = |name: &str| {
@@ -156,7 +156,7 @@ async fn list(ctx: &Ctx) -> Result<i32> {
     if ctx.json {
         print_line(&json!({ "domains": domains }));
     } else if domains.is_empty() {
-        println("no custom domains yet: kyora vms domain add <hostname> --to <label>");
+        println("no custom domains yet: kyora vm domain add <hostname> --to <label>");
     }
     for domain in domains.iter().filter(|_| !ctx.json) {
         println(format_args!(
@@ -187,7 +187,7 @@ async fn add(ctx: &Ctx, hostname: &str) -> Result<i32> {
         (None, Some(label)) => body["label"] = label.into(),
         (None, None) => {
             return Err(usage(format!(
-                "domain add needs --to <label>, one of your public URL names (kyora vms expose --list), or --page <name>, one of your public pages (kyora pages ls)\n{USAGE}"
+                "domain add needs --to <label>, one of your public URL names (kyora vm expose --list), or --page <name>, one of your public pages (kyora pages ls)\n{USAGE}"
             )));
         }
     }
@@ -221,7 +221,7 @@ async fn add(ctx: &Ctx, hostname: &str) -> Result<i32> {
         println("The TXT record verifies your ownership.");
     }
     println(format_args!(
-        "Then check: kyora vms domain status {}",
+        "Then check: kyora vm domain status {}",
         shown(&domain, "hostname")
     ));
     println(

@@ -112,7 +112,7 @@ fn hint(
     code: Option<&str>,
     is_final: bool,
 ) -> Option<&'static str> {
-    const SNAPSHOT_QUOTA: &str = "delete snapshots you no longer need: `kyora vms snapshot ls`, then `kyora vms snapshot rm <snap>`";
+    const SNAPSHOT_QUOTA: &str = "delete snapshots you no longer need: `kyora vm snapshot ls`, then `kyora vm snapshot rm <snap>`";
     let code = code.unwrap_or_default();
     // these refusals say themselves what to do; a status's hint would mislead
     if code.starts_with("privnet_") || code.starts_with("network_") || code == "token_constraint" {
@@ -121,7 +121,7 @@ fn hint(
     let platform = kind == Kind::Platform;
     let by_code = match code {
         "image_unavailable" if platform => {
-            "`kyora vms images` shows availability; choose an available region or ask an admin to build the profile"
+            "`kyora vm images` shows availability; choose an available region or ask an admin to build the profile"
         }
         "image_unavailable" => "build this profile on the host before retrying",
         "quota_exceeded" if action.starts_with("snapshot ") => SNAPSHOT_QUOTA,
@@ -133,9 +133,9 @@ fn hint(
         }
         "queue_full" if platform => "the queue for capacity is full; retry in a minute",
         "region_unavailable" if platform => {
-            "capacity is unavailable in that region; `kyora vms regions` lists the regions; --region global uses capacity in any region"
+            "capacity is unavailable in that region; `kyora vm regions` lists the regions; --region global uses capacity in any region"
         }
-        "unknown_region" if platform => "`kyora vms regions` lists the regions there are",
+        "unknown_region" if platform => "`kyora vm regions` lists the regions there are",
         "region_conflict" if platform => {
             "a create pinned to a machine runs in that machine's region; leave out --region"
         }
@@ -146,7 +146,7 @@ fn hint(
             "the sandbox has reached its concurrent exec limit; wait for a command to finish or cancel it"
         }
         "sandbox_limit" => {
-            "you are at your limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`"
+            "you are at your limit of concurrent sandboxes; `kyora vm ls`, then `kyora vm rm <id>`"
         }
         "rate_limited" => return None,
         "share_disabled" => {
@@ -158,10 +158,10 @@ fn hint(
             "take a filesystem snapshot (leave out --full), or ask an admin to allow full snapshots"
         }
         "snapshot_busy" => {
-            "a snapshot of that sandbox is being taken; `kyora vms snapshot ls` shows when it is done"
+            "a snapshot of that sandbox is being taken; `kyora vm snapshot ls` shows when it is done"
         }
         "snapshot_not_ready" => {
-            "the snapshot is still being taken; `kyora vms snapshot show <snap>` shows when it is ready"
+            "the snapshot is still being taken; `kyora vm snapshot show <snap>` shows when it is ready"
         }
         _ => "",
     };
@@ -183,7 +183,7 @@ fn hint(
             "that is over this key's upload limit; keep build output and caches out of the upload (.gitignore them) or push less"
         }
         (Kind::Vmd, 429) => {
-            "this key is at its limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`"
+            "this key is at its limit of concurrent sandboxes; `kyora vm ls`, then `kyora vm rm <id>`"
         }
         (Kind::Vmd, 503) => "the host is out of capacity or restarting; retry in a minute",
         (Kind::Platform, 401) => {
@@ -196,10 +196,10 @@ fn hint(
             "the sandbox is busy with an exclusive operation or still starting; older sandboxes take one exec at a time"
         }
         (Kind::Platform, 429) => {
-            "you are at your limit of concurrent sandboxes; `kyora vms ls`, then `kyora vms rm <id>`"
+            "you are at your limit of concurrent sandboxes; `kyora vm ls`, then `kyora vm rm <id>`"
         }
         (Kind::Platform, 503) => {
-            "no capacity is available for that right now; `kyora vms regions` shows the room in each region; ask for less or retry later"
+            "no capacity is available for that right now; `kyora vm regions` shows the room in each region; ask for less or retry later"
         }
         _ => return None,
     })
@@ -513,8 +513,8 @@ impl Api {
     async fn missing_key(&self) -> String {
         match Box::pin(self.kind()).await {
             Ok(Kind::Vmd) => "no API key; set KYORA_VMS_KEY, or put KYORA_VMS_KEY=kvms_… in ~/.config/kyora-vms/env".into(),
-            Ok(Kind::Platform) => format!("not logged in to {}; run `kyora vms login`, or set KYORA_TOKEN", self.url),
-            Err(_) => format!("no credentials for {}: `kyora vms login` for kyora cloud, or KYORA_VMS_KEY=kvms_… for a machine you manage", self.url),
+            Ok(Kind::Platform) => format!("not logged in to {}; run `kyora vm login`, or set KYORA_TOKEN", self.url),
+            Err(_) => format!("no credentials for {}: `kyora vm login` for kyora cloud, or KYORA_VMS_KEY=kvms_… for a machine you manage", self.url),
         }
     }
 

@@ -11,19 +11,19 @@ ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; failed=$((failed + 1)); }
 work=$(mktemp -d)
 id=""
-cleanup() { [ -n "$id" ] && "${K[@]}" vms rm "$id" >/dev/null 2>&1; rm -rf "$work"; }
+cleanup() { [ -n "$id" ] && "${K[@]}" vm rm "$id" >/dev/null 2>&1; rm -rf "$work"; }
 trap cleanup EXIT
 
 out=$("${K[@]}" --version 2>&1) && [ -n "$out" ] && ok "version: $out" || bad "version: $out"
-"${K[@]}" --help >"$work/help" 2>&1 && grep -q "kyora vms" "$work/help" && ok "help" || bad "help: $(head -3 "$work/help")"
+"${K[@]}" --help >"$work/help" 2>&1 && grep -q "kyora vm …" "$work/help" && ok "help" || bad "help: $(head -3 "$work/help")"
 "${K[@]}" no-such-command >/dev/null 2>&1; code=$?; [ $code != 0 ] && ok "unknown command exits $code" || bad "unknown command exits 0"
 
-id=$("${K[@]}" vms create "smoke-$(date +%s)-$$" --ttl 20m 2>"$work/create.err" | tail -1)
+id=$("${K[@]}" vm create "smoke-$(date +%s)-$$" --ttl 20m 2>"$work/create.err" | tail -1)
 case "$id" in sb_*) ok "create: $id" ;; *) bad "create: $id $(cat "$work/create.err")"; exit $failed ;; esac
 
 # output streams line by line, and the remote exit code comes back
 start=$(date +%s)
-"${K[@]}" vms exec "$id" -- sh -c 'for i in 1 2 3 4 5; do echo "line $i"; sleep 1; done; echo err >&2; exit 7' 2>"$work/exec.err" | while IFS= read -r line; do echo "$(($(date +%s) - start)) $line"; done >"$work/exec.out"
+"${K[@]}" vm exec "$id" -- sh -c 'for i in 1 2 3 4 5; do echo "line $i"; sleep 1; done; echo err >&2; exit 7' 2>"$work/exec.err" | while IFS= read -r line; do echo "$(($(date +%s) - start)) $line"; done >"$work/exec.out"
 code=${PIPESTATUS[0]}
 [ "$code" = 7 ] && ok "exec exit code 7" || bad "exec exit code $code ($(cat "$work/exec.err"))"
 lines=$(grep -c "line" "$work/exec.out")
@@ -31,9 +31,9 @@ first=$(head -1 "$work/exec.out" | cut -d' ' -f1); last=$(grep "line 5" "$work/e
 [ "$lines" = 5 ] && [ $((last - first)) -ge 3 ] && ok "exec streamed 5 lines over $((last - first))s" || bad "exec output: $(tr '\n' '|' <"$work/exec.out")"
 grep -q "^err$" "$work/exec.err" && ok "exec stderr" || bad "exec stderr: $(cat "$work/exec.err")"
 # more than a pipe holds, all of it, before the process exits
-n=$("${K[@]}" vms exec "$id" -- head -c 5000000 /dev/zero 2>/dev/null | wc -c | tr -d ' ')
+n=$("${K[@]}" vm exec "$id" -- head -c 5000000 /dev/zero 2>/dev/null | wc -c | tr -d ' ')
 [ "$n" = 5000000 ] && ok "exec piped 5000000 bytes" || bad "exec piped $n of 5000000 bytes"
-n=$("${K[@]}" vms ls --json 2>/dev/null | python3 -c 'import json,sys; json.load(sys.stdin); print("ok")' 2>&1)
+n=$("${K[@]}" vm ls --json 2>/dev/null | python3 -c 'import json,sys; json.load(sys.stdin); print("ok")' 2>&1)
 [ "$n" = ok ] && ok "ls --json through a pipe parses" || bad "ls --json through a pipe: $n"
 
 # upload a directory and download it again, byte for byte
@@ -41,17 +41,17 @@ mkdir -p "$work/up/nested"
 head -c 25000000 /dev/urandom >"$work/up/big.bin"
 printf 'naïve ünïcode\n' >"$work/up/nested/text file.txt"
 want=$(cd "$work/up" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
-"${K[@]}" vms push "$id" "$work/up" --dest /work/up --no-git >"$work/push.out" 2>&1 && ok "push" || bad "push: $(tail -3 "$work/push.out")"
-remote=$("${K[@]}" vms exec "$id" -- sh -c 'cd /work/up && find . -type f -print0 | sort -z | xargs -0 sha256sum' 2>&1)
+"${K[@]}" vm push "$id" "$work/up" --dest /work/up --no-git >"$work/push.out" 2>&1 && ok "push" || bad "push: $(tail -3 "$work/push.out")"
+remote=$("${K[@]}" vm exec "$id" -- sh -c 'cd /work/up && find . -type f -print0 | sort -z | xargs -0 sha256sum' 2>&1)
 [ "$remote" = "$want" ] && ok "uploaded bytes match (sha256 in the VM)" || bad "uploaded sha256: $remote"
 mkdir -p "$work/down"
-"${K[@]}" vms pull "$id" /work/up --to "$work/down" >"$work/pull.out" 2>&1 && ok "pull" || bad "pull: $(tail -3 "$work/pull.out")"
+"${K[@]}" vm pull "$id" /work/up --to "$work/down" >"$work/pull.out" 2>&1 && ok "pull" || bad "pull: $(tail -3 "$work/pull.out")"
 got=$(cd "$work/down/up" 2>/dev/null && find . -type f -print0 | sort -z | xargs -0 sha256sum)
 [ "$got" = "$want" ] && ok "downloaded bytes match" || bad "downloaded sha256: $got"
 
 # a terminal in a pty: raw while attached, a resize reaches the VM, ~. detaches and puts the modes back
 if command -v python3 >/dev/null; then
-  report=$(TERM=xterm-256color python3 - "${K[@]}" vms shell "$id" <<'PY'
+  report=$(TERM=xterm-256color python3 - "${K[@]}" vm shell "$id" <<'PY'
 import fcntl, json, os, pty, select, signal, struct, sys, termios, time
 pid, fd = pty.fork()
 if pid == 0:
@@ -87,11 +87,11 @@ PY
 else bad "shell: no python3 for the pty"; fi
 
 # Ctrl-C during an exec ends it with 130
-"${K[@]}" vms exec "$id" -- sleep 60 >/dev/null 2>&1 &
+"${K[@]}" vm exec "$id" -- sleep 60 >/dev/null 2>&1 &
 pid=$!
 sleep 6; kill -INT $pid; wait $pid; code=$?
 [ $code = 130 ] && ok "Ctrl-C during exec exits 130" || bad "Ctrl-C during exec exits $code"
 
-"${K[@]}" vms rm "$id" >"$work/rm.out" 2>&1 && { ok "rm"; id=""; } || bad "rm: $(cat "$work/rm.out")"
+"${K[@]}" vm rm "$id" >"$work/rm.out" 2>&1 && { ok "rm"; id=""; } || bad "rm: $(cat "$work/rm.out")"
 echo "smoke: $failed failed"
 exit $failed

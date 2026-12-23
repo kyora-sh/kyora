@@ -13,7 +13,7 @@ pub async fn expose(ctx: &Ctx) -> Result<i32> {
         ["list", "private", "public", "trusted"].map(|flag| ctx.values.has(flag));
     let refused = || {
         usage(
-            "usage: kyora vms expose <sandbox> <port> [--name label] [--public] [--trusted], or expose [<sandbox>] --list",
+            "usage: kyora vm expose <sandbox> <port> [--name label] [--public] [--trusted], or expose [<sandbox>] --list",
         )
     };
     if extra.is_some() || (private && public) {
@@ -102,7 +102,7 @@ async fn list_ports(ctx: &Ctx, id: Option<&str>) -> Result<i32> {
 pub async fn unexpose(ctx: &Ctx) -> Result<i32> {
     let [first, label, extra] = ctx.positionals();
     let (Some(id), None) = (filled(first), filled(extra)) else {
-        return Err(usage("usage: kyora vms unexpose [<sandbox>] <label>"));
+        return Err(usage("usage: kyora vm unexpose [<sandbox>] <label>"));
     };
     let (action, path) = match filled(label) {
         Some(label) => (

@@ -15,10 +15,10 @@ test/top.test.ts > top shows selection with and without color and restores the t
 test/update.test.ts > kyora update > a terminal hears of a new version once a day, from an earlier command's lookup
 
 # SIGHUP
-test/cli.test.ts > kyora vms run > SIGHUP cancels the command and destroys the sandbox
+test/cli.test.ts > kyora vm run > SIGHUP cancels the command and destroys the sandbox
 
 # SIGHUP and nohup
-test/cli.test.ts > kyora vms run > under nohup, SIGHUP lets the command finish and download its output
+test/cli.test.ts > kyora vm run > under nohup, SIGHUP lets the command finish and download its output
 
 # A file its owner may not read
 test/config.test.ts > an env file that can't be read stops the command: the key must not go to the default server
@@ -50,7 +50,7 @@ test/windows.test.ts > run --os windows refuses what a Windows guest can't take 
 # == The fake VM runs its commands in Git's bash, which is not a Linux VM: a gap in the tests ==
 
 # A command that ends by a signal exits with 0 there
-test/cli.test.ts > kyora vms run > maps a timeout to 124 and a signal to 128+n
+test/cli.test.ts > kyora vm run > maps a timeout to 124 and a signal to 128+n
 
 # == The native kyora differs on Windows: known, and left so for now ==
 

@@ -175,7 +175,7 @@ test("a pull that keeps failing keeps the sandbox for an hour, names the command
   expect(notes).toContainEqual(expect.stringMatching(/^--out \/work\/out: download \/work\/out: bad gateway; still failing after 300ms of retries$/))
   const kept = events.find((event) => event.type === "kept")!
   expect(kept).toEqual({ type: "kept", id: "sb_0123456789abcdef", reason: "download_failed", expiresAt: new Date(state.createdAt + ttl * 1000).toISOString(), idleSeconds: 3601, confirmed: true })
-  expect(notes.find((line) => line.startsWith("kept "))).toMatch(new RegExp(`^kept sb_0123456789abcdef \\(quiet-otter\\) until ${kept.expiresAt}, or sooner after 3601s without activity: the outputs were not downloaded, \`kyora vms pull sb_0123456789abcdef /work/out '/work/my dir' --to [^\`]+\`, \`kyora vms rm sb_0123456789abcdef\` when done$`))
+  expect(notes.find((line) => line.startsWith("kept "))).toMatch(new RegExp(`^kept sb_0123456789abcdef \\(quiet-otter\\) until ${kept.expiresAt}, or sooner after 3601s without activity: the outputs were not downloaded, \`kyora vm pull sb_0123456789abcdef /work/out '/work/my dir' --to [^\`]+\`, \`kyora vm rm sb_0123456789abcdef\` when done$`))
   expect(events.find((event) => event.type === "summary")).toMatchObject({ id: "sb_0123456789abcdef", exitCode: 125, kept: true })
 })
 
@@ -190,7 +190,7 @@ test("a TTL update answered with a refusal is no proof it did not land: the note
   const expiresAt = new Date(state.createdAt + state.updates[0]!.change.ttlSeconds! * 1000).toISOString()
   expect(Date.parse(expiresAt)).toBeLessThan(state.createdAt + EIGHT_HOURS)
   expect(events.find((event) => event.type === "kept")).toEqual({ type: "kept", id: "sb_0123456789abcdef", reason: "download_failed", expiresAt, idleSeconds: 3601, confirmed: false })
-  expect(notes).toContainEqual(expect.stringMatching(new RegExp(`^kept sb_0123456789abcdef \\(quiet-otter\\); its expiry could not be confirmed \\(update sb_0123456789abcdef: the scoped grant no longer allows this; at the earliest ${expiresAt}, or sooner after 3601s without activity\\): the outputs were not downloaded, \`kyora vms pull sb_0123456789abcdef /work/out --to [^\`]+\`, \`kyora vms rm sb_0123456789abcdef\` when done$`)))
+  expect(notes).toContainEqual(expect.stringMatching(new RegExp(`^kept sb_0123456789abcdef \\(quiet-otter\\); its expiry could not be confirmed \\(update sb_0123456789abcdef: the scoped grant no longer allows this; at the earliest ${expiresAt}, or sooner after 3601s without activity\\): the outputs were not downloaded, \`kyora vm pull sb_0123456789abcdef /work/out --to [^\`]+\`, \`kyora vm rm sb_0123456789abcdef\` when done$`)))
 })
 
 test("a TTL update whose answer was lost: the note claims no more than the shorter of the old expiry and the one asked for", async () => {
@@ -367,7 +367,7 @@ test("an entry that could not be written here keeps the sandbox to pull again; a
   expect(kept.code).toBe(125)
   expect(kept.notes).toContainEqual(expect.stringMatching(/^could not write 1 entry from \/work\/out: /))
   expect(blocked.destroyed).toEqual([])
-  expect(kept.notes).toContainEqual(expect.stringMatching(/^kept sb_0123456789abcdef \(quiet-otter\) until \S+Z, or sooner after \w+ without activity: the outputs were not downloaded, `kyora vms pull sb_0123456789abcdef \/work\/out --to [^`]+`/))
+  expect(kept.notes).toContainEqual(expect.stringMatching(/^kept sb_0123456789abcdef \(quiet-otter\) until \S+Z, or sooner after \w+ without activity: the outputs were not downloaded, `kyora vm pull sb_0123456789abcdef \/work\/out --to [^`]+`/))
 
   const unsafe = fake({ unsafe: true })
   const refused = await runWith(unsafe)
@@ -393,7 +393,7 @@ test("a stream lost past the window keeps the sandbox, though the --out that cam
   expect(code).toBe(125)
   expect(notes).toContainEqual(expect.stringMatching(/could not reattach within 300ms; it may still be running in sb_0123456789abcdef$/))
   expect(state.destroyed).toEqual([])
-  expect(notes).toContainEqual(expect.stringMatching(/^kept sb_0123456789abcdef \(quiet-otter\) until \S+Z, or sooner after \w+ without activity: lost the command's stream, and it may still be running, `kyora vms pull sb_0123456789abcdef \/work\/out --to [^`]+`, `kyora vms rm sb_0123456789abcdef` when done$/))
+  expect(notes).toContainEqual(expect.stringMatching(/^kept sb_0123456789abcdef \(quiet-otter\) until \S+Z, or sooner after \w+ without activity: lost the command's stream, and it may still be running, `kyora vm pull sb_0123456789abcdef \/work\/out --to [^`]+`, `kyora vm rm sb_0123456789abcdef` when done$/))
   expect(events.find((event) => event.type === "kept")).toMatchObject({ reason: "stream_lost" })
 })
 
@@ -436,7 +436,7 @@ test("Ctrl-C interrupts the TTL update, destroys the sandbox and exits 130", asy
 test("a name that starts with a dash: the printed commands name the sandbox by its id", async () => {
   const state = fake({ name: "-artifact", download: unavailable })
   const { notes } = await runWith(state)
-  expect(notes).toContainEqual(expect.stringMatching(/^kept sb_0123456789abcdef \(-artifact\) until \S+Z, or sooner after \w+ without activity: the outputs were not downloaded, `kyora vms pull sb_0123456789abcdef \/work\/out --to [^`]+`, `kyora vms rm sb_0123456789abcdef` when done$/))
+  expect(notes).toContainEqual(expect.stringMatching(/^kept sb_0123456789abcdef \(-artifact\) until \S+Z, or sooner after \w+ without activity: the outputs were not downloaded, `kyora vm pull sb_0123456789abcdef \/work\/out --to [^`]+`, `kyora vm rm sb_0123456789abcdef` when done$/))
 })
 
 test("a pull retry still in flight at the window's end is cut off there", async () => {
@@ -523,7 +523,7 @@ test("an exec still refused (429 exec_limit) after 5 tries never ran: the sandbo
   expect(state.updates).toHaveLength(1)
   expect(notes.filter((line) => line.includes("asking again in 1.0s"))).toHaveLength(4)
   expect(events.find((event) => event.type === "kept")).toMatchObject({ type: "kept", id: "sb_0123456789abcdef", reason: "exec_refused", idleSeconds: 1200, confirmed: true })
-  expect(notes).toContainEqual(expect.stringMatching(/^kept sb_0123456789abcdef \(quiet-otter\) until \S+Z, or sooner after 20m without activity: the command was refused for now and never ran, `kyora vms exec quiet-otter -- …`, `kyora vms rm quiet-otter` when done$/))
+  expect(notes).toContainEqual(expect.stringMatching(/^kept sb_0123456789abcdef \(quiet-otter\) until \S+Z, or sooner after 20m without activity: the command was refused for now and never ran, `kyora vm exec quiet-otter -- …`, `kyora vm rm quiet-otter` when done$/))
   const summary = events.find((event) => event.type === "summary") as { exitCode: number; kept: boolean; timings: { execMs: number | null } }
   expect(summary).toMatchObject({ exitCode: 125, kept: true })
   expect(summary.timings.execMs).toBeGreaterThanOrEqual(4_000)
@@ -607,7 +607,7 @@ test("the waits count inside --timeout: no wait ends past it, each try asks for 
   expect(again.events.find((event) => event.type === "kept")).toMatchObject({ reason: "exec_refused" })
 })
 
-test("a give-up with --out downloads nothing, and its hint is `kyora vms exec`, not pull", async () => {
+test("a give-up with --out downloads nothing, and its hint is `kyora vm exec`, not pull", async () => {
   const state = fake({
     exec: () => {
       return execLimit(1_000)
@@ -618,8 +618,8 @@ test("a give-up with --out downloads nothing, and its hint is `kyora vms exec`, 
   expect(state.downloads).toBe(0)
   expect(state.destroyed).toEqual([])
   const kept = notes.find((line) => line.startsWith("kept "))
-  expect(kept).toContain("the command was refused for now and never ran, `kyora vms exec quiet-otter -- …`, `kyora vms rm quiet-otter` when done")
-  expect(kept).not.toContain("kyora vms pull")
+  expect(kept).toContain("the command was refused for now and never ran, `kyora vm exec quiet-otter -- …`, `kyora vm rm quiet-otter` when done")
+  expect(kept).not.toContain("kyora vm pull")
 })
 
 test("a kept refused run names an idle time only when the server gave one", async () => {

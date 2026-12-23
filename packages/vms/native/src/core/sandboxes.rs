@@ -573,7 +573,7 @@ impl Api {
         };
         if first.api().is_some_and(ApiError::is_final) {
             note(format_args!(
-                "WARNING: sandbox {id} may still be running (destroy failed: {first}). Check `kyora vms ls` and stop it with `kyora vms rm {id}`"
+                "WARNING: sandbox {id} may still be running (destroy failed: {first}). Check `kyora vm ls` and stop it with `kyora vm rm {id}`"
             ));
             return false;
         }
@@ -582,7 +582,7 @@ impl Api {
             return true;
         };
         note(format_args!(
-            "WARNING: sandbox {id} is still running (destroy failed twice: {first}; then {second}). It keeps running and billing until `kyora vms rm {id}` stops it"
+            "WARNING: sandbox {id} is still running (destroy failed twice: {first}; then {second}). It keeps running and billing until `kyora vm rm {id}` stops it"
         ));
         false
     }

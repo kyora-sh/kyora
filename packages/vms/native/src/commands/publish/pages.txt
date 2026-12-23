@@ -16,4 +16,4 @@ kyora publish: a directory or a file as a static page (kyora cloud)
 A single file is published under its own name, with an index.html that redirects to it (unless it is
 index.html). Check the directory first. Symlinks, .git, .env files and common credential files are skipped.
 At most 2000 files and 500 MB per publish. Serve a public page on your own domain with
-`kyora vms domain add <hostname> --page <name>`. --json for JSON.
+`kyora vm domain add <hostname> --page <name>`. --json for JSON.
