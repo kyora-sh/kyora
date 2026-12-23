@@ -546,7 +546,7 @@ impl Client {
         Ok(operation(id)?.input == BodyKind::Binary)
     }
 
-    /// answers come as they were sent, also in an app that has reqwest's decoders on for something else
+    /// answers come as they were sent, whatever decoders the app's reqwest has
     pub fn new(mut config: ClientOptions) -> Result<Self> {
         if config
             .token
