@@ -14,7 +14,7 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 futures = "0.3"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "signal", "fs"] }
+tokio = { version = "1.39", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "signal", "fs"] }
 tokio-util = "0.7"
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "json", "stream"] }
 async-stream = "0.3"

@@ -25,7 +25,7 @@ Or with a script, on macOS and Linux:
 curl -fsSL https://kyora.sh/install.sh | sh
 ```
 
-In PowerShell on Windows (x64):
+In PowerShell on Windows (x64 or ARM64):
 
 ```powershell
 irm https://kyora.sh/install.ps1 | iex

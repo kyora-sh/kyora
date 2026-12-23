@@ -23,6 +23,9 @@ process.spawn = (...args) => {
 syncBuiltinESMExports()
 `)}`
 
+/** Node.js that takes itself for another system's */
+const as = (platform: string, arch: string) => [NODE, "--import", `data:text/javascript,${encodeURIComponent(`for (const [name, value] of Object.entries(${JSON.stringify({ platform, arch })})) Object.defineProperty(process, name, { value })`)}`]
+
 /**
  * Stands in for the binary: `signals` prints every one it gets within a second (a shell's trap would merge two quick
  * ones), `die` ends by one, anything else is echoed.
@@ -121,6 +124,94 @@ describe("kyora", () => {
     expect({ code, stdout }).toEqual({ code: 127, stdout: "" })
     expect(stderr).toStartWith(`kyora: ${platform} is not installed.`)
   })
+})
+
+/** a kyora with these packages of Windows' beside it, whose binaries say which they are */
+async function onWindows(name: string, installed: string[]) {
+  const bin = await install(name, "node_modules/kyora")
+  for (const kind of installed) await write(root, `${name}/node_modules/@kyora-sh/cli-win32-${kind}/bin/kyora.exe`, `#!/bin/sh\necho ${kind} "$@"\n`, 0o755)
+  return bin
+}
+
+/** a PATH where `uname -sm` answers this */
+async function saying(name: string, uname: string) {
+  await write(root, `${name}/uname`, `#!/bin/sh\necho '${uname}'\n`, 0o755)
+  return join(root, name)
+}
+
+const MISSING = "needs Bun 1.2.19 or later, or Node.js 22.15 or later, on PATH"
+
+describe("which Windows binary runs", () => {
+  const ARM = "MINGW64_NT-10.0-26200-ARM64 x86_64"
+  const X64 = "MINGW64_NT-10.0-26100 x86_64"
+  for (const [uname, installed, runs] of [
+    [ARM, ["arm64"], "arm64"],
+    [ARM, ["x64"], "x64"],
+    [ARM, ["arm64", "x64"], "arm64"],
+    ["MSYS_NT-10.0-26200-ARM64 x86_64", ["arm64"], "arm64"],
+    [X64, ["x64"], "x64"],
+    [X64, ["arm64", "x64"], "x64"],
+    [X64, ["arm64"], undefined],
+  ] as Array<[string, string[], string?]>) {
+    test(`in Git Bash that says ${uname}, with ${installed.join(" and ")} installed and no JavaScript runtime`, async () => {
+      const name = `bash ${uname} ${installed.join()}`
+      const bin = await onWindows(name, installed)
+      const ran = await run([join(bin, "kyora"), "a"], { PATH: await saying(`${name}/path`, uname) })
+      expect(ran).toEqual(runs ? { code: 0, stdout: `${runs} a\n`, stderr: "" } : { code: 127, stdout: "", stderr: `kyora: ${MISSING}\n` })
+    })
+  }
+
+  test("in Git Bash on ARM, kyora's own package comes before one beside it", async () => {
+    const bin = await onWindows("bash nested", ["arm64"])
+    await write(root, "bash nested/node_modules/kyora/node_modules/@kyora-sh/cli-win32-x64/bin/kyora.exe", "#!/bin/sh\necho own\n", 0o755)
+    expect(await run([join(bin, "kyora")], { PATH: await saying("bash nested/path", ARM) })).toEqual({ code: 0, stdout: "own\n", stderr: "" })
+  })
+
+  const ARM_CPU = "ARMv8 (64-bit) Family 8 Model D49 Revision   0, MICROSOFT CORPORATION"
+  const X64_CPU = "AMD64 Family 25 Model 1 Stepping 1, AuthenticAMD"
+  for (const [arch, cpu, installed, runs] of [
+    ["arm64", ARM_CPU, ["arm64"], "arm64"],
+    ["arm64", ARM_CPU, ["x64"], "x64"],
+    ["x64", ARM_CPU, ["x64"], "x64"],
+    ["x64", ARM_CPU, ["arm64"], "arm64"],
+    ["x64", ARM_CPU, ["arm64", "x64"], "arm64"],
+    ["x64", X64_CPU, ["arm64", "x64"], "x64"],
+    ["x64", X64_CPU, ["arm64"], undefined],
+  ] as Array<[string, string, string[], string?]>) {
+    test(`under ${arch} Node.js on ${cpu.split(" ")[0]}, with ${installed.join(" and ")} installed`, async () => {
+      const bin = await onWindows(`node ${arch} ${cpu.split(" ")[0]} ${installed.join()}`, installed)
+      const { code, stdout, stderr } = await run([...as("win32", arch), join(bin, "kyora-vms"), "a"], { PROCESSOR_IDENTIFIER: cpu })
+      expect({ code, stdout }).toEqual(runs ? { code: 0, stdout: `${runs} a\n` } : { code: 127, stdout: "" })
+      if (runs) expect(stderr).toBe("")
+      else expect(stderr).toStartWith(`kyora: @kyora-sh/cli-win32-${arch} is not installed.`)
+    })
+  }
+})
+
+describe("a platform without a build", () => {
+  for (const [uname, platform, arch] of [
+    ["Linux armv7l", "linux", "arm"],
+    ["Linux i686", "linux", "ia32"],
+    ["FreeBSD amd64", "freebsd", "x64"],
+    ["MINGW32_NT-10.0-19045 i686", "win32", "ia32"],
+  ] as const) {
+    test(`${uname} is named, with a JavaScript runtime and without`, async () => {
+      const name = `none ${uname}`
+      const bin = await install(name, "node_modules/kyora")
+      const path = await saying(`${name}/path`, uname)
+      const without = { code: 127, stdout: "", stderr: `kyora: ${platform === "win32" ? MISSING : `there is no build for ${uname}`}\n` }
+      expect(await run([join(bin, "kyora"), "a"], { PATH: path })).toEqual(without)
+      await write(root, `${name}/path/node`, `#!/bin/sh\necho v18.20.0\n`, 0o755)
+      expect(await run([join(bin, "kyora"), "a"], { PATH: path })).toEqual(without)
+      const [node, ...flags] = as(platform, arch)
+      await write(root, `${name}/path/node`, `#!/bin/sh\nexec '${node}' ${flags.map((flag) => `'${flag.replaceAll("'", "%27")}'`).join(" ")} "$@"\n`, 0o755)
+      for (const program of ["kyora", "kyora-vms"]) {
+        const { code, stdout, stderr } = await run([join(bin, program), "a"], { PATH: path })
+        expect({ code, stdout }).toEqual({ code: 127, stdout: "" })
+        expect(stderr).toBe(`kyora: @kyora-sh/cli-${platform}-${arch} is not installed. Install kyora again with optional dependencies; if there is no such package, kyora has no build for this platform\n`)
+      }
+    })
+  }
 })
 
 function output(stream: ReadableStream<Uint8Array>) {
@@ -229,7 +320,7 @@ describe("kyora-vms, which needs a runtime", () => {
   }
 
   test("says what it needs when no supported runtime is on PATH", async () => {
-    const needs = { code: 127, stdout: "", stderr: "kyora: needs Bun 1.2.19 or later, or Node.js 22.15 or later, on PATH\n" }
+    const needs = { code: 127, stdout: "", stderr: `kyora: ${MISSING}\n` }
     expect(await run([join(bin, "kyora-vms"), "a"])).toEqual(needs)
     const dir = await tempDir("launcher-versions")
     for (const [name, version] of [["bun", "1.2.18"], ["node", "v22.14.0"]] as const) await write(dir, name, `#!/bin/sh\necho ${version}\n`, 0o755)

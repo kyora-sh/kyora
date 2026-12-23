@@ -80,7 +80,10 @@ impl Source {
                 break;
             };
             match stream.next().await {
-                Some(chunk) => self.held = chunk?,
+                Some(chunk) => {
+                    self.held = chunk?;
+                    tokio::task::consume_budget().await;
+                }
                 None => {
                     self.stream = None;
                     break;

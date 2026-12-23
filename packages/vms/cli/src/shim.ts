@@ -15,16 +15,23 @@ function fail(message: string): never {
   process.exit(127)
 }
 
+/** the kinds of binary this machine runs: Windows on ARM has two, and what installed kyora may be another kind than what runs this */
+function kinds(): string[] {
+  const arm = process.arch === "arm64" || process.env.PROCESSOR_IDENTIFIER?.startsWith("ARM")
+  return windows && arm ? ["arm64", "x64"] : [process.arch]
+}
+
 function binary(): string {
-  const platform = `${process.platform}-${process.arch}`
-  try {
-    const path = createRequire(import.meta.url).resolve(`@kyora-sh/cli-${platform}/bin/${windows ? "kyora.exe" : "kyora"}`)
-    accessSync(path, windows ? constants.R_OK : constants.X_OK)
-    return path
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EACCES") fail((error as Error).message)
-    return fail(`@kyora-sh/cli-${platform} is not installed. Install kyora again with optional dependencies; if there is no such package, kyora has no build for this platform`)
+  for (const kind of kinds()) {
+    try {
+      const path = createRequire(import.meta.url).resolve(`@kyora-sh/cli-${process.platform}-${kind}/bin/${windows ? "kyora.exe" : "kyora"}`)
+      accessSync(path, windows ? constants.R_OK : constants.X_OK)
+      return path
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EACCES") fail((error as Error).message)
+    }
   }
+  return fail(`@kyora-sh/cli-${process.platform}-${process.arch} is not installed. Install kyora again with optional dependencies; if there is no such package, kyora has no build for this platform`)
 }
 
 /** runs the binary as a child, for runtimes that cannot replace their own process */

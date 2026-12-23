@@ -3,6 +3,8 @@ import type { Socket, TCPSocketListener } from "bun"
 interface Side {
   peer: Socket<Side> | null
   onClose?: () => void
+  /** everything meant for this socket is out of `pending` */
+  onSent?: () => void
   /** bytes for this socket its kernel buffer had no room for yet */
   pending: Uint8Array[]
   /** what the client sent before the upstream connection was up */
@@ -16,6 +18,8 @@ export interface CutProxy {
   /** drops every connection open right now, both ends at once: to the client, a reset network */
   cut(): number
   endReply(port: number, data: Uint8Array): void
+  /** answers in place of the server and holds the end of the body back; resolves once the client reads the body, to what lets the rest go */
+  holdBody(port: number, status: number, body: Uint8Array | string): Promise<() => void>
   stop(): void
 }
 
@@ -39,6 +43,7 @@ function drain(socket: Socket<Side>): void {
     }
     socket.data.pending.shift()
   }
+  socket.data.onSent?.()
 }
 
 /**
@@ -51,6 +56,14 @@ export function startCutProxy(target: string, holdFirst?: { after: number; until
   const { hostname, port } = new URL(target)
   const open = new Set<Socket<Side>>()
   let listener: TCPSocketListener<Side>
+  /** the client whose request came in on `port` of the server; it hears nothing more from there */
+  const takeOver = (port: number) => {
+    const upstream = [...open].find(socket => socket.localPort === port)
+    const client = upstream?.data.peer
+    if (!upstream || !client) throw new Error("no connection for this reply")
+    upstream.data.peer = null
+    return client
+  }
   const proxy: CutProxy = {
     url: "",
     connections: 0,
@@ -63,11 +76,20 @@ export function startCutProxy(target: string, holdFirst?: { after: number; until
       return sockets.length
     },
     endReply(port, data) {
-      const upstream = [...open].find(socket => socket.localPort === port)
-      const client = upstream?.data.peer
-      if (!upstream || !client) throw new Error("no connection for this reply")
-      upstream.data.peer = null
-      client.end(data)
+      takeOver(port).end(data)
+    },
+    async holdBody(port, status, body) {
+      const client = takeOver(port)
+      const rest = Buffer.from(body)
+      // more than the sockets buffer: once the blanks are out, the client has the headers and reads the body
+      const blanks = Buffer.alloc(32 * 1024 ** 2, " ")
+      const head = `HTTP/1.1 ${status} Held\r\ncontent-type: application/json\r\ncontent-length: ${blanks.length + rest.length}\r\nconnection: close\r\n\r\n`
+      const sent = Promise.withResolvers<void>()
+      client.data.onSent = sent.resolve
+      send(client, Buffer.concat([Buffer.from(head), blanks]))
+      if (client.data.pending.length === 0) sent.resolve()
+      await sent.promise
+      return () => void client.end(rest)
     },
     stop() {
       proxy.cut()

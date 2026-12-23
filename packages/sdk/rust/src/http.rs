@@ -272,26 +272,37 @@ impl CallOptions {
         if self.remaining().is_zero() {
             return Err(Error::timeout(op));
         }
-        let timer = async {
+        self.race(op, f).await
+    }
+    /// a result that is ready is never dropped for a cancel or the deadline: what it names needs its cleanup.
+    /// the timer is unconstrained so that a call which uses up its turns still ends at the deadline
+    pub(crate) async fn race<T>(
+        &self,
+        op: &'static str,
+        f: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let timer = tokio::task::unconstrained(async {
             if let Some(d) = self.deadline {
                 sleep_until(d).await
             } else {
                 std::future::pending::<()>().await
             }
-        };
+        });
         tokio::select! {
             biased;
+            result = f => result,
             _ = self.cancel.cancelled() => Err(Error::cancelled()),
             _ = timer => Err(Error::timeout(op)),
-            result = f => result,
         }
     }
+    /// a pause names nothing, so a cancel or the deadline at its end wins
     pub(crate) async fn pause(&self, op: &'static str, d: Duration) -> Result<()> {
         self.guard(op, async {
             sleep(d).await;
             Ok(())
         })
-        .await
+        .await?;
+        self.guard(op, async { Ok(()) }).await
     }
     pub(crate) fn cleanup() -> Self {
         Self {
@@ -918,6 +929,70 @@ mod tests {
     #[test]
     fn dropping_cleanup_without_a_runtime_is_safe() {
         drop(Cleanup::new(async { panic!("no runtime") }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_that_is_ready_with_the_cancel_or_the_deadline_is_kept() {
+        for expires in [true, false] {
+            let call = CallOptions {
+                deadline: Some(Instant::now() + Duration::from_millis(20)),
+                ..Default::default()
+            };
+            let mut looks = 0;
+            let answer = std::future::poll_fn(|_| {
+                looks += 1;
+                if looks == 1 {
+                    return std::task::Poll::Pending;
+                }
+                std::task::Poll::Ready(Ok(looks))
+            });
+            let mut guarded = Box::pin(call.guard("op", answer));
+            assert!(futures::poll!(&mut guarded).is_pending());
+            if expires {
+                tokio::time::advance(Duration::from_millis(40)).await;
+            } else {
+                call.cancel.cancel();
+            }
+            assert_eq!(guarded.await.unwrap(), 2);
+            let late = call.guard("op", async { Ok(()) }).await.unwrap_err();
+            assert_eq!(late.code, if expires { "timeout" } else { "cancelled" });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_at_the_end_of_a_pause_wins() {
+        let call = CallOptions::default();
+        let mut pause = Box::pin(call.pause("op", Duration::from_millis(20)));
+        assert!(futures::poll!(&mut pause).is_pending());
+        tokio::time::advance(Duration::from_millis(40)).await;
+        call.cancel.cancel();
+        assert_eq!(pause.await.unwrap_err().code, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn a_call_that_uses_up_its_turns_still_ends_at_a_cancel_and_at_its_deadline() {
+        async fn busy() -> Result<()> {
+            loop {
+                tokio::task::consume_budget().await
+            }
+        }
+        let soon = Duration::from_millis(20);
+        for expires in [true, false] {
+            let call = CallOptions {
+                deadline: expires.then(|| Instant::now() + soon),
+                ..Default::default()
+            };
+            if !expires {
+                let cancel = call.cancel.clone();
+                tokio::spawn(async move {
+                    sleep(soon).await;
+                    cancel.cancel();
+                });
+            }
+            let ended = tokio::time::timeout(Duration::from_secs(10), call.guard("op", busy()));
+            let code = ended.await.unwrap().unwrap_err().code;
+            assert_eq!(code, if expires { "timeout" } else { "cancelled" });
+        }
     }
 
     #[tokio::test]
