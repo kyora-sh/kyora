@@ -5,6 +5,8 @@ Write and flush exactly one JSON line per request on stdout. Diagnostics go
 to stderr. There is only one outstanding request. No greeting, request ids,
 network setup, test data or assertions in the adapter. Finish each operation
 before reading the next line, including callbacks, stream reads and cleanup.
+A cleanup the SDK leaves in the background has to go on while the adapter waits
+for that line.
 Use the public SDK. Resolve futures or block, and handle returned errors just
 like exceptions. Each call gets a fresh client. The driver clears KYORA_TOKEN
 unless a case sets envToken. It starts a separate adapter process with that
