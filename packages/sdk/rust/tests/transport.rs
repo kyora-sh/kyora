@@ -1,7 +1,7 @@
 use futures::{StreamExt, TryStreamExt, future::BoxFuture};
 use kyora::{wire::*, *};
 use serde_json::{Value, json};
-use std::{task::Poll, time::Duration};
+use std::{io::ErrorKind, task::Poll, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -210,12 +210,20 @@ async fn stop_as_the_answer_ends<T>(
 
 /// whether the client has the whole answer: its side of the connection closes then
 async fn taken_in(socket: &mut TcpStream) -> bool {
-    match timeout(Duration::from_secs(2), socket.read(&mut [0])).await {
-        Ok(closed) => {
+    let closed = match timeout(Duration::from_secs(2), socket.read(&mut [0])).await {
+        Ok(closed) => closed,
+        Err(_) => {
+            // a machine that stood still brings the close and the end of the time at once
+            tokio::task::yield_now().await;
+            socket.try_read(&mut [0])
+        }
+    };
+    match closed {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => false,
+        closed => {
             assert!(matches!(closed, Ok(0) | Err(_)));
             true
         }
-        Err(_) => false,
     }
 }
 
@@ -358,25 +366,47 @@ async fn an_upload_that_opens_as_the_call_ends_is_aborted() {
 
 #[tokio::test]
 async fn a_command_that_is_named_as_its_call_is_cancelled_is_cancelled_too() {
-    let started = "{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n";
-    let failed = format!("{started}{{\"type\":\"error\",\"message\":\"failed\"}}\n");
-    for (answer, code) in [(started, "cancelled"), (&failed, "exec_error")] {
-        let server = Server::new().await;
-        let (call, cancel, _) = stoppable(true);
-        let exec = server.client.exec();
-        let mut run = Box::pin(exec.run(
-            "s",
-            ExecRequest::default(),
-            ExecOptions {
-                call,
-                ..Default::default()
-            },
-        ));
-        stop_as_the_answer_ends(&server, &mut run, (200, answer), Some(&cancel)).await;
-        let (ran, target) = tokio::join!(run, server.reply(200, json!({"cancelled":true})));
-        assert_eq!(ran.unwrap_err().code, code);
-        assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
-    }
+    let server = Server::new().await;
+    let (call, cancel, code) = stoppable(true);
+    let exec = server.client.exec();
+    let options = ExecOptions {
+        call,
+        ..Default::default()
+    };
+    let mut run = Box::pin(exec.run("s", ExecRequest::default(), options));
+    let answer = "{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n";
+    stop_as_the_answer_ends(&server, &mut run, (200, answer), Some(&cancel)).await;
+    let (ran, target) = tokio::join!(run, server.reply(200, json!({"cancelled":true})));
+    assert_eq!(ran.unwrap_err().code, code);
+    assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
+}
+
+#[tokio::test]
+async fn a_command_that_fails_as_its_call_is_cancelled_is_cancelled_too() {
+    let server = Server::new().await;
+    let (call, cancel, _) = stoppable(true);
+    let options = ExecOptions {
+        call,
+        ..Default::default()
+    };
+    let exec = server.client.exec();
+    let mut run = exec.run_stream("s", ExecRequest::default(), options);
+    let begun = "{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n\
+        {\"type\":\"stdout\",\"data\":\"a\"}\n";
+    let failed = "{\"type\":\"error\",\"message\":\"failed\"}\n";
+    let answer = async {
+        let length = begun.len() + failed.len();
+        server.request().await.send(200, begun, length).await
+    };
+    let (mut socket, output) = tokio::join!(answer, run.next());
+    assert!(matches!(output, Some(Ok(ExecEvent::Stdout(data))) if data == b"a"));
+    assert!(futures::poll!(run.next()).is_pending());
+    socket.write_all(failed.as_bytes()).await.unwrap();
+    assert!(taken_in(&mut socket).await);
+    cancel.cancel();
+    let (ended, target) = tokio::join!(run.next(), server.reply(200, json!({"cancelled":true})));
+    assert_eq!(ended.unwrap().err().unwrap().code, "exec_error");
+    assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
 }
 
 #[tokio::test]
