@@ -97,7 +97,7 @@
         "method": {"enum": ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]},
         "path": {"type": "string", "pattern": "^/[^?#]*$"},
         "query": {"type": "object", "additionalProperties": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}},
-        "headers": {"$ref": "#/definitions/headers"},
+        "headers": {"type": "object", "additionalProperties": {"type": ["string", "null"]}},
         "json": {},
         "base64": {"type": "string"},
         "size": {"type": "integer", "minimum": 0},

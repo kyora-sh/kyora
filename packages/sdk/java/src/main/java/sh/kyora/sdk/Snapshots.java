@@ -26,13 +26,16 @@ public final class Snapshots {
         return create(sandbox, request, SnapshotOptions.DEFAULT);
     }
 
-    /** Takes a snapshot of a sandbox and, unless told not to wait, polls until it is ready. */
+    /**
+     * Takes a snapshot of a sandbox and, unless told not to wait, polls until it is ready. The polls use
+     * the client's retries, not the call's, and none of its headers.
+     */
     public Snapshot create(String sandbox, CreateSnapshotRequest request, SnapshotOptions options) {
         Bound until = Bound.of(options, Defaults.POLL_TIMEOUT);
         Snapshot snapshot = transport.json(Operation.CREATE_SNAPSHOT, Transport.Parts.path("id", sandbox).with(request), Transport.Call.of(options).within(Defaults.CREATE_TIMEOUT, until), Snapshot::fromMap);
         if (!options.wait) return snapshot;
         String id = snapshot.id();
-        Transport.Call polling = Transport.Call.of(options).within(null, until);
+        Transport.Call polling = Transport.Call.until(until);
         return Poll.until(Operation.GET_SNAPSHOT, snapshot, call -> get(id, call), current -> {
             if (current.status().equals("failed")) {
                 throw new KyoraException.Details("snapshot_failed", 0, transport.redact("snapshot " + id + " failed: " + current.error().orElse("no reason given"))).operation(Operation.GET_SNAPSHOT.id()).build();
@@ -99,8 +102,9 @@ public final class Snapshots {
     }
 
     /**
-     * A new sandbox from a snapshot, polled until it runs unless told not to wait. One that fails or
-     * runs out of time is destroyed. Under your own idempotency key the sandbox may be an earlier
+     * A new sandbox from a snapshot, polled until it runs unless told not to wait. The polls use the
+     * client's retries, not the call's, and none of its headers. A sandbox that fails or runs out of
+     * time is destroyed. Under your own idempotency key the sandbox may be an earlier
      * restore's, so it is destroyed only when kyora says this call made it; otherwise the error
      * carries its {@link KyoraException#sandboxId()}.
      */
@@ -117,7 +121,7 @@ public final class Snapshots {
         PollOptions.Builder poll = PollOptions.builder().onProgress(options.onProgress);
         if (options.interval != null) poll.interval(options.interval);
         try {
-            return sandboxes.waitUntilRunning(sandbox, poll.build(), Transport.Call.of(options).within(null, until));
+            return sandboxes.waitUntilRunning(sandbox, poll.build(), Transport.Call.until(until));
         } catch (RuntimeException | Error error) {
             if (key == null || replayed.get().equals(Optional.of(false))) Background.cleanUp(() -> sandboxes.delete(sandbox.id()));
             else if (error instanceof KyoraException failure) failure.leave(sandbox.id());

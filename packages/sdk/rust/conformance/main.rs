@@ -430,7 +430,8 @@ async fn invoke(input: &Value) -> Reply<Value> {
     Ok(reply)
 }
 
-#[tokio::main(flavor = "current_thread")]
+/// several threads, so a cleanup in the background goes on while this one waits for the next line
+#[tokio::main]
 async fn main() -> Reply<()> {
     for line in io::stdin().lock().lines() {
         let input: Value = serde_json::from_str(&line?)?;

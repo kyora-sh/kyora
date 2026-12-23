@@ -3,9 +3,13 @@ use crate::{
     http::{Cleanup, ResponseMode, decode, read},
     wire::*,
 };
+use bytes::Bytes;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, time::Duration};
+use tokio::time::Instant;
+
+const CREATE: &str = "createSandbox";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sandboxes<'a>(&'a Client);
@@ -37,20 +41,97 @@ pub enum Progress<'a> {
     Snapshot(&'a Snapshot),
 }
 
-impl Placement {
-    async fn read(op: &'static str, response: reqwest::Response) -> Result<Self> {
-        let status = response.status().as_u16();
-        let placement = decode(op, status, &read(op, response).await?)?;
-        let valid = match &placement {
-            Self::Queued(t) => status == 202 && t.status == "queued" && !t.ticket.trim().is_empty(),
-            Self::Placed(s) => {
-                (status != 202 || op == "createSandbox") && s.status != "queued" && !s.id.is_empty()
+/// what the flows below look at in a sandbox, a snapshot or a ticket
+pub(crate) trait Model: Sized + Send + Sync {
+    fn read(op: &'static str, status: u16, body: &Bytes) -> Result<Self>;
+    fn id(&self) -> &str;
+    fn status(&self) -> &str;
+}
+
+macro_rules! models {
+    ($($name:ident $id:ident),+) => {$(
+        impl Model for $name {
+            fn read(op: &'static str, status: u16, body: &Bytes) -> Result<Self> {
+                decode(op, status, body)
+            }
+            fn id(&self) -> &str {
+                &self.$id
+            }
+            fn status(&self) -> &str {
+                &self.status
+            }
+        }
+    )+};
+}
+models!(Sandbox id, Snapshot id, QueueTicket ticket);
+
+/// a create's answer: a ticket to wait with, or the sandbox
+pub(crate) enum Place<T, S> {
+    Queued(T),
+    Placed(S),
+}
+
+/// What reads the answers of a create or a wait and hears of its progress. The flow waits for each
+/// report; one that fails ends it as an error does.
+pub(crate) trait Audience: Send {
+    type Ticket: Model;
+    type Sandbox: Model;
+    type Snapshot: Model;
+    fn place(
+        op: &'static str,
+        status: u16,
+        body: &Bytes,
+    ) -> Result<Place<Self::Ticket, Self::Sandbox>>;
+    fn replayed(&mut self, value: Option<bool>) -> impl Future<Output = Result<()>> + Send;
+    fn queued(&mut self, ticket: &Self::Ticket) -> impl Future<Output = Result<()>> + Send;
+    fn sandbox(&mut self, sandbox: &Self::Sandbox) -> impl Future<Output = Result<()>> + Send;
+    fn snapshot(&mut self, snapshot: &Self::Snapshot) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// the SDK's own types, and a callback that cannot fail
+struct Typed<'a>(Option<ProgressCallback<'a>>);
+
+impl Typed<'_> {
+    fn report(&mut self, progress: Progress<'_>) -> Result<()> {
+        if let Some(callback) = &mut self.0 {
+            callback(progress)
+        }
+        Ok(())
+    }
+}
+
+impl Audience for Typed<'_> {
+    type Ticket = QueueTicket;
+    type Sandbox = Sandbox;
+    type Snapshot = Snapshot;
+    fn place(op: &'static str, status: u16, body: &Bytes) -> Result<Place<QueueTicket, Sandbox>> {
+        let (place, valid) = match decode(op, status, body)? {
+            Placement::Queued(t) => {
+                let valid = status == 202 && t.status == "queued" && !t.ticket.trim().is_empty();
+                (Place::Queued(*t), valid)
+            }
+            Placement::Placed(s) => {
+                let valid =
+                    (status != 202 || op == CREATE) && s.status != "queued" && !s.id.is_empty();
+                (Place::Placed(*s), valid)
             }
         };
         if !valid {
             return Err(Error::bad(op, status));
         }
-        Ok(placement)
+        Ok(place)
+    }
+    async fn replayed(&mut self, value: Option<bool>) -> Result<()> {
+        self.report(Progress::Replayed(value))
+    }
+    async fn queued(&mut self, ticket: &QueueTicket) -> Result<()> {
+        self.report(Progress::Queued(ticket))
+    }
+    async fn sandbox(&mut self, sandbox: &Sandbox) -> Result<()> {
+        self.report(Progress::Sandbox(sandbox))
+    }
+    async fn snapshot(&mut self, snapshot: &Snapshot) -> Result<()> {
+        self.report(Progress::Snapshot(snapshot))
     }
 }
 
@@ -73,12 +154,28 @@ pub struct WaitOptions<'a> {
     pub on_progress: Option<ProgressCallback<'a>>,
 }
 
-impl WaitOptions<'_> {
-    fn report(&mut self, progress: Progress<'_>) {
-        if let Some(callback) = &mut self.on_progress {
-            callback(progress)
+/// `WaitOptions` for any audience
+pub(crate) struct Wait<A> {
+    pub call: CallOptions,
+    pub interval: Option<Duration>,
+    pub key: Option<String>,
+    pub wait: Option<bool>,
+    pub audience: A,
+}
+
+impl<'a> From<WaitOptions<'a>> for Wait<Typed<'a>> {
+    fn from(options: WaitOptions<'a>) -> Self {
+        Self {
+            call: options.call,
+            interval: options.interval,
+            key: options.idempotency_key,
+            wait: options.wait,
+            audience: Typed(options.on_progress),
         }
     }
+}
+
+impl<A> Wait<A> {
     async fn pause(&mut self, op: &'static str) -> Result<()> {
         let delay = self.interval.unwrap_or(Duration::from_secs(1));
         if delay >= self.call.remaining() {
@@ -87,6 +184,27 @@ impl WaitOptions<'_> {
         self.interval = Some(delay.saturating_mul(2).min(Duration::from_secs(5)));
         self.call.pause(op, delay).await
     }
+}
+
+async fn look<M: Model>(
+    client: &Client,
+    op: &'static str,
+    input: Input,
+    options: CallOptions,
+) -> Result<M> {
+    let call = options.bounded(Some(client.config.timeout));
+    client
+        .request(
+            op,
+            input,
+            &call,
+            ResponseMode::Standard,
+            |r, _| async move {
+                let status = r.status().as_u16();
+                M::read(op, status, &read(op, r).await?)
+            },
+        )
+        .await
 }
 
 #[derive(Clone, Debug, Default)]
@@ -167,48 +285,85 @@ impl<'a> Sandboxes<'a> {
     pub async fn create(
         &self,
         spec: CreateSandboxRequest,
-        mut options: WaitOptions<'_>,
+        options: WaitOptions<'_>,
     ) -> Result<Sandbox> {
         if options.wait.is_some() || options.interval.is_some() {
             return Err(Error::caller(
                 "sandbox creation takes wait in the spec and has no poll interval",
             ));
         }
-        self.place(spec, &mut options).await.map(|p| p.0)
+        let (body, seconds) = self.body(spec)?;
+        let placed = self.place(body, seconds, &mut options.into()).await;
+        placed.map(|(sandbox, _)| sandbox)
     }
 
-    async fn place(
+    /// a create's body, and the seconds it may wait in line
+    fn body(&self, mut spec: CreateSandboxRequest) -> Result<(Input, Option<i64>)> {
+        if spec.region.is_none() {
+            spec.region.clone_from(&self.0.config.region)
+        }
+        let seconds = spec.wait;
+        Ok((Input::default().json(spec)?, seconds))
+    }
+
+    fn removal(&self, id: &str) -> Cleanup {
+        let client = self.0.clone();
+        let id = id.to_owned();
+        Cleanup::new(async move {
+            let sandboxes = client.sandboxes();
+            sandboxes
+                .delete(&id, CallOptions::cleanup())
+                .await
+                .map(drop)
+        })
+    }
+
+    /// The error of a call that has its sandbox already: one it made itself is deleted, one that may
+    /// still run is named.
+    async fn taken_back(
         &self,
-        mut spec: CreateSandboxRequest,
-        options: &mut WaitOptions<'_>,
-    ) -> Result<(Sandbox, bool)> {
-        let key = options
-            .call
-            .key(options.idempotency_key.as_deref(), &Default::default())?;
+        mut error: Error,
+        id: &str,
+        cleanup: Option<Cleanup>,
+        deadline: Option<Instant>,
+    ) -> Error {
+        let deleted = match cleanup {
+            Some(cleanup) => cleanup.finish(true, deadline).await,
+            None => false,
+        };
+        if !deleted {
+            error.sandbox_id = Some(self.0.redact(id));
+        }
+        error
+    }
+
+    /// a sandbox, and whether this call made it
+    pub(crate) async fn place<A: Audience>(
+        &self,
+        body: Input,
+        seconds: Option<i64>,
+        wait: &mut Wait<A>,
+    ) -> Result<(A::Sandbox, bool)> {
+        let key = wait.call.key(wait.key.as_deref(), &Default::default())?;
         if let Some(key) = &key {
-            options
-                .call
+            wait.call
                 .headers
                 .insert("idempotency-key".into(), key.clone());
         }
-        let seconds = spec
-            .wait
+        let seconds = seconds
             .filter(|s| *s > 0)
             .map_or(crate::CREATE_TIMEOUT.as_secs(), |s| {
                 s as u64 + crate::QUEUE_GRACE.as_secs()
             });
-        let call = options
+        let call = wait
             .call
             .clone()
             .bounded(Some(Duration::from_secs(seconds)));
-        if spec.region.is_none() {
-            spec.region.clone_from(&self.0.config.region)
-        }
-        let (placement, replayed) = self
+        let (place, replayed) = self
             .0
             .request(
-                "createSandbox",
-                Input::default().json(spec)?,
+                CREATE,
+                body,
                 &call,
                 ResponseMode::Standard,
                 |r, _| async move {
@@ -217,43 +372,58 @@ impl<'a> Sandboxes<'a> {
                         .get("idempotent-replayed")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.trim().to_ascii_lowercase().parse().ok());
-                    let placement = Placement::read("createSandbox", r).await?;
-                    Ok((placement, replayed))
+                    let status = r.status().as_u16();
+                    let place = A::place(CREATE, status, &read(CREATE, r).await?)?;
+                    Ok((place, replayed))
                 },
             )
             .await?;
         let owned = key.is_none() || replayed == Some(false);
-        options.report(Progress::Replayed(replayed));
-        match placement {
-            Placement::Placed(s) => Ok((*s, owned)),
-            Placement::Queued(t) => {
-                let cleanup = owned.then(|| {
-                    let client = self.0.clone();
-                    let ticket = t.ticket.clone();
-                    Cleanup::new(async move {
-                        client
-                            .sandboxes()
-                            .cancel_ticket(&ticket, CallOptions::cleanup())
-                            .await
-                    })
-                });
-                options.report(Progress::Queued(&t));
-                let deadline = call.deadline;
-                let result = self.wait_in_line(&t.ticket, call, options).await;
-                if let Some(cleanup) = cleanup {
-                    cleanup.finish(result.is_err(), deadline).await;
+        let deadline = call.deadline;
+        let ticket = match place {
+            Place::Queued(ticket) => ticket,
+            Place::Placed(sandbox) => {
+                let cleanup = owned.then(|| self.removal(sandbox.id()));
+                let told = wait.audience.replayed(replayed);
+                if let Err(error) = call.race(CREATE, told).await {
+                    let id = sandbox.id();
+                    return Err(self.taken_back(error, id, cleanup, deadline).await);
                 }
-                result.map(|s| (s, owned))
+                if let Some(cleanup) = cleanup {
+                    cleanup.finish(false, deadline).await;
+                }
+                return Ok((sandbox, owned));
             }
+        };
+        let cleanup = owned.then(|| {
+            let client = self.0.clone();
+            let ticket = ticket.id().to_owned();
+            Cleanup::new(async move {
+                let sandboxes = client.sandboxes();
+                sandboxes
+                    .cancel_ticket(&ticket, CallOptions::cleanup())
+                    .await
+            })
+        });
+        let result = async {
+            let told = wait.audience.replayed(replayed);
+            call.race(CREATE, told).await?;
+            self.wait_in_line(ticket, call, &mut wait.audience).await
         }
+        .await;
+        if let Some(cleanup) = cleanup {
+            cleanup.finish(result.is_err(), deadline).await;
+        }
+        result.map(|sandbox| (sandbox, owned))
     }
 
-    async fn wait_in_line(
+    async fn wait_in_line<A: Audience>(
         &self,
-        ticket: &str,
+        first: A::Ticket,
         mut call: CallOptions,
-        options: &mut WaitOptions<'_>,
-    ) -> Result<Sandbox> {
+        audience: &mut A,
+    ) -> Result<A::Sandbox> {
+        call.race(CREATE, audience.queued(&first)).await?;
         let cap = self.0.retry_after_cap(&call);
         call.retry = Some(RetryOptions::DISABLED);
         call.headers.clear();
@@ -261,24 +431,19 @@ impl<'a> Sandboxes<'a> {
         loop {
             let left = call.remaining();
             if left <= Duration::from_secs(1) {
-                return Err(Error::timeout("createSandbox"));
+                return Err(Error::timeout(CREATE));
             }
             let wait = left.as_secs().saturating_sub(1).clamp(1, 25);
             let mut poll = call.clone();
             poll.timeout = Some(Duration::from_secs(wait + 30));
-            match self
-                .ticket(
-                    ticket,
-                    TicketOptions {
-                        wait: Some(wait),
-                        call: poll,
-                    },
-                )
-                .await
-            {
-                Ok(Placement::Placed(s)) => return Ok(*s),
-                Ok(Placement::Queued(t)) => {
-                    options.report(Progress::Queued(&t));
+            let options = TicketOptions {
+                wait: Some(wait),
+                call: poll,
+            };
+            match self.poll::<A>(first.id(), options).await {
+                Ok(Place::Placed(sandbox)) => return Ok(sandbox),
+                Ok(Place::Queued(ticket)) => {
+                    call.race(CREATE, audience.queued(&ticket)).await?;
                     failures = 0;
                 }
                 Err(e)
@@ -301,18 +466,34 @@ impl<'a> Sandboxes<'a> {
             }
         }
     }
-    pub async fn ticket(&self, ticket: &str, options: TicketOptions) -> Result<Placement> {
+    async fn poll<A: Audience>(
+        &self,
+        ticket: &str,
+        options: TicketOptions,
+    ) -> Result<Place<A::Ticket, A::Sandbox>> {
+        const OP: &str = "getQueueTicket";
+        let input = Input::default()
+            .path("ticket", ticket)
+            .query("wait", options.wait);
+        let call = options.call.bounded(Some(self.0.config.timeout));
         self.0
             .request(
-                "getQueueTicket",
-                Input::default()
-                    .path("ticket", ticket)
-                    .query("wait", options.wait),
-                &options.call.bounded(Some(self.0.config.timeout)),
+                OP,
+                input,
+                &call,
                 ResponseMode::Standard,
-                |response, _| Placement::read("getQueueTicket", response),
+                |r, _| async move {
+                    let status = r.status().as_u16();
+                    A::place(OP, status, &read(OP, r).await?)
+                },
             )
             .await
+    }
+    pub async fn ticket(&self, ticket: &str, options: TicketOptions) -> Result<Placement> {
+        Ok(match self.poll::<Typed<'_>>(ticket, options).await? {
+            Place::Queued(ticket) => Placement::Queued(Box::new(ticket)),
+            Place::Placed(sandbox) => Placement::Placed(Box::new(sandbox)),
+        })
     }
     pub async fn cancel_ticket(&self, ticket: &str, options: CallOptions) -> Result<()> {
         self.0
@@ -395,26 +576,31 @@ impl<'a> Sandboxes<'a> {
                 "wait_until_running does not take a key or wait flag",
             ));
         }
-        let mut model = match sandbox.into() {
+        let model = match sandbox.into() {
             SandboxRef::Id(id) => self.get(&id, options.call.clone()).await?,
             SandboxRef::Model(model) => *model,
         };
-        let id = model.id.clone();
+        self.running(model, options.into()).await
+    }
+
+    pub(crate) async fn running<A: Audience>(
+        &self,
+        mut model: A::Sandbox,
+        mut wait: Wait<A>,
+    ) -> Result<A::Sandbox> {
+        const OP: &str = "getSandbox";
+        let id = model.id().to_owned();
         loop {
-            options.report(Progress::Sandbox(&model));
-            match model.status.as_str() {
+            let told = wait.audience.sandbox(&model);
+            wait.call.race(OP, told).await?;
+            match model.status() {
                 "running" => return Ok(model),
                 "failed" | "lost" | "destroyed" => {
-                    return Err(Error::new(
-                        "getSandbox",
-                        "sandbox_ended",
-                        0,
-                        "sandbox ended",
-                    ));
+                    return Err(Error::new(OP, "sandbox_ended", 0, "sandbox ended"));
                 }
-                _ => options.pause("getSandbox").await?,
+                _ => wait.pause(OP).await?,
             }
-            model = self.get(&id, options.call.clone()).await?;
+            model = look(self.0, OP, Input::id(&id), wait.call.clone()).await?;
         }
     }
 }
@@ -424,47 +610,42 @@ impl<'a> Snapshots<'a> {
         &self,
         sandbox: &str,
         request: CreateSnapshotRequest,
-        mut options: WaitOptions<'_>,
+        options: WaitOptions<'_>,
     ) -> Result<Snapshot> {
-        options.call = options.call.bounded(Some(crate::POLL_TIMEOUT));
         if options.idempotency_key.is_some() {
             return Err(Error::caller(
                 "snapshot creation does not take an idempotency key",
             ));
         }
-        let mut create = options.call.clone();
+        let body = Input::id(sandbox).json(request)?;
+        self.taken(body, options.into()).await
+    }
+
+    pub(crate) async fn taken<A: Audience>(
+        &self,
+        body: Input,
+        mut wait: Wait<A>,
+    ) -> Result<A::Snapshot> {
+        const OP: &str = "getSnapshot";
+        wait.call = wait.call.bounded(Some(crate::POLL_TIMEOUT));
+        let mut create = wait.call.clone();
         create.timeout = Some(crate::CREATE_TIMEOUT);
-        let mut snapshot: Snapshot = self
-            .0
-            .json("createSnapshot", Input::id(sandbox).json(request)?, create)
-            .await?;
-        if options.wait == Some(false) {
+        let mut snapshot: A::Snapshot = look(self.0, "createSnapshot", body, create).await?;
+        if wait.wait == Some(false) {
             return Ok(snapshot);
         }
-        let id = snapshot.id.clone();
+        wait.call = wait.call.polls();
+        let id = snapshot.id().to_owned();
         loop {
-            options.report(Progress::Snapshot(&snapshot));
-            match snapshot.status.as_str() {
+            let told = wait.audience.snapshot(&snapshot);
+            wait.call.race(OP, told).await?;
+            match snapshot.status() {
                 "ready" => return Ok(snapshot),
-                "failed" => {
-                    return Err(Error::new(
-                        "getSnapshot",
-                        "snapshot_failed",
-                        0,
-                        "snapshot failed",
-                    ));
-                }
-                "deleted" => {
-                    return Err(Error::new(
-                        "getSnapshot",
-                        "not_found",
-                        404,
-                        "snapshot deleted",
-                    ));
-                }
-                _ => options.pause("getSnapshot").await?,
+                "failed" => return Err(Error::new(OP, "snapshot_failed", 0, "snapshot failed")),
+                "deleted" => return Err(Error::new(OP, "not_found", 404, "snapshot deleted")),
+                _ => wait.pause(OP).await?,
             }
-            snapshot = self.get(&id, options.call.clone()).await?;
+            snapshot = look(self.0, OP, Input::id(&id), wait.call.clone()).await?;
         }
     }
     pub async fn get(&self, id: &str, options: CallOptions) -> Result<Snapshot> {
@@ -498,44 +679,192 @@ impl<'a> Snapshots<'a> {
         &self,
         snapshot: &str,
         mut spec: CreateSandboxRequest,
-        mut options: WaitOptions<'_>,
+        options: WaitOptions<'_>,
     ) -> Result<Sandbox> {
         if spec.image.is_some() || spec.from_snapshot.is_some() {
             return Err(Error::caller(
                 "restore takes a snapshot instead of an image",
             ));
         }
-        options.call = options.call.bounded(Some(crate::POLL_TIMEOUT));
         spec.from_snapshot = Some(snapshot.into());
+        let (body, seconds) = self.0.sandboxes().body(spec)?;
+        let restored = self.restored(body, seconds, options.into()).await;
+        restored.map(|(sandbox, _)| sandbox)
+    }
+
+    /// a sandbox, and whether this call made it
+    pub(crate) async fn restored<A: Audience>(
+        &self,
+        body: Input,
+        seconds: Option<i64>,
+        mut wait: Wait<A>,
+    ) -> Result<(A::Sandbox, bool)> {
+        wait.call = wait.call.bounded(Some(crate::POLL_TIMEOUT));
         let sandboxes = self.0.sandboxes();
-        let (sandbox, owned) = sandboxes.place(spec, &mut options).await?;
-        if options.wait == Some(false) {
-            return Ok(sandbox);
+        let (sandbox, owned) = sandboxes.place(body, seconds, &mut wait).await?;
+        if wait.wait == Some(false) {
+            return Ok((sandbox, owned));
         }
-        let cleanup = owned.then(|| {
-            let client = self.0.clone();
-            let id = sandbox.id.clone();
-            Cleanup::new(async move {
-                client
-                    .sandboxes()
-                    .delete(&id, CallOptions::cleanup())
-                    .await
-                    .map(drop)
-            })
+        let cleanup = owned.then(|| sandboxes.removal(sandbox.id()));
+        let id = sandbox.id().to_owned();
+        let deadline = wait.call.deadline;
+        wait.call = wait.call.polls().bounded(Some(crate::POLL_TIMEOUT));
+        match sandboxes.running(sandbox, wait).await {
+            Ok(sandbox) => {
+                if let Some(cleanup) = cleanup {
+                    cleanup.finish(false, deadline).await;
+                }
+                Ok((sandbox, owned))
+            }
+            Err(error) => Err(sandboxes.taken_back(error, &id, cleanup, deadline).await),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ClientOptions;
+    use serde_json::{Value, json};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        sync::mpsc,
+    };
+
+    /// fails at the report of this name
+    struct Fails(&'static str);
+
+    impl Fails {
+        fn at(&self, report: &str) -> Result<()> {
+            if self.0 == report {
+                return Err(Error::caller("stop"));
+            }
+            Ok(())
+        }
+    }
+
+    impl Audience for Fails {
+        type Ticket = QueueTicket;
+        type Sandbox = Sandbox;
+        type Snapshot = Snapshot;
+        fn place(
+            op: &'static str,
+            status: u16,
+            body: &Bytes,
+        ) -> Result<Place<QueueTicket, Sandbox>> {
+            Typed::place(op, status, body)
+        }
+        async fn replayed(&mut self, _: Option<bool>) -> Result<()> {
+            self.at("replayed")
+        }
+        async fn queued(&mut self, _: &QueueTicket) -> Result<()> {
+            self.at("queued")
+        }
+        async fn sandbox(&mut self, _: &Sandbox) -> Result<()> {
+            self.at("sandbox")
+        }
+        async fn snapshot(&mut self, _: &Snapshot) -> Result<()> {
+            self.at("snapshot")
+        }
+    }
+
+    /// a client whose first request gets this answer and every other one `{}`, and what it asks
+    async fn serve(
+        status: u16,
+        body: Value,
+        others: u16,
+    ) -> (Client, mpsc::UnboundedReceiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(ClientOptions {
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            ..Default::default()
         });
-        let id = self.0.redact(&sandbox.id);
-        options.call.headers.clear();
-        options.idempotency_key = None;
-        options.wait = None;
-        let deadline = options.call.deadline;
-        let mut result = sandboxes.wait_until_running(sandbox, options).await;
-        let deleted = match cleanup {
-            Some(cleanup) => cleanup.finish(result.is_err(), deadline).await,
-            None => false,
+        let (seen, targets) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut answer = (status, body.to_string());
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = vec![0; 8192];
+                let size = socket.read(&mut head).await.unwrap();
+                let head = String::from_utf8_lossy(&head[..size]).into_owned();
+                let (status, body) = std::mem::replace(&mut answer, (others, "{}".into()));
+                let size = body.len();
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-length: {size}\r\nconnection: close\r\n\r\n{body}"
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                let target = head.split(" HTTP/").next().unwrap_or_default();
+                seen.send(target.to_owned()).unwrap();
+            }
+        });
+        (client.unwrap(), targets)
+    }
+
+    fn sandbox() -> Value {
+        let sandbox = Sandbox {
+            id: "s".into(),
+            status: "starting".into(),
+            ..Default::default()
         };
-        if !deleted && let Err(error) = &mut result {
-            error.sandbox_id = Some(id);
+        json!(sandbox)
+    }
+
+    fn ticket() -> Value {
+        let ticket = QueueTicket {
+            ticket: "t".into(),
+            status: "queued".into(),
+            ..Default::default()
+        };
+        json!(ticket)
+    }
+
+    fn wait(fails: &'static str, key: Option<&str>) -> Wait<Fails> {
+        Wait {
+            call: CallOptions::default(),
+            interval: None,
+            key: key.map(str::to_owned),
+            wait: None,
+            audience: Fails(fails),
         }
-        result
+    }
+
+    #[tokio::test]
+    async fn a_report_that_fails_takes_back_what_the_call_owns() {
+        for (status, body, fails, cleanup) in [
+            (201, sandbox(), "replayed", "DELETE /v1/sandboxes/s"),
+            (201, sandbox(), "sandbox", "DELETE /v1/sandboxes/s"),
+            (202, ticket(), "replayed", "DELETE /v1/queue/t"),
+            (202, ticket(), "queued", "DELETE /v1/queue/t"),
+        ] {
+            let (client, mut targets) = serve(status, body, 200).await;
+            let snapshots = client.snapshots();
+            let restored = snapshots.restored(Input::default(), None, wait(fails, None));
+            let error = restored.await.err().unwrap();
+            assert_eq!(error.message, "stop");
+            for expected in ["POST /v1/sandboxes", cleanup] {
+                let target = tokio::time::timeout(Duration::from_secs(5), targets.recv());
+                assert_eq!(target.await.unwrap().unwrap(), expected, "{fails}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_report_that_fails_names_a_sandbox_that_may_still_run() {
+        for fails in ["replayed", "sandbox"] {
+            // somebody else's, or not deleted
+            for (key, deletes, named) in [
+                (Some("k"), 200, Some("s")),
+                (None, 403, Some("s")),
+                (None, 200, None),
+            ] {
+                let (client, _targets) = serve(201, sandbox(), deletes).await;
+                let snapshots = client.snapshots();
+                let restored = snapshots.restored(Input::default(), None, wait(fails, key));
+                let error = restored.await.err().unwrap();
+                assert_eq!(error.message, "stop");
+                assert_eq!(error.sandbox_id.as_deref(), named, "{fails} {deletes}");
+            }
+        }
     }
 }
