@@ -11,7 +11,7 @@ import java.util.concurrent.TimeoutException;
  * Reads the frames of one exec stream to its end or its break. A stream counts as broken when it
  * ends without an exit, says `detached`, or goes silent once the server has shown it sends
  * keepalives; when for as long nothing but the cloud's own keepalives came; and after a reattach when
- * the machine says nothing within the reattach window.
+ * the machine says nothing within the reattach window. The time a caller holds an output is not silence.
  */
 final class ExecReader implements AutoCloseable {
     /** an answer with this header carries a line at least that often */
@@ -41,6 +41,7 @@ final class ExecReader implements AutoCloseable {
     private boolean cloudMarks;
     private long heard = System.nanoTime();
     private long machine = heard;
+    private long handed = heard;
     /** the machine said something new, which gives a later break a fresh reattach window */
     boolean progressed;
 
@@ -55,6 +56,9 @@ final class ExecReader implements AutoCloseable {
 
     /** the next ExecOutput, or the Ending; a TimeoutException only at the call's own deadline */
     Object next() throws InterruptedException, TimeoutException {
+        long held = System.nanoTime() - handed;
+        heard += held;
+        machine += held;
         while (true) {
             answer.until().check();
             try {
@@ -62,8 +66,9 @@ final class ExecReader implements AutoCloseable {
                 byte[] text = takeLine();
                 if (text != null) {
                     Object event = handle(text);
-                    if (event != null) return event;
-                    continue;
+                    if (event == null) continue;
+                    handed = System.nanoTime();
+                    return event;
                 }
                 if (chunk == null) return new Broken("the stream ended without an exit status");
                 chunk = answer.body().next(answer.until(), idleLeft());
