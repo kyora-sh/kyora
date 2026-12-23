@@ -122,33 +122,35 @@ def test_a_token_that_is_refused_leaves_no_thread_behind():
     assert threading.active_count() == before
 
 
-def test_an_interrupted_call_lets_its_cleanup_run_before_raising():
+@pytest.mark.parametrize("cleanup", [0, 1])
+def test_an_interrupted_call_raises_as_soon_as_its_cleanup_has_run(cleanup, monkeypatch):
     import asyncio
     import os
     import signal
-    import threading
+    import time
 
-    from kyora._sync import Portal
+    from kyora import _sync
 
-    portal = Portal()
+    monkeypatch.setattr(_sync, "SETTLE", 20.0)
+    portal = _sync.Portal()
     cleaned = []
 
     async def call():
+        asyncio.get_running_loop().call_later(0.1, os.kill, os.getpid(), signal.SIGINT)
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(cleanup)
             cleaned.append(True)
             raise
 
-    timer = threading.Timer(0.05, os.kill, (os.getpid(), signal.SIGINT))
-    timer.start()
     try:
+        begun = time.monotonic()
         with pytest.raises(KeyboardInterrupt):
             portal.run(call())
         assert cleaned == [True]
+        assert time.monotonic() - begun < _sync.SETTLE / 2
     finally:
-        timer.cancel()
         portal.close()
 
 

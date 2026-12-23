@@ -89,6 +89,8 @@ class Portal:
         def finish(task: asyncio.Task[T]) -> None:
             if task.cancelled():
                 answer.cancel()
+                # wait() doesn't count a cancelled future as done until this
+                answer.set_running_or_notify_cancel()
             elif task.exception() is not None:
                 answer.set_exception(task.exception())
             else:
