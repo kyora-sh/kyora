@@ -377,7 +377,9 @@ export class Transport {
       clearTimeout(deadlineTimer)
     }
     try {
-      response = await this.config.fetch(url, init)
+      // detached: Workers refuse their fetch as a method of another object
+      const { fetch } = this.config
+      response = await fetch(url, init)
     } catch (error) {
       settle()
       throw failure(error, `can't reach ${this.config.baseUrl}`)
