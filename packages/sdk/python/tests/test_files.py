@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import time
 
 import pytest
@@ -785,22 +786,39 @@ async def test_closing_the_client_never_waits_on_a_cleanup_that_ignores_cancella
 
     monkeypatch.setattr(_http, "CLEANUP_TIMEOUT", 0.1)
     monkeypatch.setattr(_http, "SETTLE", 0.1)
-    finished = []
+    enough, finished = asyncio.Event(), asyncio.Event()
 
     async def stubborn():
-        try:
-            await hang()
-        except asyncio.CancelledError:
-            await asyncio.sleep(0.4)
-            finished.append(True)
+        while not enough.is_set():
+            with contextlib.suppress(asyncio.CancelledError):
+                await enough.wait()
+        finished.set()
 
     kyora, _ = client(lambda r, i: json(200, {}))
     kyora.transport.cleanup(stubborn())
-    begun = time.monotonic()
+    await asyncio.wait_for(kyora.aclose(), 5)
+    assert not finished.is_set()
+    enough.set()
+    await asyncio.wait_for(finished.wait(), 5)
+
+
+async def test_closing_the_client_cancels_a_cleanup_that_goes_on_after_its_limit_once_more(client, monkeypatch):
+    from kyora import _http
+
+    monkeypatch.setattr(_http, "CLEANUP_TIMEOUT", 0.1)
+    finished = []
+
+    async def cleanup():
+        with contextlib.suppress(asyncio.CancelledError):
+            await hang()
+        try:
+            await hang()
+        finally:
+            finished.append(True)
+
+    kyora, _ = client(lambda r, i: json(200, {}))
+    kyora.transport.cleanup(cleanup())
     await kyora.aclose()
-    assert time.monotonic() - begun < 0.4
-    assert finished == []
-    await asyncio.sleep(0.5)
     assert finished == [True]
 
 
