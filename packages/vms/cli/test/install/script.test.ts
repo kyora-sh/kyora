@@ -215,6 +215,18 @@ describe.skipIf(!WINDOWS || !archives)("install.ps1", () => {
     })
   }
 
+  test.each(shells)("in %s, waits for programs that are open elsewhere for a moment", async (shell) => {
+    await write(dir(), program, "old", 0o755)
+    const hold = (file: string, name: string) => `if (-not $global:${name}) { $global:${name} = [IO.File]::Open(${file}, "Open", "Read", "Read"); $global:${name}Later = New-Object Threading.CancellationTokenSource 1000; [void]$global:${name}Later.Token.Register([Delegate]::CreateDelegate([Action], $global:${name}, "Dispose")) }; `
+    const first = 'Move-Item (Join-Path $tmp "kyora.exe") $fresh'
+    // the last move fails with the new one held, and putting the old one back with that one held
+    const parts = (await lastMove((move) => hold("$fresh", "heldNew") + hold("$old", "heldOld") + move)).split(first)
+    expect(parts).toHaveLength(2)
+    const { code, stderr } = await install({}, shell, parts.join(hold('(Join-Path $tmp "kyora.exe")', "heldUnpacked") + first))
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+    expect(sh([join(dir(), program), "--version"])).toMatch(/^\d+\.\d+\.\d+$/)
+  })
+
   // the runner has its temporary folder on C: and the repository on D:
   const drive = parse(import.meta.dir).root
   test.skipIf(drive === parse(tmpdir()).root)("the temporary folder may be on another drive, and the last move is still a rename", async () => {
