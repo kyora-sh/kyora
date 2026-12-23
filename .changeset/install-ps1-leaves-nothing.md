@@ -2,4 +2,4 @@
 "kyora": patch
 ---
 
-`install.ps1` no longer leaves its temporary files behind when Windows or a virus scanner still holds one of them for a moment: it tries for up to 5 seconds to remove them.
+On Windows, `install.ps1` and a `kyora update` that fails no longer leave a temporary file behind when a virus scanner still holds it for a moment: they try for up to 5 seconds to remove it.
