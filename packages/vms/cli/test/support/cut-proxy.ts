@@ -3,6 +3,8 @@ import type { Socket, TCPSocketListener } from "bun"
 interface Side {
   peer: Socket<Side> | null
   onClose?: () => void
+  /** everything meant for this socket is out of `pending` */
+  onSent?: () => void
   /** bytes for this socket its kernel buffer had no room for yet */
   pending: Uint8Array[]
   /** what the client sent before the upstream connection was up */
@@ -16,6 +18,8 @@ export interface CutProxy {
   /** drops every connection open right now, both ends at once: to the client, a reset network */
   cut(): number
   endReply(port: number, data: Uint8Array): void
+  /** starts an answer in place of the server's and leaves it open; resolves once the client has read all but what its socket buffers */
+  beginReply(port: number, data: Uint8Array): Promise<void>
   stop(): void
 }
 
@@ -39,6 +43,7 @@ function drain(socket: Socket<Side>): void {
     }
     socket.data.pending.shift()
   }
+  socket.data.onSent?.()
 }
 
 /**
@@ -51,6 +56,14 @@ export function startCutProxy(target: string, holdFirst?: { after: number; until
   const { hostname, port } = new URL(target)
   const open = new Set<Socket<Side>>()
   let listener: TCPSocketListener<Side>
+  /** the client whose request came in on `port` of the server; it hears nothing more from there */
+  const takeOver = (port: number) => {
+    const upstream = [...open].find(socket => socket.localPort === port)
+    const client = upstream?.data.peer
+    if (!upstream || !client) throw new Error("no connection for this reply")
+    upstream.data.peer = null
+    return client
+  }
   const proxy: CutProxy = {
     url: "",
     connections: 0,
@@ -63,11 +76,15 @@ export function startCutProxy(target: string, holdFirst?: { after: number; until
       return sockets.length
     },
     endReply(port, data) {
-      const upstream = [...open].find(socket => socket.localPort === port)
-      const client = upstream?.data.peer
-      if (!upstream || !client) throw new Error("no connection for this reply")
-      upstream.data.peer = null
-      client.end(data)
+      takeOver(port).end(data)
+    },
+    beginReply(port, data) {
+      const client = takeOver(port)
+      const sent = Promise.withResolvers<void>()
+      client.data.onSent = sent.resolve
+      send(client, data)
+      if (client.data.pending.length === 0) sent.resolve()
+      return sent.promise
     },
     stop() {
       proxy.cut()

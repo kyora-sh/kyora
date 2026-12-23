@@ -239,6 +239,9 @@ impl Storage {
             let put = self.put_part(&path, data, (0, data.size()), kind);
             return until_cancelled(cancel, put).await;
         }
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(Error::Interrupted);
+        }
         let start = self.request(Method::POST, &format!("{path}?uploads"));
         let start = async { read(self.send(typed(start, kind)).await?).await };
         let started = answered(cancel, start).await?;

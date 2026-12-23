@@ -4,6 +4,7 @@ import type { FakeVmd } from "./support/fake-vmd"
 import { outageProxy } from "./support/outage"
 import { useScenarios } from "./support/scenario"
 
+const MiB = 1024 ** 2
 const scenario = useScenarios()
 
 /** a create at the head of the line; its sandbox runs before `deliver` decides what of the answer gets through */
@@ -49,12 +50,15 @@ test("a create that got its answer keeps the sandbox: its ticket is not cancelle
   expect(deletes(server)).toEqual([])
 })
 
+const head = (length: number) => Buffer.from(`HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: ${length}\r\nconnection: close\r\n\r\n`)
+
 for (const where of ["before its headers", "in the middle of its body"]) {
   test(`Ctrl-C while the answer is held ${where} cancels the ticket, and its sandbox is gone`, async () => {
     const held = Promise.withResolvers<void>()
     const rest = Promise.withResolvers<void>()
-    const { server, done, interrupt } = await queued(async (answer) => {
-      if (where === "in the middle of its body") return halves(answer, rest.promise, held.resolve)
+    const { server, done, interrupt } = await queued(async (answer, port, cut) => {
+      // more than sockets buffer: once it is sent, the CLI has the headers and reads the body
+      if (where === "in the middle of its body") await cut.beginReply(port, Buffer.concat([head(64 * MiB), Buffer.alloc(32 * MiB, " ")]))
       held.resolve()
       await rest.promise
       return answer
@@ -86,8 +90,7 @@ type Deliver = Parameters<typeof queued>[0]
 
 const cutOff: Deliver = async (answer, port, cut) => {
   const body = await answer.bytes()
-  const head = `HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n`
-  cut.endReply(port, Buffer.concat([Buffer.from(head), body.subarray(0, body.length / 2)]))
+  cut.endReply(port, Buffer.concat([head(body.length), body.subarray(0, body.length / 2)]))
   return new Response(null)
 }
 
