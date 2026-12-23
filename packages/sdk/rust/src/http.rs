@@ -376,8 +376,11 @@ impl Drop for Counted {
     }
 }
 
+/// What a call owes when it ends early. One that is dropped goes on in the runtime it was made in,
+/// wherever that happens.
 pub(crate) struct Cleanup {
     action: Option<futures::future::BoxFuture<'static, Result<()>>>,
+    runtime: Option<tokio::runtime::Handle>,
     #[cfg(feature = "bindings")]
     running: Running,
 }
@@ -386,6 +389,7 @@ impl Cleanup {
     pub(crate) fn new(action: impl Future<Output = Result<()>> + Send + 'static) -> Self {
         Self {
             action: Some(Box::pin(action)),
+            runtime: tokio::runtime::Handle::try_current().ok(),
             #[cfg(feature = "bindings")]
             running: Running::default(),
         }
@@ -426,9 +430,7 @@ impl Cleanup {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        if let Some(action) = self.action.take()
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
+        if let (Some(action), Some(runtime)) = (self.action.take(), &self.runtime) {
             #[cfg(feature = "bindings")]
             let action = {
                 let counted = self.running.count();
@@ -437,7 +439,7 @@ impl Drop for Cleanup {
                     action.await
                 }
             };
-            handle.spawn(action);
+            runtime.spawn(action);
         }
     }
 }

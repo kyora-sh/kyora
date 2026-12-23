@@ -359,6 +359,18 @@ async fn the_limits_of_the_caller_hold() {
     assert_eq!(error.reason(), Some(&Reason::RefusalTimeout));
     assert!(took(begun, limit));
 
+    let silent = Ok(Fetched {
+        status: 503,
+        headers: Default::default(),
+        body: stream::pending().boxed(),
+    });
+    let (kyora, _) = scripted(vec![silent], limits);
+    let bindings = kyora.bindings();
+    let result = bindings.exec("s", run("{}"), Default::default(), None);
+    let error = ends(result).await.err().unwrap();
+    assert_eq!(error.code, "timeout");
+    assert_eq!(error.reason(), Some(&Reason::RefusalTimeout));
+
     let (kyora, sent) = scripted(vec![json_answer(200, json!({"uploadId":"u"}))], limits);
     let begun = Instant::now();
     let files = kyora.files();
@@ -784,6 +796,78 @@ async fn output_is_waited_for_in_order_and_its_failure_leaves_the_command_runnin
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_cancel_stops_the_command_when_the_output_fails_with_it() {
+    for stops in [true, false] {
+        let frames = vec![Ok(started()), Ok(output("stdout", "abc")), Ok(exited())];
+        let (kyora, sent) = client(vec![
+            answer(200, frames),
+            json_answer(200, json!({"cancelled":true})),
+        ]);
+        let cancel = CancellationToken::new();
+        let options = ExecOptions {
+            call: CallOptions {
+                cancel: cancel.clone(),
+                ..Default::default()
+            },
+            cancel_on_abort: Some(stops),
+            ..Default::default()
+        };
+        let output = Output {
+            write: Box::new(move |_, _| {
+                cancel.cancel();
+                async { Err(Failed) }.boxed()
+            }),
+            queued: false,
+        };
+        let bindings = kyora.bindings();
+        let result = ends(bindings.exec("s", run("{}"), options, Some(output))).await;
+        assert_eq!(result.err().unwrap().reason(), Some(&Reason::Failed));
+        let stop = "POST /v1/sandboxes/s/execs/e/cancel".to_string();
+        assert_eq!(targets(&sent).contains(&stop), stops);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn output_goes_on_after_a_reattach_where_it_broke_off() {
+    let (kyora, sent) = client(vec![
+        answer(
+            200,
+            vec![
+                Ok(started()),
+                Ok(output("stdout", "ab")),
+                Err(lost("reset")),
+            ],
+        ),
+        answer(200, vec![Ok(output("stdout", "c")), Err(lost("reset"))]),
+        answer(200, vec![Ok(output("stderr", "d")), Ok(exited())]),
+    ]);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    let output = Output {
+        write: Box::new(move |_, data| {
+            let log = seen.clone();
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                log.lock().unwrap().push(data);
+                Ok(())
+            })
+        }),
+        queued: true,
+    };
+    let bindings = kyora.bindings();
+    let command = Command::Attach("e".into());
+    let result = bindings.exec("s", command, Default::default(), Some(output));
+    let result = ends(result).await.unwrap();
+    assert_eq!(
+        (&result.stdout[..], &result.stderr[..]),
+        (&b"abc"[..], &b"d"[..])
+    );
+    let log = log.lock().unwrap();
+    assert_eq!(*log, [&b"ab"[..], b"c", b"d"]);
+    assert_eq!(targets(&sent), ["GET /v1/sandboxes/s/execs/e/stream"; 3]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_cancel_or_the_deadline_ends_an_output_that_waits() {
     for (cancelled, queued) in [(true, true), (true, false), (false, true), (false, false)] {
         let frames = vec![Ok(started()), Ok(output("stdout", "abc")), Ok(exited())];
@@ -910,6 +994,15 @@ fn ticket(ahead: u32) -> Value {
     json!({"ticket":"t","status":"queued","ahead":ahead})
 }
 
+/// what a create and the polls after it answer: 202 for a ticket, 201 for a sandbox
+fn places(statuses: &[u16]) -> Vec<Answered> {
+    let place = |status: &u16| match status {
+        202 => json_answer(202, ticket(1)),
+        status => json_answer(*status, sandbox("starting")),
+    };
+    statuses.iter().map(place).collect()
+}
+
 fn keyed() -> Waiting<'static> {
     Waiting {
         idempotency_key: Some("k".into()),
@@ -975,11 +1068,11 @@ async fn a_sandbox_that_is_not_kept_is_deleted_only_when_this_call_made_it() {
                 let waiting = if key { keyed() } else { Default::default() };
                 let made = kyora.bindings().create("{}".into(), None, waiting).await;
                 let made = made.unwrap();
-                assert_eq!(made.sandbox().unwrap().id, "s");
+                assert_eq!(made.sandbox().id, "s");
                 let before = targets(&sent).len();
                 assert_eq!(before, 1 + queued);
                 if kept {
-                    assert_eq!(made.keep().unwrap().status, "starting");
+                    assert_eq!(made.keep().status, "starting");
                 } else {
                     std::thread::spawn(move || drop(made)).join().unwrap();
                 }
@@ -1010,7 +1103,7 @@ async fn a_restore_reports_each_step_and_hands_the_answers_out_as_they_came() {
         ..Default::default()
     };
     let made = kyora.bindings().restore(body.into(), None, waiting).await;
-    assert_eq!(made.unwrap().keep().unwrap().body, running);
+    assert_eq!(made.unwrap().keep().body, running);
     assert_eq!(
         names(&events),
         [
@@ -1035,19 +1128,16 @@ async fn a_report_that_fails_ends_the_call_at_once_and_takes_back_what_it_owns()
         ..Default::default()
     };
     let (line, gone) = ("DELETE /v1/queue/t", "DELETE /v1/sandboxes/s");
-    for (tickets, fails_at, cleanup) in [
-        (0, 1, gone),
-        (0, 2, gone),
-        (1, 1, line),
-        (1, 2, line),
-        (2, 3, line),
+    for (statuses, fails_at, cleanup) in [
+        (&[201][..], 1, gone),
+        (&[201], 2, gone),
+        (&[202], 1, line),
+        (&[202], 2, line),
+        (&[202, 202], 3, line),
+        (&[202, 201], 3, gone),
     ] {
         for key in [false, true] {
-            let answers = match tickets {
-                0 => vec![json_answer(201, sandbox("starting"))],
-                _ => (0..tickets).map(|n| json_answer(202, ticket(n))).collect(),
-            };
-            let (kyora, sent) = scripted(answers, limits);
+            let (kyora, sent) = scripted(places(statuses), limits);
             let (report, events) = noted(Some(fails_at));
             let waiting = Waiting {
                 report: Some(report),
@@ -1063,13 +1153,17 @@ async fn a_report_that_fails_ends_the_call_at_once_and_takes_back_what_it_owns()
             if cleanup == gone {
                 assert!(begun.elapsed() < Duration::from_millis(100));
             }
+            // the end of a ticket was waited for by the call itself
+            let left = if !key && cleanup == gone {
+                limit
+            } else {
+                Duration::ZERO
+            };
             let begun = Instant::now();
             settled(&kyora).await;
-            if !key && cleanup == gone {
-                assert!(took(begun, limit));
-            }
-            let last = targets(&sent).pop().unwrap();
-            assert_eq!(last == cleanup, !key, "{fails_at} {last}");
+            assert!(took(begun, left));
+            let sent = targets(&sent).split_off(statuses.len());
+            assert_eq!(sent.first().map(String::as_str), (!key).then_some(cleanup));
         }
     }
 }
@@ -1078,20 +1172,20 @@ async fn a_report_that_fails_ends_the_call_at_once_and_takes_back_what_it_owns()
 async fn a_cancel_or_the_deadline_ends_every_report_that_waits() {
     let limit = Duration::from_secs(10);
     let (line, gone) = (Some("DELETE /v1/queue/t"), Some("DELETE /v1/sandboxes/s"));
-    for (tickets, waits_at, cleanup) in [
-        (0, 1, gone),
-        (0, 2, gone),
-        (1, 1, line),
-        (1, 2, line),
-        (2, 3, line),
+    for (statuses, waits_at, cleanup) in [
+        (&[201][..], 1, gone),
+        (&[201], 2, gone),
+        (&[202], 1, line),
+        (&[202], 2, line),
+        (&[202, 202], 3, line),
+        (&[202, 201], 3, gone),
         // a snapshot, which nobody takes back
-        (0, 1, None),
+        (&[201], 1, None),
     ] {
         for cancelled in [true, false] {
-            let answers = match (tickets, cleanup) {
-                (0, None) => vec![json_answer(201, json!({"id":"p","status":"pending"}))],
-                (0, _) => vec![json_answer(201, sandbox("starting"))],
-                _ => (0..tickets).map(|n| json_answer(202, ticket(n))).collect(),
+            let answers = match cleanup {
+                None => vec![json_answer(201, json!({"id":"p","status":"pending"}))],
+                _ => places(statuses),
             };
             let requests = answers.len();
             let (kyora, sent) = client(answers);
@@ -1136,6 +1230,7 @@ async fn a_cancel_or_the_deadline_ends_every_report_that_waits() {
             settled(&kyora).await;
             let sent = targets(&sent).split_off(requests);
             assert_eq!(sent.first().map(String::as_str), cleanup, "{sent:?}");
+            assert!(sent.iter().all(|target| Some(target.as_str()) == cleanup));
         }
     }
 }
@@ -1362,6 +1457,86 @@ async fn a_cancelled_upload_ends_at_once_and_its_abort_goes_on() {
         let sent = targets(&sent);
         assert_eq!(sent.len(), 3);
         assert!(sent[2].starts_with("DELETE "));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_ends_with_the_cancel_finishes_its_upload_or_aborts_it() {
+    let limits = Limits {
+        single_upload: PART,
+        ..Default::default()
+    };
+    let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART});
+    for (size, body) in [(PART, json!({"entries":1})), (PART + 1, start)] {
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let end_of_body = ended.into_stream().filter_map(|_| async { None });
+        let body = stream::iter([Ok(body.to_string().into())]).chain(end_of_body);
+        let answered = Fetched {
+            status: 200,
+            headers: Default::default(),
+            body: body.boxed(),
+        };
+        let (kyora, sent) = scripted(vec![Ok(answered)], limits);
+        let cancel = CancellationToken::new();
+        let options = UploadOptions {
+            call: CallOptions {
+                cancel: cancel.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let to = Destination::Files("s");
+        let upload = kyora.bindings().upload(to, vec![0; size].into(), options);
+        // the call sees both at once
+        let both = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            end.send(()).unwrap();
+            cancel.cancel();
+        };
+        let (result, ()) = ends(async { tokio::join!(upload, both) }).await;
+        let code = result.err().map(|error| error.code);
+        settled(&kyora).await;
+        let sent = targets(&sent);
+        if size == PART {
+            assert_eq!((code, sent.len()), (None, 1));
+        } else {
+            assert_eq!(code.as_deref(), Some("cancelled"));
+            assert_eq!(sent.last().unwrap(), "DELETE /v1/sandboxes/s/uploads/u");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_dropped_outside_of_the_runtime_takes_back_what_it_owns() {
+    let limits = Limits {
+        single_upload: PART,
+        ..Default::default()
+    };
+    let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART});
+    for (first, last) in [
+        (json_answer(202, ticket(1)), "DELETE /v1/queue/t"),
+        (
+            json_answer(201, sandbox("starting")),
+            "DELETE /v1/sandboxes/s",
+        ),
+        (json_answer(200, start), "DELETE /v1/sandboxes/s/uploads/u"),
+    ] {
+        let (kyora, sent) = scripted(vec![first], limits);
+        let bindings = kyora.bindings();
+        let mut call = if last.contains("uploads") {
+            let data = vec![0; PART + 1].into();
+            let upload = bindings.upload(Destination::Files("s"), data, Default::default());
+            upload.map(drop).boxed()
+        } else {
+            let restore = bindings.restore("{}".into(), None, Default::default());
+            restore.map(drop).boxed()
+        };
+        let pause = tokio::time::timeout(Duration::from_secs(1), &mut call);
+        assert!(pause.await.is_err());
+        assert_ne!(targets(&sent).last().unwrap(), last);
+        std::thread::scope(|threads| drop(threads.spawn(|| drop(call))));
+        settled(&kyora).await;
+        assert_eq!(targets(&sent).last().unwrap(), last);
     }
 }
 

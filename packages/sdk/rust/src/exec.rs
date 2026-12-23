@@ -330,7 +330,15 @@ impl Command {
             .await;
         }
         match err.code.as_str() {
-            "timeout" if err.status == 0 => self.detached(Error::timeout(EXEC)),
+            "timeout" if err.status == 0 => {
+                let ended = Error::timeout(EXEC);
+                #[cfg(feature = "bindings")]
+                let ended = match err.reason() {
+                    Some(reason) => ended.because(reason.clone()),
+                    None => ended,
+                };
+                self.detached(ended)
+            }
             "invalid_request" if err.status == 0 && !self.started => err,
             _ if err.detached.is_some() => err,
             _ if self.started

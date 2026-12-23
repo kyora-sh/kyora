@@ -20,7 +20,6 @@ use reqwest::{StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, error::Category, value::RawValue};
 use std::{error::Error as _, fmt, sync::Arc, time::Duration};
-use tokio::runtime::Handle;
 
 const JSON: &str = "application/json";
 
@@ -169,35 +168,26 @@ impl<'a> From<Waiting<'a>> for Wait<Raw<'a>> {
 /// A sandbox its caller has not taken yet. One that this call made is deleted when it is dropped
 /// without `keep`, also outside of the runtime.
 pub struct Owed {
-    sandbox: Option<Seen>,
+    sandbox: Seen,
     removal: Option<Cleanup>,
-    runtime: Handle,
 }
 
 impl Owed {
     fn new(client: &Client, (sandbox, owned): (Seen, bool)) -> Self {
         Self {
             removal: owned.then(|| client.sandboxes().removal(&sandbox.id)),
-            sandbox: Some(sandbox),
-            runtime: Handle::current(),
+            sandbox,
         }
     }
-    pub fn sandbox(&self) -> Option<&Seen> {
-        self.sandbox.as_ref()
+    pub fn sandbox(&self) -> &Seen {
+        &self.sandbox
     }
     /// the caller has it now
-    pub fn keep(mut self) -> Option<Seen> {
-        if let Some(removal) = self.removal.take() {
+    pub fn keep(self) -> Seen {
+        if let Some(removal) = self.removal {
             removal.disarm();
         }
-        self.sandbox.take()
-    }
-}
-
-impl Drop for Owed {
-    fn drop(&mut self) {
-        let _runtime = self.runtime.enter();
-        drop(self.removal.take());
+        self.sandbox
     }
 }
 
@@ -465,7 +455,11 @@ impl Bindings<'_> {
             let write = async { write.await.map_err(|Failed| Error::failed()) };
             match call.race("execCommand", write).await {
                 Ok(()) => {}
-                Err(error) if error.reason() == Some(&Reason::Failed) => return Err(error),
+                Err(error) if error.reason() == Some(&Reason::Failed) => {
+                    // a cancel that came with it still stops the command, as the stream's end does
+                    while call.cancel.is_cancelled() && events.next().await.is_some() {}
+                    return Err(error);
+                }
                 // the next event is the same cancel or deadline, with its cleanup and the offsets
                 Err(_) => untaken = output.queued.then_some((stdio, size)),
             }
