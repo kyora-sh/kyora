@@ -40,8 +40,9 @@ _pumps: dict[int, _native.Pump] = {}
 """one for each process, by its number of forks: a child may neither use nor drop its parent's"""
 _ending: int | None = None
 """the thread that ends the program, once no call gets an answer any more"""
-_waited: list[threading.Thread] = []
-"""the threads that Python has waited for at the end, some of them only until a Ctrl-C"""
+_alone = False
+"""whether no other thread was left as the exit handlers began. Python waits for them all, so one that is still
+there means that a Ctrl-C ended the wait"""
 
 
 def over() -> bool:
@@ -90,13 +91,14 @@ def _clean_up() -> None:
 
 
 def _begin() -> None:
-    """sees to the end of a process whose parent's exit handlers don't count for it"""
+    """Sees to the end of a process whose parent's exit handlers don't count for it. A fork's child also takes
+    over its parent's thread for the end, which must not start there: each would wait for the other."""
     if forks:
         atexit.register(_Last())
     if sys.version_info < (3, 13) and in_child():
         # it may run no exit handlers there, but it waits for its threads
-        end = threading.Thread(target=_end_child, name="kyora-end", daemon=False)
-        if not _before_waiting(end.start):
+        process, end = forks, threading.Thread(target=_end_child, name="kyora-end", daemon=False)
+        if not _before_waiting(lambda: end.start() if forks == process else None):
             end.start()
 
 
@@ -116,7 +118,13 @@ def _before_waiting(work: Callable[[], None]) -> bool:
 
 
 def _wait() -> None:
-    _waited[:] = _threads()
+    """has `_see` run before all other exit handlers"""
+    atexit.register(_see)
+
+
+def _see() -> None:
+    global _alone
+    _alone = not _threads()
 
 
 def _end_child() -> None:
@@ -156,11 +164,10 @@ class _Last:
         try:
             _clean_up()
         finally:
-            new = [thread for thread in _threads() if thread not in _waited]
-            if sys.version_info >= (3, 15) and new:
-                # Python waits for them now, and then runs the handlers once more
-                _waited.extend(new)
+            if sys.version_info >= (3, 15) and _alone and _threads():
+                # an exit handler started them: Python waits for them now, and then runs the handlers once more
                 atexit.register(_Last())
+                atexit.register(_see)
             else:
                 _ending = threading.get_ident()
                 if (pump := _pumps.get(forks)) is not None:
@@ -170,7 +177,8 @@ class _Last:
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork)
 atexit.register(_Last())
-_before_waiting(_wait)
+if not _before_waiting(_wait):
+    _wait()
 
 
 class Source(Protocol):
@@ -230,13 +238,21 @@ class Call:
 
     def __call__(self, *message: Any) -> None:
         """on the native thread; what a closed loop can't take is dropped, and Rust cleans up after it"""
-        context = self.context
-        if context is None:
-            context = self.streams() or contextvars.Context()
         try:
-            self.loop.call_soon_threadsafe(self._take, message, context=context)
+            self.loop.call_soon_threadsafe(self._take, message, context=self._current())
         except RuntimeError:
             pass
+
+    def _current(self) -> contextvars.Context:
+        """An open stream's context, which its reader may replace at this very moment: then the new one. Of a
+        stream that nobody holds any more there is none, so an empty one."""
+        context = self.context
+        while context is None:
+            streams = self.streams
+            context = streams()
+            if context is None and streams is self.streams:
+                return contextvars.Context()
+        return context
 
     def _take(self, message: tuple[Any, ...]) -> None:
         kind = message[0]
@@ -603,8 +619,9 @@ class Stream:
         call.context = None
 
     def _asked(self) -> None:
-        self._context = contextvars.copy_context()
-        self._call.streams = weakref.ref(self._context)
+        context = contextvars.copy_context()
+        self._call.streams = weakref.ref(context)
+        self._context = context
 
     async def read(self) -> bytes | None:
         self._asked()

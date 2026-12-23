@@ -2,6 +2,7 @@
 
 import asyncio
 import contextvars
+import sys
 
 import httpx
 import pytest
@@ -105,6 +106,31 @@ async def test_a_transport_is_read_and_closed_in_the_context_of_the_reader(in_me
     await stream.aclose()
     assert set(seen[:4]) <= {"opens", "reads"}
     assert set(seen[4:8]) == {"reads"} and seen[8] in ("reads", "closes")
+
+
+async def test_a_transport_has_a_context_also_while_the_reader_changes_it(in_memory):
+    who = contextvars.ContextVar("who")
+
+    class Notes(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(100):
+                who.get()
+                yield b"x"
+
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=Notes()))
+
+    async def read():
+        who.set("reads")
+        async with await kyora.storage.objects.get_stream("b", "k") as stream:
+            return len([chunk async for chunk in stream])
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(40):
+            assert await asyncio.gather(*[asyncio.create_task(read()) for _ in range(8)]) == [100] * 8
+    finally:
+        sys.setswitchinterval(interval)
 
 
 async def test_an_answer_with_a_control_character_in_a_header(in_memory):

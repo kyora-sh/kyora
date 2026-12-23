@@ -445,6 +445,40 @@ def test_a_process_of_multiprocessing_can_wait_for_all_its_threads(program):
 
 
 @forks
+@pytest.mark.parametrize("second", ["Process", "fork", "executor"])
+def test_a_process_of_multiprocessing_can_start_another_one(program, second):
+    out, _ = program(
+        account,
+        f"""
+        import concurrent.futures, multiprocessing
+        context = multiprocessing.get_context("fork")
+        def call(name):
+            with Kyora(base_url=url) as kyora:
+                return kyora.sandboxes.get(name).id
+        def work():
+            call("sb_1")
+            if {second == "executor"}:
+                with concurrent.futures.ProcessPoolExecutor(1, mp_context=context) as pool:
+                    print(pool.submit(call, "sb_2").result(), flush=True)
+            elif {second == "Process"}:
+                process = context.Process(target=call, args=("sb_2",))
+                process.start()
+                process.join()
+                print(process.exitcode, flush=True)
+            elif child := os.fork():
+                print(os.waitpid(child, 0)[1], flush=True)
+            else:
+                call("sb_2")
+        process = context.Process(target=work)
+        process.start()
+        process.join()
+        assert process.exitcode == 0
+        """,
+    )
+    assert out == ["sb_2" if second == "executor" else "0"]
+
+
+@forks
 def test_a_pool_that_ends_its_processes_loses_no_delete(program):
     gone = []
     script = f"""
@@ -534,8 +568,9 @@ def test_an_interrupt_ends_the_wait_at_the_end_of_a_program(program):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a console's Ctrl-C reaches the tests too")
-@pytest.mark.parametrize("starts", ["the program", "an exit handler"])
+@pytest.mark.parametrize("starts", ["the program", "an exit handler", "another thread", "the one before"])
 def test_one_interrupt_ends_a_program_that_waits_for_a_thread(serve, starts):
+    """sent while Python waits: one that comes as a thread ends is lost, without this package too"""
     script = f"""
         def work():
             while threading.main_thread().is_alive():
@@ -543,8 +578,21 @@ def test_one_interrupt_ends_a_program_that_waits_for_a_thread(serve, starts):
             time.sleep(0.5)
             print("waiting", flush=True)
             time.sleep(60)
+        def first():
+            time.sleep(0.5)
+            start()
+        def again():
+            print("waiting", flush=True)
+            threading.Timer(1, again).start()
         start = threading.Thread(target=work).start
-        start() if {starts == "the program"} else atexit.register(start)
+        if {starts == "an exit handler"}:
+            atexit.register(start)
+        elif {starts == "another thread"}:
+            threading.Thread(target=first).start()
+        elif {starts == "the one before"}:
+            threading.Timer(0.5, again).start()
+        else:
+            start()
         """
     process = subprocess.Popen(
         [sys.executable, "-c", START + textwrap.dedent(script), serve(account).url],
@@ -556,6 +604,7 @@ def test_one_interrupt_ends_a_program_that_waits_for_a_thread(serve, starts):
     try:
         # only from Python 3.15 on does a program wait for what an exit handler started
         if process.stdout.readline() == "waiting\n":
+            time.sleep(0.3)
             process.send_signal(signal.SIGINT)
         else:
             assert starts == "an exit handler" and sys.version_info < (3, 15)
