@@ -102,9 +102,13 @@ fn server() -> (String, Seen) {
     (url, seen)
 }
 
-fn session(url: &str) -> Session {
+fn connect(url: &str) -> Result<Session, Problem> {
     let config = json!({"baseUrl": url, "userAgent": "test", "timeoutMs": 20000, "retry": false});
-    Session::new(config.to_string().as_bytes(), None).unwrap()
+    Session::new(config.to_string().as_bytes(), None)
+}
+
+fn session(url: &str) -> Session {
+    connect(url).unwrap()
 }
 
 fn start(session: &Session, method: &str, args: Value) -> (Call, Arc<Inbox>) {
@@ -130,6 +134,44 @@ fn command(session: &Session) -> (Call, Arc<Inbox>, Reply) {
         Message::Ask { reply, .. } => (call, messages, reply),
         other => panic!("{other:?}"),
     }
+}
+
+/// the first one, while the process has no threads of the crate yet
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn a_session_that_gets_no_thread_is_an_error_and_a_later_one_works() {
+    let (url, _seen) = server();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &mut limit) },
+        0
+    );
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        ..limit
+    };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &none) }, 0);
+    let files = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+    let before = files();
+    let refused = (0..50).all(|_| connect(&url).is_err_and(|error| error.kind() == "internal"));
+    let after = files();
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &limit) }, 0);
+    assert!(refused);
+    assert_eq!(after, before);
+
+    let session = session(&url);
+    let (_call, messages) = start(&session, "request", json!({"operation": "getMe"}));
+    assert!(ended(&messages).is_ok());
+}
+
+/// root's threads have no limit
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn has_a_thread_limit() -> bool {
+    unsafe { libc::getuid() != 0 }
 }
 
 fn an_exit_sends_nothing_for_calls_that_run() {
@@ -341,11 +383,20 @@ fn main() {
         let status = again.env_remove("NO_PROXY").env_remove("no_proxy").status();
         std::process::exit(status.unwrap().code().unwrap_or(1));
     }
-    an_exit_sends_nothing_for_calls_that_run();
-    an_exit_waits_for_a_call_that_was_stopped();
-    an_exit_keeps_its_limit_whatever_the_host_does();
+    let mut passed = 0;
+    let mut run = |test: fn()| {
+        test();
+        passed += 1;
+    };
+    #[cfg(target_os = "linux")]
+    if has_a_thread_limit() {
+        run(a_session_that_gets_no_thread_is_an_error_and_a_later_one_works);
+    }
+    run(an_exit_sends_nothing_for_calls_that_run);
+    run(an_exit_waits_for_a_call_that_was_stopped);
+    run(an_exit_keeps_its_limit_whatever_the_host_does);
     #[cfg(unix)]
-    a_forks_child_leaves_what_it_inherits_alone();
-    a_stopped_command_holds_an_exit_only_as_long_as_it_may();
-    println!("{} passed", if cfg!(unix) { 5 } else { 4 });
+    run(a_forks_child_leaves_what_it_inherits_alone);
+    run(a_stopped_command_holds_an_exit_only_as_long_as_it_may);
+    println!("{passed} passed");
 }

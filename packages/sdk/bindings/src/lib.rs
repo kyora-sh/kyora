@@ -36,9 +36,11 @@
 //! `settled` until `Settled`. When the process ends by itself, it calls [`exit`] first.
 //!
 //! In a fork's child nothing that the parent made can be used, and dropping it there does nothing.
-//! Only a [`Session`] goes on, with connections of its own. On macOS a thread that has waited in a
-//! channel of `std` or in `thread::park` before the fork crashes when it does so again in the child, so
-//! a host that blocks waits on a `Condvar`.
+//! Only a [`Session`] goes on, with connections of its own. A host makes sessions and starts calls
+//! only while no other thread can fork the process without an exec after it: a child that is forked
+//! while the threads are being started may wait for them for ever. On macOS a thread that has
+//! waited in a channel of `std` or in `thread::park` before the fork crashes when it does so again
+//! in the child, so a host that blocks waits on a `Condvar`.
 
 mod args;
 mod host;

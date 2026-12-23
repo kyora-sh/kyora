@@ -133,13 +133,21 @@ pub(crate) struct Process {
 
 impl Process {
     fn new() -> Result<Self, Problem> {
-        let started = generation::watch().and_then(|()| {
+        let build = || {
             Builder::new_multi_thread()
                 .worker_threads(2)
                 .thread_name("kyora")
                 .enable_all()
                 .build()
-        });
+        };
+        // without a thread tokio panics and never closes the files it has opened, so one is tried first
+        let refused = |_| Err(std::io::Error::other("the system refuses a new thread"));
+        let started = generation::watch()
+            .and_then(|()| std::thread::Builder::new().spawn(|| ()))
+            .and_then(|tried| {
+                let _ = tried.join();
+                std::panic::catch_unwind(build).unwrap_or_else(refused)
+            });
         let runtime = started.map_err(|error| {
             Problem::internal(&format!("cannot start kyora's threads: {error}"))
         })?;
