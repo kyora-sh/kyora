@@ -89,9 +89,10 @@ async fn a_network_failure_says_where_it_broke() {
     assert_eq!(error.transport().unwrap().kind, TransportKind::Response);
     assert!(error.body().is_none() && !error.is_final());
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    // bound but not listening: a connection is refused, and no test beside this one gets the port
+    let port = tokio::net::TcpSocket::new_v4().unwrap();
+    port.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let url = format!("http://{}", port.local_addr().unwrap());
-    drop(port);
     let client = Client::new(ClientOptions {
         base_url: url,
         ..Default::default()
