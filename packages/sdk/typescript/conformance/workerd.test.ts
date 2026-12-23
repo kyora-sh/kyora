@@ -131,6 +131,9 @@ describe("one client for all requests of a Worker", () => {
     const leave = new AbortController()
     const left = fetch(`${worker.url}/run?cmd=wait-cancel&cancel`, { signal: leave.signal }).catch(() => "left")
     await until(() => waiting.has("wait-cancel"))
+    // once another command is through, the Worker also knows the id of the first
+    await (await fetch(`${worker.url}/run?cmd=after`)).text()
+    log.splice(1)
     leave.abort()
     expect(await left).toBe("left")
     await until(() => log.length === 3)
