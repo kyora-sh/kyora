@@ -921,6 +921,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_result_that_is_ready_with_the_cancel_or_the_deadline_is_kept() {
+        for expires in [true, false] {
+            let call = CallOptions {
+                deadline: Some(Instant::now() + Duration::from_millis(20)),
+                ..Default::default()
+            };
+            let mut looks = 0;
+            let answer = std::future::poll_fn(|_| {
+                looks += 1;
+                if looks == 1 {
+                    return std::task::Poll::Pending;
+                }
+                std::task::Poll::Ready(Ok(looks))
+            });
+            let mut guarded = Box::pin(call.guard("op", answer));
+            assert!(futures::poll!(&mut guarded).is_pending());
+            if expires {
+                sleep(Duration::from_millis(40)).await;
+            } else {
+                call.cancel.cancel();
+            }
+            assert_eq!(guarded.await.unwrap(), 2);
+            let late = call.guard("op", async { Ok(()) }).await.unwrap_err();
+            assert_eq!(late.code, if expires { "timeout" } else { "cancelled" });
+        }
+    }
+
+    #[tokio::test]
     async fn drop_during_cleanup_continues_the_same_operation() {
         let (resume, wait) = oneshot::channel();
         let (done, finished) = oneshot::channel();
