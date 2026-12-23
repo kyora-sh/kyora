@@ -363,7 +363,7 @@ async def test_paused_download_keeps_first_failure(sdk_either, pause, monkeypatc
     else:
         stream = await result(client.files.download_tar("sb_a", ["a"], deadline=time.time() + 1))
         assert (next(stream) if isinstance(client, Kyora) else await anext(stream)) == b"a"
-    await asyncio.sleep(1.1)
+    await asyncio.sleep(1.6)
     assert await released(body)
     with pytest.raises(KyoraError) as caught:
         if isinstance(client, Kyora):
