@@ -1,4 +1,4 @@
-use futures::{StreamExt, TryStreamExt};
+use futures::{StreamExt, TryStreamExt, future::BoxFuture};
 use kyora::{wire::*, *};
 use serde_json::{Value, json};
 use std::{task::Poll, time::Duration};
@@ -16,6 +16,7 @@ struct Server {
 struct Request {
     stream: TcpStream,
     target: String,
+    headers: String,
     body: Vec<u8>,
 }
 
@@ -45,12 +46,14 @@ impl Server {
             reader.read_line(&mut line).await.unwrap();
             let target = line.split_once(" HTTP/").unwrap().0.to_owned();
             let mut size = 0;
+            let mut headers = String::new();
             loop {
                 line.clear();
                 assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
                 if line == "\r\n" {
                     break;
                 }
+                headers.push_str(&line.to_lowercase());
                 if let Some(len) = line.to_lowercase().strip_prefix("content-length:") {
                     size = len.trim().parse().unwrap();
                 }
@@ -60,6 +63,7 @@ impl Server {
             Request {
                 stream: reader.into_inner(),
                 target,
+                headers,
                 body,
             }
         })
@@ -243,6 +247,168 @@ async fn a_sandbox_that_comes_as_its_wait_in_line_is_cancelled_is_handed_over() 
     stop_as_the_answer_ends(&server, &mut create, answer, Some(&cancel)).await;
     assert_eq!(create.await.unwrap().id, "s");
     assert!(timeout(SETTLE, server.listener.accept()).await.is_err());
+}
+
+#[tokio::test]
+async fn a_running_sandbox_that_comes_as_its_call_ends_is_handed_over() {
+    for (restores, cancelled) in [(false, true), (false, false), (true, true), (true, false)] {
+        let server = Server::new().await;
+        let (call, cancel, _) = stoppable(cancelled);
+        let options = WaitOptions {
+            call,
+            ..Default::default()
+        };
+        let sandboxes = server.client.sandboxes();
+        let snapshots = server.client.snapshots();
+        let mut made: BoxFuture<Result<Sandbox>> = if restores {
+            Box::pin(snapshots.restore("snap", Default::default(), options))
+        } else {
+            Box::pin(sandboxes.create(Default::default(), options))
+        };
+        let answer = json!(sandbox("running")).to_string();
+        let answer = (201, answer.as_str(), answer.len());
+        let stop = cancelled.then_some(&cancel);
+        stop_as_the_answer_ends(&server, &mut made, answer, stop).await;
+        assert_eq!(made.await.unwrap().id, "s");
+        assert!(timeout(SETTLE, server.listener.accept()).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_sandbox_that_runs_already_is_not_waited_for_even_after_a_cancel() {
+    let server = Server::new().await;
+    let (call, cancel, _) = stoppable(true);
+    cancel.cancel();
+    let options = WaitOptions {
+        call,
+        ..Default::default()
+    };
+    let sandboxes = server.client.sandboxes();
+    let running = sandboxes.wait_until_running(sandbox("running"), options);
+    assert_eq!(running.await.unwrap().id, "s");
+}
+
+#[tokio::test]
+async fn a_restore_reports_each_step_and_its_polls_carry_nothing_of_the_call() {
+    let server = Server::new().await;
+    let mut events = Vec::new();
+    let options = WaitOptions {
+        call: CallOptions {
+            headers: Headers::from([("x-call".into(), "1".into())]),
+            ..Default::default()
+        },
+        interval: Some(Duration::from_millis(1)),
+        idempotency_key: Some("k".into()),
+        on_progress: Some(Box::new(|progress| {
+            events.push(match progress {
+                Progress::Replayed(value) => format!("replayed {value:?}"),
+                Progress::Queued(ticket) => format!("queued {}", ticket.ticket),
+                Progress::Sandbox(sandbox) => format!("sandbox {}", sandbox.status),
+                _ => "other".into(),
+            })
+        })),
+        ..Default::default()
+    };
+    let snapshots = server.client.snapshots();
+    let serve = async {
+        let mut carried = Vec::new();
+        for (status, body) in [
+            (202, queued()),
+            (202, queued()),
+            (201, json!(sandbox("starting"))),
+            (200, json!(sandbox("running"))),
+        ] {
+            let request = server.request().await;
+            let has = |name: &str| request.headers.contains(name);
+            carried.push((has("x-call:"), has("idempotency-key:")));
+            let body = body.to_string();
+            request.send(status, &body, body.len()).await;
+        }
+        carried
+    };
+    let restore = snapshots.restore("snap", Default::default(), options);
+    let (restored, carried) = tokio::join!(restore, serve);
+    assert_eq!(restored.unwrap().status, "running");
+    assert_eq!(carried[0], (true, true));
+    assert_eq!(carried[1..], [(false, false); 3]);
+    assert_eq!(
+        events,
+        [
+            "replayed None",
+            "queued t",
+            "queued t",
+            "sandbox starting",
+            "sandbox running",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_wait_ends_after_an_hour_and_a_restores_wait_never_later() {
+    let hour = Duration::from_secs(3600);
+    for (restores, given, expected) in [
+        (true, None, hour),
+        (true, Some(hour * 2), hour),
+        (false, None, hour),
+        (false, Some(hour * 2), hour * 2),
+    ] {
+        let server = Server::configured(ClientOptions {
+            timeout: hour * 4,
+            token: None,
+            ..Default::default()
+        })
+        .await;
+        let options = WaitOptions {
+            call: CallOptions {
+                timeout: given,
+                ..Default::default()
+            },
+            interval: Some(Duration::from_millis(1)),
+            ..Default::default()
+        };
+        let snapshots = server.client.snapshots();
+        let begun = Instant::now();
+        let mut snapshot = Snapshot::default();
+        snapshot.id = "p".into();
+        snapshot.status = "pending".into();
+        let (mut made, answer): (BoxFuture<Result<()>>, _) = if restores {
+            let restore = snapshots.restore("p", Default::default(), options);
+            let made = async { restore.await.map(drop) };
+            (Box::pin(made), json!(sandbox("starting")))
+        } else {
+            let create = snapshots.create("s", Default::default(), options);
+            let made = async { create.await.map(drop) };
+            (Box::pin(made), json!(snapshot))
+        };
+        // the first poll gets no answer
+        let _poll = tokio::select! {
+            poll = async {
+                server.reply(201, answer).await;
+                server.request().await
+            } => poll,
+            _ = &mut made => panic!("the wait ended early"),
+        };
+        time::pause();
+        let error = timeout(hour * 5, made).await.unwrap().unwrap_err();
+        assert_eq!(error.code, "timeout");
+        let took = begun.elapsed();
+        time::resume();
+        // a restore with time left waits for its delete, five seconds at most
+        let range = expected - Duration::from_secs(1)..expected + Duration::from_secs(6);
+        assert!(range.contains(&took), "{restores} {given:?} {took:?}");
+    }
+}
+
+#[test]
+fn every_flow_can_be_spawned() {
+    fn spawnable(_: impl Send) {}
+    let client = Client::new(ClientOptions::default()).unwrap();
+    let (sandboxes, snapshots) = (client.sandboxes(), client.snapshots());
+    spawnable(sandboxes.create(Default::default(), Default::default()));
+    spawnable(sandboxes.ticket("t", Default::default()));
+    spawnable(sandboxes.wait_until_running("s", Default::default()));
+    spawnable(snapshots.create("s", Default::default(), Default::default()));
+    spawnable(snapshots.restore("p", Default::default(), Default::default()));
 }
 
 #[tokio::test]
