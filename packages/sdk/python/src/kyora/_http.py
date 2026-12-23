@@ -160,7 +160,7 @@ Reader = Callable[[httpx.Response, int], Awaitable[T]]
 CLEANUP_TIMEOUT = 5.0
 """seconds a best-effort cleanup (an upload's abort, a ticket's cancel) may take"""
 SETTLE = 0.5
-"""seconds `drain` gives the cleanups it cancelled to finish"""
+"""seconds a cleanup that ran out of time has to finish before `drain` leaves it behind"""
 
 
 class Bounded(httpx.AsyncByteStream):
@@ -238,10 +238,11 @@ class Transport:
     def __repr__(self) -> str:
         return f"Transport(base_url={self.base_url!r}, token={'[token]' if self._token else None})"
 
-    def cleanup(self, awaitable: Awaitable[Any], bound: float = CLEANUP_TIMEOUT) -> asyncio.Future[Any]:
-        """runs a best-effort cleanup in the background, cancelled once it takes `bound`; `drain` waits for it"""
+    def cleanup(self, awaitable: Awaitable[Any]) -> asyncio.Future[Any]:
+        """runs a best-effort cleanup in the background, cancelled once it takes CLEANUP_TIMEOUT; `drain` waits
+        for it"""
         task = asyncio.ensure_future(awaitable)
-        timer = asyncio.get_running_loop().call_later(bound, task.cancel)
+        timer = asyncio.get_running_loop().call_later(CLEANUP_TIMEOUT, task.cancel)
 
         def finished(done: asyncio.Future[Any]) -> None:
             timer.cancel()
@@ -304,20 +305,16 @@ class Transport:
             raise timeout_error(operation) from None
 
     async def drain(self) -> None:
-        """waits for the cleanups still running, then for those that they started, each time at most
-        CLEANUP_TIMEOUT; what is left is cancelled and gets a moment to finish, so a cleanup that won't end
-        never holds up the close"""
+        """waits for the cleanups still running and for those that they start, up to three in a row: an upload's
+        abort, its request, the close of an answer that comes late. Each ends by its own limit, so a cleanup
+        that hangs never holds up the close; one that goes on even then is left behind"""
         waited: set[asyncio.Future[Any]] = set()
-        for _ in range(2):
+        for _ in range(3):
             running = self._cleanups - waited
             if not running:
                 return
             waited |= running
-            _, pending = await asyncio.wait(running, timeout=CLEANUP_TIMEOUT)
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.wait(pending, timeout=SETTLE)
+            await asyncio.wait(running, timeout=CLEANUP_TIMEOUT + SETTLE)
 
     def redact(self, text: str) -> str:
         """an error text with the token taken out"""
