@@ -88,7 +88,7 @@ for (const args of [["create"], ["create", "--json", "--open"], ["new", "--", "e
     interrupt()
     const result = await done
     const [kept] = server.sandboxes.values()
-    if (args[0] === "new") expect(result.stderr.match(/attach (\S+)/)?.[1]).toBe(kept?.name)
+    if (args[0] === "new") expect(result.stderr.match(/back in: kyora vm attach (\S+)/)?.[1]).toBe(kept?.name)
     else expect(result.stdout.match(/sb_\w+/)?.[0]).toBe(kept?.id)
     expect(deletes(server)).toHaveLength(kept ? 0 : 1)
   })
