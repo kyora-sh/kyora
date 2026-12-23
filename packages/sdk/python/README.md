@@ -10,7 +10,7 @@ pip install kyora
 uv add kyora
 ```
 
-Python 3.10 or later. Depends on `certifi`, `httpx` and `pydantic`.
+CPython 3.10 or later on Linux, macOS and Windows, each on x64 and arm64 (3.11 or later on Windows on arm64, 3.14 or later without the GIL). Elsewhere, for example on PyPy, `kyora==0.4.1` is the last version that installs. Depends on `certifi`, `httpx` and `pydantic`.
 
 ```python
 from kyora import Kyora
