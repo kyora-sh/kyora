@@ -112,7 +112,9 @@ SINGLE_UPLOAD_BYTES = 64 * 1024 * 1024
 TRANSFER_TIMEOUT = 600.0
 """one request per part of a large upload may take this long"""
 JOINED_BYTES = 64 * 1024
-"""chunks of a stream are joined up to this size on their way up"""
+"""chunks of a stream are joined up to this size on their way up, so that a pause of it holds up little"""
+ITERATED_BYTES = 1024 * 1024
+"""the same for an iterable that is not asynchronous, which can't pause without stopping the event loop"""
 
 Archive = bytes | bytearray | memoryview | IO[bytes] | Iterable[bytes] | AsyncIterable[bytes]
 
@@ -530,17 +532,19 @@ class PartSource:
     """an archive's data for the native side, small chunks joined"""
 
     def __init__(self, archive: Archive) -> None:
+        self._joined = JOINED_BYTES
         if isinstance(archive, AsyncIterable):
             self._chunks = archive.__aiter__()
         elif hasattr(archive, "read"):
             self._chunks = _file_chunks(archive)  # type: ignore[arg-type]
         else:
             self._chunks = _iter_chunks(archive)  # type: ignore[arg-type]
+            self._joined = ITERATED_BYTES
 
     async def chunk(self) -> bytes | None:
         joined: list[bytes] = []
         size = 0
-        while size < JOINED_BYTES:
+        while size < self._joined:
             try:
                 chunk = bytes(await self._chunks.__anext__())
             except StopAsyncIteration:
