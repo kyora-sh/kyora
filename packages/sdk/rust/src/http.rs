@@ -304,6 +304,12 @@ impl CallOptions {
         .await?;
         self.guard(op, async { Ok(()) }).await
     }
+    /// for the polls after a create: the client's retry settings, none of the create's headers
+    pub(crate) fn polls(mut self) -> Self {
+        self.retry = None;
+        self.headers.clear();
+        self
+    }
     pub(crate) fn cleanup() -> Self {
         Self {
             timeout: Some(Duration::from_secs(5)),
@@ -333,15 +339,23 @@ fn header_key(headers: &Headers) -> Result<Option<&str>> {
     Ok(key)
 }
 
-pub(crate) struct Cleanup(Option<futures::future::BoxFuture<'static, Result<()>>>);
+/// What a call owes when it ends early. One that is dropped outside of any runtime goes on in the one
+/// it was made in.
+pub(crate) struct Cleanup {
+    action: Option<futures::future::BoxFuture<'static, Result<()>>>,
+    runtime: Option<tokio::runtime::Handle>,
+}
 
 impl Cleanup {
     pub(crate) fn new(action: impl Future<Output = Result<()>> + Send + 'static) -> Self {
-        Self(Some(Box::pin(action)))
+        Self {
+            action: Some(Box::pin(action)),
+            runtime: tokio::runtime::Handle::try_current().ok(),
+        }
     }
 
     pub(crate) async fn finish(mut self, failed: bool, deadline: Option<Instant>) -> bool {
-        let confirmed = match (failed, &mut self.0, deadline) {
+        let confirmed = match (failed, &mut self.action, deadline) {
             (true, Some(action), Some(end)) => {
                 if end <= Instant::now() {
                     return false;
@@ -355,17 +369,16 @@ impl Cleanup {
             (true, Some(action), None) => action.await.is_ok(),
             _ => false,
         };
-        self.0 = None;
+        self.action = None;
         confirmed
     }
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        if let Some(action) = self.0.take()
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
-            handle.spawn(action);
+        let here = tokio::runtime::Handle::try_current().ok();
+        if let (Some(action), Some(runtime)) = (self.action.take(), here.or(self.runtime.take())) {
+            runtime.spawn(action);
         }
     }
 }
@@ -490,7 +503,14 @@ pub(crate) fn response_stream(
         let mut reader = Some(reader);
         loop {
             if let Some(ended) = reader.take_if(|r| r.is_finished()) {
-                ended.await.map_err(|_| Error::network(id))??;
+                let ended = ended.await.map_err(|_| Error::network(id))?;
+                // what came before the connection broke is still handed out
+                if ended.as_ref().is_err_and(|e| e.code == "network_error") {
+                    while let Ok(chunk) = rx.try_recv() {
+                        yield chunk;
+                    }
+                }
+                ended?;
             }
             let Some(chunk) = consumer.guard(id, async { Ok(rx.recv().await) }).await? else {
                 break;

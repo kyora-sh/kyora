@@ -205,8 +205,8 @@ describe.skipIf(!WINDOWS || !archives)("install.ps1", () => {
     test(`in ${shell}, the older kyora is back when the new one cannot take its place`, async () => {
       await mkdir(dir(), { recursive: true })
       await copyFile(process.execPath, join(dir(), program))
-      // open elsewhere at that moment, as a virus scanner has a new program
-      const script = await lastMove((move) => `$open = [IO.File]::Open($fresh, "Open", "Read", "Read"); try { ${move} } finally { $open.Dispose() }`)
+      // open elsewhere at that moment and for a second after it, as a virus scanner has a new program
+      const script = await lastMove((move) => `$open = [IO.File]::Open($fresh, "Open", "Read", "Read"); try { ${move} } catch { $later = New-Object Threading.CancellationTokenSource 1000; [void]$later.Token.Register([Delegate]::CreateDelegate([Action], $open, "Dispose")); throw }`)
       const { code, stdout, stderr } = await install({}, shell, script)
       expect({ code, stdout }).toEqual({ code: 1, stdout: "downloading kyora 2.10.0\n" })
       expect(stderr.replace(/[\s|]+/g, " ")).toContain("being used by another process")
@@ -214,6 +214,18 @@ describe.skipIf(!WINDOWS || !archives)("install.ps1", () => {
       await nothing()
     })
   }
+
+  test.each(shells)("in %s, waits for programs that are open elsewhere for a moment", async (shell) => {
+    await write(dir(), program, "old", 0o755)
+    const hold = (file: string, name: string) => `if (-not $global:${name}) { $global:${name} = [IO.File]::Open(${file}, "Open", "Read", "Read"); $global:${name}Later = New-Object Threading.CancellationTokenSource 1000; [void]$global:${name}Later.Token.Register([Delegate]::CreateDelegate([Action], $global:${name}, "Dispose")) }; `
+    const first = 'Move-Item (Join-Path $tmp "kyora.exe") $fresh'
+    // the last move fails with the new one held, and putting the old one back with that one held
+    const parts = (await lastMove((move) => hold("$fresh", "heldNew") + hold("$old", "heldOld") + move)).split(first)
+    expect(parts).toHaveLength(2)
+    const { code, stderr } = await install({}, shell, parts.join(hold('(Join-Path $tmp "kyora.exe")', "heldUnpacked") + first))
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+    expect(sh([join(dir(), program), "--version"])).toMatch(/^\d+\.\d+\.\d+$/)
+  })
 
   // the runner has its temporary folder on C: and the repository on D:
   const drive = parse(import.meta.dir).root

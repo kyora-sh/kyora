@@ -441,6 +441,7 @@ impl<'a> Snapshots<'a> {
         if options.wait == Some(false) {
             return Ok(snapshot);
         }
+        options.call = options.call.polls();
         let id = snapshot.id.clone();
         loop {
             options.report(Progress::Snapshot(&snapshot));
@@ -524,7 +525,7 @@ impl<'a> Snapshots<'a> {
             })
         });
         let id = self.0.redact(&sandbox.id);
-        options.call.headers.clear();
+        options.call = options.call.polls();
         options.idempotency_key = None;
         options.wait = None;
         let deadline = options.call.deadline;

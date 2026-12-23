@@ -240,9 +240,11 @@ func (c *collector) read(ctx context.Context, t *transport, r *http.Response) (d
 					}
 				}
 				progress = progress || len(data) > 0
+				handed := time.Now()
 				if err = c.output(f.Type, data); err != nil {
 					return false, progress, err
 				}
+				reader.machine = reader.machine.Add(time.Since(handed))
 			case "gap":
 				stream := string(value(f.Stream, ""))
 				if stream == "stdout" || stream == "stderr" {

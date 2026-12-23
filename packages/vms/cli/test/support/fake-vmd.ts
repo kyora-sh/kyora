@@ -1138,7 +1138,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     return answer(follow(command, { stdout, stderr }, { type: "attached", id: execId, running: command.exit === null }))
   }
 
-  /** POST …/execs/:execId/cancel: the explicit kill */
+  /** POST …/execs/:execId/cancel: the explicit kill. On Windows the first one is final, and the id may be another process's 2 s later */
   function cancelCommand(sandbox: FakeSandbox, execId: string): Response {
     const command = remembered(execId)
     if (!command || command.id !== sandbox.id) {
@@ -1149,7 +1149,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     const running = command.exit === null
     if (running) {
       killGroup(command.pid, "SIGTERM")
-      setTimeout(() => killGroup(command.pid, "SIGKILL"), 2_000).unref?.()
+      if (process.platform !== "win32") setTimeout(() => killGroup(command.pid, "SIGKILL"), 2_000).unref?.()
     }
     return Response.json({ cancelled: true, running })
   }
