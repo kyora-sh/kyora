@@ -364,10 +364,17 @@ pub struct Bindings<'a>(&'a Client);
 
 impl Client {
     pub fn with_setup(config: ClientOptions, setup: Setup) -> Result<Self> {
-        let mut client = Self::build(config, setup.http)?;
+        let mut client = Self::build(config, sealed(setup.http)?)?;
         client.heads = setup.heads.map(sealed).transpose()?;
         client.fetch = setup.fetch;
         client.limits = setup.limits;
+        Ok(client)
+    }
+    /// a client of its own, with its own cleanups, over the connections of this one
+    pub fn beside(&self, config: ClientOptions, limits: Limits) -> Result<Self> {
+        let mut client = Self::build(config, self.http.clone())?;
+        client.heads = self.heads.clone();
+        client.limits = limits;
         Ok(client)
     }
     /// the same client for one call, which sends and counts its cleanups on its own
