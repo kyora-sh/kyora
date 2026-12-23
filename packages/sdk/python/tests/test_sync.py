@@ -440,7 +440,7 @@ def test_a_client_closes_at_once_when_its_thread_starts_late(monkeypatch):
     died = []
 
     def late_start(thread):
-        time.sleep(0.01)
+        time.sleep(0.2)
         run(thread)
 
     monkeypatch.setattr(threading.Thread, "run", late_start)

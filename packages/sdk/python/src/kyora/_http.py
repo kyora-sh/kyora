@@ -160,7 +160,7 @@ Reader = Callable[[httpx.Response, int], Awaitable[T]]
 CLEANUP_TIMEOUT = 5.0
 """seconds a best-effort cleanup (an upload's abort, a ticket's cancel) may take"""
 SETTLE = 0.5
-"""seconds `drain` gives the cleanups it cancelled to finish"""
+"""seconds a cleanup has to finish once it was cancelled"""
 
 
 class Bounded(httpx.AsyncByteStream):
@@ -279,10 +279,11 @@ class Transport:
     def __repr__(self) -> str:
         return f"Transport(base_url={self.base_url!r}, token={'[token]' if self._token else None})"
 
-    def cleanup(self, awaitable: Awaitable[Any], bound: float = CLEANUP_TIMEOUT) -> asyncio.Future[Any]:
-        """runs a best-effort cleanup in the background, cancelled once it takes `bound`; `drain` waits for it"""
+    def cleanup(self, awaitable: Awaitable[Any]) -> asyncio.Future[Any]:
+        """runs a best-effort cleanup in the background, cancelled once it takes CLEANUP_TIMEOUT; `drain` waits
+        for it"""
         task = asyncio.ensure_future(awaitable)
-        timer = asyncio.get_running_loop().call_later(bound, task.cancel)
+        timer = asyncio.get_running_loop().call_later(CLEANUP_TIMEOUT, task.cancel)
 
         def finished(done: asyncio.Future[Any]) -> None:
             timer.cancel()
@@ -326,16 +327,16 @@ class Transport:
 
     def abandon(self, task: asyncio.Future[T], on_discard: Callable[[T], Awaitable[Any]] | None = None) -> None:
         """cancels `task` without waiting for it; it finishes as a cleanup, its result (if it still has one)
-        handed to `on_discard` as part of it; one that comes after the time limit gets a new limit for that"""
+        handed to `on_discard`"""
+        if on_discard is not None:
+
+            def discarded(done: asyncio.Future[T]) -> None:
+                if not done.cancelled() and done.exception() is None:
+                    self.cleanup(on_discard(done.result()))
+
+            task.add_done_callback(discarded)
         task.cancel()
-        if on_discard is None:
-            self.cleanup(task)
-            return
-
-        async def finish() -> None:
-            await self.cleanup(on_discard(await task))
-
-        self.cleanup(finish())
+        self.cleanup(task)
 
     async def within(self, awaitable: Awaitable[T], until: float, operation: str) -> T:
         """`awaitable`, or a timeout error at `until`"""
@@ -345,15 +346,20 @@ class Transport:
             raise timeout_error(operation) from None
 
     async def drain(self) -> None:
-        """waits for the cleanups still running, at most CLEANUP_TIMEOUT, then cancels the rest and gives them
-        a moment to finish; a cleanup that won't end never holds up the close"""
-        if not self._cleanups:
-            return
-        _, pending = await asyncio.wait(set(self._cleanups), timeout=CLEANUP_TIMEOUT)
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.wait(pending, timeout=SETTLE)
+        """waits for the cleanups still running and for those that they start, up to three in a row: an upload's
+        abort, its request, the close of an answer that comes late. One that goes on for SETTLE after its limit
+        is cancelled once more and then left behind, so a cleanup that won't end never holds up the close"""
+        waited: set[asyncio.Future[Any]] = set()
+        for _ in range(3):
+            running = self._cleanups - waited
+            if not running:
+                return
+            waited |= running
+            _, pending = await asyncio.wait(running, timeout=CLEANUP_TIMEOUT + SETTLE)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.wait(pending, timeout=SETTLE)
 
     def redact(self, text: str) -> str:
         """an error text with the token taken out"""

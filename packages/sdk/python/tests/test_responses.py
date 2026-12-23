@@ -389,6 +389,42 @@ async def test_cancelling_a_paused_reader_closes_the_download(either):
     assert await released(body)
 
 
+async def test_closing_the_client_waits_for_the_cleanups_that_a_cleanup_starts(in_memory):
+    kyora, _ = in_memory(lambda r, i: json(200, {}))
+    finished = []
+
+    async def cleanup(more):
+        await asyncio.sleep(0.1)
+        if more:
+            kyora.transport.cleanup(cleanup(more - 1))
+        finished.append(more)
+
+    kyora.transport.cleanup(cleanup(2))
+    await kyora.aclose()
+    assert finished == [2, 1, 0]
+
+
+async def test_closing_the_client_lets_a_cleanup_that_ran_out_of_time_finish(in_memory, monkeypatch):
+    from kyora import _http
+
+    monkeypatch.setattr(_http, "CLEANUP_TIMEOUT", 0.2)
+    monkeypatch.setattr(_http, "SETTLE", 5.0)
+    kyora, _ = in_memory(lambda r, i: json(200, {}))
+    finished = []
+
+    async def cleanup():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.3)
+            finished.append(True)
+
+    kyora.transport.cleanup(cleanup())
+    await asyncio.sleep(0.1)
+    await kyora.aclose()
+    assert finished == [True]
+
+
 async def test_closing_the_client_waits_until_an_answer_that_comes_late_is_closed(in_memory):
     body = SlowClose([], hang=False, broken=False)
     asked = asyncio.Event()
