@@ -1,9 +1,8 @@
 use crate::Problem;
 use futures::FutureExt;
-use kyora::{Client, bindings::Cleanups};
+use kyora::bindings::Cleanups;
 use once_cell::race::OnceBox;
 use std::{
-    collections::HashMap,
     sync::{Arc, Condvar, Mutex, PoisonError},
     time::Duration,
 };
@@ -125,20 +124,10 @@ impl<T> PerProcess<T> {
     }
 }
 
-/// what connections depend on besides the server: the proxy, and which certificates are trusted
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Route {
-    pub(crate) proxy: Option<String>,
-    pub(crate) built_in_roots: bool,
-    pub(crate) roots: Option<Vec<u8>>,
-}
-
 /// the one runtime of a process, and the cleanups that go on in it
 pub(crate) struct Process {
     pub(crate) handle: Handle,
     pub(crate) cleanups: Cleanups,
-    /// clients without a token, for the connections that sessions share
-    shared: Mutex<HashMap<Route, Client>>,
     runtime: Option<Runtime>,
 }
 
@@ -157,24 +146,8 @@ impl Process {
         Ok(Self {
             handle: runtime.handle().clone(),
             cleanups: Cleanups::default(),
-            shared: Mutex::default(),
             runtime: Some(runtime),
         })
-    }
-
-    /// the client whose connections all sessions of this route share
-    pub(crate) fn shared(
-        &self,
-        route: &Route,
-        make: impl FnOnce() -> Result<Client, Problem>,
-    ) -> Result<Client, Problem> {
-        let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(client) = shared.get(route) {
-            return Ok(client.clone());
-        }
-        let client = make()?;
-        shared.insert(route.clone(), client.clone());
-        Ok(client)
     }
 }
 

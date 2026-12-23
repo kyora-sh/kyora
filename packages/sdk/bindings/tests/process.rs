@@ -99,11 +99,7 @@ fn server() -> (String, Seen) {
 }
 
 fn session(url: &str) -> Session {
-    session_and(url, false)
-}
-
-fn session_and(url: &str, shared: bool) -> Session {
-    let config = json!({"baseUrl": url, "userAgent": "test", "timeoutMs": 20000, "retry": false, "shared": shared});
+    let config = json!({"baseUrl": url, "userAgent": "test", "timeoutMs": 20000, "retry": false});
     Session::new(config.to_string().as_bytes(), None).unwrap()
 }
 
@@ -204,9 +200,9 @@ fn an_exit_keeps_its_limit_whatever_the_host_does() {
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn a_forks_child_leaves_what_it_inherits_alone(shared: bool) {
+fn a_forks_child_leaves_what_it_inherits_alone() {
     let (url, seen) = server();
-    let session = session_and(&url, shared);
+    let session = session(&url);
     let (created, messages) = start(&session, "create", json!({"body": {}}));
     let Ok(Output::Sandbox(placed)) = ended(&messages) else {
         panic!("no sandbox")
@@ -292,8 +288,6 @@ fn main() {
     an_exit_sends_nothing_for_calls_that_run();
     an_exit_keeps_its_limit_whatever_the_host_does();
     #[cfg(unix)]
-    for shared in [false, true] {
-        a_forks_child_leaves_what_it_inherits_alone(shared);
-    }
+    a_forks_child_leaves_what_it_inherits_alone();
     println!("3 passed");
 }

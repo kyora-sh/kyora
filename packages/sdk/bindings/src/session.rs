@@ -1,16 +1,15 @@
 use crate::{
     Host, Message, Output, Placed, Problem, Reading, args,
     host::{Ask, Batch, Line, Scope, Source, hidden},
-    process::{Local, PerProcess, Route, process},
+    process::{Local, PerProcess, process},
 };
 use bytes::Bytes;
 use futures::{FutureExt, StreamExt, future::BoxFuture};
 use kyora::{
-    Answer, Body, CallOptions, CancellationToken, Client, ClientOptions, ExecOptions, Input,
-    UploadOptions,
+    Answer, Body, CallOptions, CancellationToken, Client, ExecOptions, Input, UploadOptions,
     bindings::{
-        Cleanups, Command, Destination, Exited, Limits, Output as Sink, Seen, Setup, Subject,
-        Waiting, given_stream,
+        Cleanups, Command, Destination, Exited, Output as Sink, Seen, Setup, Subject, Waiting,
+        given_stream,
     },
 };
 use reqwest::{Certificate, ClientBuilder, Proxy};
@@ -31,8 +30,6 @@ pub enum Given {
 struct Settings {
     config: args::Config,
     roots: Vec<Certificate>,
-    /// for sessions that share their connections
-    route: Option<Route>,
 }
 
 struct Connected {
@@ -49,17 +46,11 @@ pub struct Session {
 impl Session {
     /// `config` is JSON, `roots` are certificates in PEM
     pub fn new(config: &[u8], roots: Option<&[u8]>) -> Result<Self, Problem> {
-        let config: args::Config = args::read("config", config)?;
-        let route = config.shared.then(|| Route {
-            proxy: config.proxy.clone(),
-            built_in_roots: config.built_in_roots,
-            roots: roots.map(Into::into),
-        });
+        let config = args::read("config", config)?;
         let roots = roots.map(Certificate::from_pem_bundle).transpose();
         let session = Self {
             settings: Settings {
                 config,
-                route,
                 roots: roots
                     .map_err(|_| Problem::internal("invalid certificates"))?
                     .unwrap_or_default(),
@@ -73,28 +64,21 @@ impl Session {
     fn connected(&self) -> Result<&Connected, Problem> {
         let process = process()?;
         self.connected.get_or_try_init(|| {
-            let (config, limits) = (&self.settings.config, self.settings.config.limits());
+            let setup = Setup {
+                http: self.settings.http()?,
+                heads: Some(self.settings.http()?.no_gzip().no_deflate()),
+                fetch: None,
+                limits: self.settings.config.limits(),
+            };
             let scope = Scope {
                 handle: process.handle.clone(),
                 cleanups: process.cleanups.under(),
                 running: Cleanups::default(),
                 closed: Default::default(),
-                patience: limits.cleanup,
-            };
-            let client = match &self.settings.route {
-                Some(route) => {
-                    let nobody = || ClientOptions {
-                        token: None,
-                        ..config.client()
-                    };
-                    let make = || self.settings.client(nobody(), Limits::default());
-                    let shared = process.shared(route, make)?;
-                    shared.beside(config.client(), limits)?
-                }
-                None => self.settings.client(config.client(), limits)?,
+                patience: setup.limits.cleanup,
             };
             Ok(Connected {
-                client,
+                client: Client::with_setup(self.settings.config.client(), setup)?,
                 scope: Arc::new(scope),
             })
         })
@@ -168,7 +152,6 @@ impl Session {
 
     /// Ends all calls that run like `release` and cuts the open streams, all with the reason "closed".
     /// No call starts any more. Posts `Settled` once they have ended and their cleanups are through.
-    /// Connections that it shares stay open for the others.
     pub fn close(&self, host: Arc<dyn Host>) {
         if let Some(Connected { scope, .. }) = self.connected.get() {
             scope.closed.cancel();
@@ -186,16 +169,6 @@ impl Session {
 }
 
 impl Settings {
-    fn client(&self, options: ClientOptions, limits: Limits) -> Result<Client, Problem> {
-        let setup = Setup {
-            http: self.http()?,
-            heads: Some(self.http()?.no_gzip().no_deflate()),
-            fetch: None,
-            limits,
-        };
-        Ok(Client::with_setup(options, setup)?)
-    }
-
     fn http(&self) -> Result<ClientBuilder, Problem> {
         let mut http = ClientBuilder::new()
             .no_proxy()

@@ -518,7 +518,7 @@ impl Default for Limits {
 
 #[derive(Clone)]
 pub struct Client {
-    pub(crate) http: reqwest::Client,
+    http: reqwest::Client,
     #[cfg(feature = "bindings")]
     pub(crate) heads: Option<reqwest::Client>,
     pub(crate) config: ClientOptions,
@@ -721,9 +721,9 @@ impl Client {
     pub fn new(config: ClientOptions) -> Result<Self> {
         let http = reqwest::Client::builder();
         let http = http.no_gzip().no_deflate().no_brotli().no_zstd();
-        Self::build(config, sealed(http)?)
+        Self::build(config, http)
     }
-    pub(crate) fn build(mut config: ClientOptions, http: reqwest::Client) -> Result<Self> {
+    pub(crate) fn build(mut config: ClientOptions, http: reqwest::ClientBuilder) -> Result<Self> {
         if config
             .token
             .as_ref()
@@ -742,7 +742,7 @@ impl Client {
             return Err(Error::caller("invalid base URL"));
         }
         Ok(Self {
-            http,
+            http: sealed(http)?,
             config,
             limits: Limits::default(),
             #[cfg(feature = "bindings")]

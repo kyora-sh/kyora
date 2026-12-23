@@ -221,10 +221,6 @@ pub(crate) struct Config {
     /// false: only the roots given with the session are trusted
     #[serde(default = "yes")]
     pub built_in_roots: bool,
-    /// The sessions of a process with the same proxy and the same roots share their connections, which
-    /// outlive them.
-    #[serde(default)]
-    pub shared: bool,
     /// the host sends the requests
     #[serde(default)]
     pub fetch: bool,
