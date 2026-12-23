@@ -36,7 +36,7 @@ async fn main() -> Result<()> {
 
 Set `ClientOptions::retry` to `None` to disable retries. Retry delays use `Duration`. On an iterator, `CallOptions::timeout` applies to each page request and `deadline` bounds the whole iteration.
 
-Failed calls wait up to five seconds for best-effort cleanup of owned queue tickets, owned restores and multipart uploads, with cleanup continuing on the current Tokio runtime if you drop the call or its deadline expires. A failed restore includes `Error::sandbox_id` when deletion is unconfirmed.
+Failed calls wait up to five seconds for best-effort cleanup of owned queue tickets, owned restores and multipart uploads, with cleanup continuing on the call's Tokio runtime, while that runs, if you drop the call or its deadline expires. A failed restore includes `Error::sandbox_id` when deletion is unconfirmed.
 
 ## Streaming
 
