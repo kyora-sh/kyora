@@ -1,5 +1,6 @@
 use crate::{
     CallOptions, Client, Detached, Error, Input, Result, RetryOptions,
+    error::{Break, Reason},
     http::{Cleanup, ResponseMode, fresh_key},
     wire::{ExecCancelResponse, ExecRequest},
 };
@@ -185,6 +186,7 @@ impl Exec<'_> {
             untimed,
             started: false,
             episode: None,
+            last: Break::Ended,
         };
         Box::pin(async_stream::try_stream! {
             let mut first = true;
@@ -193,6 +195,7 @@ impl Exec<'_> {
                 let response = match state.open(first, asked.take()).await {
                     Ok(response) => response,
                     Err(error) if state.recoverable(first, &error) => {
+                        state.last = error.refused_stream();
                         if error.retry_after_ms.is_some() {
                             asked = Some(error);
                         }
@@ -214,17 +217,25 @@ impl Exec<'_> {
                         state.options.call.guard(EXEC, next).await
                     };
                     let frame = match read {
-                        Ok(Some(v)) => v,
-                        Ok(None) => break,
+                        Ok(Ok(v)) => v,
+                        Ok(Err(broke)) => {
+                            state.last = broke;
+                            break;
+                        }
                         Err(err) => {
                             Err(state.failure(err).await)?
                         }
                     };
                     if frame["type"] == "detached" {
+                        let reason = frame["reason"].as_str();
+                        state.last = Break::LetGo(reason.map(|s| state.client.redact(s)));
                         break;
                     }
                     match state.handle(frame) {
-                        Err(e) if e.code == "bad_response" => break,
+                        Err(e) if e.code == "bad_response" => {
+                            state.last = Break::Garbled;
+                            break;
+                        }
                         Err(e) => Err(state.failure(e).await)?,
                         Ok(None) => continue,
                         Ok(Some(ExecEvent::Finished(result))) => {
@@ -262,6 +273,7 @@ struct Command {
     offsets: Offsets,
     started: bool,
     episode: Option<Episode>,
+    last: Break,
 }
 
 impl Command {
@@ -341,12 +353,13 @@ impl Command {
         };
         if !first {
             if self.result.exec_id.is_none() && self.started {
-                return Err(lost());
+                return Err(lost().because(Reason::NeverNamed(self.last.clone())));
             }
             let window = self
                 .options
                 .reattach_window
                 .unwrap_or(crate::REATTACH_WINDOW);
+            let late = |last: &Break| lost().because(Reason::NotAttached(last.clone(), window));
             let episode = self.episode.get_or_insert_with(|| Episode {
                 start: Instant::now(),
                 delay: self.client.limits.exec_delay,
@@ -358,17 +371,17 @@ impl Command {
                 delay = Duration::from_millis(ms);
                 if delay >= left.min(call.remaining()) || delay > self.client.retry_after_cap(&call)
                 {
-                    return Err(self.detached(err));
+                    return Err(self.detached(err.too_long()));
                 }
             }
             if left.is_zero() {
-                return Err(lost());
+                return Err(late(&self.last));
             }
             call.pause(EXEC, delay.min(left)).await?;
             episode.delay = (episode.delay * 2).min(Duration::from_secs(10));
             limit = limit.min(window.saturating_sub(episode.start.elapsed()));
             if limit.is_zero() {
-                return Err(lost());
+                return Err(late(&self.last));
             }
             call.retry = Some(RetryOptions::DISABLED);
         } else if let Some(request) = &self.request {
@@ -483,14 +496,10 @@ impl Command {
                 return Ok(Some(ExecEvent::Finished(std::mem::take(result))));
             }
             "error" => {
-                return Err(Error::new(
-                    EXEC,
-                    "exec_error",
-                    0,
-                    &self
-                        .client
-                        .redact(v["message"].as_str().unwrap_or("command failed")),
-                ));
+                let message = v["message"].as_str().map(|s| self.client.redact(s));
+                let shown = message.as_deref().unwrap_or("command failed");
+                let error = Error::new(EXEC, "exec_error", 0, shown);
+                return Err(error.because(Reason::Exec(message)));
             }
             _ => {}
         }
@@ -547,10 +556,10 @@ impl Frames {
             eof: false,
         }
     }
-    async fn next(&mut self, idle: Duration) -> Result<Option<Value>> {
+    async fn next(&mut self, idle: Duration) -> Result<Result<Value, Break>> {
         loop {
             let Ok(line) = self.lines.next() else {
-                return Ok(None);
+                return Ok(Err(Break::Garbled));
             };
             if let Some(line) = line {
                 let Ok(v) = serde_json::from_slice::<Value>(&line) else {
@@ -566,10 +575,10 @@ impl Frames {
                 } else {
                     self.machine = Instant::now()
                 }
-                return Ok(Some(v));
+                return Ok(Ok(v));
             }
             if self.eof {
-                return Ok(None);
+                return Ok(Err(Break::Ended));
             }
             let chunk = if self.armed {
                 let left = if self.cloud {
@@ -578,7 +587,7 @@ impl Frames {
                     idle
                 };
                 if left.is_zero() {
-                    return Ok(None);
+                    return Ok(Err(Break::Silent(idle)));
                 }
                 timeout(left, self.response.chunk()).await.ok()
             } else {
@@ -592,10 +601,21 @@ impl Frames {
                 }
                 #[cfg(feature = "bindings")]
                 Some(Err(error)) if crate::bindings::failed(&error) => return Err(Error::failed()),
-                _ => return Ok(None),
+                Some(Err(error)) => return Ok(Err(Break::Lost(lost_words(&error)))),
+                Some(Ok(None)) => return Ok(Err(Break::Ended)),
+                None => return Ok(Err(Break::Silent(idle))),
             }
         }
     }
+}
+
+#[cfg_attr(not(feature = "bindings"), allow(unused_variables))]
+fn lost_words(error: &reqwest::Error) -> String {
+    #[cfg(feature = "bindings")]
+    if let crate::bindings::Broken::Lost(words) = crate::bindings::broken(error) {
+        return words;
+    }
+    String::new()
 }
 
 #[cfg(test)]

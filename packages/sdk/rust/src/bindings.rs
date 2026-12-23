@@ -1,7 +1,11 @@
 //! What the Python and Node packages call beyond the published API. Behind the `bindings` feature;
 //! it may change in any release.
 
-pub use crate::{error::Reason, http::Limits, transfer::Destination};
+pub use crate::{
+    error::{Break, Reason},
+    http::Limits,
+    transfer::Destination,
+};
 
 use crate::{
     CallOptions, Client, ClientOptions, Error, ExecEvent, ExecOptions, Input, POLL_TIMEOUT, Result,

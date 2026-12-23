@@ -54,6 +54,24 @@ fn classify(code: &str, status: u16) -> (Class, bool) {
     }
 }
 
+/// why the stream of a command broke
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "bindings"), allow(dead_code))]
+pub enum Break {
+    /// nothing came for this long
+    Silent(std::time::Duration),
+    /// it ended without an exit
+    Ended,
+    /// the server let go of it, and maybe said why
+    LetGo(Option<String>),
+    /// a line that cannot be read
+    Garbled,
+    /// the connection was lost
+    Lost(String),
+    /// it was not opened at all: that error's operation, message and reason
+    Refused(Option<&'static str>, String, Option<Box<Reason>>),
+}
+
 /// what a message is made of
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(feature = "bindings"), allow(dead_code))]
@@ -86,6 +104,14 @@ pub enum Reason {
     Archive(std::io::ErrorKind),
     /// the call ended between two polls of its ticket
     InLine,
+    /// the command's own error, in the server's words
+    Exec(Option<String>),
+    /// a stream that broke before the server named its command, which cannot be attached to
+    NeverNamed(Break),
+    /// a stream that was not attached again within this window
+    NotAttached(Break, std::time::Duration),
+    /// a refusal whose wait is longer than the call may take, with its own reason
+    TooLong(Option<Box<Reason>>),
     /// the call ended while an upload waited for its source
     Source,
     NoUploadId,
@@ -177,6 +203,26 @@ impl Error {
     #[cfg(any(feature = "bindings", feature = "cli"))]
     pub(crate) fn notes(&mut self) -> &mut Notes {
         self.notes.get_or_insert_default()
+    }
+
+    /// what a lost stream says about this error
+    pub(crate) fn refused_stream(&self) -> Break {
+        #[cfg(feature = "bindings")]
+        let reason = self.reason().cloned().map(Box::new);
+        #[cfg(not(feature = "bindings"))]
+        let reason = None;
+        Break::Refused(self.operation, self.message.clone(), reason)
+    }
+
+    /// keeps its reason inside of the new one
+    #[cfg_attr(not(feature = "bindings"), allow(unused_mut))]
+    pub(crate) fn too_long(mut self) -> Self {
+        #[cfg(feature = "bindings")]
+        {
+            let reason = self.notes().reason.take().map(Box::new);
+            self.notes().reason = Some(Reason::TooLong(reason));
+        }
+        self
     }
 
     /// keeps the first reason

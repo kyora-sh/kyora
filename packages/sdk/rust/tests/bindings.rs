@@ -1268,3 +1268,103 @@ async fn a_broken_archive_is_fetched_again_and_then_named() {
         assert_eq!(sent.lock().unwrap().len(), 4);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_exec_says_how_its_stream_broke() {
+    let named = started;
+    let unnamed = || b"{\"type\":\"started\"}\n".to_vec();
+    let line = |text: &str| Ok(format!("{text}\n").into_bytes());
+    let window = Duration::ZERO;
+    let ended = |frames: Vec<Result<Vec<u8>, Broken>>| answer(200, frames);
+    let silent = Fetched {
+        status: 200,
+        headers: Default::default(),
+        body: stream::iter([Ok(named().into())])
+            .chain(stream::pending())
+            .boxed(),
+    };
+    let refusal = json!({"error":"do_reset","message":"again"});
+    let refused = Break::Refused(
+        Some("execCommand"),
+        "execCommand: again".into(),
+        Some(Box::new(Reason::Refused(refusal.to_string().into()))),
+    );
+    let detached = r#"{"type":"detached","reason":"moved with kyora_test"}"#;
+    let garbled = r#"{"type":"stdout","b64":"*"}"#;
+    let moved = Break::LetGo(Some("moved with [token]".into()));
+    for (first, last) in [
+        (ended(vec![Ok(named())]), Break::Ended),
+        (
+            ended(vec![Ok(named()), Err(lost("reset"))]),
+            Break::Lost("reset".into()),
+        ),
+        (ended(vec![Ok(named()), line(detached)]), moved),
+        (
+            ended(vec![Ok(named()), line(r#"{"type":"detached"}"#)]),
+            Break::LetGo(None),
+        ),
+        (ended(vec![Ok(named()), line(garbled)]), Break::Garbled),
+        (Ok(silent), Break::Silent(Duration::from_secs(60))),
+        (json_answer(500, refusal), refused),
+    ] {
+        let (kyora, _) = client(vec![first]);
+        let options = ExecOptions {
+            call: once(),
+            reattach_window: Some(window),
+            ..Default::default()
+        };
+        let bindings = kyora.bindings();
+        let result = bindings.exec("s", run("{}"), options, None).await;
+        let error = result.err().unwrap();
+        assert_eq!(error.code, "stream_lost");
+        assert_eq!(error.reason(), Some(&Reason::NotAttached(last, window)));
+    }
+
+    let (kyora, sent) = client(vec![ended(vec![Ok(unnamed())])]);
+    let bindings = kyora.bindings();
+    let result = bindings
+        .exec("s", run("{}"), Default::default(), None)
+        .await;
+    let error = result.err().unwrap();
+    assert_eq!(error.reason(), Some(&Reason::NeverNamed(Break::Ended)));
+    assert_eq!(sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_exec_keeps_the_words_of_its_error_and_of_a_wait_that_is_too_long() {
+    for (frame, message) in [
+        (
+            r#"{"type":"error","message":"no such file"}"#,
+            Some("no such file"),
+        ),
+        (r#"{"type":"error"}"#, None),
+    ] {
+        let frames = vec![Ok(started()), Ok(format!("{frame}\n").into_bytes())];
+        let (kyora, _) = client(vec![answer(200, frames)]);
+        let bindings = kyora.bindings();
+        let result = bindings
+            .exec("s", run("{}"), Default::default(), None)
+            .await;
+        let error = result.err().unwrap();
+        assert_eq!(error.code, "exec_error");
+        let message = message.map(str::to_owned);
+        assert_eq!(error.reason(), Some(&Reason::Exec(message)));
+    }
+
+    let refusal = json!({"error":"do_reset","retryAfterMs":3_600_000});
+    let body = refusal.to_string();
+    let (kyora, sent) = client(vec![
+        answer(200, vec![Ok(started())]),
+        json_answer(503, refusal),
+    ]);
+    let bindings = kyora.bindings();
+    let result = bindings
+        .exec("s", run("{}"), Default::default(), None)
+        .await;
+    let error = result.err().unwrap();
+    assert_eq!((error.code.as_str(), error.status), ("do_reset", 503));
+    let inner = Some(Box::new(Reason::Refused(body.into())));
+    assert_eq!(error.reason(), Some(&Reason::TooLong(inner)));
+    assert!(error.detached.is_some());
+    assert_eq!(sent.lock().unwrap().len(), 2);
+}
