@@ -333,15 +333,23 @@ fn header_key(headers: &Headers) -> Result<Option<&str>> {
     Ok(key)
 }
 
-pub(crate) struct Cleanup(Option<futures::future::BoxFuture<'static, Result<()>>>);
+/// What a call owes when it ends early. One that is dropped outside of any runtime goes on in the one
+/// it was made in.
+pub(crate) struct Cleanup {
+    action: Option<futures::future::BoxFuture<'static, Result<()>>>,
+    runtime: Option<tokio::runtime::Handle>,
+}
 
 impl Cleanup {
     pub(crate) fn new(action: impl Future<Output = Result<()>> + Send + 'static) -> Self {
-        Self(Some(Box::pin(action)))
+        Self {
+            action: Some(Box::pin(action)),
+            runtime: tokio::runtime::Handle::try_current().ok(),
+        }
     }
 
     pub(crate) async fn finish(mut self, failed: bool, deadline: Option<Instant>) -> bool {
-        let confirmed = match (failed, &mut self.0, deadline) {
+        let confirmed = match (failed, &mut self.action, deadline) {
             (true, Some(action), Some(end)) => {
                 if end <= Instant::now() {
                     return false;
@@ -355,17 +363,16 @@ impl Cleanup {
             (true, Some(action), None) => action.await.is_ok(),
             _ => false,
         };
-        self.0 = None;
+        self.action = None;
         confirmed
     }
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        if let Some(action) = self.0.take()
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
-            handle.spawn(action);
+        let here = tokio::runtime::Handle::try_current().ok();
+        if let (Some(action), Some(runtime)) = (self.action.take(), here.or(self.runtime.take())) {
+            runtime.spawn(action);
         }
     }
 }
