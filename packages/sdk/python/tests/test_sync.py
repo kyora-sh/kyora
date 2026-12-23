@@ -212,6 +212,57 @@ def test_a_signal_handler_can_close_the_client_and_exit():
         portal.close()
 
 
+INTERRUPTED = {
+    "a command": (lambda k: k.exec.run("sb_1", {"cmd": ["x"]}), "POST cancel"),
+    "a stream": (lambda k: list(k.exec.stream("sb_1", {"cmd": ["x"]})), "POST cancel"),
+    "an upload": (lambda k: k.files.upload_tar("sb_1", bytes(65 << 20)), "DELETE up_1"),
+    "a create in line": (lambda k: k.sandboxes.create({"wait": 60}), "DELETE q_1"),
+}
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("kind", INTERRUPTED)
+def test_a_call_ends_before_the_signal_handler_that_interrupts_it_has_closed_the_client(serve, kind, own):
+    from test_retry import ticket
+
+    call, last = INTERRUPTED[kind]
+
+    async def handler(r, i):
+        if r.url.path.endswith("/uploads"):
+            sizes = {"partSize": 32 << 20, "maxPartBytes": 32 << 20}
+            return json(201, {"uploadId": "up_1", **sizes, "expiresAt": "2026-01-02T00:00:00Z"})
+        if r.url.path.endswith("/cancel"):
+            return json(200, {"cancelled": True, "running": False})
+        if r.method == "DELETE":
+            return json(204)
+        if r.url.path.endswith("/exec"):
+            interrupt_soon()
+            return ndjson([{"type": "started", "id": ID, "resumable": True}], hang=True)
+        if r.method == "POST":
+            return json(202, ticket("q_1"))
+        if not interrupted:
+            interrupted.append(True)
+            interrupt_soon()
+        await hang()
+
+    interrupted = []
+    fake = serve(handler)
+    http = httpx.AsyncClient() if own else None
+    kyora = Kyora(token="kyora_test", base_url=fake.url, http_client=http)
+
+    def leave(*_):
+        kyora.close()
+        raise SystemExit(3)
+
+    before = signal.signal(signal.SIGINT, leave)
+    try:
+        with pytest.raises(SystemExit):
+            call(kyora)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert [f"{r.method} {r.url.path.rsplit('/', 1)[-1]}" for r in fake.requests].count(last) == 1
+
+
 @pytest.mark.parametrize(
     "opens",
     [lambda k: k.exec.stream("sb_1", {"cmd": ["x"]}), lambda k: k.files.download_tar("sb_1", ["/work"])],

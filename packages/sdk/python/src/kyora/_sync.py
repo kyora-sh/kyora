@@ -85,9 +85,17 @@ class Run(Generic[T]):
     """One coroutine on the loop, and the thread that waits for it. A signal handler can stop that thread at
     any line and use the client itself, so the loop never waits for a lock that thread may hold."""
 
-    def __init__(self, coroutine: Coroutine[Any, Any, T], closes_client: bool = False) -> None:
+    def __init__(
+        self,
+        coroutine: Coroutine[Any, Any, T],
+        closes_client: bool = False,
+        leave: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         self.coroutine = coroutine
         self.closes_client = closes_client
+        self.leave = leave
+        """closes the stream that this reads"""
+        self.caller = threading.get_ident()
         self.task: asyncio.Task[T] | None = None
         self.calls: list[Call] = []
         self.value: T
@@ -136,6 +144,11 @@ class Side:
             return False
         return True
 
+    def interrupted(self) -> list[Run[Any]]:
+        """the calls that this thread waits for, asked by a signal handler that runs on it meanwhile"""
+        caller = threading.get_ident()
+        return [run for run in list(self._runs) if run.caller == caller and not run.closes_client]
+
     def _start(self, run: Run[Any]) -> None:
         if self.closing is None and not run.closes_client:
             RUNNING.set(run.calls)
@@ -153,7 +166,8 @@ class Side:
 
     def _finish(self, run: Run[Any], task: asyncio.Task[Any]) -> None:
         if task.cancelled():
-            run.error = concurrent.futures.CancelledError()
+            closed = self.closing is not None
+            run.error = RuntimeError(CLOSED) if closed else concurrent.futures.CancelledError()
         elif (error := task.exception()) is not None:
             run.error = error
         else:
@@ -231,13 +245,13 @@ class Portal:
     def thread(self) -> threading.Thread:
         return self.side.thread
 
-    def run(self, coroutine: Coroutine[Any, Any, T]) -> T:
+    def run(self, coroutine: Coroutine[Any, Any, T], leave: Callable[[], Awaitable[None]] | None = None) -> T:
         try:
             side = self._here()
         except BaseException:
             coroutine.close()
             raise
-        run = Run(coroutine)
+        run = Run(coroutine, leave=leave)
         try:
             if not side.submit(run):
                 raise RuntimeError("Event loop is closed")
@@ -273,7 +287,7 @@ class Portal:
         """what an open stream has next"""
         if self.side is not side:
             raise RuntimeError("this stream was opened by the parent process and can only be read there")
-        return self.run(_next(stream))
+        return self.run(_next(stream), leave=getattr(stream, "aclose", None))
 
     def release(self, closer: Callable[[], Awaitable[Any]], side: Side) -> None:
         """runs what closes a stream; a client that closes does that itself, and a fork's child has none"""
@@ -307,7 +321,7 @@ class Portal:
             return
         side = self._here()
         self._closed = True
-        run = Run(_leave(self._closer or _nothing), closes_client=True)
+        run = Run(_leave(self._closer or _nothing, side.interrupted()), closes_client=True)
         if side.submit(run):
             run.wait()
             side.thread.join(SETTLE)
@@ -315,8 +329,9 @@ class Portal:
             raise run.error
 
 
-async def _end(run: Run[Any]) -> None:
-    """cancels a call, closes what it answers anyway, and waits until none of its cleanups runs any more"""
+async def _end(run: Run[Any], leaves: bool = False) -> None:
+    """Cancels a call, closes what it answers anyway, and waits until none of its cleanups runs any more. A
+    call that reads a stream closes that too when the client `leaves`"""
     if run.task is None:
         run.coroutine.close()
         return
@@ -326,15 +341,20 @@ async def _end(run: Run[Any]) -> None:
         closer = getattr(run.task.result(), "aclose", None)
         if closer is not None:
             await closer()
+    if leaves and run.leave is not None:
+        await run.leave()
     if settling := {call.settling for call in run.calls if call.settling is not None}:
         await asyncio.wait(settling)
 
 
-async def _leave(closer: Callable[[], Coroutine[Any, Any, None]]) -> None:
-    """closes the client and ends what still runs; the second close waits for what those calls clean up, which
-    a client of the caller's own sends"""
+async def _leave(closer: Callable[[], Coroutine[Any, Any, None]], interrupted: list[Run[Any]]) -> None:
+    """Closes the client and ends what still runs; the second close waits for what those calls clean up, which
+    a client of the caller's own sends. A call that the closing signal handler interrupted ends first, as by
+    Ctrl-C, so that kyora hears of it."""
     loop = asyncio.get_running_loop()
     try:
+        if interrupted:
+            await asyncio.wait({asyncio.ensure_future(_end(run, leaves=True)) for run in interrupted}, timeout=SETTLE)
         await closer()
     finally:
         until = loop.time() + SETTLE
