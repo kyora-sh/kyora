@@ -160,43 +160,43 @@ def test_an_interrupted_call_raises_as_soon_as_its_cleanup_has_run(cleanup, monk
         portal.close()
 
 
-def test_a_second_interrupt_does_not_wait_for_the_cleanup(monkeypatch):
+@pytest.mark.parametrize("ends", ["at the limit", "at a second interrupt"])
+def test_an_interrupt_does_not_wait_for_a_cleanup_that_takes_too_long(ends, monkeypatch):
     import time
 
     from kyora import _sync
 
-    monkeypatch.setattr(_sync, "SETTLE", 20.0)
+    monkeypatch.setattr(_sync, "SETTLE", 0.5 if ends == "at the limit" else 20.0)
     portal = _sync.Portal()
-    slow = asyncio.Event()
-    cleaned = []
+    enough = asyncio.Event()
 
     async def call():
         interrupt_soon()
         try:
             await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            interrupt_soon()
-            await slow.wait()
-            cleaned.append(True)
-            raise
+        finally:
+            if ends == "at a second interrupt":
+                interrupt_soon()
+            await asyncio.wait_for(enough.wait(), 15)
 
     try:
         begun = time.monotonic()
         with pytest.raises(KeyboardInterrupt):
             portal.run(call())
-        assert cleaned == []
-        assert time.monotonic() - begun < _sync.SETTLE / 2
+        assert time.monotonic() - begun < 10
     finally:
-        portal.loop.call_soon_threadsafe(slow.set)
+        portal.loop.call_soon_threadsafe(enough.set)
         portal.close()
-    assert cleaned == [True]
 
 
-def test_an_interrupted_upload_is_aborted_before_raising(sync, monkeypatch):
+def test_an_interrupted_upload_raises_as_soon_as_it_is_aborted(sync, monkeypatch):
+    import time
+
     from test_files import KiB, multipart
 
-    from kyora import _client
+    from kyora import _client, _sync
 
+    monkeypatch.setattr(_sync, "SETTLE", 20.0)
     monkeypatch.setattr(_client, "SINGLE_UPLOAD_BYTES", 256 * KiB)
     deleted = []
     base = multipart(128 * KiB, stall=2)
@@ -210,9 +210,11 @@ def test_an_interrupted_upload_is_aborted_before_raising(sync, monkeypatch):
         return await base(r, i)
 
     kyora, _ = sync(handler)
+    begun = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
         kyora.files.upload_tar("sb_1", bytes(320 * KiB))
     assert deleted == ["/v1/sandboxes/sb_1/uploads/up_1"]
+    assert time.monotonic() - begun < _sync.SETTLE / 2
 
 
 def test_a_timeout_does_not_wait_for_the_abort_it_leaves_running(sync, monkeypatch):

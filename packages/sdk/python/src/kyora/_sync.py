@@ -100,9 +100,12 @@ class Portal:
             tasks.append(self.loop.create_task(coroutine))
             tasks[0].add_done_callback(finish)
 
+        def discard() -> None:
+            tasks[0].add_done_callback(_discard)
+
         async def give_up() -> None:
             # on the loop's thread, so the call can't finish in between: what it answers anyway is closed
-            tasks[0].add_done_callback(_discard)
+            discard()
             if tasks[0].cancel():
                 await asyncio.wait(tasks)
                 if self.drain is not None:
@@ -114,10 +117,10 @@ class Portal:
         except BaseException:
             # an interrupt (Ctrl-C) cancels the call as cancelling its task would, and lets its cleanup run;
             # an error of the call itself is raised at once
-            interrupted = not answer.done()
-            given_up = asyncio.run_coroutine_threadsafe(give_up(), self.loop)
-            if interrupted:
-                concurrent.futures.wait([given_up], timeout=SETTLE)
+            if answer.done():
+                self.loop.call_soon_threadsafe(discard)
+            else:
+                concurrent.futures.wait([asyncio.run_coroutine_threadsafe(give_up(), self.loop)], timeout=SETTLE)
             raise
 
     def iterate(self, iterator: AsyncIterator[T], close: Callable[[], Awaitable[None]] | None = None) -> Iterator[T]:
