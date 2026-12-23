@@ -75,6 +75,8 @@ T = TypeVar("T")
 CLOSED = "Cannot send a request, as the client has been closed."
 SETTLE = 5.0
 """seconds a cancelled call, or the client's close, waits for cleanups to finish"""
+MOMENT = 0.5
+"""seconds for what still runs then and is cancelled"""
 STEP = 0.1 if sys.platform == "win32" else -1
 """on Windows Ctrl-C can't end the wait for a lock, so it is waited for in steps; -1 waits at once"""
 
@@ -331,26 +333,29 @@ async def _end(run: Run[Any]) -> None:
 async def _leave(closer: Callable[[], Coroutine[Any, Any, None]]) -> None:
     """closes the client and ends what still runs; the second close waits for what those calls clean up, which
     a client of the caller's own sends"""
+    loop = asyncio.get_running_loop()
     try:
         await closer()
     finally:
-        await _settle()
+        until = loop.time() + SETTLE
+        await _settle(until)
         await closer()
-        await _settle()
+        await _settle(max(until, loop.time() + MOMENT))
 
 
-async def _settle() -> None:
-    """lets the loop's other tasks (cleanups, calls cancelled on the way out) finish, then cancels the rest"""
+async def _settle(until: float) -> None:
+    """lets the loop's other tasks (cleanups and what they start, calls cancelled on the way out) finish, then
+    cancels the rest"""
     # what a collected async generator still has to run becomes a task first
     await asyncio.sleep(0)
-    tasks = asyncio.all_tasks() - {asyncio.current_task()}
-    if not tasks:
-        return
-    _, pending = await asyncio.wait(tasks, timeout=SETTLE)
-    for task in pending:
-        task.cancel()
-    if pending:
-        await asyncio.wait(pending, timeout=SETTLE)
+    loop, mine = asyncio.get_running_loop(), asyncio.current_task()
+    while tasks := asyncio.all_tasks() - {mine}:
+        if (left := until - loop.time()) <= 0:
+            for task in tasks:
+                task.cancel()
+            await asyncio.wait(tasks, timeout=MOMENT)
+            return
+        await asyncio.wait(tasks, timeout=left)
 
 
 async def _next(iterator: AsyncIterator[T]) -> T:

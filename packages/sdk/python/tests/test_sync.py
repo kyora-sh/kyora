@@ -336,6 +336,45 @@ def test_close_lets_pending_cleanups_finish():
     assert finished == [True]
 
 
+def test_close_waits_for_cleanups_that_start_others():
+    from kyora._sync import Portal
+
+    portal = Portal()
+    finished = []
+
+    async def cleanup(number):
+        await asyncio.sleep(0.01)
+        finished.append(number)
+        if number < 5:
+            portal.loop.create_task(cleanup(number + 1))
+
+    portal.loop.call_soon_threadsafe(lambda: portal.loop.create_task(cleanup(1)))
+    portal.close()
+    assert finished == [1, 2, 3, 4, 5]
+
+
+def test_close_waits_only_once_for_a_cleanup_that_never_ends(monkeypatch):
+    import time
+
+    from kyora import _sync
+
+    monkeypatch.setattr(_sync, "SETTLE", 2.0)
+    portal = _sync.Portal()
+    enough = asyncio.Event()
+
+    async def stubborn():
+        while not enough.is_set():
+            try:
+                await enough.wait()
+            except asyncio.CancelledError:
+                pass
+
+    portal.loop.call_soon_threadsafe(lambda: portal.loop.create_task(stubborn()))
+    begun = time.monotonic()
+    portal.close()
+    assert 2 <= time.monotonic() - begun < 2 * _sync.SETTLE
+
+
 def test_close_and_context_manager():
     with Kyora(token="kyora_test") as kyora:
         assert "kyora_test" not in repr(kyora)
