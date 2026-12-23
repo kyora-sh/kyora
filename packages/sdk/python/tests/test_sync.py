@@ -186,6 +186,7 @@ def test_an_interrupt_as_a_call_is_handed_over_ends_it(when, monkeypatch):
         with pytest.raises(KeyboardInterrupt):
             portal.run(call)
         assert inspect.getcoroutinestate(call) == inspect.CORO_CLOSED
+        assert started.is_set() == (when == "after")
     finally:
         portal.close()
 
