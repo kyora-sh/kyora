@@ -156,10 +156,10 @@ fn a_session_that_gets_no_thread_is_an_error_and_a_later_one_works() {
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &none) }, 0);
     let files = || std::fs::read_dir("/proc/self/fd").unwrap().count();
     let before = files();
-    let refused = connect(&url);
+    let refused = (0..50).all(|_| connect(&url).is_err_and(|error| error.kind() == "internal"));
     let after = files();
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &limit) }, 0);
-    assert_eq!(refused.err().unwrap().kind(), "internal");
+    assert!(refused);
     assert_eq!(after, before);
 
     let session = session(&url);
