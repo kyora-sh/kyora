@@ -422,6 +422,30 @@ async fn a_restore_reports_each_step_and_its_polls_carry_nothing_of_the_call() {
 }
 
 #[tokio::test]
+async fn a_restore_never_deletes_a_sandbox_that_may_be_somebody_elses() {
+    for queues in [true, false] {
+        let server = Server::new().await;
+        let options = WaitOptions {
+            interval: Some(Duration::from_millis(1)),
+            idempotency_key: Some("k".into()),
+            ..Default::default()
+        };
+        let serve = async {
+            if queues {
+                server.reply(202, queued()).await;
+            }
+            server.reply(201, json!(sandbox("starting"))).await;
+            server.reply(200, json!(sandbox("failed"))).await;
+        };
+        let snapshots = server.client.snapshots();
+        let restore = snapshots.restore("snap", Default::default(), options);
+        let (restored, ()) = tokio::join!(restore, serve);
+        assert_eq!(restored.unwrap_err().sandbox_id.as_deref(), Some("s"));
+        assert!(timeout(SETTLE, server.listener.accept()).await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn a_wait_for_a_sandbox_keeps_the_calls_headers_and_retries() {
     let server = Server::new().await;
     let options = WaitOptions {
