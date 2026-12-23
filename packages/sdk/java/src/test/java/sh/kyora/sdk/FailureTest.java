@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Timeout;
 import sh.kyora.sdk.model.CreateSandboxRequest;
 import sh.kyora.sdk.model.CreateSnapshotRequest;
 import sh.kyora.sdk.model.ExecRequest;
+import sh.kyora.sdk.model.SandboxStatus;
 
 /** What happens when kyora, the network or the caller gives up half way. */
 @Timeout(60)
@@ -427,7 +428,7 @@ class FailureTest {
         replies.add(json(503, "{}"));
         replies.add(json(200, "{\"id\":\"sb_a\",\"status\":\"running\"}"));
         RestoreOptions options = RestoreOptions.builder().idempotencyKey("mine").retry(RetryOptions.NONE).interval(soon).build();
-        assertEquals("running", kyora.snapshots().restore("snap_a", CreateSandboxRequest.builder().build(), options).status());
+        assertEquals(SandboxStatus.RUNNING, kyora.snapshots().restore("snap_a", CreateSandboxRequest.builder().build(), options).status());
         assertEquals(3, requests.size());
     }
 
