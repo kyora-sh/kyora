@@ -148,6 +148,10 @@ impl Bindings<'_> {
     pub async fn deleted(self, id: &str, input: Input, options: CallOptions) -> Result<bool> {
         self.0.deleted(id, input, options).await
     }
+    /// waits for the cleanups that ended calls left behind, each up to its own limit
+    pub async fn settled(self) {
+        self.0.running.none().await;
+    }
     /// Runs or attaches to a command. An output that fails ends the call and leaves the command
     /// running.
     pub async fn exec(

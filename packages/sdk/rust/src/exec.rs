@@ -313,6 +313,7 @@ impl Command {
             Cleanup::new(
                 async move { client.exec().cancel(&sandbox, &id, cleanup).await.map(drop) },
             )
+            .counted(&self.client)
             .finish(true, self.options.call.deadline)
             .await;
         }

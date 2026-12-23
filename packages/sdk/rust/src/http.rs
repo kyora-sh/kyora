@@ -339,15 +339,56 @@ fn header_key(headers: &Headers) -> Result<Option<&str>> {
     Ok(key)
 }
 
-pub(crate) struct Cleanup(Option<futures::future::BoxFuture<'static, Result<()>>>);
+/// how many cleanups go on after their call has ended
+#[cfg(feature = "bindings")]
+#[derive(Clone, Default)]
+pub(crate) struct Running(tokio::sync::watch::Sender<usize>);
+
+#[cfg(feature = "bindings")]
+impl Running {
+    fn count(&self) -> Counted {
+        self.0.send_modify(|count| *count += 1);
+        Counted(self.clone())
+    }
+    pub(crate) async fn none(&self) {
+        let _ = self.0.subscribe().wait_for(|count| *count == 0).await;
+    }
+}
+
+#[cfg(feature = "bindings")]
+struct Counted(Running);
+#[cfg(feature = "bindings")]
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.0.send_modify(|count| *count -= 1);
+    }
+}
+
+pub(crate) struct Cleanup {
+    action: Option<futures::future::BoxFuture<'static, Result<()>>>,
+    #[cfg(feature = "bindings")]
+    running: Running,
+}
 
 impl Cleanup {
     pub(crate) fn new(action: impl Future<Output = Result<()>> + Send + 'static) -> Self {
-        Self(Some(Box::pin(action)))
+        Self {
+            action: Some(Box::pin(action)),
+            #[cfg(feature = "bindings")]
+            running: Running::default(),
+        }
+    }
+
+    /// `settled` of this client waits for it
+    #[cfg_attr(not(feature = "bindings"), allow(unused_mut, unused_variables))]
+    pub(crate) fn counted(mut self, client: &Client) -> Self {
+        #[cfg(feature = "bindings")]
+        self.running.clone_from(&client.running);
+        self
     }
 
     pub(crate) async fn finish(mut self, failed: bool, deadline: Option<Instant>) -> bool {
-        let confirmed = match (failed, &mut self.0, deadline) {
+        let confirmed = match (failed, &mut self.action, deadline) {
             (true, Some(action), Some(end)) => {
                 if end <= Instant::now() {
                     return false;
@@ -361,16 +402,24 @@ impl Cleanup {
             (true, Some(action), None) => action.await.is_ok(),
             _ => false,
         };
-        self.0 = None;
+        self.action = None;
         confirmed
     }
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        if let Some(action) = self.0.take()
+        if let Some(action) = self.action.take()
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
+            #[cfg(feature = "bindings")]
+            let action = {
+                let counted = self.running.count();
+                async move {
+                    let _counted = counted;
+                    action.await
+                }
+            };
             handle.spawn(action);
         }
     }
@@ -415,6 +464,8 @@ pub struct Client {
     pub(crate) limits: Limits,
     #[cfg(feature = "bindings")]
     pub(crate) fetch: Option<crate::bindings::Fetch>,
+    #[cfg(feature = "bindings")]
+    pub(crate) running: Running,
 }
 
 impl fmt::Debug for Client {
@@ -621,6 +672,8 @@ impl Client {
             limits: Limits::default(),
             #[cfg(feature = "bindings")]
             fetch: None,
+            #[cfg(feature = "bindings")]
+            running: Running::default(),
         })
     }
     pub(crate) fn redact(&self, value: &str) -> String {

@@ -804,3 +804,81 @@ async fn a_cancel_or_the_deadline_ends_an_output_that_waits() {
         assert_eq!(stopped, cancelled, "{sent:?}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn settled_waits_for_the_cleanups_that_ended_calls_left_behind() {
+    let limit = Duration::from_secs(3);
+    let limits = Limits {
+        single_upload: PART,
+        cleanup: limit,
+        ..Default::default()
+    };
+    let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART});
+    for dropped in [true, false] {
+        // the part and the abort get no answer
+        let (kyora, sent) = scripted(vec![json_answer(200, start.clone())], limits);
+        let begun = Instant::now();
+        kyora.bindings().settled().await;
+        assert!(took(begun, Duration::ZERO));
+
+        let pause = Duration::from_secs(1);
+        let options = UploadOptions {
+            call: CallOptions {
+                timeout: (!dropped).then_some(pause),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let files = kyora.files();
+        let mut upload = Box::pin(files.upload_tar("s", vec![0; PART + 1], options));
+        if dropped {
+            assert!(tokio::time::timeout(pause, &mut upload).await.is_err());
+            drop(upload);
+        } else {
+            assert_eq!(upload.await.unwrap_err().code, "timeout");
+        }
+        let begun = Instant::now();
+        kyora.bindings().settled().await;
+        assert!(took(begun, limit), "dropped: {dropped}");
+        let sent = targets(&sent);
+        assert_eq!(sent.len(), 3);
+        assert!(sent[2].starts_with("DELETE "));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn settled_waits_for_the_cancel_of_a_command_whose_call_was_dropped() {
+    let limit = Duration::from_secs(3);
+    let limits = Limits {
+        cleanup: limit,
+        ..Default::default()
+    };
+    // the cancel of the command gets no answer
+    let frames = vec![Ok(started()), Ok(output("stdout", "a"))];
+    let (kyora, sent) = scripted(vec![answer(200, frames)], limits);
+    let cancel = CancellationToken::new();
+    let options = ExecOptions {
+        call: CallOptions {
+            cancel: cancel.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let output = Output {
+        write: Box::new(move |_, _| {
+            cancel.cancel();
+            async { Ok(()) }.boxed()
+        }),
+        queued: false,
+    };
+    let bindings = kyora.bindings();
+    let run = bindings.exec("s", run("{}"), options, Some(output));
+    let pause = Duration::from_secs(1);
+    assert!(tokio::time::timeout(pause, run).await.is_err());
+    let begun = Instant::now();
+    bindings.settled().await;
+    assert!(took(begun, limit - pause));
+    let sent = targets(&sent);
+    assert_eq!(sent.last().unwrap(), "POST /v1/sandboxes/s/execs/e/cancel");
+    assert_eq!(sent.len(), 2);
+}

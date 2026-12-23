@@ -211,6 +211,7 @@ impl Destination<'_> {
         let input = self.session(id);
         let owner = client.clone();
         let guard = Cleanup::new(async move { owner.void(abort, input, cleanup).await });
+        let guard = guard.counted(client);
         let result = self.send_parts(client, &mut source, &session, &call).await;
         guard.finish(result.is_err(), call.deadline).await;
         result
