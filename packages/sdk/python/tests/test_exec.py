@@ -174,6 +174,13 @@ async def test_a_stream_that_broke_before_naming_its_command_is_found_again_by_i
     assert requests[2].url.params["from"] == "0,0"
 
 
+async def test_an_exec_lets_go_of_a_stream_kyora_keeps_open_past_the_exit(client):
+    response = ndjson([started(), exit(0)], hang=True)
+    kyora, _ = client(lambda r, i: response)
+    assert (await kyora.exec.run("sb_1", {"cmd": ["x"]})).exit_code == 0
+    assert await released(response.stream)
+
+
 async def test_a_silent_stream_is_given_up_on_and_reattached(client):
     streams = []
 

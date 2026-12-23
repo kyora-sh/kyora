@@ -195,6 +195,14 @@ async def test_get_get_stream_head_and_delete_reach_the_object(client):
     ]
 
 
+async def test_an_answer_with_an_invalid_content_length_is_no_answer(client):
+    kyora, requests = client(lambda r, i: httpx.Response(200, headers={"content-length": "unknown"}))
+    with pytest.raises(KyoraError) as caught:
+        await kyora.storage.objects.head("site", "index.html")
+    assert (caught.value.code, caught.value.status, caught.value.operation) == ("network_error", 0, "headObject")
+    assert len(requests) == 4
+
+
 async def test_an_invalid_content_length_returned_by_the_transport_is_a_bad_response(in_memory):
     kyora, _ = in_memory(lambda r, i: httpx.Response(200, headers={"content-length": "unknown"}))
     with pytest.raises(KyoraError) as caught:
