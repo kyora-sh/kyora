@@ -40,8 +40,6 @@ _pumps: dict[int, _native.Pump] = {}
 """one for each process, by its number of forks: a child may neither use nor drop its parent's"""
 _ending: int | None = None
 """the thread that ends the program, once no call gets an answer any more"""
-_last: list[_Last] = []
-"""the exit handler of a fork's child that has made no call yet"""
 _waited: list[threading.Thread] = []
 """the threads that Python has waited for at the end, some of them only until a Ctrl-C"""
 
@@ -76,7 +74,6 @@ def on_pump() -> bool:
 def _after_fork() -> None:
     global forks
     forks += 1
-    _last[:] = [_Last()]
 
 
 def _clean_up() -> None:
@@ -94,8 +91,8 @@ def _clean_up() -> None:
 
 def _begin() -> None:
     """sees to the end of a process whose parent's exit handlers don't count for it"""
-    if _last:
-        atexit.register(_last.pop())
+    if forks:
+        atexit.register(_Last())
     if sys.version_info < (3, 13) and in_child():
         # it may run no exit handlers there, but it waits for its threads
         end = threading.Thread(target=_end_child, name="kyora-end", daemon=False)
@@ -142,7 +139,7 @@ class _Last:
     Afterwards the pump may not be in the interpreter any more: a thread that is there when the interpreter
     ends can crash the process. It is no argument of a handler, since Python 3.14.0 to 3.14.3 never lets go
     of those. Each process has its own: a fork's child may only drop its parent's. Without the GIL only the
-    thread that made it lets go of it at once, so the main thread makes it."""
+    thread that made it lets go of it at once, so the one that runs the handlers makes a new one."""
 
     def __init__(self) -> None:
         self.process: int | None = forks
