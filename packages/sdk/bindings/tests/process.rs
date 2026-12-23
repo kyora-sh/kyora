@@ -39,7 +39,8 @@ impl Inbox {
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
-/// answers what these tests ask for, and leaves commands, streams and the second create open
+/// answers what these tests ask for, and leaves commands, their cancels, streams and the second
+/// create open
 fn serve(mut socket: TcpStream, seen: &Seen) {
     let mut reader = BufReader::new(socket.try_clone().unwrap());
     let (mut target, mut size) = (String::new(), 0);
@@ -78,6 +79,7 @@ fn serve(mut socket: TcpStream, seen: &Seen) {
             )
         }
         "GET /v1/storage/buckets/b/o/k" => answer("part", 9999),
+        "POST /v1/sandboxes/s/execs/e/cancel" => String::new(),
         _ => answer("{}", 2),
     };
     socket.write_all(answer.as_bytes()).unwrap();
@@ -307,6 +309,29 @@ fn a_forks_child_leaves_what_it_inherits_alone() {
     assert_eq!(seen.lock().unwrap().last().unwrap(), last);
 }
 
+/// the last one, because the cancel that nobody answers still runs when it ends
+fn a_stopped_command_holds_an_exit_only_as_long_as_it_may() {
+    let (url, seen) = server();
+    let session = session(&url);
+    let stop = |how: fn(&Call), limit| {
+        let (call, messages, reply) = command(&session);
+        how(&call);
+        assert!(matches!(messages.next(), Message::Withdrawn(_)));
+        drop(reply);
+        let begun = Instant::now();
+        exit(limit);
+        (messages, begun.elapsed())
+    };
+    let (messages, waited) = stop(Call::release, LONG);
+    assert!(waited < LONG / 2);
+    assert_eq!(ended(&messages).err().unwrap().kind(), "released");
+    assert_eq!(*seen.lock().unwrap(), ["POST /v1/sandboxes/s/exec"]);
+
+    let limit = Duration::from_millis(200);
+    let (_messages, waited) = stop(Call::cancel, limit);
+    assert!((limit..LONG / 2).contains(&waited));
+}
+
 fn main() {
     if std::env::var("HTTP_PROXY").as_deref() != Ok(PROXY) {
         let mut again = std::process::Command::new(std::env::current_exe().unwrap());
@@ -321,5 +346,6 @@ fn main() {
     an_exit_keeps_its_limit_whatever_the_host_does();
     #[cfg(unix)]
     a_forks_child_leaves_what_it_inherits_alone();
-    println!("{} passed", if cfg!(unix) { 4 } else { 3 });
+    a_stopped_command_holds_an_exit_only_as_long_as_it_may();
+    println!("{} passed", if cfg!(unix) { 5 } else { 4 });
 }

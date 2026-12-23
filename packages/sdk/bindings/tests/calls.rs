@@ -546,12 +546,11 @@ fn a_call_waits_for_its_own_cleanups_only() {
     assert_eq!(target(&request), DELETE);
 
     let second = test.start("request", me(), Given::Nothing);
-    test.answer(200, "{}");
     test.until("ended");
     second.settled();
     test.until("settled");
     first.settled();
-    test.quiet();
+    assert!(!test.soon().contains(&"settled".into()));
     delete.answer(Answer::Lost("gone".into()));
     test.until("settled");
 }
