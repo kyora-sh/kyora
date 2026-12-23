@@ -394,6 +394,22 @@ async def test_cancelling_a_paused_reader_closes_the_download(either):
     assert await released(body)
 
 
+async def test_closing_the_client_waits_for_a_cleanup_that_another_one_starts(in_memory):
+    kyora, _ = in_memory(lambda r, i: json(200, {}))
+    finished = []
+
+    async def second():
+        await asyncio.sleep(0.2)
+        finished.append(True)
+
+    async def first():
+        kyora.transport.cleanup(second())
+
+    kyora.transport.cleanup(first())
+    await kyora.aclose()
+    assert finished == [True]
+
+
 async def test_closing_the_client_waits_until_an_answer_that_comes_late_is_closed(in_memory):
     body = SlowClose([], hang=False, broken=False)
     asked = asyncio.Event()
