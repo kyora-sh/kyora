@@ -605,7 +605,8 @@ impl Client {
     pub fn new(config: ClientOptions) -> Result<Self> {
         Self::build(config, reqwest::Client::builder())
     }
-    /// the client's own settings for redirects and retries come last, so no builder changes them
+    /// the client's own settings for decoders, redirects and retries come last, so neither a builder nor the
+    /// features of the app's reqwest change them: answers come as they were sent
     pub(crate) fn build(mut config: ClientOptions, http: reqwest::ClientBuilder) -> Result<Self> {
         if config
             .token
@@ -625,6 +626,10 @@ impl Client {
             return Err(Error::caller("invalid base URL"));
         }
         let http = http
+            .no_gzip()
+            .no_deflate()
+            .no_brotli()
+            .no_zstd()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .build()

@@ -32,7 +32,7 @@ async fn main() -> Result<()> {
 
 ## Errors
 
-`Error` carries `code`, `class`, `status`, `operation`, `retryable` and `retry_after_ms`. Check the code or class when deciding how to handle a failure. The client retries safe requests up to four attempts and honors `Retry-After` within the deadline. Supply `WaitOptions::idempotency_key` to repeat a sandbox create or a snapshot restore safely across calls. Snapshot creation does not accept a key.
+`Error` carries `code`, `class`, `status`, `operation`, `retryable` and `retry_after_ms`. Check the code or class when deciding how to handle a failure. The client retries safe requests up to four attempts and honors `Retry-After` within the deadline. Supply `WaitOptions::idempotency_key` to repeat a sandbox create or a snapshot restore safely across calls. A create cut short by its deadline or a cancel may still have made its sandbox: pass your own key, and the same create with the same key answers that sandbox instead of making another. Snapshot creation does not accept a key.
 
 Set `ClientOptions::retry` to `None` to disable retries. Retry delays use `Duration`. On an iterator, `CallOptions::timeout` applies to each page request and `deadline` bounds the whole iteration.
 
