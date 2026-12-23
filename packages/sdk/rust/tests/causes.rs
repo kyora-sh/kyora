@@ -89,9 +89,11 @@ async fn a_network_failure_says_where_it_broke() {
     assert_eq!(error.transport().unwrap().kind, TransportKind::Response);
     assert!(error.body().is_none() && !error.is_final());
 
-    // no system hands out port 1, so no test beside this one can listen there
+    // the near end of a connection: nobody listens there, and nobody else gets the port
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
     let client = Client::new(ClientOptions {
-        base_url: "http://127.0.0.1:1".into(),
+        base_url: format!("http://{}", taken.local_addr().unwrap()),
         ..Default::default()
     });
     let error = client.unwrap().me(once()).await.unwrap_err();
