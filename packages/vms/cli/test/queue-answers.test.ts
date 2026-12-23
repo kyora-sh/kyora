@@ -21,7 +21,7 @@ async function queued(deliver: (answer: Response, port: number, cut: CutProxy) =
     cut.stop()
     return proxy.stop()
   })
-  return { server, cut, done, interrupt: () => create.proc.kill("SIGINT") }
+  return { server, done, offline: proxy.offline, interrupt: () => create.proc.kill("SIGINT") }
 }
 
 const deletes = (server: FakeVmd) => server.requests.filter((request) => request.startsWith("DELETE "))
@@ -60,13 +60,13 @@ for (const where of ["before its headers", "in the middle of its body"]) {
 test("Ctrl-C with the network gone: a warning says that the sandbox may run", async () => {
   const held = Promise.withResolvers<void>()
   const rest = Promise.withResolvers<void>()
-  const { server, cut, done, interrupt } = await queued(async (answer) => {
+  const { server, done, offline, interrupt } = await queued(async (answer) => {
     held.resolve()
     await rest.promise
     return answer
   })
   await Promise.race([held.promise, done])
-  cut.stop()
+  offline()
   interrupt()
   const result = await done.finally(rest.resolve)
   expect(result.code).toBe(130)
