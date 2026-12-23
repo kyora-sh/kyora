@@ -1,10 +1,11 @@
 import asyncio
 import gzip
+import platform
 import ssl
+import sys
 
 import httpx
 import pytest
-import trustme
 from fakes import sandbox
 
 from kyora import AsyncKyora, Kyora, KyoraError
@@ -48,6 +49,10 @@ async def listen(anyio_backend):
 
 @pytest.fixture
 def authority():
+    if (sys.platform, platform.machine()) in [("darwin", "x86_64"), ("win32", "ARM64")]:
+        pytest.skip("trustme needs cryptography, which has no wheel here")
+    import trustme
+
     return trustme.CA(organization_name="kyora", organization_unit_name="tests")
 
 
