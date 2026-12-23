@@ -168,7 +168,9 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
 
   test.each(WINDOWS ? ["Windows x86", "Windows ARM"] : ["Linux armv7l", "Linux i686", "Linux riscv64", "FreeBSD amd64"])("%s, which has no build, is named before anything is downloaded", async (platform) => {
     if (!WINDOWS) await write(root, "path/uname", `#!/bin/sh\necho ${platform}\n`, 0o755)
-    const { code, stderr } = await install(WINDOWS ? { PROCESSOR_ARCHITEW6432: platform.split(" ")[1]! } : { PATH: `${join(root, "path")}:/usr/bin:/bin` })
+    // set inside PowerShell: Windows gives a program its own values of these variables
+    const script = WINDOWS ? `$env:PROCESSOR_ARCHITEW6432 = "${platform.split(" ")[1]}"\n${await Bun.file(join(native, "install.ps1")).text()}` : undefined
+    const { code, stderr } = await install(WINDOWS ? {} : { PATH: `${join(root, "path")}:/usr/bin:/bin` }, shells[0]!, script)
     expect(code).toBe(1)
     expect(stderr.replace(/\s+/g, " ")).toContain(`kyora: there is no build for ${platform}`)
     expect(requests).toEqual([])
