@@ -568,7 +568,9 @@ def test_an_interrupt_ends_the_wait_at_the_end_of_a_program(program):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a console's Ctrl-C reaches the tests too")
-@pytest.mark.parametrize("starts", ["the program", "an exit handler", "another thread", "the one before", "both"])
+@pytest.mark.parametrize(
+    "starts", ["the program", "an exit handler", "another thread", "the one before", "both", "an executor"]
+)
 def test_one_interrupt_ends_a_program_that_waits_for_a_thread(serve, starts):
     """Sent while Python waits: one that comes as a thread ends is lost, without this package too. Once an exit
     handler starts another thread, Python 3.15 waits for all of them again."""
@@ -585,6 +587,9 @@ def test_one_interrupt_ends_a_program_that_waits_for_a_thread(serve, starts):
         def again():
             print("waiting", flush=True)
             threading.Timer(1, again).start()
+        def job():
+            print("waiting", flush=True)
+            time.sleep(1)
         start = threading.Thread(target=work).start
         if {starts == "an exit handler"}:
             atexit.register(start)
@@ -592,6 +597,11 @@ def test_one_interrupt_ends_a_program_that_waits_for_a_thread(serve, starts):
             threading.Thread(target=first).start()
         elif {starts == "the one before"}:
             threading.Timer(0.5, again).start()
+        elif {starts == "an executor"}:
+            from concurrent.futures import ThreadPoolExecutor
+            pool = ThreadPoolExecutor(1)
+            for _ in range(20):
+                pool.submit(job)
         else:
             start()
         def call():

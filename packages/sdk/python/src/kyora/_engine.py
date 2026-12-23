@@ -108,8 +108,11 @@ def in_child() -> bool:
 
 
 def _before_waiting(work: Callable[[], None]) -> bool:
-    """does this as the main thread is done and Python begins to wait for the others; false if it does already"""
+    """Does this as the main thread is done and Python begins to wait for the others; false if it does already.
+    What is registered last comes first, so before the wait of an executor, where a Ctrl-C would skip it."""
     try:
+        import concurrent.futures.thread  # noqa: F401
+
         threading._register_atexit(work)  # type: ignore[attr-defined]
     except RuntimeError:
         return False
