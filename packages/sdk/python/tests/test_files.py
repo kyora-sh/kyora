@@ -777,7 +777,7 @@ async def test_a_streamed_answer_nobody_reads_is_closed_at_its_deadline(client):
     response = await kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]}, timeout=0.3)
     assert not streams[0].closed
     await asyncio.sleep(0.6)
-    assert streams[0].closed and response.is_closed
+    assert response.is_closed and await released(streams[0])
 
 
 async def test_closing_the_client_never_waits_on_a_cleanup_that_ignores_cancellation(client, monkeypatch):
