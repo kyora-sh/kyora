@@ -1,14 +1,17 @@
 import asyncio
+import base64
 import inspect
 import io
 import itertools
+import json as jsonlib
 import tarfile
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
+from types import SimpleNamespace
 
 import httpx
 import pytest
-from fakes import ID, InMemory, Lines, error, json, ndjson, released, sandbox
+from fakes import ID, InMemory, Lines, SlowClose, error, json, late, ndjson, released, sandbox
 
 from kyora import (
     DEFAULT_TIMEOUTS,
@@ -20,8 +23,9 @@ from kyora import (
     NotFoundError,
     Retry,
     UnavailableError,
+    _engine,
+    _native,
 )
-from kyora._http import Transport
 
 pytestmark = pytest.mark.anyio
 
@@ -80,53 +84,49 @@ async def result(value):
 
 async def test_default_timers(sdk, monkeypatch):
     client, answers, _ = sdk
-    timers = []
-    race = Transport.race
-    monkeypatch.setattr(time, "time", lambda: 1000.0)
+    given, calls = [], []
 
-    async def record(self, awaitable, timeout, on_discard=None):
-        timers.append(timeout)
-        return await race(self, awaitable, timeout, on_discard)
+    class Session:
+        """the native session, with what it is given written down"""
 
-    monkeypatch.setattr(Transport, "race", record)
-    answers.extend([json(200, sandbox("sb_a")) for _ in range(4)])
-    await result(client.sandboxes.get("sb_a"))
-    assert timers[0] == 30
-    timers.clear()
-    await result(client.sandboxes.create())
-    assert timers[0] == DEFAULT_TIMEOUTS["create"] == 120
-    timers.clear()
-    await result(client.sandboxes.create({"wait": 12}))
-    assert timers[0] == 12 + DEFAULT_TIMEOUTS["queue_grace"] == 72
-    timers.clear()
-    await result(client.sandboxes.wait_until_running("sb_a"))
-    assert timers[-1] == DEFAULT_TIMEOUTS["poll"] == 3600
-    timers.clear()
-    answers.append(json(200, {"bytes": 1, "entries": 1, "durationMs": 1}))
-    await result(client.files.upload_tar("sb_a", b"x"))
-    assert timers[:2] == [DEFAULT_TIMEOUTS["stream"], DEFAULT_TIMEOUTS["transfer"]] == [None, 600]
-    timers.clear()
-    answers.append(ndjson([{"type": "exit", "code": 0}]))
-    await result(client.exec.run("sb_a", {"cmd": ["cat"], "stdin": "x" * 17}))
-    assert timers[:2] == [None, pytest.approx(DEFAULT_TIMEOUTS["exec_start"] + 0.002)]
-    timers.clear()
-    answers.append(ndjson([{"type": "exit", "code": 0}]))
-    await result(client.exec.attach("sb_a", ID))
-    assert timers[:3] == [None, DEFAULT_TIMEOUTS["exec_attach"], pytest.approx(DEFAULT_TIMEOUTS["exec_idle"], abs=1)]
-    timers.clear()
-    answers.append(httpx.Response(200, content=b"ok"))
-    assert await result(client.storage.objects.get("b", "k")) == b"ok"
-    assert timers == [None, None]
-    timers.clear()
-    answers.append(error(404, "not_found"))
-    with pytest.raises(KyoraError):
-        await result(client.storage.objects.get_stream("b", "k"))
-    assert timers == [None, 30]
-    timers.clear()
-    answers.append(error(404, "not_found"))
-    with pytest.raises(KyoraError):
-        await result(client.exec.run("sb_a", {"cmd": ["cat"]}))
-    assert timers == [None, 120, 30]
+        def __init__(self, config, roots):
+            given.append(jsonlib.loads(config))
+            self.session = _native.Session(config, roots)
+
+        def start(self, method, args, *rest):
+            calls.append((method, jsonlib.loads(args)))
+            return self.session.start(method, args, *rest)
+
+        def __getattr__(self, name):
+            return getattr(self.session, name)
+
+    monkeypatch.setattr(_engine, "_native", SimpleNamespace(**{**vars(_native), "Session": Session}))
+
+    async def timeout(call, *answer):
+        answers.extend(answer)
+        await result(call())
+        return calls[-1][1]["timeoutMs"]
+
+    running = json(200, sandbox("sb_a"))
+    assert await timeout(lambda: client.sandboxes.get("sb_a"), running) == 30_000
+    assert given[0]["timeoutMs"] == 30_000
+    ms = {name: value and value * 1000 for name, value in DEFAULT_TIMEOUTS.items()}
+    limits = given[0]["limits"]
+    assert (limits["execStartMs"], limits["execAttachMs"]) == (ms["exec_start"], ms["exec_attach"]) == (120_000, 30_000)
+    assert (limits["errorBodyMs"], limits["singleUpload"]) == (30_000, 64 * 1024 * 1024)
+    assert await timeout(lambda: client.sandboxes.create(), running) == ms["create"] == 120_000
+    waiting = await timeout(lambda: client.sandboxes.create({"wait": 12}), running)
+    assert waiting == 12_000 + ms["queue_grace"] == 72_000
+    assert await timeout(lambda: client.sandboxes.wait_until_running("sb_a"), running) == ms["poll"] == 3_600_000
+    pushed = json(200, {"bytes": 1, "entries": 1, "durationMs": 1})
+    assert await timeout(lambda: client.files.upload_tar("sb_a", b"x"), pushed) is ms["stream"] is None
+    assert await timeout(lambda: client.storage.objects.get("b", "k"), httpx.Response(200, content=b"ok")) is None
+    ended = [{"type": "exit", "code": 0}]
+    assert await timeout(lambda: client.exec.run("sb_a", {"cmd": ["cat"], "stdin": "x" * 17}), ndjson(ended)) is None
+    assert calls[-1][1]["run"]["stdin"] == 17
+    assert await timeout(lambda: client.exec.attach("sb_a", ID), ndjson(ended)) is None
+    assert calls[-1][1]["idleMs"] == ms["exec_idle"] == 60_000
+    assert calls[-1][1]["reattachWindowMs"] == ms["reattach_window"] == 120_000
 
 
 async def test_stalled_exec_error_body_uses_remaining_header_time(sdk, monkeypatch):
@@ -179,15 +179,15 @@ async def test_url_with_an_empty_path_keeps_the_slash(sdk):
     assert str(login.login_url) == "https://example.test/"
 
 
-async def test_exec_text_and_offsets_replace_unpaired_surrogates(sdk):
+async def test_exec_output_that_is_no_text_arrives_byte_for_byte(sdk):
     client, answers, _ = sdk
-    text = "a\ud83d\ude00\ud83db\ude00"
-    expected = "a\U0001f600\ufffdb\ufffd".encode()
-    answers.append(ndjson([{"type": "stdout", "data": text}, {"type": "exit", "bytes": {"stdout": len(expected)}}]))
+    binary = bytes(range(256))
+    unreadable = ['{"type":"stdout","data":"a\\ud83d"}\n', "no JSON\n"]
+    output = {"type": "stdout", "b64": base64.b64encode(binary).decode()}
+    answers.append(ndjson([*unreadable, output, *unreadable, {"type": "exit", "code": 0, "bytes": {"stdout": 256}}]))
     chunks = []
     run = await result(client.exec.run("sb_a", {"cmd": ["cat"]}, on_output=lambda _, data: chunks.append(data)))
-    assert chunks == [expected]
-    assert run.stdout == expected
+    assert (run.exit_code, run.stdout, b"".join(chunks)) == (0, binary, binary)
     assert not run.truncated.stdout
 
 
@@ -319,20 +319,15 @@ async def test_default_reattach_window(sdk, monkeypatch):
     from kyora import _exec
 
     client, answers, requests = sdk
-    now = 1000.0
-
-    async def advance(seconds):
-        nonlocal now
-        now += seconds
-
-    monkeypatch.setattr(time, "time", lambda: now)
-    monkeypatch.setattr(_exec.asyncio, "sleep", advance)
+    assert _exec.DEFAULT_WINDOW == DEFAULT_TIMEOUTS["reattach_window"] == 120
+    monkeypatch.setattr(_exec, "DEFAULT_WINDOW", 0.4)
     monkeypatch.setattr(_exec, "BASE_DELAY", 200.0)
     answers.append(ndjson([{"type": "started", "resumable": True, "id": ID}]))
-    with pytest.raises(KyoraError) as caught:
+    begun = time.monotonic()
+    with pytest.raises(KyoraError, match="could not reattach within 0.4 s") as caught:
         await result(client.exec.run("sb_a", {"cmd": ["true"]}))
     assert caught.value.code == "stream_lost"
-    assert now - 1000 == DEFAULT_TIMEOUTS["reattach_window"] == 120
+    assert 0.4 <= time.monotonic() - begun < 5
     assert len(requests) == 1
 
 
@@ -392,6 +387,24 @@ async def test_cancelling_a_paused_reader_closes_the_download(either):
     with pytest.raises(asyncio.CancelledError):
         await reader
     assert await released(body)
+
+
+async def test_closing_the_client_waits_until_an_answer_that_comes_late_is_closed(in_memory):
+    body = SlowClose([], hang=False, broken=False)
+    asked = asyncio.Event()
+
+    async def handler(r, i):
+        asked.set()
+        return await late(body)
+
+    kyora, _ = in_memory(handler)
+    call = asyncio.create_task(kyora.sandboxes.get("sb_1"))
+    await asked.wait()
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await kyora.aclose()
+    assert body.closed
 
 
 async def test_slow_close_does_not_replace_an_earlier_disconnect(sdk_in_memory):

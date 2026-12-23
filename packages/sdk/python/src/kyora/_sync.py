@@ -72,9 +72,11 @@ SETTLE = 5.0
 
 
 class Portal:
-    """an event loop in a thread of its own, and a way to run coroutines on it and wait"""
+    """an event loop in a thread of its own, and a way to run coroutines on it and wait; `drain` waits for
+    the cleanups that calls leave running in the background"""
 
-    def __init__(self) -> None:
+    def __init__(self, drain: Callable[[], Awaitable[None]] | None = None) -> None:
+        self.drain = drain
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, name="kyora", daemon=True)
         self.thread.start()
@@ -98,18 +100,30 @@ class Portal:
             tasks.append(self.loop.create_task(coroutine))
             tasks[0].add_done_callback(finish)
 
-        def give_up() -> None:
-            # on the loop's thread, so the call can't finish in between: what it answers anyway is closed
+        def discard() -> None:
             tasks[0].add_done_callback(_discard)
-            tasks[0].cancel()
 
-        self.loop.call_soon_threadsafe(start)
+        async def give_up() -> None:
+            # on the loop's thread, so the call can't finish in between: what it answers anyway is closed
+            if not tasks:
+                coroutine.close()
+                return
+            discard()
+            if tasks[0].cancel():
+                await asyncio.wait(tasks)
+                if self.drain is not None:
+                    await self.drain()
+
         try:
+            self.loop.call_soon_threadsafe(start)
             return answer.result()
         except BaseException:
-            # an interrupt (Ctrl-C) cancels the call as cancelling its task would, and lets its cleanup run
-            self.loop.call_soon_threadsafe(give_up)
-            concurrent.futures.wait([answer], timeout=SETTLE)
+            # an interrupt (Ctrl-C) cancels the call as cancelling its task would, and lets its cleanup run;
+            # an error of the call itself is raised at once
+            if answer.done():
+                self.loop.call_soon_threadsafe(discard)
+            elif not self.loop.is_closed():
+                concurrent.futures.wait([asyncio.run_coroutine_threadsafe(give_up(), self.loop)], timeout=SETTLE)
             raise
 
     def iterate(self, iterator: AsyncIterator[T], close: Callable[[], Awaitable[None]] | None = None) -> Iterator[T]:
@@ -193,7 +207,7 @@ class Kyora:
             http_client=http_client,
         )
         """the async client underneath"""
-        self._portal = Portal()
+        self._portal = Portal(self.aio.transport.drain)
         self.region = region
         self.sandboxes = Sandboxes(self.aio, self._portal)
         self.exec = Exec(self.aio, self._portal)
