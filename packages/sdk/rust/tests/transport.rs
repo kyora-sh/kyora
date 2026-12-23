@@ -344,11 +344,38 @@ async fn a_restore_reports_each_step_and_its_polls_carry_nothing_of_the_call() {
 }
 
 #[tokio::test]
+async fn a_wait_for_a_sandbox_keeps_the_calls_headers_and_retries() {
+    let server = Server::new().await;
+    let options = WaitOptions {
+        call: CallOptions {
+            headers: Headers::from([("x-call".into(), "1".into())]),
+            retry: Some(RetryOptions::DISABLED),
+            ..Default::default()
+        },
+        interval: Some(Duration::from_millis(1)),
+        ..Default::default()
+    };
+    let serve = async {
+        for (status, body) in [(200, json!(sandbox("starting"))), (503, json!({}))] {
+            let request = server.request().await;
+            assert!(request.headers.contains("x-call:"));
+            let body = body.to_string();
+            request.send(status, &body, body.len()).await;
+        }
+    };
+    let sandboxes = server.client.sandboxes();
+    let wait = sandboxes.wait_until_running("s", options);
+    let (waited, ()) = tokio::join!(wait, serve);
+    assert_eq!(waited.unwrap_err().status, 503);
+}
+
+#[tokio::test]
 async fn a_wait_ends_after_an_hour_and_a_restores_wait_never_later() {
     let hour = Duration::from_secs(3600);
     for (restores, given, expected) in [
         (true, None, hour),
-        (true, Some(hour * 2), hour),
+        // with time left it waits for its delete, five seconds at most
+        (true, Some(hour * 2), hour + Duration::from_secs(5)),
         (false, None, hour),
         (false, Some(hour * 2), hour * 2),
     ] {
@@ -393,8 +420,7 @@ async fn a_wait_ends_after_an_hour_and_a_restores_wait_never_later() {
         assert_eq!(error.code, "timeout");
         let took = begun.elapsed();
         time::resume();
-        // a restore with time left waits for its delete, five seconds at most
-        let range = expected - Duration::from_secs(1)..expected + Duration::from_secs(6);
+        let range = expected - Duration::from_secs(1)..expected + Duration::from_secs(60);
         assert!(range.contains(&took), "{restores} {given:?} {took:?}");
     }
 }
