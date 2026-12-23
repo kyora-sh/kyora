@@ -104,7 +104,8 @@ test("a queued create stops polling at a final refusal", async () => {
   const result = await vms("create", "--wait", "30")
   expect(result.code).toBe(125)
   expect(result.stderr).toContain("the ticket is gone")
-  expect(server.requests).toHaveLength(2)
+  const [ticket] = server.tickets.keys()
+  expect(server.requests).toEqual(["POST /v1/sandboxes", `GET /v1/queue/${ticket}`, `DELETE /v1/queue/${ticket}`])
   expect([...server.tickets.values()].map(ticket => ticket.polls)).toEqual([1])
 })
 

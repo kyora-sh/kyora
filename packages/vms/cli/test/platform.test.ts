@@ -390,7 +390,7 @@ describe("waiting in line for room on kyora cloud", () => {
     expect(result.stderr).toContain("create sandbox: still in line for room well past --wait (1.0s), with no answer from kyora cloud; kyora took the create out of line")
     expect(Date.now() - started).toBeLessThan(10_000)
     const [ticket] = [...cloud.tickets.keys()]
-    expect(cloud.requests).toContain(`DELETE /v1/queue/${ticket}`)
+    expect(cloud.requests.filter((request) => request.startsWith("DELETE "))).toEqual([`DELETE /v1/queue/${ticket}`])
     expect(cloud.tickets.get(ticket!)!.status).toBe("cancelled")
     expect(cloud.sandboxes.size).toBe(0)
     expect(cloud.execs).toHaveLength(0)
