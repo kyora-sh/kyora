@@ -549,6 +549,44 @@ async fn a_body_that_is_always_ready_ends_at_a_cancel_and_at_the_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_upload_that_starts_as_it_is_cancelled_is_aborted_however_many_chunks_came_first() {
+    let limits = Limits {
+        single_upload: PART,
+        ..Default::default()
+    };
+    for chunks in 0..300 {
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART,"maxParts":9});
+        let last = stream::once(async move {
+            stop.cancel();
+            Ok(start.to_string().into())
+        });
+        let first = Ok(Fetched {
+            status: 200,
+            headers: Default::default(),
+            body: stream::iter(vec![Ok(bytes::Bytes::new()); chunks])
+                .chain(last)
+                .boxed(),
+        });
+        let (kyora, sent) = scripted(vec![first, json_answer(200, json!({}))], limits);
+        let files = kyora.files();
+        let options = UploadOptions {
+            call: CallOptions {
+                cancel,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let upload = files.upload_tar("s", vec![0; PART + 1], options);
+        assert_eq!(upload.await.unwrap_err().code, "cancelled");
+        let sent = targets(&sent);
+        let aborted = sent.len() == 2 && sent[1].starts_with("DELETE ");
+        assert!(aborted, "{chunks} chunks, {sent:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_cancel_ends_a_call_whose_caller_never_answers() {
     let silent = Fetched {
         status: 200,

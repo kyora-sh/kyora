@@ -4,7 +4,7 @@ use base64::{
     engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
 };
 use bytes::Bytes;
-use futures::{Stream, TryStreamExt};
+use futures::{FutureExt, Stream, TryStreamExt};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use reqwest::{
     Response, Url,
@@ -275,7 +275,8 @@ impl CallOptions {
         self.race(op, f).await
     }
     /// a result that is ready is never dropped for a cancel or the deadline: what it names needs its cleanup.
-    /// the timer is unconstrained so that a call which uses up its turns still ends at the deadline
+    /// the timer is unconstrained so that a call which uses up its turns still ends at the deadline, and such a
+    /// call gets one more turn, as its result may be there already
     pub(crate) async fn race<T>(
         &self,
         op: &'static str,
@@ -288,12 +289,15 @@ impl CallOptions {
                 std::future::pending::<()>().await
             }
         });
-        tokio::select! {
+        tokio::pin!(f);
+        let ended = tokio::select! {
             biased;
-            result = f => result,
-            _ = self.cancel.cancelled() => Err(Error::cancelled()),
-            _ = timer => Err(Error::timeout(op)),
-        }
+            result = &mut f => return result,
+            _ = self.cancel.cancelled() => Error::cancelled(),
+            _ = timer => Error::timeout(op),
+        };
+        tokio::task::yield_now().await;
+        f.now_or_never().unwrap_or(Err(ended))
     }
     /// a pause names nothing, so a cancel or the deadline at its end wins
     pub(crate) async fn pause(&self, op: &'static str, d: Duration) -> Result<()> {
@@ -1074,6 +1078,27 @@ mod tests {
             let ended = tokio::time::timeout(Duration::from_secs(10), call.guard("op", busy()));
             let code = ended.await.unwrap().unwrap_err().code;
             assert_eq!(code, if expires { "timeout" } else { "cancelled" });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_result_that_only_waits_for_its_turn_outlives_a_cancel_and_the_deadline() {
+        for expires in [true, false] {
+            tokio::task::yield_now().await;
+            let call = CallOptions {
+                deadline: expires.then(Instant::now),
+                ..Default::default()
+            };
+            if !expires {
+                call.cancel.cancel();
+            }
+            let result = call.race("op", async {
+                for _ in 0..200 {
+                    tokio::task::consume_budget().await;
+                }
+                Ok(1)
+            });
+            assert_eq!(result.await.unwrap(), 1);
         }
     }
 
