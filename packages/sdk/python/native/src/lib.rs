@@ -14,10 +14,11 @@ use pyo3::{
     types::{PyBytes, PyList},
 };
 use std::{
-    mem::ManuallyDrop,
+    any::Any,
+    mem::{self, ManuallyDrop},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
-        mpsc::{Receiver, Sender, channel},
+        mpsc::{Receiver, SendError, Sender, channel},
     },
     thread::{self, ThreadId},
     time::Duration,
@@ -25,7 +26,48 @@ use std::{
 
 type Pairs<'py> = Bound<'py, PyList>;
 
-struct Item(Arc<Py<PyAny>>, Box<Message>);
+enum Item {
+    Message(Arc<Py<PyAny>>, Box<Message>),
+    /// something of Python's that Rust no longer needs
+    Gone(Box<dyn Any + Send>),
+}
+
+impl Item {
+    fn send(self, items: &Sender<Item>) {
+        if let Err(SendError(item)) = items.send(self) {
+            item.lose();
+        }
+    }
+    /// The interpreter has ended: a message is dropped, and what is Python's is left alone.
+    fn lose(self) {
+        match self {
+            Item::Message(host, _) => mem::forget(host),
+            Item::Gone(gone) => mem::forget(gone),
+        }
+    }
+}
+
+/// Something of Python's, which the pump drops. On a thread outside of the interpreter PyO3 would
+/// put it behind a lock of its own, and a fork's child that inherits it locked never gets in again.
+struct Lent<T: Send + 'static>(Option<T>, Sender<Item>);
+
+impl<T: Send + 'static> Drop for Lent<T> {
+    fn drop(&mut self) {
+        if let Some(lent) = self.0.take() {
+            Item::Gone(Box::new(lent)).send(&self.1);
+        }
+    }
+}
+
+impl AsRef<[u8]> for Lent<PyBackedBytes> {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_deref().unwrap_or_default()
+    }
+}
+
+fn lent(bytes: PyBackedBytes, items: &Sender<Item>) -> Bytes {
+    Bytes::from_owner(Lent(Some(bytes), items.clone()))
+}
 
 /// Whether the pump may be in the interpreter, and whether it is.
 #[derive(Default)]
@@ -78,10 +120,10 @@ impl Pump {
     fn new() -> PyResult<Self> {
         let (send, receive) = channel();
         let gate = Arc::new(Gate::default());
-        let own = gate.clone();
+        let (own, items) = (gate.clone(), send.clone());
         let started = thread::Builder::new()
             .name("kyora-python".into())
-            .spawn(move || deliver(&receive, &own))
+            .spawn(move || deliver(&receive, &items, &own))
             .map_err(|error| PyRuntimeError::new_err(format!("cannot start a thread: {error}")))?;
         Ok(Self {
             items: ManuallyDrop::new(send),
@@ -104,15 +146,17 @@ fn limit(seconds: f64) -> Duration {
     Duration::try_from_secs_f64(seconds).unwrap_or_default()
 }
 
-fn deliver(items: &Receiver<Item>, gate: &Gate) {
+fn deliver(items: &Receiver<Item>, own: &Sender<Item>, gate: &Gate) {
     while let Ok(first) = items.recv() {
         gate.enter();
+        let mut next = Some(first);
         let attached = Python::try_attach(|py| {
-            let mut next = Some(first);
-            while let Some(Item(host, message)) = next {
-                let host = host.bind(py);
-                if let Err(error) = tell(host, *message) {
-                    error.write_unraisable(py, Some(host));
+            while let Some(item) = next.take() {
+                if let Item::Message(host, message) = item {
+                    let host = host.bind(py);
+                    if let Err(error) = tell(host, *message, own) {
+                        error.write_unraisable(py, Some(host));
+                    }
                 }
                 next = (!gate.state().closed)
                     .then(|| items.try_recv().ok())
@@ -121,26 +165,28 @@ fn deliver(items: &Receiver<Item>, gate: &Gate) {
         });
         gate.set(|gate| gate.inside = false);
         if attached.is_none() {
+            next.into_iter().chain(items).for_each(Item::lose);
             break;
         }
     }
 }
 
-struct Teller {
-    host: Arc<Py<PyAny>>,
-    items: Sender<Item>,
-}
+struct Teller(Lent<Arc<Py<PyAny>>>);
 
 impl Host for Teller {
     fn post(&self, message: Message) {
-        let told = Item(self.host.clone(), Box::new(message));
-        let _ = self.items.send(told);
+        let Lent(host, items) = &self.0;
+        if let Some(host) = host {
+            Item::Message(host.clone(), Box::new(message)).send(items);
+        }
     }
 }
 
 fn teller(host: Py<PyAny>, pump: &Pump) -> Arc<dyn Host> {
-    let (host, items) = (Arc::new(host), Sender::clone(&pump.items));
-    Arc::new(Teller { host, items })
+    Arc::new(Teller(Lent(
+        Some(Arc::new(host)),
+        Sender::clone(&pump.items),
+    )))
 }
 
 fn failed(problem: &Problem) -> PyErr {
@@ -160,12 +206,12 @@ fn pairs<'py>(py: Python<'py>, headers: &HeaderMap) -> PyResult<Pairs<'py>> {
 /// `report id reply name value`, `output id reply batch`, `pull id reply source`,
 /// `close id reply source`, `fetch id reply (method, url, headers, body)`, `withdrawn id`,
 /// `ended output`, `failed data body` and `settled`.
-fn tell(host: &Bound<'_, PyAny>, message: Message) -> PyResult<()> {
+fn tell(host: &Bound<'_, PyAny>, message: Message, items: &Sender<Item>) -> PyResult<()> {
     let py = host.py();
     let bytes = |bytes: &[u8]| PyBytes::new(py, bytes);
     match message {
         Message::Ask { id, ask, reply } => {
-            let reply = Replying(Mutex::new(Some(reply)));
+            let reply = Replying(Mutex::new(Some(reply)), items.clone());
             match ask {
                 Ask::Report(Event::Replayed(value)) => {
                     host.call1(("report", id, reply, "replayed", value))
@@ -235,7 +281,7 @@ fn tell(host: &Bound<'_, PyAny>, message: Message) -> PyResult<()> {
 
 /// what a host answers to one question; dropped without an answer, it has failed
 #[pyclass(frozen, module = "kyora._native", name = "Reply")]
-struct Replying(Mutex<Option<Reply>>);
+struct Replying(Mutex<Option<Reply>>, Sender<Item>);
 
 impl Replying {
     fn answer(&self, answer: Answer) {
@@ -258,7 +304,7 @@ impl Replying {
         self.answer(Answer::Lost(words));
     }
     fn chunk(&self, chunk: Option<PyBackedBytes>) {
-        self.answer(Answer::Chunk(chunk.map(Bytes::from_owner)));
+        self.answer(Answer::Chunk(chunk.map(|chunk| lent(chunk, &self.1))));
     }
     fn fetched(&self, status: u16, headers: Vec<(PyBackedBytes, PyBackedBytes)>, source: u64) {
         let mut map = HeaderMap::new();
@@ -371,7 +417,7 @@ impl Client {
     ) -> PyResult<Started> {
         let given = match data {
             None => Given::Nothing,
-            Some(Data::Bytes(bytes)) => Given::Bytes(Bytes::from_owner(bytes)),
+            Some(Data::Bytes(bytes)) => Given::Bytes(lent(bytes, &pump.items)),
             Some(Data::Source(id)) => Given::Source(id),
         };
         let args = Bytes::copy_from_slice(args);
