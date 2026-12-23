@@ -160,7 +160,7 @@ Reader = Callable[[httpx.Response, int], Awaitable[T]]
 CLEANUP_TIMEOUT = 5.0
 """seconds a best-effort cleanup (an upload's abort, a ticket's cancel) may take"""
 SETTLE = 0.5
-"""seconds a cleanup that ran out of time has to finish before `drain` leaves it behind"""
+"""seconds a cleanup has to finish once it was cancelled"""
 
 
 class Bounded(httpx.AsyncByteStream):
@@ -306,15 +306,19 @@ class Transport:
 
     async def drain(self) -> None:
         """waits for the cleanups still running and for those that they start, up to three in a row: an upload's
-        abort, its request, the close of an answer that comes late. Each ends by its own limit, so a cleanup
-        that hangs never holds up the close; one that goes on even then is left behind"""
+        abort, its request, the close of an answer that comes late. One that goes on for SETTLE after its limit
+        is cancelled once more and then left behind, so a cleanup that won't end never holds up the close"""
         waited: set[asyncio.Future[Any]] = set()
         for _ in range(3):
             running = self._cleanups - waited
             if not running:
                 return
             waited |= running
-            await asyncio.wait(running, timeout=CLEANUP_TIMEOUT + SETTLE)
+            _, pending = await asyncio.wait(running, timeout=CLEANUP_TIMEOUT + SETTLE)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.wait(pending, timeout=SETTLE)
 
     def redact(self, text: str) -> str:
         """an error text with the token taken out"""
