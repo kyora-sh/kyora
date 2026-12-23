@@ -169,6 +169,7 @@ describe.skipIf(!packages || process.platform !== "win32")("the npm package on W
         expect((await run([BASH, `${prefix}/kyora`, "no-such"])).code).toBe(125)
         for (const runtime of [...nodes, dirname(process.execPath)]) {
           expect(await run([BASH, `${prefix}/kyora-vms`, "--version"], [runtime]), runtime).toEqual(works)
+          expect((await run([BASH, `${prefix}/kyora-vms`, "no-such"], [runtime])).code).toBe(125)
           const program = runtime === dirname(process.execPath) ? process.execPath : join(runtime, "node.exe")
           expect(await run([program, `${prefix}/node_modules/kyora/dist/kyora.js`, "--version"]), runtime).toEqual(works)
           expect((await run([program, `${prefix}/node_modules/kyora/dist/kyora.js`, "no-such"])).code).toBe(125)
@@ -190,7 +191,9 @@ describe.skipIf(!packages || process.platform !== "win32")("the npm package on W
         const install = await run(["pnpm", "add", "-g", "kyora"], [join(root, "pnpm"), node, dirname(Bun.which("pnpm")!)])
         expect(install.code, install.stdout + install.stderr).toBe(0)
         expect(await installed("pnpm")).toEqual(new Set([`cli-win32-${arch}`]))
-        for (const name of ["kyora", "kyora-vms"]) expect(await run([BASH, "-c", `${name} --version`], [join(root, "pnpm"), node])).toEqual(works)
+        // kyora with no JavaScript runtime on PATH
+        expect(await run([BASH, "-c", "kyora --version"], [join(root, "pnpm")])).toEqual(works)
+        expect(await run([BASH, "-c", "kyora-vms --version"], [join(root, "pnpm"), node])).toEqual(works)
       } finally {
         await stop()
       }

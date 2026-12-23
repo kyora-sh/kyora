@@ -17,12 +17,14 @@ const program = WINDOWS ? "kyora.exe" : "kyora"
 /** Path in PowerShell, PATH in Git Bash; a second one in other letters would win or lose by chance */
 const PATH = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
 const shells = (WINDOWS ? ["powershell", "pwsh"] : ["sh", "dash", "bash", "busybox"]).filter((shell) => Bun.which(shell))
-/** on an ARM machine Windows PowerShell also runs as a program of the other two kinds, which Windows tells of another machine */
-const EMULATED: Record<string, string[]> = {
-  "powershell for x64": ["cmd", "/c", "start", "/machine", "amd64", "/b", "/wait", "powershell"],
-  "powershell for x86": ["C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe"],
-}
-if (WINDOWS && process.arch === "arm64") shells.push(...Object.keys(EMULATED))
+/** on an ARM machine Windows PowerShell also runs as a program of the other two kinds, which Windows tells of another machine: as x64 when an x64 program starts it */
+const EMULATED: Record<string, string[]> = process.env.KYORA_TEST_NODE_X64
+  ? {
+      "powershell for x64": [join(process.env.KYORA_TEST_NODE_X64, "node.exe"), "-e", "process.exit(require('child_process').spawnSync('powershell', process.argv.slice(1), { stdio: 'inherit' }).status)", "--"],
+      "powershell for x86": ["C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe"],
+    }
+  : {}
+shells.push(...Object.keys(EMULATED))
 
 let root: string
 let home: string
@@ -145,11 +147,11 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
   })
 
   test.skipIf(!WINDOWS)("a release from before this machine had a build says so, and the archive of another one is left alone", async () => {
-    sums = `${"0".repeat(64)}  kyora-riscv64-pc-windows-msvc.zip\n`
+    sums = sums.replace(archive, `kyora-${process.arch === "arm64" ? "x86_64" : "aarch64"}-pc-windows-msvc.zip`)
     const { code, stderr } = await install()
     expect(code).toBe(1)
     expect(stderr.replace(/\s+/g, " ")).toContain(`kyora: kyora 2.10.0 has no build for Windows ${process.arch === "arm64" ? "ARM64" : "AMD64"}; nothing was installed`)
-    expect(requests).not.toContain(`/download/cli-v2.10.0/${archive}`)
+    expect(requests).toEqual(["/?per_page=100&page=1", "/?per_page=100&page=2", "/download/cli-v2.10.0/SHA256SUMS"])
     await nothing()
   })
 
@@ -166,7 +168,7 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
 
   test.each(WINDOWS ? ["Windows x86", "Windows ARM"] : ["Linux armv7l", "Linux i686", "Linux riscv64", "FreeBSD amd64"])("%s, which has no build, is named before anything is downloaded", async (platform) => {
     if (!WINDOWS) await write(root, "path/uname", `#!/bin/sh\necho ${platform}\n`, 0o755)
-    const { code, stderr } = await install(WINDOWS ? { PROCESSOR_ARCHITECTURE: platform.split(" ")[1]!, PROCESSOR_ARCHITEW6432: "" } : { PATH: `${join(root, "path")}:/usr/bin:/bin` })
+    const { code, stderr } = await install(WINDOWS ? { PROCESSOR_ARCHITEW6432: platform.split(" ")[1]! } : { PATH: `${join(root, "path")}:/usr/bin:/bin` })
     expect(code).toBe(1)
     expect(stderr.replace(/\s+/g, " ")).toContain(`kyora: there is no build for ${platform}`)
     expect(requests).toEqual([])
@@ -181,6 +183,11 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
 })
 
 describe.skipIf(!WINDOWS || !archives)("install.ps1", () => {
+  test.each(Object.keys(EMULATED))("%s is told of another machine than this one", async (shell) => {
+    const { code, stdout } = await install({}, shell, "$env:PROCESSOR_ARCHITECTURE; exit 3")
+    expect({ code, stdout }).toEqual({ code: 3, stdout: shell.endsWith("x64") ? "AMD64\n" : "x86\n" })
+  })
+
   /** the script with something else around its last move */
   const lastMove = async (around: (move: string) => string) => {
     const move = "Move-Item $fresh $program"

@@ -182,7 +182,8 @@ describe("which Windows binary runs", () => {
       const bin = await onWindows(`node ${arch} ${cpu.split(" ")[0]} ${installed.join()}`, installed)
       const { code, stdout, stderr } = await run([...as("win32", arch), join(bin, "kyora-vms"), "a"], { PROCESSOR_IDENTIFIER: cpu })
       expect({ code, stdout }).toEqual(runs ? { code: 0, stdout: `${runs} a\n` } : { code: 127, stdout: "" })
-      expect(stderr).toStartWith(runs ? "" : `kyora: @kyora-sh/cli-win32-${arch} is not installed.`)
+      if (runs) expect(stderr).toBe("")
+      else expect(stderr).toStartWith(`kyora: @kyora-sh/cli-win32-${arch} is not installed.`)
     })
   }
 })

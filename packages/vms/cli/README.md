@@ -22,7 +22,7 @@ npm has the same program:
 npm install -g kyora  # or pnpm add -g kyora, bun add -g kyora
 ```
 
-You can also run `deno run -A --no-config npm:kyora`, or on macOS and Linux `npx kyora` or `bunx kyora`. On Windows, a `kyora` that npm or pnpm installed works in Git Bash only, and `npx`, `pnpm dlx`, `bun add -g` and `bunx` don't work: use the script for PowerShell and cmd.
+You can also run `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`. On Windows, npm's `kyora` works in Git Bash only, and not at all when Bun installed it: use the script for PowerShell and cmd.
 
 To call kyora cloud from TypeScript, use [@kyora-sh/sdk](https://www.npmjs.com/package/@kyora-sh/sdk).
 
