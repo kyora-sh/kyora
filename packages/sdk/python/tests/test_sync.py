@@ -426,6 +426,54 @@ def test_close_waits_only_once_for_a_cleanup_that_never_ends(monkeypatch):
     assert 2 <= time.monotonic() - begun < 2 * _sync.SETTLE
 
 
+def test_close_does_not_wait_for_a_generator_that_will_not_end(sync, monkeypatch):
+    import time
+
+    from kyora import _sync
+
+    monkeypatch.setattr(_sync, "SETTLE", 0.5)
+    kyora, _ = sync(lambda r, i: json(200, sandbox("sb_1", status="running" if i else "starting")))
+    kept = []
+
+    async def stays():
+        try:
+            yield
+        finally:
+            while True:
+                try:
+                    await asyncio.sleep(3600)
+                except asyncio.CancelledError:
+                    pass
+
+    async def on_progress(_):
+        kept.append(stays())
+        await kept[-1].__anext__()
+
+    kyora.sandboxes.wait_until_running("sb_1", interval=0.005, on_progress=on_progress)
+    begun = time.monotonic()
+    kyora.close()
+    assert kept and time.monotonic() - begun < 5
+
+
+def test_a_client_leaves_the_programs_signals_alone():
+    import socket
+
+    ours, theirs = socket.socketpair()
+    ours.setblocking(False)
+    before = signal.set_wakeup_fd(ours.fileno())
+    try:
+        kyora = Kyora(token="kyora_test", base_url="http://127.0.0.1:1")
+        made = signal.set_wakeup_fd(ours.fileno())
+        kyora.close()
+        closed = signal.set_wakeup_fd(ours.fileno())
+    finally:
+        signal.set_wakeup_fd(before)
+        fileno = ours.fileno()
+        ours.close()
+        theirs.close()
+    assert made == closed == fileno
+
+
 def test_close_and_context_manager():
     with Kyora(token="kyora_test") as kyora:
         assert "kyora_test" not in repr(kyora)

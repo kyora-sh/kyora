@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import signal
 import sys
 import threading
 import time
@@ -120,12 +121,24 @@ class Run(Generic[T]):
                 break
 
 
+def _new_loop() -> asyncio.AbstractEventLoop:
+    """An event loop that leaves the program's signals alone. On Windows one that is made on the main thread
+    takes their wakeup socket, and gives it back only if it is closed there too."""
+    if sys.platform != "win32" or threading.current_thread() is not threading.main_thread():
+        return asyncio.new_event_loop()
+    wakeup = signal.set_wakeup_fd(-1)
+    try:
+        return asyncio.new_event_loop()
+    finally:
+        signal.set_wakeup_fd(wakeup)
+
+
 class Side:
     """An event loop in a thread of its own, for one process. All that changes here changes on that thread,
     which also closes the loop, so it doesn't matter how many threads close a client, or when."""
 
     def __init__(self) -> None:
-        self.loop = asyncio.new_event_loop()
+        self.loop = _new_loop()
         self.closing: asyncio.Task[None] | None = None
         self._stopped = False
         self._runs: set[Run[Any]] = set()
@@ -183,7 +196,8 @@ class Side:
                 await run.coroutine
             except Exception as error:
                 run.error = error
-            await asyncio.wait_for(self.loop.shutdown_asyncgens(), SETTLE)
+            # without a wait for its cancel, which a generator of the caller's may ignore
+            await asyncio.wait({self.loop.create_task(self.loop.shutdown_asyncgens())}, timeout=SETTLE)
         except Exception:
             pass
         finally:
