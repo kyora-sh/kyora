@@ -532,6 +532,30 @@ fn a_second_reader_is_refused_and_the_first_goes_on() {
 }
 
 #[test]
+fn a_call_waits_for_its_own_cleanups_only() {
+    let test = Test::new(json!({}));
+    let first = test.start("create", json!({"body": {}}), Given::Nothing);
+    test.answer(201, SANDBOX);
+    test.until("ended");
+    let (_, request, delete) = loop {
+        match test.asked() {
+            (id, Ask::Fetch(request), reply) => break (id, request, reply),
+            (_, _, reply) => reply.answer(Answer::Done),
+        }
+    };
+    assert_eq!(target(&request), DELETE);
+
+    let second = test.start("request", me(), Given::Nothing);
+    test.until("ended");
+    second.settled();
+    test.until("settled");
+    first.settled();
+    assert!(!test.soon().contains(&"settled".into()));
+    delete.answer(Answer::Lost("gone".into()));
+    test.until("settled");
+}
+
+#[test]
 fn only_a_cancel_stops_a_command() {
     for way in ["cancelled", "released", "closed", "failed"] {
         let test = Test::new(json!({}));

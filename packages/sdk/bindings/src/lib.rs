@@ -27,7 +27,7 @@
 //! | a source to close, a callback to end | no | no | no | no |
 //!
 //! A call that is released, or that ends with its session, waits for none of them, and its command
-//! goes on.
+//! goes on. From a cancel, a release or a close until its `Ended`, a call counts as a cleanup itself.
 //!
 //! `Ended` is not always the last message of a call: a host answers what it is asked until `Settled`,
 //! because cleanups use the caller's own client and close its sources too.

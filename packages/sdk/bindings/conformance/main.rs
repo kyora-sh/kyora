@@ -295,6 +295,8 @@ struct Turn<'a> {
     deadline: Option<Instant>,
     cancel: Option<Instant>,
     fail: bool,
+    /// how long each output event is held
+    hold: Duration,
     events: Vec<Value>,
 }
 
@@ -364,6 +366,9 @@ impl Turn<'_> {
                                 .push(json!({"type": kind, "data": encode(data)}));
                             if self.fail {
                                 break;
+                            }
+                            if !self.hold.is_zero() {
+                                tokio::time::sleep(self.hold).await;
                             }
                         }
                         reply.answer(match self.fail {
@@ -690,6 +695,7 @@ impl Turn<'_> {
             deadline: self.deadline,
             cancel: self.cancel,
             fail: false,
+            hold: self.hold,
             events: Vec::new(),
         };
         let result = async {
@@ -1113,6 +1119,7 @@ async fn respond(input: &Value, fetch: bool) -> Value {
                 deadline: after("deadlineMs"),
                 cancel: after("cancelAfterMs"),
                 fail: input["failOutput"] == true,
+                hold: Duration::from_millis(input["outputDelayMs"].as_u64().unwrap_or_default()),
                 events: Vec::new(),
             };
             let method = input["method"].as_str().unwrap_or_default();

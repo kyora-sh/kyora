@@ -98,6 +98,8 @@ Always collect these events where supported by the method, in observed order.
   that callback with a distinct error. For an event iterator, fail the consumer
   and stop reading at that event. Report the propagated error as callback_error
   with the other caller_error fields. Never synthesize it after a successful call.
+  With top-level "outputDelayMs", record each output event first, then wait that
+  long in its callback. For an event iterator, wait before reading the next event.
 - sandboxes.create and snapshots.restore emit {"type":"replayed","value":true}
   (or false or null) and {"type":"queued","value":<ticket>} for each ticket.
 - sandboxes.waitUntilRunning, snapshots.create and snapshots.restore emit

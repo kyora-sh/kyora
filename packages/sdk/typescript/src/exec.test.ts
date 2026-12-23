@@ -288,6 +288,44 @@ describe("onOutput", () => {
   })
 })
 
+describe("a slow onOutput", () => {
+  const cloudPing = { type: "ping", from: "cloud" }
+
+  /** a command kyora never named, whose output is held for longer than idleMs; `rest` is sent every 50 ms once it is let go */
+  async function hold(rest: Record<string, unknown>) {
+    let send = (_frame: Record<string, unknown>) => {}
+    const { kyora } = client((request) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          send = (frame) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify(frame)}\n`))
+          for (const frame of [{ type: "started" }, cloudPing, { type: "stdout", data: "hi" }]) send(frame)
+        },
+      })
+      request.signal!.addEventListener("abort", () => clearInterval(timer))
+      return new Response(body)
+    })
+    let timer: ReturnType<typeof setInterval> | undefined
+    let back = 0
+    const onOutput = async () => {
+      await Bun.sleep(600)
+      back = Date.now()
+      timer = setInterval(() => send(rest), 50)
+    }
+    const ended = await kyora.exec.run("sb_1", { cmd: ["x"] }, { idleMs: 400, onOutput }).catch((caught: unknown) => caught)
+    return { ended, silence: Date.now() - back }
+  }
+
+  test("the time it takes is not silence", async () => {
+    expect((await hold(exit(0))).ended).toMatchObject({ exitCode: 0 })
+  })
+
+  test("a machine that is silent after it still ends the stream", async () => {
+    const { ended, silence } = await hold(cloudPing)
+    expect(ended).toMatchObject({ code: "stream_lost", execId: null, offsets: { stdout: 2, stderr: 0 } })
+    expect(silence).toBeGreaterThan(200)
+  })
+})
+
 describe("recovery bounds", () => {
   test("the unclear start's Retry-After is the first recovery delay", async () => {
     const { kyora, requests } = client((request, index) => {

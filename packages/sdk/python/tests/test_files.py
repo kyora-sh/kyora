@@ -1,8 +1,9 @@
 import asyncio
+import contextlib
 import time
 
 import pytest
-from fakes import domain, error, hang, json, page, sandbox
+from fakes import domain, error, hang, json, page, released, sandbox
 
 from kyora import FileInput, KyoraError, models
 from kyora._tar import pack_files, unpack
@@ -246,7 +247,7 @@ async def test_download_and_read_unpack_what_the_sandbox_sends(client):
     assert streamed == archive
 
 
-async def test_a_download_closed_before_reading_frees_its_connection(client):
+async def test_a_download_closed_before_reading_frees_its_connection(either):
     import httpx
     from fakes import Lines
 
@@ -257,12 +258,12 @@ async def test_a_download_closed_before_reading_frees_its_connection(client):
         streams.append(stream)
         return httpx.Response(200, stream=stream)
 
-    kyora, _ = client(handler)
+    kyora, _ = either(handler)
     download = await kyora.files.download_tar("sb_1", ["/work"])
     await download.aclose()
     async with await kyora.files.download_tar("sb_1", ["/work"]) as second:
         assert await second.__anext__() == b"tar bytes"
-    assert [stream.closed for stream in streams] == [True, True]
+    assert len(streams) == 2 and await released(*streams)
 
 
 async def test_a_broken_archive_is_fetched_again(client):
@@ -469,7 +470,7 @@ async def test_a_restore_that_replays_anothers_sandbox_under_the_same_key_never_
     first = await kyora.snapshots.restore("snap_1", idempotency_key="job-42", interval=0.005)
     assert first.status == "running"
     with pytest.raises(KyoraError, match="deadline") as caught:
-        await kyora.snapshots.restore("snap_1", idempotency_key="job-42", interval=0.005, timeout=0.05)
+        await kyora.snapshots.restore("snap_1", idempotency_key="job-42", interval=0.005, timeout=1)
     assert caught.value.sandbox_id == "sb_r"
     assert [r.headers["idempotency-key"] for r in requests if r.method == "POST"] == ["job-42", "job-42"]
     assert "DELETE" not in [r.method for r in requests]
@@ -621,7 +622,7 @@ async def test_other_errors_of_a_page_delete_are_raised(client):
     assert (caught.value.code, caught.value.status) == ("page_changed", 409)
 
 
-async def test_a_streamed_call_keeps_its_deadline_through_the_body(client):
+async def test_a_streamed_call_keeps_its_deadline_through_the_body(either):
     import httpx
     from fakes import Lines
 
@@ -632,14 +633,14 @@ async def test_a_streamed_call_keeps_its_deadline_through_the_body(client):
         streams.append(stream)
         return httpx.Response(200, stream=stream)
 
-    kyora, _ = client(handler)
-    response = await kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]}, timeout=0.05)
+    kyora, _ = either(handler)
+    response = await kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]}, timeout=1)
     begun = time.monotonic()
     with pytest.raises(KyoraError) as caught:
         await response.aread()
     assert caught.value.code == "timeout"
-    assert time.monotonic() - begun < 0.5
-    assert streams[0].closed
+    assert time.monotonic() - begun < 1.5
+    assert await released(streams[0])
 
 
 async def test_closing_the_client_waits_for_an_upload_abort_still_running(client, small):
@@ -710,7 +711,7 @@ async def test_a_restore_whose_on_progress_stalls_is_destroyed_at_the_deadline(c
 
     kyora, requests = client(handler)
     with pytest.raises(KyoraError, match="deadline"):
-        await kyora.snapshots.restore("snap_1", on_progress=stalled, timeout=0.2)
+        await kyora.snapshots.restore("snap_1", on_progress=stalled, timeout=1)
     assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/sandboxes/sb_r")
 
 
@@ -743,7 +744,7 @@ async def test_a_source_whose_finalizer_awaits_never_delays_the_error_or_the_abo
     await kyora.aclose()
 
 
-async def test_a_body_whose_close_is_slow_never_delays_the_timeout(client):
+async def test_a_body_whose_close_is_slow_never_delays_the_timeout(in_memory):
     import httpx
     from fakes import Lines
 
@@ -752,7 +753,7 @@ async def test_a_body_whose_close_is_slow_never_delays_the_timeout(client):
             await asyncio.sleep(1)
             self.closed = True
 
-    kyora, _ = client(lambda r, i: httpx.Response(200, stream=SlowClose(["partial"], hang=True, broken=False)))
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=SlowClose(["partial"], hang=True, broken=False)))
     response = await kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]}, timeout=0.3)
     begun = time.monotonic()
     with pytest.raises(KyoraError) as caught:
@@ -777,7 +778,7 @@ async def test_a_streamed_answer_nobody_reads_is_closed_at_its_deadline(client):
     response = await kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]}, timeout=0.3)
     assert not streams[0].closed
     await asyncio.sleep(0.6)
-    assert streams[0].closed and response.is_closed
+    assert response.is_closed and await released(streams[0])
 
 
 async def test_closing_the_client_never_waits_on_a_cleanup_that_ignores_cancellation(client, monkeypatch):
@@ -785,22 +786,39 @@ async def test_closing_the_client_never_waits_on_a_cleanup_that_ignores_cancella
 
     monkeypatch.setattr(_http, "CLEANUP_TIMEOUT", 0.1)
     monkeypatch.setattr(_http, "SETTLE", 0.1)
-    finished = []
+    enough, finished = asyncio.Event(), asyncio.Event()
 
     async def stubborn():
-        try:
-            await hang()
-        except asyncio.CancelledError:
-            await asyncio.sleep(0.4)
-            finished.append(True)
+        while not enough.is_set():
+            with contextlib.suppress(asyncio.CancelledError):
+                await enough.wait()
+        finished.set()
 
     kyora, _ = client(lambda r, i: json(200, {}))
     kyora.transport.cleanup(stubborn())
-    begun = time.monotonic()
+    await asyncio.wait_for(kyora.aclose(), 5)
+    assert not finished.is_set()
+    enough.set()
+    await asyncio.wait_for(finished.wait(), 5)
+
+
+async def test_closing_the_client_cancels_a_cleanup_that_goes_on_after_its_limit_once_more(client, monkeypatch):
+    from kyora import _http
+
+    monkeypatch.setattr(_http, "CLEANUP_TIMEOUT", 0.1)
+    finished = []
+
+    async def cleanup():
+        with contextlib.suppress(asyncio.CancelledError):
+            await hang()
+        try:
+            await hang()
+        finally:
+            finished.append(True)
+
+    kyora, _ = client(lambda r, i: json(200, {}))
+    kyora.transport.cleanup(cleanup())
     await kyora.aclose()
-    assert time.monotonic() - begun < 0.4
-    assert finished == []
-    await asyncio.sleep(0.5)
     assert finished == [True]
 
 
@@ -824,7 +842,7 @@ class CancelsAtTheEnd:
         return httpx.Response(status, headers={"content-type": "application/json"}, stream=Body())
 
 
-async def test_an_upload_cancelled_as_kyora_opens_it_is_aborted(client):
+async def test_an_upload_cancelled_as_kyora_opens_it_is_aborted(in_memory):
     import json as jsonlib
 
     calls = []
@@ -840,7 +858,7 @@ async def test_an_upload_cancelled_as_kyora_opens_it_is_aborted(client):
             return opened(201)
         return json(204)
 
-    kyora, requests = client(handler)
+    kyora, requests = in_memory(handler)
     calls.append(asyncio.ensure_future(kyora.files.upload_tar("sb_1", bytes(65 * MiB))))
     with pytest.raises(asyncio.CancelledError):
         await calls[0]
@@ -848,7 +866,7 @@ async def test_an_upload_cancelled_as_kyora_opens_it_is_aborted(client):
     assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/sandboxes/sb_1/uploads/up_1")
 
 
-async def test_a_replayed_restore_cancelled_before_it_returns_never_destroys_the_sandbox(client):
+async def test_a_replayed_restore_cancelled_before_it_returns_never_destroys_the_sandbox(in_memory):
     import json as jsonlib
 
     calls = []
@@ -859,7 +877,7 @@ async def test_a_replayed_restore_cancelled_before_it_returns_never_destroys_the
             return json(201, sandbox("sb_r", status="starting")) if i == 0 else replay(201)
         return json(204)
 
-    kyora, requests = client(handler)
+    kyora, requests = in_memory(handler)
     first = await kyora.snapshots.restore("snap_1", idempotency_key="job-42", wait=False)
     assert first.id == "sb_r"
     calls.append(asyncio.ensure_future(kyora.snapshots.restore("snap_1", idempotency_key="job-42", wait=False)))

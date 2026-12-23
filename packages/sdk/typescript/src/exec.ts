@@ -173,6 +173,7 @@ type Ending = { kind: "exit"; exit: ExecExitFrame } | { kind: "error"; message: 
  * Reads one exec stream to its end or its break. A stream counts as broken when it ends without an
  * exit, says `detached`, or goes silent past `idleMs` once the server has shown it sends keepalives;
  * and when it carries only kyora cloud's own keepalives, nothing from the sandbox's machine, that long.
+ * The time onOutput takes is not silence.
  */
 async function readStream(response: Response, collector: Collector, idleMs: number): Promise<Ending> {
   const body = response.body
@@ -204,7 +205,11 @@ async function readStream(response: Response, collector: Collector, idleMs: numb
     if (type === "stdout" || type === "stderr") {
       const data = typeof frame.b64 === "string" ? fromBase64(frame.b64) : encoder.encode(typeof frame.data === "string" ? frame.data : "")
       if (data.length > 0) progressed = true
+      const handed = Date.now()
       await collector.output(type, data)
+      const held = Date.now() - handed
+      heard += held
+      machine += held
     } else if (type === "started") {
       collector.started = true
       if (frame.resumable === true && typeof frame.id === "string") collector.execId = frame.id

@@ -1,5 +1,5 @@
 import pytest
-from fakes import BASE, Fake, error, json, sandbox
+from fakes import error, json, sandbox
 from pydantic import ValidationError
 
 from kyora import AuthError, ConflictError, Kyora, Retry
@@ -83,10 +83,9 @@ def test_an_injection_that_fits_no_variant_is_refused(injection):
         CreateSecretBindingRequest.model_validate({"host": "api.example.com", "injection": injection, "scope": SCOPE})
 
 
-def test_the_blocking_client_reaches_the_same_operations(respx_mock):
-    fake = Fake(answer)
-    respx_mock.route(url__startswith=BASE).mock(side_effect=fake)
-    with Kyora(token="kyora_test", base_url=BASE, retry=Retry(base_delay=0.001, max_delay=0.005)) as kyora:
+def test_the_blocking_client_reaches_the_same_operations(serve):
+    fake = serve(answer)
+    with Kyora(token="kyora_test", base_url=fake.url, retry=Retry(base_delay=0.001, max_delay=0.005)) as kyora:
         assert kyora.secrets.list()[0].id == "sec_1"
         assert kyora.secrets.get("example").name == "example"
         kyora.secrets.create({"name": "example", "value": "example-value", "hosts": ["api.example.com"]})

@@ -26,6 +26,7 @@ var errOutput = errors.New("output callback failed")
 type request struct {
 	Op, Method          string
 	Inspect, FailOutput bool
+	OutputDelayMs       int64
 	Client              struct {
 		BaseURL, Region, UserAgent string
 		Token                      *string

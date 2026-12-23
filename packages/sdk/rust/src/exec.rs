@@ -437,12 +437,12 @@ impl Command {
                 }
             }
             "stdout" | "stderr" => {
-                self.started = true;
                 let data = match v["b64"].as_str() {
                     Some(s) => STANDARD.decode(s).map_err(|_| Error::bad(EXEC, 200))?,
                     None => v["data"].as_str().unwrap_or_default().as_bytes().to_vec(),
                 };
                 if !data.is_empty() {
+                    self.started = true;
                     self.episode = None;
                 }
                 let (offset, captured, truncated) = if kind == "stdout" {
@@ -474,14 +474,15 @@ impl Command {
             }
             "gap" => {
                 let to = v["to"].as_u64().unwrap_or_default();
-                self.started = true;
                 self.episode = None;
                 match v["stream"].as_str() {
                     Some("stdout") if to > self.offsets.stdout => {
+                        self.started = true;
                         self.offsets.stdout = to;
                         result.truncated.stdout = true;
                     }
                     Some("stderr") if to > self.offsets.stderr => {
+                        self.started = true;
                         self.offsets.stderr = to;
                         result.truncated.stderr = true;
                     }
@@ -557,6 +558,7 @@ struct Frames {
     ahead: Option<Value>,
     armed: bool,
     machine: Instant,
+    handed: Option<Instant>,
     cloud: bool,
     eof: bool,
 }
@@ -569,6 +571,7 @@ impl Frames {
             ahead: None,
             armed,
             machine: Instant::now(),
+            handed: None,
             cloud: false,
             eof: false,
         }
@@ -596,7 +599,11 @@ impl Frames {
         })
     }
 
+    /// the next frame, or how the stream broke; the time a caller holds a frame is not silence
     async fn next(&mut self, idle: Duration) -> Result<Result<Value, Break>> {
+        if let Some(handed) = self.handed.take() {
+            self.machine += handed.elapsed();
+        }
         loop {
             let Ok(frame) = self.here() else {
                 return Ok(Err(Break::Garbled));
@@ -609,6 +616,7 @@ impl Frames {
                 } else {
                     self.machine = Instant::now()
                 }
+                self.handed = Some(Instant::now());
                 return Ok(Ok(v));
             }
             if self.eof {
