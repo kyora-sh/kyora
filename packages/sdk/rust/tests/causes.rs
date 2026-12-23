@@ -91,7 +91,9 @@ async fn a_network_failure_says_where_it_broke() {
 
     // the near end of a connection: nobody listens there, and nobody else gets the port
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let taken = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
+    let near = tokio::net::TcpSocket::new_v4().unwrap();
+    near.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let taken = near.connect(server.local_addr().unwrap()).await.unwrap();
     let client = Client::new(ClientOptions {
         base_url: format!("http://{}", taken.local_addr().unwrap()),
         ..Default::default()
