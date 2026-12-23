@@ -207,6 +207,7 @@ function streamSource(stream: ReadableStream<Uint8Array>): PartSource {
       if (!chunk) {
         const read = await reader.read()
         if (read.done) break
+        if (read.value.length === 0) continue
         chunk = read.value
       }
       const taken = chunk.subarray(0, size - filled)

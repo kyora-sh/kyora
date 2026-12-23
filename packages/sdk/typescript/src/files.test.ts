@@ -384,6 +384,21 @@ describe("uploads and waits under one deadline", () => {
     })
   }
 
+  test("an empty chunk is not kept: its buffer may be gone by the next read", async () => {
+    const empty = new Uint8Array(new ArrayBuffer(8), 0, 0)
+    const { kyora, requests } = client(() => json(200, {}))
+    let pulls = 0
+    await kyora.files.uploadTar("sb_1", new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulls++ === 0) return controller.enqueue(empty)
+        structuredClone(empty.buffer, { transfer: [empty.buffer] })
+        controller.enqueue(new Uint8Array([9]))
+        controller.close()
+      },
+    }, { highWaterMark: 0 }))
+    expect([...requests[0]!.body!]).toEqual([9])
+  })
+
   test("past half a part a chunk is copied as it comes, not kept until the part is full", async () => {
     const first = new Uint8Array(33 * MiB).fill(1)
     const chunks = [first, new Uint8Array(MiB).fill(1)]

@@ -211,7 +211,7 @@ A Worker has 128 MB of memory for all requests it handles at once:
 - `files.download`, `files.read` and `storage.objects.get` hold everything they read. For large ones pass on the stream of `files.downloadTar` or `storage.objects.getStream`.
 - `exec.run` keeps up to 16 MiB of each output stream. Lower `maxOutputBytes` and read the output in `onOutput`.
 
-A command may run for as long as the client of the Worker stays connected. When it leaves, the Worker's request ends and the command keeps running: pass your own `key`, and the same request with the same key gets it back. To cancel the command instead, pass `signal: request.signal` and give the promise of `exec.run` to `ctx.waitUntil`. That signal needs compatibility date 2026-11-17 or the `enable_request_signal` flag.
+A command may run for as long as the client of the Worker stays connected. When it leaves, the Worker's request ends and the command keeps running: pass your own `key`, and the same request with the same key gets it back. To cancel the command instead, pass `signal: request.signal` and give the promise of `exec.run` to `ctx.waitUntil`. That signal needs compatibility date 2026-11-17 or the `enable_request_signal` flag. A client that leaves before kyora has answered that the command started does not cancel it.
 
 ## Everything else
 
