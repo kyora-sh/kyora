@@ -4,6 +4,7 @@ use crate::commands::vms::transfer::file_error;
 use crate::core::args::{Opt, Values, flag, parse, text};
 use crate::core::client::{self, ApiError, detail, encode, until_cancelled};
 use crate::core::config::{self, env};
+use crate::core::interrupt::Interrupt;
 use crate::core::output::{Error, Result, note, print, print_json, println};
 use crate::core::units::{fixed, js_number};
 use form_urlencoded::Serializer;
@@ -22,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 const SINGLE_PUT: u64 = 90 * 1000 * 1000;
 const PART_SIZE: u64 = 64 * 1024 * 1024;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+/// how long a cancelled upload still waits to hear its ID, without which it can't be aborted
+const START_GRACE: Duration = Duration::from_secs(10);
 const ABORT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const OPTIONS: &[Opt] = &[
@@ -92,6 +95,24 @@ impl Data {
 fn listed(page: &Value, name: &str) -> Result<Vec<Value>> {
     let list = page[name].as_array().cloned();
     list.ok_or_else(|| refused("incomplete listing", "bad_response"))
+}
+
+/// `start` to its end, or for START_GRACE after a cancel
+async fn answered<T>(
+    cancel: Option<&CancellationToken>,
+    start: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let too_late = async {
+        match cancel {
+            Some(cancel) => cancel.cancelled().await,
+            None => std::future::pending().await,
+        }
+        tokio::time::sleep(START_GRACE).await;
+    };
+    tokio::select! {
+        () = too_late => Err(Error::Interrupted),
+        done = start => done,
+    }
 }
 
 async fn read(response: Response) -> Result<Value> {
@@ -214,19 +235,27 @@ impl Storage {
     ) -> Result<Value> {
         let path = Self::object(bucket, key)?;
         let kind = kind.filter(|kind| !kind.is_empty());
+        let cancelled = || cancel.is_some_and(CancellationToken::is_cancelled);
+        if cancelled() {
+            return Err(Error::Interrupted);
+        }
         if data.size() <= SINGLE_PUT {
             let put = self.put_part(&path, data, (0, data.size()), kind);
             return until_cancelled(cancel, put).await;
         }
         let start = self.request(Method::POST, &format!("{path}?uploads"));
         let start = async { read(self.send(typed(start, kind)).await?).await };
-        let started = until_cancelled(cancel, start).await?;
+        let started = answered(cancel, start).await?;
         let upload = started["uploadId"]
             .as_str()
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| refused("missing upload ID", "bad_response"))?;
         let path = format!("{path}?uploadId={}", encode(upload));
-        let stored = until_cancelled(cancel, self.put_parts(&path, data, &started)).await;
+        let stored = if cancelled() {
+            Err(Error::Interrupted)
+        } else {
+            until_cancelled(cancel, self.put_parts(&path, data, &started)).await
+        };
         if stored.is_err() {
             let abort = self.request(Method::DELETE, &path).timeout(ABORT_TIMEOUT);
             let _ = self.send(abort).await;
@@ -469,7 +498,7 @@ pub async fn storage(args: &[String]) -> Result<i32> {
         "ls" => run.ls(rest).await?,
         "mb" => run.mb(rest).await?,
         "rb" => run.rb(rest).await?,
-        "put" => run.put(rest).await?,
+        "put" => return run.put(rest).await,
         "get" => run.get(rest).await?,
         "rm" => run.rm(rest).await?,
         "presign" => run.presign(rest).await?,
@@ -593,7 +622,7 @@ impl Run {
         Ok(())
     }
 
-    async fn put(&self, args: &[&str]) -> Result<()> {
+    async fn put(&self, args: &[&str]) -> Result<i32> {
         let [bucket, key, source] = args else {
             return Err(usage("usage: kyora vm storage put <bucket> <key> <file|->"));
         };
@@ -615,10 +644,13 @@ impl Run {
             (data, mime_type(path))
         };
         let kind = self.values.text("content-type").or(by_name);
-        let stored = self
-            .storage
-            .put(bucket_arg(bucket, "put")?, key, &data, kind, None)
-            .await?;
+        let bucket = bucket_arg(bucket, "put")?;
+        let interrupt = Interrupt::doing("stopping the upload");
+        let cancel = Some(interrupt.token());
+        let stored = match self.storage.put(bucket, key, &data, kind, cancel).await {
+            Ok(stored) => stored,
+            Err(error) => return interrupt.code().ok_or(error),
+        };
         if self.json {
             print_json(&stored);
         } else {
@@ -628,7 +660,7 @@ impl Run {
                 human(&stored["size"])
             ));
         }
-        Ok(())
+        Ok(0)
     }
 
     async fn get(&self, args: &[&str]) -> Result<()> {
@@ -788,6 +820,19 @@ mod tests {
         ] {
             assert_eq!(human(&bytes.into()), words);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_start_is_waited_for_but_not_for_ever() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let after = |seconds| async move {
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            Ok(())
+        };
+        assert!(answered(Some(&cancel), after(9)).await.is_ok());
+        let late = answered(Some(&cancel), after(11)).await;
+        assert!(matches!(late, Err(Error::Interrupted)));
     }
 
     #[test]

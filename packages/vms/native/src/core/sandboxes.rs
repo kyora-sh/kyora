@@ -254,7 +254,7 @@ impl Api {
                 options,
             )
             .await;
-        if matches!(answer, Err(Error::Interrupted)) {
+        if answer.is_err() {
             self.cancel_queued(&path).await;
         }
         answer
@@ -306,7 +306,8 @@ impl Api {
         unreachable!("the last attempt returns")
     }
 
-    /// long-polls the ticket until its answer: a line that never answers is left, not waited on for ever
+    /// Long-polls the ticket until its answer: a line that never answers is left, not waited on for ever. An answer lost on its way is
+    /// asked for again, since the server repeats it.
     async fn wait_in_line(
         &self,
         path: &str,
@@ -318,10 +319,9 @@ impl Api {
         loop {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                self.cancel_queued(path).await;
                 let waited = format_duration(Duration::from_secs(wait));
                 let message = format!(
-                    "create sandbox: still in line for room well past --wait ({waited}), with no answer from kyora cloud; kyora took the create out of line"
+                    "create sandbox: still in line for room well past --wait ({waited}), with no answer from kyora cloud"
                 );
                 return Err(ApiError::new(message, 503, Some("queue_timeout")).into());
             }
@@ -336,8 +336,14 @@ impl Api {
             if let Some(cancel) = options.cancel {
                 poll = poll.cancel(cancel);
             }
-            let response = match poll.send().await {
-                Ok(response) => response,
+            let answer = async {
+                let response = poll.send().await?;
+                let status = response.status().as_u16();
+                let body: Value = read_json("create sandbox", response, options.cancel).await?;
+                Ok((status, body))
+            };
+            let (status, body) = match answer.await {
+                Ok(answer) => answer,
                 Err(Error::Api(error)) if error.is_transient() && failures < QUEUE_RETRIES => {
                     failures += 1;
                     let asked = Duration::from_millis(
@@ -361,9 +367,8 @@ impl Api {
                 Err(error) => return Err(error),
             };
             failures = 0;
-            let status = response.status().as_u16();
-            let body = read_json("create sandbox", response, options.cancel).await?;
             if ticket(status, &body).is_none() {
+                known_id("create sandbox", &body)?;
                 return Ok(body);
             }
             if let Some(on_queued) = options.on_queued {
@@ -372,13 +377,23 @@ impl Api {
         }
     }
 
-    /// not tied to Ctrl-C, since this is the cleanup after one; the server drops a ticket nobody asks about within a minute anyway
+    /// Takes a create out of line, and destroys the sandbox it may have got: never for one whose answer was kept. Not tied to Ctrl-C, since
+    /// this is the cleanup after one. Says so when it failed: the sandbox may run then, and nobody has its id.
     async fn cancel_queued(&self, path: &str) {
-        let _ = self
+        let Err(error) = self
             .request("cancel the queued create", Method::DELETE, path)
             .timeout(SHORT)
+            .no_hint()
             .send()
-            .await;
+            .await
+        else {
+            return;
+        };
+        if !matches!(error.status(), Some(404 | 410)) {
+            note(format_args!(
+                "WARNING: taking the create out of the queue failed ({error}). Its sandbox may be running or still start: check `kyora vm ls` and stop it with `kyora vm rm`"
+            ));
+        }
     }
 
     pub async fn need_network_policy(&self, otherwise: &str) -> Result<()> {

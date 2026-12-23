@@ -129,6 +129,43 @@ test("a large upload cancelled between its parts is aborted", async () => {
   }
 })
 
+test("a large upload cancelled before its start is answered is aborted", async () => {
+  const reached = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const own = startFakeCloud()
+  const seen: string[] = []
+  try {
+    own.respond = async (request, url) => {
+      if (!url.searchParams.has("uploads") && !url.searchParams.has("uploadId")) return null
+      seen.push(request.method)
+      if (request.method !== "POST") return new Response(null, { status: 204 })
+      reached.resolve()
+      await held.promise
+      return Response.json({ uploadId: "up-1", maxPartBytes: 1_000_000, maxParts: 100 })
+    }
+    await write(root, "large.bin", "")
+    await truncate(join(root, "large.bin"), 90_000_001)
+    const proc = serve(own.url)
+    proc.stdin.write(call("storage_put", { bucket: "assets", key: "large", file: "large.bin" }))
+    await proc.stdin.flush()
+    await reached.promise
+    // the answer to the ping says that the cancel before it was read
+    proc.stdin.write(CANCEL + `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" })}\n`)
+    await proc.stdin.flush()
+    const stdout = proc.stdout.getReader()
+    expect(new TextDecoder().decode((await stdout.read()).value)).toBe('{"jsonrpc":"2.0","id":2,"result":{}}\n')
+    held.resolve()
+    await waitFor(() => seen.includes("DELETE"), 10_000, "the abort")
+    proc.stdin.end()
+    expect((await stdout.read()).done).toBe(true)
+    expect(await proc.exited).toBe(0)
+    expect(seen).toEqual(["POST", "DELETE"])
+  } finally {
+    held.resolve()
+    own.stop()
+  }
+})
+
 test("a download cancelled halfway leaves the file that was there, and nothing beside it", async () => {
   const own = startFakeCloud()
   try {
@@ -169,6 +206,24 @@ test("a create still unanswered when stdin ends: its VM is destroyed before the 
     expect(slow.sandboxes.size).toBe(0)
   } finally {
     held.resolve(null)
+    await slow.stop()
+  }
+})
+
+test("a queued create that cannot be cancelled when stdin ends: the server's stderr has the warning", async () => {
+  const slow = await startFakePlatform({ queueAhead: 1000, queuePollMs: 200, intercept: (route) => route.startsWith("DELETE /v1/queue/") ? Response.json({ error: "unavailable" }, { status: 503 }) : null })
+  try {
+    const proc = serve(slow.url)
+    const errors = new Response(proc.stderr).text()
+    proc.stdin.write(call("vms_create", { name: "late-box" }))
+    await proc.stdin.flush()
+    await waitFor(() => slow.requests.some((request) => request.startsWith("GET /v1/queue/")), 10_000, "the wait in line")
+    proc.stdin.end()
+    expect(JSON.parse(await new Response(proc.stdout).text())).toMatchObject({ id: 1, result: { isError: true } })
+    expect(await proc.exited).toBe(0)
+    expect((await errors).match(/WARNING: .*/g)).toEqual([expect.stringMatching(/taking the create out of the queue failed \(.*unavailable.*\).*`kyora vm ls`/)])
+    expect(await errors).not.toContain("no capacity")
+  } finally {
     await slow.stop()
   }
 })

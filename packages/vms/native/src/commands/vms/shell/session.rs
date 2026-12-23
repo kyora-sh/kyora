@@ -4,7 +4,7 @@ use super::terminal::{Input, Raw, Screen, Signals, is_terminal, line, size};
 use crate::commands::groups::Group;
 use crate::core::client::{Api, ApiError, Kind, SHORT, api_error, sandbox_path};
 use crate::core::net::Policy;
-use crate::core::output::{Error, FAILED, Result};
+use crate::core::output::{Error, FAILED, Result, note};
 use crate::core::units::{format_duration, now_ms};
 use kyora::terminal::{
     TerminalControlKind, TerminalEvent, TerminalOptions, TerminalReceiver, TerminalSender,
@@ -41,6 +41,8 @@ pub struct Window {
 
 pub struct Options {
     pub sandbox_name: Option<String>,
+    /// the sandbox was made for this session: a signal that comes before it is open still names it
+    pub fresh: bool,
     pub session: String,
     /// keys reach the session; false watches it
     pub control: bool,
@@ -79,6 +81,9 @@ pub async fn open(api: &Api, id: &str, options: &Options) -> Result<i32> {
     loop {
         tokio::select! {
             input = signals.next() => if let Input::Signal(code) = input {
+                if options.fresh {
+                    note(back_in(options.sandbox_name.as_deref().unwrap_or(id)));
+                }
                 return Ok(code);
             },
             ready = &mut ready => break ready?,

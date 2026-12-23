@@ -277,7 +277,7 @@ export interface FakeVmd {
   /** kyora cloud: requests for byte ranges of stored downloads, as they arrived */
   rangeGets: { transfer: string; start: number; end: number; status: number }[]
   /** kyora cloud: creates that waited in line, by ticket */
-  tickets: Map<string, { ahead: number; polls: number; status: "queued" | "placed" | "failed" | "cancelled"; spec: Record<string, unknown> }>
+  tickets: Map<string, { ahead: number; polls: number; status: "queued" | "placed" | "failed" | "cancelled"; spec: Record<string, unknown>; sandbox?: { id: string } }>
   /** kyora cloud: device logins */
   devices: DeviceRecord[]
   /** kyora cloud: tokens it takes, TOKEN and whatever logins minted */
@@ -678,7 +678,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     return Response.json({ ...view, poll: `/v1/queue/${ticket}` }, { status: 202, headers: { location: `/v1/queue/${ticket}` } })
   }
 
-  /** kyora cloud's `GET /v1/queue/:ticket`: a step up the line per poll, then the create's answer */
+  /** kyora cloud's `GET /v1/queue/:ticket`: a step up the line per poll, then the create's answer, the same to every poll after */
   async function pollTicket(ticket: string): Promise<Response> {
     const entry = vmd.tickets.get(ticket)
     if (!entry) return error(404, "not_found", "no such ticket")
@@ -687,13 +687,38 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     if (override) return override
     if (vmd.options.queuePollMs) await Bun.sleep(vmd.options.queuePollMs)
     if (entry.status === "cancelled") return error(410, "cancelled", "the queued create was cancelled")
+    if (entry.sandbox) return Response.json(entry.sandbox, { status: 201 })
     if (entry.ahead > 0) {
       entry.ahead--
       return queueView(ticket)
     }
     const failure = vmd.options.queueFailure
-    entry.status = failure ? "failed" : "placed"
-    return failure ? error(failure.status, failure.error, failure.message) : place(entry.spec)
+    const answer = failure ? error(failure.status, failure.error, failure.message) : await place(entry.spec)
+    if (answer.ok) entry.sandbox = (await answer.clone().json()) as { id: string }
+    if (vmd.tickets.get(ticket)!.status === "cancelled") {
+      await cancelTicket(ticket)
+      return error(410, "cancelled", "the queued create was cancelled")
+    }
+    entry.status = answer.ok ? "placed" : "failed"
+    return answer
+  }
+
+  /** kyora cloud's `DELETE /v1/queue/:ticket`: out of line, and a sandbox it was given is destroyed, collected or not */
+  async function cancelTicket(ticket: string): Promise<Response> {
+    const entry = vmd.tickets.get(ticket)
+    if (!entry) return error(404, "not_found", "no such ticket")
+    if (entry.status !== "failed") entry.status = "cancelled"
+    const sandbox = vmd.sandboxes.get(entry.sandbox?.id ?? "")
+    if (sandbox) await destroy(sandbox)
+    return new Response(null, { status: 204 })
+  }
+
+  async function destroy(sandbox: FakeSandbox): Promise<void> {
+    // Windows gives the id of a process that ended to the next one
+    for (const exec of vmd.execs) if (exec.id === sandbox.id && (process.platform !== "win32" || running.has(exec.pid))) killGroup(exec.pid, "SIGKILL")
+    vmd.sandboxes.delete(sandbox.id)
+    vmd.destroyed.push(sandbox.id)
+    await removeTree(sandbox.root)
   }
 
   async function place(spec: Record<string, unknown>): Promise<Response> {
@@ -1113,7 +1138,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     return answer(follow(command, { stdout, stderr }, { type: "attached", id: execId, running: command.exit === null }))
   }
 
-  /** POST …/execs/:execId/cancel: the explicit kill */
+  /** POST …/execs/:execId/cancel: the explicit kill. On Windows the first one is final, and the id may be another process's 2 s later */
   function cancelCommand(sandbox: FakeSandbox, execId: string): Response {
     const command = remembered(execId)
     if (!command || command.id !== sandbox.id) {
@@ -1124,7 +1149,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
     const running = command.exit === null
     if (running) {
       killGroup(command.pid, "SIGTERM")
-      setTimeout(() => killGroup(command.pid, "SIGKILL"), 2_000).unref?.()
+      if (process.platform !== "win32") setTimeout(() => killGroup(command.pid, "SIGKILL"), 2_000).unref?.()
     }
     return Response.json({ cancelled: true, running })
   }
@@ -1424,12 +1449,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
       if (platform && request.method === "GET" && url.pathname === "/v1/nodes") return Response.json({ nodes: vmd.options.nodes ?? DEFAULT_NODES })
       const queued = platform ? /^\/v1\/queue\/([^/]+)$/.exec(url.pathname) : null
       if (queued && request.method === "GET") return pollTicket(decodeURIComponent(queued[1]!))
-      if (queued && request.method === "DELETE") {
-        const entry = vmd.tickets.get(decodeURIComponent(queued[1]!))
-        if (!entry) return error(404, "not_found", "no such ticket")
-        entry.status = "cancelled"
-        return new Response(null, { status: 204 })
-      }
+      if (queued && request.method === "DELETE") return cancelTicket(decodeURIComponent(queued[1]!))
       if (url.pathname === "/v1/sandboxes") {
         if (request.method === "POST") return createSandbox(request)
         if (request.method === "GET") return Response.json({ sandboxes: [...vmd.sandboxes.values()].map(describe) })
@@ -1506,11 +1526,7 @@ async function startFake(kind: FakeVmd["kind"], initial: FakeOptions): Promise<F
         case "GET ":
           return Response.json(describe(sandbox))
         case "DELETE ":
-          // Windows gives the id of a process that ended to the next one
-          for (const exec of vmd.execs) if (exec.id === sandbox.id && (process.platform !== "win32" || running.has(exec.pid))) killGroup(exec.pid, "SIGKILL")
-          vmd.sandboxes.delete(sandbox.id)
-          vmd.destroyed.push(sandbox.id)
-          await removeTree(sandbox.root)
+          await destroy(sandbox)
           return new Response(null, { status: 204 })
         case "PUT files":
           return upload(sandbox, request, url)

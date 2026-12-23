@@ -203,7 +203,8 @@ class Ending:
 async def read_stream(response: httpx.Response, collector: Collector, idle: float, transport: Transport) -> Ending:
     """Reads one exec stream to its end or its break, and closes it. A stream counts as broken when it
     ends without an exit, says `detached`, or goes silent past `idle` once the server has shown it sends
-    keepalives; and when it carries only kyora cloud's own keepalives, nothing from the machine, that long."""
+    keepalives; and when it carries only kyora cloud's own keepalives, nothing from the machine, that long.
+    The time on_output takes is not silence."""
     armed = KEEPALIVE_HEADER in response.headers or collector.exec_id is not None
     heard = machine = time.monotonic()
     cloud_marks = False
@@ -212,7 +213,7 @@ async def read_stream(response: httpx.Response, collector: Collector, idle: floa
     buffer = b""
 
     async def handle(line: bytes) -> None:
-        nonlocal armed, cloud_marks, machine, progressed, ending
+        nonlocal armed, cloud_marks, heard, machine, progressed, ending
         if not line.strip():
             return
         try:
@@ -240,7 +241,11 @@ async def read_stream(response: httpx.Response, collector: Collector, idle: floa
                 data = re.sub(r"[\ud800-\udfff]", "\ufffd", text).encode() if isinstance(text, str) else b""
             if data:
                 progressed = True
+            handed = time.monotonic()
             await collector.output(kind, data)
+            held = time.monotonic() - handed
+            heard += held
+            machine += held
         elif kind == "started":
             collector.started = True
             if frame.get("resumable") is True and isinstance(frame.get("id"), str):

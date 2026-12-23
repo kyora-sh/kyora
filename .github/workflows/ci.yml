@@ -97,8 +97,6 @@ jobs:
           - { suite: vms, shard: 2/2, arm: true }
           - { suite: switch, shard: 1/1, arm: true }
     runs-on: ${{ matrix.arm && 'windows-11-arm' || 'windows-latest' }}
-    # ARM reports, and does not decide ci-ok
-    continue-on-error: ${{ matrix.arm == true }}
     timeout-minutes: 30
     defaults:
       run:
@@ -168,8 +166,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    # ARM reports, and does not decide ci-ok
-    continue-on-error: ${{ matrix.os == 'windows-11-arm' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1,7 +1,7 @@
-use futures::{StreamExt, TryStreamExt};
+use futures::{StreamExt, TryStreamExt, future::BoxFuture};
 use kyora::{wire::*, *};
 use serde_json::{Value, json};
-use std::{task::Poll, time::Duration};
+use std::{io::ErrorKind, task::Poll, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -147,6 +147,37 @@ async fn dropped_restore_deletes_owned_sandbox() {
     assert_eq!(server.reply(200, json!({})).await, "DELETE /v1/sandboxes/s");
 }
 
+#[tokio::test]
+async fn a_call_dropped_outside_of_its_runtime_takes_back_what_it_owns() {
+    let server = Server::new().await;
+    let (sandboxes, snapshots) = (server.client.sandboxes(), server.client.snapshots());
+    let create = sandboxes.create(Default::default(), Default::default());
+    let restore = snapshots.restore("snap", Default::default(), Default::default());
+    let calls: [(BoxFuture<'_, _>, _, _, _); 2] = [
+        (Box::pin(create), 202, queued(), "/v1/queue/t"),
+        (
+            Box::pin(restore),
+            201,
+            json!(sandbox("starting")),
+            "/v1/sandboxes/s",
+        ),
+    ];
+    for (mut call, status, answer, owned) in calls {
+        tokio::select! {
+            poll = async {
+                server.reply(status, answer).await;
+                server.request().await
+            } => assert!(poll.target.starts_with(&format!("GET {owned}"))),
+            _ = &mut call => panic!("the call ended before its poll"),
+        }
+        std::thread::scope(|threads| drop(threads.spawn(|| drop(call))));
+        assert_eq!(
+            server.reply(200, json!({})).await,
+            format!("DELETE {owned}")
+        );
+    }
+}
+
 const SETTLE: Duration = Duration::from_millis(50);
 
 /// answers a call, and cancels it (or lets its deadline pass) once the whole answer is there but before
@@ -154,27 +185,50 @@ const SETTLE: Duration = Duration::from_millis(50);
 async fn stop_as_the_answer_ends<T>(
     server: &Server,
     call: &mut (impl Future<Output = T> + Unpin),
-    (status, body, length): (u16, &str, usize),
+    (status, body): (u16, &str),
     stop: Option<&CancellationToken>,
-) -> TcpStream {
+) {
     let (start, last) = body.split_at(body.len() - 1);
     let mut socket = tokio::select! {
         socket = async {
-            let socket = server.request().await.send(status, start, length).await;
+            let socket = server.request().await.send(status, start, body.len()).await;
             time::sleep(SETTLE).await;
             socket
         } => socket,
-        _ = call => panic!("the call ended before its answer"),
+        _ = &mut *call => panic!("the call ended before its answer"),
     };
     socket.write_all(last.as_bytes()).await.unwrap();
-    settle_and_stop(stop).await;
-    socket
+    // the start holds up the end for as long as the call has not read it
+    let mut tries = 0;
+    while !taken_in(&mut socket).await {
+        tries += 1;
+        assert!(tries < 4, "the client did not take in the whole answer");
+        assert!(futures::poll!(&mut *call).is_pending());
+    }
+    stop_call(stop).await;
 }
 
-/// lets the connection take in what was sent, then cancels the call or lets its deadline pass
-async fn settle_and_stop(stop: Option<&CancellationToken>) {
-    time::sleep(SETTLE).await;
-    tokio::task::yield_now().await;
+/// whether the client has the whole answer: its side of the connection closes then
+async fn taken_in(socket: &mut TcpStream) -> bool {
+    let closed = match timeout(Duration::from_secs(2), socket.read(&mut [0])).await {
+        Ok(closed) => closed,
+        Err(_) => {
+            // a machine that stood still brings the close and the end of the time at once
+            tokio::task::yield_now().await;
+            socket.try_read(&mut [0])
+        }
+    };
+    match closed {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => false,
+        closed => {
+            assert!(matches!(closed, Ok(0) | Err(_)));
+            true
+        }
+    }
+}
+
+/// cancels a call or lets its deadline pass
+async fn stop_call(stop: Option<&CancellationToken>) {
     match stop {
         Some(cancel) => cancel.cancel(),
         None => {
@@ -214,7 +268,7 @@ async fn a_ticket_that_comes_as_the_create_ends_is_taken_out_of_line() {
         ));
         let answer = queued().to_string();
         let stop = cancelled.then_some(&cancel);
-        let answer = (202, answer.as_str(), answer.len());
+        let answer = (202, answer.as_str());
         stop_as_the_answer_ends(&server, &mut create, answer, stop).await;
         let (created, target) = tokio::join!(create, server.reply(200, json!({})));
         assert_eq!(created.unwrap_err().code, code);
@@ -239,7 +293,7 @@ async fn a_sandbox_that_comes_as_its_wait_in_line_is_cancelled_is_handed_over() 
         _ = &mut create => panic!("the create ended before its answer"),
     }
     let answer = json!(sandbox("running")).to_string();
-    let answer = (200, answer.as_str(), answer.len());
+    let answer = (200, answer.as_str());
     stop_as_the_answer_ends(&server, &mut create, answer, Some(&cancel)).await;
     assert_eq!(create.await.unwrap().id, "s");
     assert!(timeout(SETTLE, server.listener.accept()).await.is_err());
@@ -261,7 +315,7 @@ async fn a_restored_sandbox_that_comes_as_the_restore_ends_is_deleted() {
         ));
         let answer = json!(sandbox("starting")).to_string();
         let stop = cancelled.then_some(&cancel);
-        let answer = (201, answer.as_str(), answer.len());
+        let answer = (201, answer.as_str());
         stop_as_the_answer_ends(&server, &mut restore, answer, stop).await;
         let (restored, target) = tokio::join!(restore, server.reply(200, json!({})));
         assert_eq!(restored.unwrap_err().code, code);
@@ -295,7 +349,7 @@ async fn an_upload_that_opens_as_the_call_ends_is_aborted() {
         let answer = json!({"uploadId":"u","maxPartBytes":65536,"partSize":65536,"maxParts":2000})
             .to_string();
         let stop = cancelled.then_some(&cancel);
-        let answer = (201, answer.as_str(), answer.len());
+        let answer = (201, answer.as_str());
         stop_as_the_answer_ends(&server, &mut put, answer, stop).await;
         let (sent, target) = tokio::join!(put, server.reply(200, json!({})));
         assert_eq!(sent.unwrap_err().code, code);
@@ -312,26 +366,47 @@ async fn an_upload_that_opens_as_the_call_ends_is_aborted() {
 
 #[tokio::test]
 async fn a_command_that_is_named_as_its_call_is_cancelled_is_cancelled_too() {
-    let started = "{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n";
-    let failed = format!("{started}{{\"type\":\"error\",\"message\":\"failed\"}}\n");
-    for (answer, code) in [(started, "cancelled"), (&failed, "exec_error")] {
-        let server = Server::new().await;
-        let (call, cancel, _) = stoppable(true);
-        let exec = server.client.exec();
-        let mut run = Box::pin(exec.run(
-            "s",
-            ExecRequest::default(),
-            ExecOptions {
-                call,
-                ..Default::default()
-            },
-        ));
-        let answer = (200, answer, 1000);
-        let _open = stop_as_the_answer_ends(&server, &mut run, answer, Some(&cancel)).await;
-        let (ran, target) = tokio::join!(run, server.reply(200, json!({"cancelled":true})));
-        assert_eq!(ran.unwrap_err().code, code);
-        assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
-    }
+    let server = Server::new().await;
+    let (call, cancel, code) = stoppable(true);
+    let exec = server.client.exec();
+    let options = ExecOptions {
+        call,
+        ..Default::default()
+    };
+    let mut run = Box::pin(exec.run("s", ExecRequest::default(), options));
+    let answer = "{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n";
+    stop_as_the_answer_ends(&server, &mut run, (200, answer), Some(&cancel)).await;
+    let (ran, target) = tokio::join!(run, server.reply(200, json!({"cancelled":true})));
+    assert_eq!(ran.unwrap_err().code, code);
+    assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
+}
+
+#[tokio::test]
+async fn a_command_that_fails_as_its_call_is_cancelled_is_cancelled_too() {
+    let server = Server::new().await;
+    let (call, cancel, _) = stoppable(true);
+    let options = ExecOptions {
+        call,
+        ..Default::default()
+    };
+    let exec = server.client.exec();
+    let mut run = exec.run_stream("s", ExecRequest::default(), options);
+    let begun = "{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n\
+        {\"type\":\"stdout\",\"data\":\"a\"}\n";
+    let failed = "{\"type\":\"error\",\"message\":\"failed\"}\n";
+    let answer = async {
+        let length = begun.len() + failed.len();
+        server.request().await.send(200, begun, length).await
+    };
+    let (mut socket, output) = tokio::join!(answer, run.next());
+    assert!(matches!(output, Some(Ok(ExecEvent::Stdout(data))) if data == b"a"));
+    assert!(futures::poll!(run.next()).is_pending());
+    socket.write_all(failed.as_bytes()).await.unwrap();
+    assert!(taken_in(&mut socket).await);
+    cancel.cancel();
+    let (ended, target) = tokio::join!(run.next(), server.reply(200, json!({"cancelled":true})));
+    assert_eq!(ended.unwrap().err().unwrap().code, "exec_error");
+    assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
 }
 
 #[tokio::test]
@@ -353,8 +428,9 @@ async fn a_command_that_is_named_before_its_call_looks_at_the_answer_is_not_lost
             _ = &mut run => panic!("the call ended before its answer"),
         };
         let started = "{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n";
-        let _open = request.send(200, started, 1000).await;
-        settle_and_stop(cancelled.then_some(&cancel)).await;
+        let mut socket = request.send(200, started, started.len()).await;
+        assert!(taken_in(&mut socket).await);
+        stop_call(cancelled.then_some(&cancel)).await;
         let error = if cancelled {
             let (ran, target) = tokio::join!(run, server.reply(200, json!({"cancelled":true})));
             assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
@@ -423,7 +499,7 @@ async fn an_upload_that_only_gets_empty_chunks_ends_at_a_cancel_and_at_its_deadl
             let mut upload = Box::pin(files.upload_tar("s", Upload::stream(source), options));
             if pauses_first {
                 assert!(futures::poll!(&mut upload).is_pending());
-                settle_and_stop(cancelled.then_some(&cancel)).await;
+                stop_call(cancelled.then_some(&cancel)).await;
             }
             let ended = timeout(limit * 2, upload).await.unwrap();
             assert_eq!(ended.unwrap_err().code, code);
@@ -1063,6 +1139,34 @@ async fn stalled_error_bodies_respect_call_and_header_limits() {
 }
 
 #[tokio::test]
+async fn a_download_that_breaks_hands_out_what_came_before() {
+    for late in [false, true] {
+        let server = Server::new().await;
+        let options = CallOptions {
+            deadline: Some(Instant::now() + Duration::from_secs(60)),
+            ..Default::default()
+        };
+        let objects = server.client.storage().objects();
+        let (stream, _) = tokio::join!(objects.get_stream("b", "k", options), async {
+            let mut socket = server.request().await.send(200, "a", 2).await;
+            socket.shutdown().await.unwrap();
+            // the client closes its side once it has seen the break
+            expect_closed(&mut socket).await;
+        });
+        let mut stream = stream.unwrap();
+        if late {
+            time::pause();
+            time::advance(Duration::from_secs(61)).await;
+            time::resume();
+        }
+        assert_eq!(stream.next().await.unwrap().unwrap(), "a");
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(error.code, "network_error");
+        assert!(stream.next().await.is_none());
+    }
+}
+
+#[tokio::test]
 async fn silent_start_recovers_by_key_and_attach_collects_output() {
     let server = Server::new().await;
     let exec = server.client.exec();
@@ -1200,6 +1304,68 @@ async fn default_idle_breaks_an_attached_stream() {
     let result = timeout(Duration::from_secs(61), call).await.unwrap();
     assert_eq!(result.unwrap_err().code, "stream_lost");
     assert!(start.elapsed().abs_diff(Duration::from_secs(60)) < Duration::from_millis(10));
+}
+
+const CLOUD_PING: &str = "{\"type\":\"ping\",\"from\":\"cloud\"}\n";
+
+/// a command's events after its first output, which came with a keepalive of kyora cloud
+async fn after_output(server: &Server, started: &str) -> (ExecStream, TcpStream) {
+    let options = ExecOptions {
+        reattach_window: Some(Duration::ZERO),
+        ..Default::default()
+    };
+    let exec = server.client.exec();
+    let mut events = exec.run_stream("s", ExecRequest::default(), options);
+    let output = format!("{started}{CLOUD_PING}{{\"type\":\"stdout\",\"data\":\"hi\"}}\n");
+    let (first, socket) = tokio::join!(events.next(), async {
+        server.request().await.send(200, &output, 1000).await
+    });
+    assert!(matches!(first, Some(Ok(ExecEvent::Stdout(_)))));
+    (events, socket)
+}
+
+/// far longer than an exec may be silent; the clock stands still after it
+async fn three_minutes() {
+    time::pause();
+    time::advance(Duration::from_secs(180)).await;
+}
+
+const UNNAMED: &str = "{\"type\":\"started\"}\n";
+const EXIT: &str = "{\"type\":\"exit\",\"code\":0,\"durationMs\":1}\n";
+
+fn assert_finished(last: Option<Result<ExecEvent>>) {
+    assert!(
+        matches!(last, Some(Ok(ExecEvent::Finished(_)))),
+        "unexpected {last:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_time_a_caller_holds_output_is_not_silence() {
+    let named = "{\"type\":\"started\",\"resumable\":true,\"id\":\"e\"}\n";
+    for started in [UNNAMED, named] {
+        let server = Server::new().await;
+        let (mut events, mut socket) = after_output(&server, started).await;
+        three_minutes().await;
+        time::resume();
+        let (last, sent) = tokio::join!(events.next(), socket.write_all(EXIT.as_bytes()));
+        sent.unwrap();
+        assert_finished(last);
+    }
+}
+
+#[tokio::test]
+async fn silence_after_held_output_still_ends_the_stream() {
+    let server = Server::new().await;
+    let (mut events, mut socket) = after_output(&server, UNNAMED).await;
+    three_minutes().await;
+    let back = Instant::now();
+    socket.write_all(CLOUD_PING.as_bytes()).await.unwrap();
+    let last = timeout(Duration::from_secs(61), events.next())
+        .await
+        .unwrap();
+    assert_eq!(last.unwrap().unwrap_err().code, "stream_lost");
+    assert!(back.elapsed().abs_diff(Duration::from_secs(60)) < Duration::from_secs(1));
 }
 
 #[tokio::test]

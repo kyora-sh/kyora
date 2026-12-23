@@ -484,6 +484,7 @@ struct Frames {
     lines: Lines,
     armed: bool,
     machine: Instant,
+    handed: Option<Instant>,
     cloud: bool,
     eof: bool,
 }
@@ -495,11 +496,16 @@ impl Frames {
             lines: Lines::default(),
             armed,
             machine: Instant::now(),
+            handed: None,
             cloud: false,
             eof: false,
         }
     }
+    /// the next frame, or none once the stream broke; the time a caller holds a frame is not silence
     async fn next(&mut self, idle: Duration) -> Result<Option<Value>> {
+        if let Some(handed) = self.handed.take() {
+            self.machine += handed.elapsed();
+        }
         loop {
             let Ok(line) = self.lines.next() else {
                 return Ok(None);
@@ -518,6 +524,7 @@ impl Frames {
                 } else {
                     self.machine = Instant::now()
                 }
+                self.handed = Some(Instant::now());
                 return Ok(Some(v));
             }
             if self.eof {

@@ -2,7 +2,7 @@ import asyncio
 
 import httpx
 import pytest
-from fakes import BASE, Fake, error, json
+from fakes import error, json
 
 from kyora import Kyora, KyoraError, ObjectInfo, Retry
 
@@ -195,8 +195,16 @@ async def test_get_get_stream_head_and_delete_reach_the_object(client):
     ]
 
 
-async def test_an_invalid_content_length_returned_by_the_transport_is_a_bad_response(client):
-    kyora, _ = client(lambda r, i: httpx.Response(200, headers={"content-length": "unknown"}))
+async def test_an_answer_with_an_invalid_content_length_is_no_answer(client):
+    kyora, requests = client(lambda r, i: httpx.Response(200, headers={"content-length": "unknown"}))
+    with pytest.raises(KyoraError) as caught:
+        await kyora.storage.objects.head("site", "index.html")
+    assert (caught.value.code, caught.value.status, caught.value.operation) == ("network_error", 0, "headObject")
+    assert len(requests) == 4
+
+
+async def test_an_invalid_content_length_returned_by_the_transport_is_a_bad_response(in_memory):
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, headers={"content-length": "unknown"}))
     with pytest.raises(KyoraError) as caught:
         await kyora.storage.objects.head("site", "index.html")
     assert (caught.value.code, caught.value.status, caught.value.operation) == ("bad_response", 200, "headObject")
@@ -309,7 +317,7 @@ async def test_an_upload_past_kyoras_part_count_is_refused_and_aborted(client, s
     assert route(requests[-1]) == "DELETE /v1/storage/buckets/site/o/big?uploadId=up_1"
 
 
-def test_the_blocking_client_reaches_storage_too(respx_mock):
+def test_the_blocking_client_reaches_storage_too(serve):
     def answer(r, i):
         if r.method == "HEAD":
             return httpx.Response(200, headers={"content-length": "2"})
@@ -317,9 +325,8 @@ def test_the_blocking_client_reaches_storage_too(respx_mock):
             return json(200, {"objects": [obj("a")], "prefixes": [], "cursor": None})
         return httpx.Response(200, content=b"hi")
 
-    fake = Fake(answer)
-    respx_mock.route(url__startswith=BASE).mock(side_effect=fake)
-    with Kyora(token="kyora_test", base_url=BASE, retry=Retry(base_delay=0.001, max_delay=0.005)) as kyora:
+    fake = serve(answer)
+    with Kyora(token="kyora_test", base_url=fake.url, retry=Retry(base_delay=0.001, max_delay=0.005)) as kyora:
         assert [o.key for o in kyora.storage.objects.iterate("site")] == ["a"]
         assert kyora.storage.objects.get("site", "a") == b"hi"
         with kyora.storage.objects.get_stream("site", "a") as stream:
