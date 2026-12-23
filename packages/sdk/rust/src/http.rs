@@ -970,18 +970,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_that_uses_up_its_turns_still_ends_at_its_deadline() {
+    async fn a_call_that_uses_up_its_turns_still_ends_at_a_cancel_and_at_its_deadline() {
         async fn busy() -> Result<()> {
             loop {
                 tokio::task::consume_budget().await
             }
         }
-        let call = CallOptions {
-            deadline: Some(Instant::now() + Duration::from_millis(20)),
-            ..Default::default()
-        };
-        let ended = tokio::time::timeout(Duration::from_secs(10), call.guard("op", busy()));
-        assert_eq!(ended.await.unwrap().unwrap_err().code, "timeout");
+        let soon = Duration::from_millis(20);
+        for expires in [true, false] {
+            let call = CallOptions {
+                deadline: expires.then(|| Instant::now() + soon),
+                ..Default::default()
+            };
+            if !expires {
+                let cancel = call.cancel.clone();
+                tokio::spawn(async move {
+                    sleep(soon).await;
+                    cancel.cancel();
+                });
+            }
+            let ended = tokio::time::timeout(Duration::from_secs(10), call.guard("op", busy()));
+            let code = ended.await.unwrap().unwrap_err().code;
+            assert_eq!(code, if expires { "timeout" } else { "cancelled" });
+        }
     }
 
     #[tokio::test]
