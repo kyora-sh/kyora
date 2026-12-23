@@ -316,7 +316,8 @@ async def test_a_deadline_in_line_takes_the_create_out_of_line(client):
     with pytest.raises(KyoraError) as caught:
         await kyora.sandboxes.create({"wait": 60}, timeout=1.5)
     assert caught.value.code == "timeout"
-    assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/queue/q_2")
+    await kyora.aclose()
+    assert [r.url.path for r in requests if r.method == "DELETE"] == ["/v1/queue/q_2"]
 
 
 async def test_an_outcome_error_of_the_ticket_is_the_creates_answer(client):
@@ -484,6 +485,7 @@ async def test_a_stalled_on_queued_is_bounded_by_the_deadline_and_takes_the_crea
         await kyora.sandboxes.create({"wait": 60}, on_queued=stalled, timeout=1)
     assert caught.value.code == "timeout"
     assert time.monotonic() - begun < 5
+    await kyora.aclose()
     assert [(r.method, r.url.path) for r in requests] == [("POST", "/v1/sandboxes"), ("DELETE", "/v1/queue/q_5")]
 
 

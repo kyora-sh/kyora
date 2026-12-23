@@ -212,6 +212,47 @@ class Bounded(httpx.AsyncByteStream):
         await asyncio.wait({self._closing}, timeout=max(0.0, self.until - time.time()))
 
 
+def url_of(base_url: str, operation: str, parts: RequestParts | None = None) -> str:
+    """the URL of an operation with its path and query parameters filled in"""
+    parts = parts or RequestParts()
+    spec = OPERATIONS[operation]
+
+    def invalid(message: str) -> KyoraError:
+        return make_error(
+            f"{operation}: {message}",
+            code="invalid_request",
+            status=0,
+            class_="invalid",
+            retryable=False,
+            operation=operation,
+        )
+
+    def fill(match: re.Match[str]) -> str:
+        name = match.group(1)
+        value = (parts.path or {}).get(name)
+        if value is None or value == "":
+            raise invalid(f"{name} is required")
+        # an object key takes the rest of the path, its slashes included
+        segments = str(value).split("/") if name == "objectKey" else [str(value)]
+        if any(segment in (".", "..") for segment in segments):
+            raise invalid(f'{name} may not have "." or ".." segments')
+        return "/".join(quote(segment, safe="") for segment in segments)
+
+    path = SEGMENT.sub(fill, spec["path"])
+    pairs: list[tuple[str, str]] = []
+    for name, value in (parts.query or {}).items():
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple)):
+            pairs.extend((name, str(item)) for item in value)
+        elif isinstance(value, bool):
+            pairs.append((name, "true" if value else "false"))
+        else:
+            pairs.append((name, str(value)))
+    text = urlencode(pairs, quote_via=quote)
+    return f"{base_url}{path}{'?' + text if text else ''}"
+
+
 class Transport:
     def __init__(
         self,
@@ -285,7 +326,7 @@ class Transport:
 
     def abandon(self, task: asyncio.Future[T], on_discard: Callable[[T], Awaitable[Any]] | None = None) -> None:
         """cancels `task` without waiting for it; it finishes as a cleanup, its result (if it still has one)
-        handed to `on_discard` as part of it"""
+        handed to `on_discard` as part of it; one that comes after the time limit gets a new limit for that"""
         task.cancel()
         if on_discard is None:
             self.cleanup(task)
@@ -320,43 +361,7 @@ class Transport:
 
     def url(self, operation: str, parts: RequestParts | None = None) -> str:
         """the URL of an operation with its path and query parameters filled in"""
-        parts = parts or RequestParts()
-        spec = OPERATIONS[operation]
-
-        def invalid(message: str) -> KyoraError:
-            return make_error(
-                f"{operation}: {message}",
-                code="invalid_request",
-                status=0,
-                class_="invalid",
-                retryable=False,
-                operation=operation,
-            )
-
-        def fill(match: re.Match[str]) -> str:
-            name = match.group(1)
-            value = (parts.path or {}).get(name)
-            if value is None or value == "":
-                raise invalid(f"{name} is required")
-            # an object key takes the rest of the path, its slashes included
-            segments = str(value).split("/") if name == "objectKey" else [str(value)]
-            if any(segment in (".", "..") for segment in segments):
-                raise invalid(f'{name} may not have "." or ".." segments')
-            return "/".join(quote(segment, safe="") for segment in segments)
-
-        path = SEGMENT.sub(fill, spec["path"])
-        pairs: list[tuple[str, str]] = []
-        for name, value in (parts.query or {}).items():
-            if value is None:
-                continue
-            if isinstance(value, (list, tuple)):
-                pairs.extend((name, str(item)) for item in value)
-            elif isinstance(value, bool):
-                pairs.append((name, "true" if value else "false"))
-            else:
-                pairs.append((name, str(value)))
-        text = urlencode(pairs, quote_via=quote)
-        return f"{self.base_url}{path}{'?' + text if text else ''}"
+        return url_of(self.base_url, operation, parts)
 
     async def send(
         self, operation: str, parts: RequestParts | None = None, options: CallOptions | None = None

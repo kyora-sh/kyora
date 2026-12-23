@@ -3,7 +3,10 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json as jsonlib
+import os
+import signal
 import socket
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -91,6 +94,11 @@ class Connection(asyncio.StreamReaderProtocol):
         super().__init__(asyncio.StreamReader(), self.opened)
         self.fake = fake
         self.gone = asyncio.Event()
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        # a head and its body go out in two writes, and the second must not wait for the client's receipt
+        transport.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        super().connection_made(transport)
 
     def eof_received(self) -> bool:
         super().eof_received()
@@ -334,6 +342,14 @@ def domain(hostname: str, **target: str) -> dict[str, Any]:
     }
 
 
+def interrupt() -> None:
+    """Ctrl-C while the main thread waits. On Windows os.kill would end the process instead"""
+    if sys.platform == "win32":
+        signal.raise_signal(signal.SIGINT)
+    else:
+        os.kill(os.getpid(), signal.SIGINT)
+
+
 async def released(*streams: Lines) -> bool:
     """whether the client let go of these bodies, or read them to their end. In memory nobody closes a body
     but the client, so there it has to be done already"""
@@ -350,7 +366,7 @@ async def client(anyio_backend: str):
     def make(handler: Handler, **options: Any) -> tuple[AsyncKyora, list[Recorded]]:
         fake = Fake(handler, asyncio.get_running_loop())
         options.setdefault("retry", Retry(base_delay=0.001, max_delay=0.005))
-        kyora = AsyncKyora(token="kyora_test", base_url=fake.url, **options)
+        kyora = AsyncKyora(token="kyora_test", **{"base_url": fake.url, **options})
         made.append((fake, kyora))
         return kyora, fake.requests
 

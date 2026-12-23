@@ -1,0 +1,513 @@
+"""The Rust SDK behind a client, and one driver per call that answers what it asks: callbacks, the data of
+an upload, requests for the caller's own httpx client."""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import contextvars
+import itertools
+import json
+import os
+import sys
+import time
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
+from typing import Any, Literal, Protocol
+
+import httpx
+
+from . import _native
+from ._errors import KyoraError
+from ._http import INF, CallOptions, Retry, WaitOptions, end_of
+
+CLEANUP_TIMEOUT = 5.0
+"""seconds a call that has ended waits for the caller's own source and connections to be closed"""
+CLOSED = "Cannot send a request, as the client has been closed."
+CLOSE_TIMEOUT = 30.0
+"""seconds a client's close and the end of the program wait for cleanups"""
+
+RUNNING: contextvars.ContextVar[list[Call] | None] = contextvars.ContextVar("kyora_calls", default=None)
+"""where the blocking client collects the calls it may have to wait for"""
+
+forks = 0
+"""how many forks this process is away from the one that imported the package"""
+_pumps: dict[int, _native.Pump] = {}
+"""one for each process, by its number of forks: a child may neither use nor drop its parent's"""
+
+
+def pump() -> _native.Pump:
+    pump = _pumps.get(forks)
+    if pump is None:
+        pump = _pumps.setdefault(forks, _native.Pump())
+        if "multiprocessing.process" in sys.modules:
+            from multiprocessing import parent_process, util
+
+            # a process that multiprocessing has forked ends without its exit handlers
+            if parent_process() is not None:
+                util.Finalize(None, _clean_up, exitpriority=0)
+    return pump
+
+
+def on_pump() -> bool:
+    """whether this is the pump's own thread, which can't wait for an answer"""
+    pump = _pumps.get(forks)
+    return pump is not None and pump.here()
+
+
+def _after_fork() -> None:
+    global forks
+    forks += 1
+
+
+def _clean_up() -> None:
+    """lets cleanups finish, in short steps so that Ctrl-C ends the wait"""
+    until = time.monotonic() + CLOSE_TIMEOUT
+    try:
+        while (remaining := until - time.monotonic()) > 0:
+            begun = time.monotonic()
+            _native.exit(min(0.1, remaining))
+            if time.monotonic() - begun < 0.05:
+                break
+    except (KeyboardInterrupt, SystemExit):
+        pass
+
+
+class _Last:
+    """An argument of an exit handler. Python lets go of it once all handlers have run, whatever their order,
+    so until then each of them can make calls, and what they leave to clean up is waited for once. Afterwards
+    the pump may not be in the interpreter any more: a thread that is there when the interpreter ends can
+    crash the process."""
+
+    def __del__(self) -> None:
+        _clean_up()
+        if (pump := _pumps.get(forks)) is not None:
+            pump.pause(1.0)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+atexit.register(lambda last: None, _Last())
+
+
+class Source(Protocol):
+    """what the native side reads chunk by chunk"""
+
+    async def chunk(self) -> bytes | None: ...
+
+    async def close(self) -> None: ...
+
+
+class Failed(Exception):
+    """a call's error as plain data, which `_problems.error` turns into what the caller sees"""
+
+    def __init__(self, data: dict[str, Any], body: bytes | None) -> None:
+        super().__init__(data.get("message"))
+        self.data = data
+        self.body = body
+
+    @property
+    def kind(self) -> str | None:
+        return (self.data.get("reason") or {}).get("kind")
+
+
+Hear = Callable[..., Awaitable[None]]
+
+
+class Call:
+    """One native call. Its messages come on the loop that started it, in the context of its caller. With a
+    deadline a callback runs as a task, so that the call can end without it; without one it runs in the
+    caller's own task."""
+
+    def __init__(self, engine: Engine, until: float, hear: Hear | None, source: Source | None) -> None:
+        self.engine = engine
+        self.loop = asyncio.get_running_loop()
+        self.context = contextvars.copy_context()
+        self.until = until
+        self.bounded = until != INF
+        self.hear = hear
+        self.source = source
+        self.native: _native.Call | None = None
+        """its host is this call, a cycle that Python's collector can't see: None once the call is over"""
+        self.settling: asyncio.Task[None] | None = None
+        """for the blocking client, whose interrupted call waits for what a cancelled one cleans up"""
+        self.raised: BaseException | None = None
+        self.over = False
+        self._messages: deque[tuple[Any, ...]] = deque()
+        self._waiter: asyncio.Future[None] | None = None
+        self._asked: dict[int, asyncio.Task[None]] = {}
+        self._callers: set[int] = set()
+        self._own: tuple[Any, ...] | None = None
+        """the question that the caller's own task answers"""
+        self._settling: list[asyncio.Future[None]] = []
+
+    def __call__(self, *message: Any) -> None:
+        """on the native thread; what a closed loop can't take is dropped, and Rust cleans up after it"""
+        try:
+            self.loop.call_soon_threadsafe(self._take, message, context=self.context)
+        except RuntimeError:
+            pass
+
+    def _take(self, message: tuple[Any, ...]) -> None:
+        kind = message[0]
+        if kind == "settled":
+            for waiting in self._settling:
+                if not waiting.done():
+                    waiting.set_result(None)
+            self._settling.clear()
+        elif kind == "withdrawn":
+            self._withdraw(message[1])
+        elif kind == "fetch":
+            self._ask(message, self.engine.fetch(self, message[2], message[3]))
+        elif kind == "close":
+            self._ask(message, self._close(message[2], message[3]))
+        elif kind == "pull" and message[3] != 0:
+            self._ask(message, self.engine.pull(self, message[2], message[3]))
+        elif kind in ("report", "output", "pull") and (self.bounded or self.over):
+            if not self.over:
+                self._callers.add(message[1])
+                self._ask(message, self._answer(message))
+        else:
+            if kind in ("ended", "failed"):
+                self._end()
+            self._messages.append(message)
+            if self._waiter is not None and not self._waiter.done():
+                self._waiter.set_result(None)
+
+    def _ask(self, message: tuple[Any, ...], work: Coroutine[Any, Any, None]) -> None:
+        task = self.engine.background(work)
+        self._asked[message[1]] = task
+
+        def ended(_: asyncio.Task[None]) -> None:
+            self._forget(message[1])
+            # one that was cancelled before its first step has not answered
+            message[2].failed()
+
+        task.add_done_callback(ended)
+
+    def _forget(self, number: int) -> asyncio.Task[None] | None:
+        self._callers.discard(number)
+        return self._asked.pop(number, None)
+
+    def _withdraw(self, number: int) -> None:
+        task = self._forget(number)
+        if task is not None:
+            task.cancel()
+            again = self.loop.call_later(CLEANUP_TIMEOUT, task.cancel)
+            task.add_done_callback(lambda _: again.cancel())
+        elif self._own is not None and self._own[1] == number and self._own[0] != "pull":
+            # the callback goes on in its caller's task, and closing the client doesn't wait for it
+            self._own[2].failed()
+
+    def _end(self) -> None:
+        """from here on none of the caller's code runs for this call"""
+        self.over = True
+        for number in list(self._callers):
+            self._withdraw(number)
+
+    async def _close(self, reply: _native.Reply, source: int) -> None:
+        try:
+            await (self.source.close() if source == 0 and self.source else self.engine.close_answer(source))
+        finally:
+            reply.done()
+
+    async def _answer(self, message: tuple[Any, ...]) -> None:
+        """runs the caller's code for one question; what it raises is kept for the caller"""
+        kind, _, reply, *rest = message
+        try:
+            if kind == "pull":
+                assert self.source is not None
+                reply.chunk(await self.source.chunk())
+                return
+            assert self.hear is not None
+            if kind == "report":
+                await self.hear(*rest)
+            else:
+                while (chunk := rest[0].next()) is not None:
+                    await self.hear(*chunk)
+            reply.done()
+        except BaseException as error:
+            # one that was withdrawn has nothing to say any more
+            if message[1] in self._asked or not self.bounded:
+                self.raised = error
+                if isinstance(error, asyncio.CancelledError):
+                    self.cancel()
+            reply.failed()
+
+    async def _receive(self) -> tuple[Any, ...]:
+        while not self._messages:
+            self._waiter = self.loop.create_future()
+            await self._waiter
+        return self._messages.popleft()
+
+    async def _outcome(self) -> tuple[Any, ...]:
+        while True:
+            message = await self._receive()
+            if message[0] in ("ended", "failed"):
+                return message
+            self._own = message
+            await self._answer(message)
+            self._own = None
+            if isinstance(self.raised, asyncio.CancelledError):
+                raise self.raised
+
+    def cancel(self) -> None:
+        if self.native is not None:
+            self.native.cancel()
+
+    async def run(self, takes_back: bool) -> Any:
+        """The call's output, what a callback raised, or Failed. `takes_back`: after a callback that raised,
+        what the call made goes in the background."""
+        try:
+            message = await self._outcome()
+        except asyncio.CancelledError:
+            self._end()
+            self.cancel()
+            discard(await self._receive_end())
+            raise
+        output = message[1]
+        streams = message[0] == "ended" and isinstance(output, tuple) and isinstance(output[-1], _native.Reading)
+        if not streams and not (takes_back and self.raised is not None):
+            await self._closed()
+        if message[0] == "ended":
+            return output
+        failed = Failed(json.loads(output), message[2])
+        if self.raised is None or failed.kind not in ("failed", None):
+            raise failed
+        if isinstance(self.raised, KyoraError) and failed.data.get("sandboxId"):
+            self.raised.sandbox_id = failed.data["sandboxId"]
+        raise self.raised
+
+    async def _closed(self) -> None:
+        """waits for the close of the caller's own source and connections, up to the deadline"""
+        limit = min(CLEANUP_TIMEOUT, self.until - time.time())
+        if limit > 0 and (self.source is not None or self.engine.client is not None):
+            await asyncio.wait({asyncio.ensure_future(self.settled())}, timeout=limit)
+
+    async def _receive_end(self) -> tuple[Any, ...]:
+        while True:
+            message = await self._receive()
+            if message[0] in ("ended", "failed"):
+                return message
+
+    async def settled(self) -> None:
+        """waits until nothing runs in the background for this call; ask once it has ended"""
+        if self.native is None:
+            return
+        waiting = self.loop.create_future()
+        self._settling.append(waiting)
+        self.native.settled()
+        await waiting
+
+    async def settle(self) -> None:
+        try:
+            await self.settled()
+        finally:
+            self.native = None
+
+
+def discard(message: tuple[Any, ...]) -> None:
+    """an answer nobody takes: its sandbox is deleted, its stream closed"""
+    output = message[1]
+    if isinstance(output, _native.Placed):
+        output.release()
+    elif isinstance(output, tuple) and isinstance(output[-1], _native.Reading):
+        output[-1].close()
+
+
+class Once:
+    """a host for one message"""
+
+    def __init__(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.answer: asyncio.Future[tuple[Any, ...]] = self.loop.create_future()
+
+    def __call__(self, *message: Any) -> None:
+        try:
+            self.loop.call_soon_threadsafe(self._take, message)
+        except RuntimeError:
+            pass
+
+    def _take(self, message: tuple[Any, ...]) -> None:
+        if not self.answer.done():
+            self.answer.set_result(message)
+
+
+class Engine:
+    """a client's session with the Rust SDK"""
+
+    def __init__(self, config: Callable[[], Mapping[str, Any]], client: httpx.AsyncClient | None) -> None:
+        self.client = client
+        """the caller's own client, which then sends every request"""
+        self.config = config
+        self._session: _native.Session | None = None
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._answers: dict[int, tuple[httpx.Response, AsyncIterator[bytes]]] = {}
+        self._numbers = itertools.count(1)
+        self.closed = False
+
+    def session(self) -> _native.Session:
+        """made for the first call"""
+        if self._session is None:
+            config = dict(self.config())
+            roots = config.pop("roots", None)
+            config["fetch"] = self.client is not None
+            self._session = _native.Session(json.dumps(config).encode(), roots)
+        return self._session
+
+    def background(self, work: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+        task = asyncio.get_running_loop().create_task(work)
+
+        def finished(done: asyncio.Task[Any]) -> None:
+            self._tasks.discard(done)
+            if not done.cancelled():
+                done.exception()
+
+        self._tasks.add(task)
+        task.add_done_callback(finished)
+        return task
+
+    async def run(
+        self,
+        method: str,
+        args: Mapping[str, Any],
+        options: CallOptions,
+        *,
+        data: bytes | Source | None = None,
+        hear: Hear | None = None,
+    ) -> Any:
+        """one of the crate's methods"""
+        source = None if data is None or isinstance(data, bytes) else data
+        call = Call(self, end_of(options), hear, source)
+        given = 0 if source is not None else data
+        sent = json.dumps({**args, **native_options(options)}, separators=(",", ":")).encode()
+        try:
+            if self.closed:
+                raise RuntimeError(CLOSED)
+            call.native = self.session().start(method, sent, given, call, pump())  # type: ignore[arg-type]
+        except BaseException:
+            if source is not None:
+                await source.close()
+            raise
+        calls = RUNNING.get()
+        if calls is not None:
+            calls.append(call)
+        try:
+            return await call.run(takes_back=method in ("create", "restore"))
+        except asyncio.CancelledError:
+            if calls is not None:
+                call.settling = self.background(call.settle())
+            raise
+        finally:
+            if call.settling is None:
+                call.native = None
+
+    async def fetch(self, call: Call, reply: _native.Reply, request: tuple[Any, ...]) -> None:
+        """sends one request with the caller's own client"""
+        assert self.client is not None
+        method, url, headers, body = request
+        content = chunks(body) if isinstance(body, _native.Reading) else body
+        try:
+            built = self.client.build_request(method, url, headers=httpx.Headers(headers), content=content)
+            response = await self.client.send(built, stream=True, follow_redirects=False)
+        except (httpx.HTTPError, OSError) as error:
+            reply.lost(str(error) or type(error).__name__)
+        except BaseException as error:
+            if not isinstance(error, asyncio.CancelledError):
+                call.raised = error
+            reply.failed()
+        else:
+            number = next(self._numbers)
+            self._answers[number] = (response, response.aiter_bytes())
+            answered = response.headers.raw
+            if "content-encoding" in response.headers and method != "HEAD":
+                # httpx decodes the body, so neither describes it any more
+                answered = [
+                    pair for pair in answered if pair[0].lower() not in (b"content-encoding", b"content-length")
+                ]
+            reply.fetched(response.status_code, answered, number)
+
+    async def pull(self, call: Call, reply: _native.Reply, number: int) -> None:
+        """the next chunk of an answer of the caller's own client"""
+        try:
+            reply.chunk(await self._answers[number][1].__anext__())
+        except StopAsyncIteration:
+            reply.chunk(None)
+        except (httpx.HTTPError, httpx.StreamError, OSError) as error:
+            reply.lost(str(error) or type(error).__name__)
+        except BaseException as error:
+            if not isinstance(error, asyncio.CancelledError):
+                call.raised = error
+            reply.failed()
+
+    async def close_answer(self, number: int) -> None:
+        response, _ = self._answers.pop(number)
+        await response.aclose()
+
+    async def close(self) -> None:
+        """Waits for cleanups. What still runs ends, except over the caller's own client, which stays open."""
+        self.closed = self.client is None
+        if self._session is None:
+            return
+        done = Once()
+        if not self.closed:
+            self._session.settled(done, pump())
+            await asyncio.wait({done.answer}, timeout=CLOSE_TIMEOUT)
+            return
+        self._session.close(done, pump())
+        await asyncio.wait({done.answer}, timeout=CLOSE_TIMEOUT)
+        # the connections go with it
+        self._session = None
+        loop = asyncio.get_running_loop()
+        if tasks := {task for task in self._tasks if task.get_loop() is loop}:
+            await asyncio.wait(tasks, timeout=CLEANUP_TIMEOUT)
+
+
+async def read(reading: _native.Reading) -> bytes | None:
+    """the next chunk of a stream, None at its end"""
+    once = Once()
+    reading.next(once, pump())
+    message = await once.answer
+    if message[0] == "failed":
+        raise Failed(json.loads(message[1]), message[2])
+    return message[1]
+
+
+async def chunks(reading: _native.Reading) -> AsyncIterator[bytes]:
+    try:
+        while (chunk := await read(reading)) is not None:
+            yield chunk
+    finally:
+        reading.close()
+
+
+def native_options(options: CallOptions) -> dict[str, Any]:
+    sent: dict[str, Any] = {}
+    if "timeout" in options:
+        sent["timeoutMs"] = millis(options["timeout"])
+    if options.get("deadline") is not None:
+        until = end_of(WaitOptions(deadline=options["deadline"]), None)
+        if until != INF:
+            sent["endsInMs"] = (until - time.time()) * 1000
+    if options.get("retry") is not None:
+        sent["retry"] = native_retry(options["retry"])
+    if options.get("headers"):
+        sent["headers"] = dict(options["headers"])
+    return sent
+
+
+def millis(seconds: float | None) -> float | None:
+    """null, no limit, for None and for infinity"""
+    return None if seconds is None or seconds == INF else seconds * 1000
+
+
+def native_retry(retry: Retry | Literal[False]) -> dict[str, Any] | Literal[False]:
+    if retry is False:
+        return False
+    return {
+        "maxAttempts": int(max(0, min(retry.max_attempts, 2**32 - 1))),
+        # null would be the default, so no limit is a number too large for any clock
+        "baseDelayMs": min(retry.base_delay * 1000, 1e300),
+        "maxDelayMs": min(retry.max_delay * 1000, 1e300),
+        "maxRetryAfterMs": min(retry.max_retry_after * 1000, 1e300),
+    }

@@ -401,7 +401,9 @@ async def test_a_replay_callback_failure_cleans_up_only_an_owned_restore(client,
     kyora, requests = client(handler)
     with pytest.raises(RuntimeError, match="stop"):
         await kyora.snapshots.restore("snap_1", idempotency_key="job-42", on_replayed=stop)
-    assert [r.method for r in requests] == (["POST", "DELETE"] if header == "false" else ["POST"])
+    await kyora.aclose()
+    deleted = [("DELETE", "/v1/sandboxes/sb_r")] if header == "false" else []
+    assert [(r.method, r.url.path) for r in requests] == [("POST", "/v1/sandboxes"), *deleted]
 
 
 async def test_a_restore_under_the_callers_key_that_kyora_says_this_call_made_is_destroyed_when_it_fails(client):
@@ -711,7 +713,8 @@ async def test_a_restore_whose_on_progress_stalls_is_destroyed_at_the_deadline(c
     kyora, requests = client(handler)
     with pytest.raises(KyoraError, match="deadline"):
         await kyora.snapshots.restore("snap_1", on_progress=stalled, timeout=1)
-    assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/sandboxes/sb_r")
+    await kyora.aclose()
+    assert [r.url.path for r in requests if r.method == "DELETE"] == ["/v1/sandboxes/sb_r"]
 
 
 async def test_a_source_whose_finalizer_awaits_never_delays_the_error_or_the_abort(client, small):
