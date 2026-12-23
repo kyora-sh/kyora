@@ -490,7 +490,14 @@ pub(crate) fn response_stream(
         let mut reader = Some(reader);
         loop {
             if let Some(ended) = reader.take_if(|r| r.is_finished()) {
-                ended.await.map_err(|_| Error::network(id))??;
+                let ended = ended.await.map_err(|_| Error::network(id))?;
+                // what came before the connection broke is still handed out
+                if ended.as_ref().is_err_and(|e| e.code == "network_error") {
+                    while let Ok(chunk) = rx.try_recv() {
+                        yield chunk;
+                    }
+                }
+                ended?;
             }
             let Some(chunk) = consumer.guard(id, async { Ok(rx.recv().await) }).await? else {
                 break;
