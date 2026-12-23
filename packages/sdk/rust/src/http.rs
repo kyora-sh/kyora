@@ -333,48 +333,75 @@ fn header_key(headers: &Headers) -> Result<Option<&str>> {
     Ok(key)
 }
 
-/// the cleanups that go on after their call has ended, numbered as they come
+/// what `Cleanups` has running, numbered as it comes
 #[cfg(feature = "bindings")]
 #[derive(Default)]
 struct Numbers {
     next: u64,
     running: std::collections::BTreeSet<u64>,
+    above: Option<Cleanups>,
+    held: Option<Counted>,
 }
 
+/// Counts the cleanups that go on after their call has ended. A count made `under` another one is
+/// one number there for as long as anything runs in it.
 #[cfg(feature = "bindings")]
 #[derive(Clone, Default)]
-pub(crate) struct Running(tokio::sync::watch::Sender<Numbers>);
+pub struct Cleanups(tokio::sync::watch::Sender<Numbers>);
 
 #[cfg(feature = "bindings")]
-impl Running {
-    fn count(&self) -> Counted {
+impl Cleanups {
+    pub fn under(&self) -> Self {
+        Self(tokio::sync::watch::Sender::new(Numbers {
+            above: Some(self.clone()),
+            ..Default::default()
+        }))
+    }
+    /// counts until the answer is dropped
+    pub fn count(&self) -> Counted {
         let mut number = 0;
         self.0.send_modify(|all| {
             number = all.next;
             all.next += 1;
+            if all.running.is_empty() {
+                all.held = all.above.as_ref().map(Self::count);
+            }
             all.running.insert(number);
         });
         Counted(self.clone(), number)
     }
     /// waits for those that run now, not for the ones that come meanwhile
-    pub(crate) async fn settled(&self) {
+    pub async fn settled(&self) {
         let mut numbers = self.0.subscribe();
         let end = numbers.borrow().next;
         let settled = |all: &Numbers| all.running.first().is_none_or(|first| *first >= end);
         let _ = numbers.wait_for(settled).await;
     }
+    /// waits until nothing runs
+    pub async fn idle(&self) {
+        let _ = self
+            .0
+            .subscribe()
+            .wait_for(|all| all.running.is_empty())
+            .await;
+    }
 }
 
 #[cfg(feature = "bindings")]
-struct Counted(Running, u64);
+pub struct Counted(Cleanups, u64);
 #[cfg(feature = "bindings")]
 impl Drop for Counted {
     fn drop(&mut self) {
         self.0.0.send_modify(|all| {
             all.running.remove(&self.1);
+            if all.running.is_empty() {
+                all.held = None;
+            }
         });
     }
 }
+#[cfg(feature = "bindings")]
+redacted_debug!(Cleanups, Counted);
 
 /// What a call owes when it ends early. One that is dropped goes on in the runtime it was made in,
 /// wherever that happens.
@@ -382,7 +409,7 @@ pub(crate) struct Cleanup {
     action: Option<futures::future::BoxFuture<'static, Result<()>>>,
     runtime: Option<tokio::runtime::Handle>,
     #[cfg(feature = "bindings")]
-    running: Running,
+    running: Cleanups,
 }
 
 impl Cleanup {
@@ -391,7 +418,7 @@ impl Cleanup {
             action: Some(Box::pin(action)),
             runtime: tokio::runtime::Handle::try_current().ok(),
             #[cfg(feature = "bindings")]
-            running: Running::default(),
+            running: Cleanups::default(),
         }
     }
 
@@ -487,7 +514,7 @@ pub struct Client {
     #[cfg(feature = "bindings")]
     pub(crate) fetch: Option<crate::bindings::Fetch>,
     #[cfg(feature = "bindings")]
-    pub(crate) running: Running,
+    pub(crate) running: Cleanups,
 }
 
 impl fmt::Debug for Client {
@@ -695,7 +722,7 @@ impl Client {
             #[cfg(feature = "bindings")]
             fetch: None,
             #[cfg(feature = "bindings")]
-            running: Running::default(),
+            running: Cleanups::default(),
         })
     }
     pub(crate) fn redact(&self, value: &str) -> String {

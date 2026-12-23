@@ -1,0 +1,41 @@
+[package]
+name = "kyora-bindings"
+description = "What the Python and Node packages share on top of the Rust SDK"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes = "1"
+futures.workspace = true
+http = "1"
+http-body-util = "0.1"
+kyora = { path = "../rust", features = ["bindings"] }
+once_cell = { version = "1", default-features = false, features = ["race", "std"] }
+reqwest = { workspace = true, features = ["socks"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+base64 = "0.22"
+tar = { version = "0.4", default-features = false }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "bindings-conformance"
+path = "conformance/main.rs"
+
+# forks, so nothing else may run beside it
+[[test]]
+name = "fork"
+harness = false

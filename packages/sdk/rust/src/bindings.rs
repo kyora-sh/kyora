@@ -3,7 +3,7 @@
 
 pub use crate::{
     error::{Break, Reason},
-    http::Limits,
+    http::{Cleanups, Counted, Limits},
     transfer::Destination,
 };
 
@@ -301,6 +301,13 @@ impl Client {
         client.fetch = setup.fetch;
         client.limits = setup.limits;
         Ok(client)
+    }
+    /// the same client for one call, which sends and counts its cleanups on its own
+    pub fn branch(&self, fetch: Option<Fetch>, cleanups: Cleanups) -> Self {
+        let mut client = self.clone();
+        client.fetch = fetch;
+        client.running = cleanups;
+        client
     }
     pub fn bindings(&self) -> Bindings<'_> {
         Bindings(self)
