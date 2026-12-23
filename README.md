@@ -53,7 +53,7 @@ kyora vm run -- pwd
 | `kyora vm attach dev` | Reconnect to the same shell. |
 | `kyora vm rm dev` | Destroy the VM. |
 
-`kyora update` installs the newest version. For the full command list, see `kyora --help`, `kyora vm --help` or the [docs](https://docs.kyora.sh).
+`kyora update` installs the newest version, or prints the command that does. For the full command list, see `kyora --help`, `kyora vm --help` or the [docs](https://docs.kyora.sh).
 
 ## Pages and MCP
 

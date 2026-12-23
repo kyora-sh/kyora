@@ -67,7 +67,7 @@ With `--stealth`, `--image desktop` selects the default GPU desktop for that OS.
 | `kyora vm attach dev` | Reconnect to the same shell. |
 | `kyora vm rm dev` | Destroy the VM. |
 
-`kyora update` installs the newest version.
+`kyora update` installs the newest version, or prints the command that does.
 
 ## Publish a page
 
