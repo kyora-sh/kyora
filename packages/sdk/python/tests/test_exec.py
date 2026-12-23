@@ -181,7 +181,7 @@ async def test_an_exec_lets_go_of_a_stream_kyora_keeps_open_past_the_exit(client
     assert await released(response.stream)
 
 
-async def test_a_silent_stream_is_given_up_on_and_reattached(client):
+async def test_a_silent_stream_is_given_up_on_and_reattached(either):
     streams = []
 
     def handler(r, i):
@@ -191,7 +191,7 @@ async def test_a_silent_stream_is_given_up_on_and_reattached(client):
             return response
         return ndjson([attached(), exit(0)])
 
-    kyora, requests = client(handler)
+    kyora, requests = either(handler)
     assert (await kyora.exec.run("sb_1", {"cmd": ["x"]}, idle=0.05)).exit_code == 0
     assert await released(streams[0])
     assert len(requests) == 2

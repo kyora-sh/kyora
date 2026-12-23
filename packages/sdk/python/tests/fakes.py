@@ -53,7 +53,10 @@ class Answers:
         self.requests.append(request)
         try:
             answer = self.handler(request, len(self.requests) - 1)
-            return await answer if inspect.isawaitable(answer) else answer
+            answer = await answer if inspect.isawaitable(answer) else answer
+            if not isinstance(answer, httpx.Response):
+                raise TypeError(f"the handler answered {answer!r}")
+            return answer
         except httpx.TransportError:
             raise
         except Exception as failure:
@@ -61,7 +64,7 @@ class Answers:
             raise httpx.TransportError("the handler failed") from failure
 
     def check(self) -> None:
-        """a handler that failed fails its test"""
+        """a handler or a body that failed fails its test"""
         if self.failures:
             raise self.failures[0]
 
@@ -71,7 +74,10 @@ class InMemory(Answers, httpx.AsyncBaseTransport):
     text, a close that takes its time, a cancellation at the last byte read"""
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        return await self.answer(request.method, request.url, request.headers, await request.aread())
+        response = await self.answer(request.method, request.url, request.headers, await request.aread())
+        if isinstance(response.stream, Lines):
+            response.stream.grace = 0
+        return response
 
 
 class Gone(Exception):
@@ -132,6 +138,11 @@ class Connection(asyncio.StreamReaderProtocol):
             return False
         try:
             return await self.respond(writer, method, response)
+        except (Gone, ConnectionError):
+            raise
+        except Exception as failure:
+            self.fake.failures.append(failure)
+            return False
         finally:
             await response.stream.aclose()
 
@@ -227,6 +238,7 @@ class Lines(httpx.AsyncByteStream):
         self.hang = hang
         self.broken = broken
         self.closed = False
+        self.grace = 5.0
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         for chunk in self.chunks:
@@ -305,9 +317,10 @@ def domain(hostname: str, **target: str) -> dict[str, Any]:
     }
 
 
-async def released(*streams: Lines, within: float = 5.0) -> bool:
-    """whether the client let go of these bodies, or read them to their end"""
-    until = time.monotonic() + within
+async def released(*streams: Lines) -> bool:
+    """whether the client let go of these bodies, or read them to their end. In memory nobody closes a body
+    but the client, so there it has to be done already"""
+    until = time.monotonic() + max(stream.grace for stream in streams)
     while not all(stream.closed for stream in streams) and time.monotonic() < until:
         await asyncio.sleep(0.001)
     return all(stream.closed for stream in streams)
@@ -349,6 +362,12 @@ async def in_memory(anyio_backend: str):
         await kyora.aclose()
         await http.aclose()
         transport.check()
+
+
+@pytest.fixture(params=["server", "in memory"])
+def either(request: pytest.FixtureRequest, client, in_memory):
+    """`client` and `in_memory` in turn: over a connection httpx closes a stream that the SDK forgot"""
+    return client if request.param == "server" else in_memory
 
 
 @pytest.fixture

@@ -246,7 +246,7 @@ async def test_download_and_read_unpack_what_the_sandbox_sends(client):
     assert streamed == archive
 
 
-async def test_a_download_closed_before_reading_frees_its_connection(client):
+async def test_a_download_closed_before_reading_frees_its_connection(either):
     import httpx
     from fakes import Lines
 
@@ -257,7 +257,7 @@ async def test_a_download_closed_before_reading_frees_its_connection(client):
         streams.append(stream)
         return httpx.Response(200, stream=stream)
 
-    kyora, _ = client(handler)
+    kyora, _ = either(handler)
     download = await kyora.files.download_tar("sb_1", ["/work"])
     await download.aclose()
     async with await kyora.files.download_tar("sb_1", ["/work"]) as second:
@@ -621,7 +621,7 @@ async def test_other_errors_of_a_page_delete_are_raised(client):
     assert (caught.value.code, caught.value.status) == ("page_changed", 409)
 
 
-async def test_a_streamed_call_keeps_its_deadline_through_the_body(client):
+async def test_a_streamed_call_keeps_its_deadline_through_the_body(either):
     import httpx
     from fakes import Lines
 
@@ -632,7 +632,7 @@ async def test_a_streamed_call_keeps_its_deadline_through_the_body(client):
         streams.append(stream)
         return httpx.Response(200, stream=stream)
 
-    kyora, _ = client(handler)
+    kyora, _ = either(handler)
     response = await kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]}, timeout=1)
     begun = time.monotonic()
     with pytest.raises(KyoraError) as caught:

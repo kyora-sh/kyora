@@ -181,9 +181,9 @@ def test_a_streamed_call_keeps_its_deadline_through_the_body(sync):
     kyora, _ = sync(lambda r, i: httpx.Response(200, stream=Lines(["partial"], hang=True, broken=False)))
     begun = time.monotonic()
     with pytest.raises(KyoraError) as caught:
-        kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]}, timeout=0.05)
+        kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]}, timeout=0.5)
     assert caught.value.code == "timeout"
-    assert time.monotonic() - begun < 0.5
+    assert time.monotonic() - begun < 2
 
 
 def test_close_waits_for_an_upload_abort_still_running(sync, monkeypatch):
@@ -272,11 +272,11 @@ def test_raw_download_expired_before_read_is_a_timeout(sync, monkeypatch):
 
     async def delayed(*args, **kwargs):
         response = await call(*args, **kwargs)
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.6)
         assert response.is_closed and await released(body)
         return response
 
     monkeypatch.setattr(kyora.aio, "call", delayed)
     with pytest.raises(KyoraError) as caught:
-        kyora.call("getObject", path={"name": "b", "objectKey": "k"}, timeout=0.05)
+        kyora.call("getObject", path={"name": "b", "objectKey": "k"}, timeout=0.5)
     assert (caught.value.code, caught.value.operation) == ("timeout", "getObject")

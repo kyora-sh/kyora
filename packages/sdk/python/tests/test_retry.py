@@ -508,12 +508,15 @@ async def test_cancelling_during_on_queued_takes_the_create_out_of_line(client):
             return json(202, ticket("q_7"))
         return json(204)
 
+    waiting = asyncio.Event()
+
     async def stalled(current):
+        waiting.set()
         await hang()
 
     kyora, requests = client(handler)
     task = asyncio.ensure_future(kyora.sandboxes.create({"wait": 30}, on_queued=stalled))
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(waiting.wait(), 10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -541,8 +544,8 @@ async def test_an_answer_that_comes_as_the_call_is_cancelled_is_closed(client):
     with pytest.raises(asyncio.CancelledError):
         await calls[0]
     await kyora.aclose()
-    await http.aclose()
     assert await released(streams[0])
+    await http.aclose()
 
 
 async def test_a_create_cancelled_as_its_ticket_arrives_takes_it_out_of_line(in_memory):

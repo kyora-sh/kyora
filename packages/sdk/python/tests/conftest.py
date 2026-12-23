@@ -1,7 +1,7 @@
 import pytest
-from fakes import anyio_backend, client, in_memory, serve
+from fakes import anyio_backend, client, either, in_memory, serve
 
-__all__ = ["anyio_backend", "client", "in_memory", "serve"]
+__all__ = ["anyio_backend", "client", "either", "in_memory", "serve"]
 
 
 @pytest.fixture(autouse=True)
