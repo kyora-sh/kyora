@@ -239,7 +239,8 @@ impl Storage {
             let put = self.put_part(&path, data, (0, data.size()), kind);
             return until_cancelled(cancel, put).await;
         }
-        if cancel.is_some_and(CancellationToken::is_cancelled) {
+        let cancelled = || cancel.is_some_and(CancellationToken::is_cancelled);
+        if cancelled() {
             return Err(Error::Interrupted);
         }
         let start = self.request(Method::POST, &format!("{path}?uploads"));
@@ -250,7 +251,11 @@ impl Storage {
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| refused("missing upload ID", "bad_response"))?;
         let path = format!("{path}?uploadId={}", encode(upload));
-        let stored = until_cancelled(cancel, self.put_parts(&path, data, &started)).await;
+        let stored = if cancelled() {
+            Err(Error::Interrupted)
+        } else {
+            until_cancelled(cancel, self.put_parts(&path, data, &started)).await
+        };
         if stored.is_err() {
             let abort = self.request(Method::DELETE, &path).timeout(ABORT_TIMEOUT);
             let _ = self.send(abort).await;
