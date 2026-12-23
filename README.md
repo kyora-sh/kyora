@@ -25,13 +25,13 @@ Or with a script, on macOS and Linux:
 curl -fsSL https://kyora.sh/install.sh | sh
 ```
 
-In PowerShell:
+In PowerShell on Windows (x64):
 
 ```powershell
 irm https://kyora.sh/install.ps1 | iex
 ```
 
-On Windows, use `install.ps1`: npm's and pnpm's `kyora` needs Git Bash, and Bun's does not start.
+On Windows, use `install.ps1`: npm's and pnpm's `kyora` need Git Bash, and Bun's does not start.
 
 Run this from a directory you want to upload. Approve the login code in your browser.
 
@@ -53,7 +53,7 @@ kyora vm run -- pwd
 | `kyora vm attach dev` | Reconnect to the same shell. |
 | `kyora vm rm dev` | Destroy the VM. |
 
-For the full command list, see `kyora --help`, `kyora vm --help` or the [docs](https://docs.kyora.sh).
+`kyora update` installs the newest version. For the full command list, see `kyora --help`, `kyora vm --help` or the [docs](https://docs.kyora.sh).
 
 ## Pages and MCP
 

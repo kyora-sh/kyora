@@ -16,13 +16,13 @@ Or with a script, on macOS and Linux:
 curl -fsSL https://kyora.sh/install.sh | sh
 ```
 
-In PowerShell:
+In PowerShell on Windows (x64):
 
 ```powershell
 irm https://kyora.sh/install.ps1 | iex
 ```
 
-On Windows, use `install.ps1`: npm's and pnpm's `kyora` needs Git Bash, and Bun's does not start.
+On Windows, use `install.ps1`: npm's and pnpm's `kyora` need Git Bash, and Bun's does not start.
 
 To call kyora cloud from TypeScript, use [@kyora-sh/sdk](https://www.npmjs.com/package/@kyora-sh/sdk).
 
@@ -66,6 +66,8 @@ With `--stealth`, `--image desktop` selects the default GPU desktop for that OS.
 | `kyora vm exec dev -- find .` | List the files and directories under `/work`. |
 | `kyora vm attach dev` | Reconnect to the same shell. |
 | `kyora vm rm dev` | Destroy the VM. |
+
+`kyora update` installs the newest version.
 
 ## Publish a page
 
