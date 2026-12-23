@@ -1878,7 +1878,9 @@ async fn a_lost_exec_says_how_its_stream_broke() {
     }
 
     // output without any bytes, or that can't be read, starts nothing: the command is asked for again
-    for frame in [r#"{"type":"stdout","data":""}"#, garbled] {
+    let empty = r#"{"type":"stdout","data":""}"#;
+    let still = r#"{"type":"gap","stream":"stdout","from":0,"to":0}"#;
+    for frame in [empty, still, garbled] {
         let broken = ended(vec![line(frame), Err(lost("reset"))]);
         let (kyora, sent) = client(vec![broken, ended(vec![Ok(named()), Ok(exited())])]);
         let bindings = kyora.bindings();
