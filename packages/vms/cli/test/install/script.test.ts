@@ -74,10 +74,13 @@ const nothing = async () => {
   expect((await readdir(dir()).catch(() => [])).filter((name) => name !== program)).toEqual([])
 }
 
+/** what PowerShell runs first on an ARM machine: it leaves out the modules of GitHub's runner, which Windows PowerShell there searches for 22 seconds at every start */
+const OWN_MODULES = process.arch === "arm64" ? "$env:PSModulePath = $PSHOME + '\\Modules'; " : ""
+
 /** the script through a pipe, as its first line says to run it */
 async function install(env: Record<string, string> = {}, shell = shells[0]!, script?: string) {
   const text = script ?? (await Bun.file(join(native, WINDOWS ? "install.ps1" : "install.sh")).text())
-  const cmd = WINDOWS ? [...(EMULATED[shell] ?? [shell]), "-NoProfile", "-NonInteractive", "-Command", "[Console]::In.ReadToEnd() | Invoke-Expression"] : shell === "busybox" ? [shell, "sh"] : [shell]
+  const cmd = WINDOWS ? [...(EMULATED[shell] ?? [shell]), "-NoProfile", "-NonInteractive", "-Command", `${OWN_MODULES}[Console]::In.ReadToEnd() | Invoke-Expression`] : shell === "busybox" ? [shell, "sh"] : [shell]
   const base = WINDOWS ? { ...(process.env as Record<string, string>), USERPROFILE: home, TEMP: join(root, "tmp"), TMP: join(root, "tmp") } : { HOME: home, TMPDIR: join(root, "tmp"), PATH: "/usr/bin:/bin" }
   const child = Bun.spawn([Bun.which(cmd[0]!)!, ...cmd.slice(1)], { cwd: root, env: { ...base, KYORA_INSTALL_URL: server.url.origin, ...env }, stdin: Buffer.from(text), stdout: "pipe", stderr: "pipe" })
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
