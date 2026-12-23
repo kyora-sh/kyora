@@ -437,12 +437,12 @@ impl Command {
                 }
             }
             "stdout" | "stderr" => {
-                self.started = true;
                 let data = match v["b64"].as_str() {
                     Some(s) => STANDARD.decode(s).map_err(|_| Error::bad(EXEC, 200))?,
                     None => v["data"].as_str().unwrap_or_default().as_bytes().to_vec(),
                 };
                 if !data.is_empty() {
+                    self.started = true;
                     self.episode = None;
                 }
                 let (offset, captured, truncated) = if kind == "stdout" {

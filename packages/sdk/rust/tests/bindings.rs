@@ -1792,6 +1792,16 @@ async fn a_lost_exec_says_how_its_stream_broke() {
         assert_eq!(error.reason(), Some(&Reason::NotAttached(last, window)));
     }
 
+    // output without any bytes, or that can't be read, starts nothing: the command is asked for again
+    for frame in [r#"{"type":"stdout","data":""}"#, garbled] {
+        let broken = ended(vec![line(frame), Err(lost("reset"))]);
+        let (kyora, sent) = client(vec![broken, ended(vec![Ok(named()), Ok(exited())])]);
+        let bindings = kyora.bindings();
+        let run = bindings.exec("s", run("{}"), Default::default(), None);
+        assert!(run.await.is_ok(), "{frame}");
+        assert_eq!(sent.lock().unwrap().len(), 2);
+    }
+
     let (kyora, sent) = client(vec![ended(vec![Ok(unnamed())])]);
     let bindings = kyora.bindings();
     let result = bindings
