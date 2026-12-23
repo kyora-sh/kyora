@@ -104,9 +104,11 @@ impl Source {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Destination<'a> {
+#[derive(Clone, Copy, Debug)]
+pub enum Destination<'a> {
+    /// a sandbox, by its id
     Files(&'a str),
+    /// a bucket and a key in it
     Object(&'a str, &'a str),
 }
 

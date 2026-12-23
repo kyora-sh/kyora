@@ -1,11 +1,11 @@
 //! What the Python and Node packages call beyond the published API. Behind the `bindings` feature;
 //! it may change in any release.
 
-pub use crate::{error::Reason, http::Limits};
+pub use crate::{error::Reason, http::Limits, transfer::Destination};
 
 use crate::{
     CallOptions, Client, ClientOptions, Error, ExecEvent, ExecOptions, Input, POLL_TIMEOUT, Result,
-    STREAM_TIMEOUT, Truncated,
+    STREAM_TIMEOUT, Truncated, Upload, UploadOptions,
     exec::Start,
     http::{BodyKind, Cleanup, ResponseMode, operation, read},
     sandbox::{Audience, CREATE, Model, Place, Wait, look},
@@ -14,7 +14,7 @@ use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream};
 use reqwest::{StatusCode, header::HeaderMap};
 use serde::Deserialize;
-use serde_json::{Value, error::Category};
+use serde_json::{Value, error::Category, value::RawValue};
 use std::{error::Error as _, fmt, sync::Arc, time::Duration};
 use tokio::runtime::Handle;
 
@@ -338,6 +338,24 @@ impl Bindings<'_> {
     /// a delete, false when nothing was there
     pub async fn deleted(self, id: &str, input: Input, options: CallOptions) -> Result<bool> {
         self.0.deleted(id, input, options).await
+    }
+    /// Uploads, and hands the last answer out as it came. A cancel comes out at once: the abort of
+    /// an upload in parts goes on without the call.
+    pub async fn upload(
+        self,
+        to: Destination<'_>,
+        data: Upload,
+        options: UploadOptions,
+    ) -> Result<Bytes> {
+        let cancel = options.call.cancel.clone();
+        let upload = to.upload::<Box<RawValue>>(self.0, data, options);
+        let answer = tokio::select! {
+            // first, so that an answer which came with the cancel is seen and gets its abort
+            biased;
+            result = upload => result?,
+            _ = cancel.cancelled() => return Err(Error::cancelled()),
+        };
+        Ok(Bytes::copy_from_slice(answer.get().as_bytes()))
     }
     /// `seconds` is the wait in the body, which gives the call more time
     pub async fn create(

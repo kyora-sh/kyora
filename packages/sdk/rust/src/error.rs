@@ -82,6 +82,8 @@ pub enum Reason {
     /// a sandbox or snapshot that ended while a call waited for it, as it was last seen
     #[cfg(feature = "bindings")]
     Ended(crate::bindings::Seen),
+    /// an archive that cannot be read, `UnexpectedEof` when its end is missing
+    Archive(std::io::ErrorKind),
     /// the call ended between two polls of its ticket
     InLine,
     /// the call ended while an upload waited for its source

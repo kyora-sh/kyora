@@ -6,6 +6,7 @@ use kyora::{bindings::*, wire::ExecRequest, *};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
+    io::ErrorKind,
     sync::{Arc, Mutex},
     task::Poll,
     time::Duration,
@@ -1202,4 +1203,68 @@ async fn a_deadline_between_two_polls_of_a_ticket_says_so() {
     let error = made.err().unwrap();
     assert_eq!(error.code, "timeout");
     assert_eq!(error.reason(), Some(&Reason::InLine));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_upload_ends_at_once_and_its_abort_goes_on() {
+    let limit = Duration::from_secs(3);
+    let limits = Limits {
+        single_upload: PART,
+        cleanup: limit,
+        ..Default::default()
+    };
+    let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART,"maxParts":9});
+    for to in [Destination::Files("s"), Destination::Object("b", "k")] {
+        let (kyora, sent) = scripted(vec![json_answer(200, start.clone())], limits);
+        let cancel = CancellationToken::new();
+        let options = UploadOptions {
+            call: CallOptions {
+                cancel: cancel.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let data = Upload::from(vec![0; PART + 1]);
+        let pause = Duration::from_secs(1);
+        let begun = Instant::now();
+        let stop = async {
+            tokio::time::sleep(pause).await;
+            cancel.cancel();
+        };
+        let (result, ()) = tokio::join!(kyora.bindings().upload(to, data, options), stop);
+        assert_eq!(result.unwrap_err().code, "cancelled");
+        assert!(took(begun, pause));
+        kyora.bindings().settled().await;
+        assert!(took(begun, pause + limit));
+        let sent = targets(&sent);
+        assert_eq!(sent.len(), 3);
+        assert!(sent[2].starts_with("DELETE "));
+    }
+}
+
+#[tokio::test]
+async fn an_uploads_last_answer_comes_out_as_it_came() {
+    let body = r#"{"entries":1,"new":1.10,"n":123456789012345678901234567890}"#;
+    let (kyora, _) = client(vec![answer(200, vec![Ok(body.into())])]);
+    let to = Destination::Files("s");
+    let bindings = kyora.bindings();
+    let answer = bindings.upload(to, Upload::from("tar"), Default::default());
+    assert_eq!(answer.await.unwrap(), body);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broken_archive_is_fetched_again_and_then_named() {
+    for (archive, cut_off) in [(vec![7; 1024], false), (vec![], true)] {
+        let answers = (0..4).map(|_| answer(200, vec![Ok(archive.clone())]));
+        let (kyora, sent) = client(answers.collect());
+        let files = kyora.files();
+        let paths = ["a".to_owned()];
+        let entries = files.download("s", &paths, Default::default()).await;
+        let error = entries.err().unwrap();
+        let Some(Reason::Archive(kind)) = error.reason() else {
+            panic!("{error:?}")
+        };
+        assert_eq!(*kind == ErrorKind::UnexpectedEof, cut_off, "{kind:?}");
+        assert_eq!(sent.lock().unwrap().len(), 4);
+    }
 }
