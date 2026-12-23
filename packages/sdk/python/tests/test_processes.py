@@ -9,7 +9,7 @@ import time
 
 import httpx
 import pytest
-from fakes import Lines, hang, json, ndjson, sandbox
+from fakes import Lines, error, hang, json, ndjson, sandbox
 
 forks = pytest.mark.skipif(not hasattr(os, "fork"), reason="there is no fork here")
 
@@ -457,6 +457,60 @@ def test_a_pool_that_ends_its_processes_loses_no_delete(program):
     out, requests = program(slowly(gone), script)
     assert out == ["timeout"]
     assert deletes(requests) == ["/v1/sandboxes/sb_1"] and gone == [True]
+
+
+def test_the_end_waits_for_a_delete_that_takes_longer_than_the_interrupted_call_waits(program):
+    answers = []
+
+    def delete():
+        answers.append(503 if len(answers) < 3 else 204)
+        return json(204) if answers[-1] == 204 else error(503, "unavailable", headers={"retry-after": "2"})
+
+    out, _ = program(
+        restoring(delete),
+        """
+        from fakes import interrupt
+        kyora = Kyora(base_url=url)
+        threading.Timer(1, interrupt).start()
+        try:
+            kyora.snapshots.restore("snap_1")
+        except KeyboardInterrupt:
+            print("interrupted")
+        """,
+    )
+    assert out == ["interrupted"]
+    assert answers == [503, 503, 503, 204]
+
+
+@pytest.mark.parametrize("left", ["run", "stream"])
+def test_the_end_does_not_wait_for_a_command_that_is_only_left_behind(program, left):
+    ended = []
+
+    def handler(r, i):
+        started = {"type": "started", "id": "ex_1", "key": "k", "resumable": True}
+        return ndjson([started, {"type": "stdout", "data": "x"}], hang=True)
+
+    def follow(process):
+        assert process.stdout.readline() == "left\n"
+        begun = time.monotonic()
+        process.wait(30)
+        ended.append(time.monotonic() - begun)
+
+    script = f"""
+        kyora, go = Kyora(base_url=url), threading.Event()
+        def run():
+            kyora.exec.run("sb_1", {{"cmd": ["x"]}}, on_output=lambda *_: go.set())
+        if {left == "run"}:
+            threading.Thread(target=run, daemon=True).start()
+            go.wait()
+        else:
+            stream = kyora.exec.stream("sb_1", {{"cmd": ["x"]}})
+            next(stream)
+        print("left", flush=True)
+        """
+    _, requests = program(handler, script, follow)
+    assert ended[0] < 5
+    assert [r.url.path for r in requests] == ["/v1/sandboxes/sb_1/exec"]
 
 
 def test_the_end_of_a_program_waits_only_so_long(program):
