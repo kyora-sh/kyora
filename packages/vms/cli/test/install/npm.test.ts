@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdir, readdir, realpath, rm, symlink } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
+import { removeTree } from "../support/fake-vmd"
 import { sh, tempDir } from "../support/fixtures"
 import { startRegistry } from "../support/registry"
 
@@ -122,39 +123,90 @@ describe.skipIf(!packages || process.platform === "win32")("the npm package", ()
 
   test("there is a package for every platform the shim names", async () => {
     const names = (await readdir(packages!)).filter((file) => file.endsWith(".tgz")).sort()
-    expect(names).toEqual([`kyora-${version}.tgz`, ...["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"].map((platform) => `kyora-sh-cli-${platform}-${version}.tgz`)])
+    expect(names).toEqual([`kyora-${version}.tgz`, ...["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"].map((platform) => `kyora-sh-cli-${platform}-${version}.tgz`)])
   })
 })
 
+/** npm and pnpm install the package of the Node.js they run under; an ARM machine runs that of x64 as well */
+const nodes = process.platform === "win32" ? [dirname(Bun.which("node")!), ...(process.env.KYORA_TEST_NODE_X64 ? [process.env.KYORA_TEST_NODE_X64] : [])] : []
+const BASH = "C:/Program Files/Git/bin/bash.exe"
+
 describe.skipIf(!packages || process.platform !== "win32")("the npm package on Windows", () => {
-  test("runs from Git Bash and under Node, but not from cmd or PowerShell", async () => {
+  /** a home and a registry; what runs in them finds the tools of `path` and Windows' own */
+  async function machine() {
     const root = await realpath(await tempDir("npm"))
     const registry = await startRegistry(packages!, join(root, "registry"))
     // names count in any case here, and the runner sets some of its own
-    const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^npm_config_/i.test(name)))
-    const env = { ...inherited, NPM_CONFIG_REGISTRY: registry.url, NPM_CONFIG_PREFIX: join(root, "npm"), NPM_CONFIG_CACHE: join(root, "cache") }
-    const run = async (cmd: string[]) => {
-      const child = Bun.spawn(cmd, { cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+    const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(npm_config_.*|path)$/i.test(name)))
+    const env = { ...inherited, NPM_CONFIG_REGISTRY: registry.url, NPM_CONFIG_PREFIX: join(root, "npm"), NPM_CONFIG_CACHE: join(root, "cache"), PNPM_HOME: join(root, "pnpm"), DENO_DIR: join(root, "deno"), NO_COLOR: "1" }
+    const run = async (cmd: string[], path: string[] = []) => {
+      const PATH = [...path, "C:\\Windows\\System32"].join(";")
+      const child = Bun.spawn([Bun.which(cmd[0]!, { PATH }) ?? cmd[0]!, ...cmd.slice(1)], { cwd: root, env: { ...env, PATH }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
       const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
       return { code, stdout: stdout.replaceAll("\r", ""), stderr: stderr.replaceAll("\r", "") }
     }
-    try {
-      const installed = await run([Bun.which("npm")!, "i", "-g", "kyora"])
-      expect(installed.code, installed.stdout + installed.stderr).toBe(0)
-      const prefix = join(root, "npm").replaceAll("\\", "/")
-      for (const cmd of [["C:/Program Files/Git/bin/bash.exe", `${prefix}/kyora`], ["C:/Program Files/Git/bin/bash.exe", `${prefix}/kyora-vms`], ["node", `${prefix}/node_modules/kyora/dist/kyora.js`]]) {
-        expect(await run([...cmd, "--version"])).toEqual({ code: 0, stdout: `${version}\n`, stderr: "" })
-        expect((await run([...cmd, "no-such"])).code).toBe(125)
+    const installed = async (dir: string) => new Set([...new Bun.Glob("**/@kyora-sh/cli-*/bin/*").scanSync({ cwd: join(root, dir), dot: true, followSymlinks: true })].map((file) => /cli-[a-z0-9]+-[a-z0-9]+/.exec(file)![0]))
+    const stop = async () => {
+      await registry.stop()
+      await removeTree(root)
+    }
+    return { root, run, installed, stop }
+  }
+  const works = { code: 0, stdout: `${version}\n`, stderr: "" }
+
+  for (const node of nodes) {
+    const arch = sh([join(node, "node.exe"), "-p", "process.arch"])
+
+    test(`npm of ${arch} Node.js: kyora runs from Git Bash and under every runtime, but not from cmd or PowerShell`, async () => {
+      const { root, run, installed, stop } = await machine()
+      try {
+        const install = await run(["npm", "i", "-g", "kyora"], [node])
+        expect(install.code, install.stdout + install.stderr).toBe(0)
+        expect(await installed("npm")).toEqual(new Set([`cli-win32-${arch}`]))
+        const prefix = join(root, "npm").replaceAll("\\", "/")
+        // no JavaScript runtime on PATH
+        expect(await run([BASH, `${prefix}/kyora`, "--version"])).toEqual(works)
+        expect((await run([BASH, `${prefix}/kyora`, "no-such"])).code).toBe(125)
+        for (const runtime of [...nodes, dirname(process.execPath)]) {
+          expect(await run([BASH, `${prefix}/kyora-vms`, "--version"], [runtime]), runtime).toEqual(works)
+          const program = runtime === dirname(process.execPath) ? process.execPath : join(runtime, "node.exe")
+          expect(await run([program, `${prefix}/node_modules/kyora/dist/kyora.js`, "--version"]), runtime).toEqual(works)
+          expect((await run([program, `${prefix}/node_modules/kyora/dist/kyora.js`, "no-such"])).code).toBe(125)
+        }
+        // npm's wrappers for these two start /bin/sh, so Windows is pointed to install.ps1
+        for (const cmd of [["cmd", "/c", join(root, "npm", "kyora.cmd")], [Bun.which("pwsh")!, "-NoProfile", "-File", join(root, "npm", "kyora.ps1")]]) {
+          const { stdout, stderr } = await run([...cmd, "--version"])
+          expect(stdout).toBe("")
+          expect(stderr).toMatch(/cannot find the path|\/bin\/sh/)
+        }
+      } finally {
+        await stop()
       }
-      // npm's wrappers for these two start /bin/sh, so Windows is pointed to install.ps1
-      for (const cmd of [["cmd", "/c", join(root, "npm", "kyora.cmd")], ["pwsh", "-NoProfile", "-File", join(root, "npm", "kyora.ps1")]]) {
-        const { stdout, stderr } = await run([...cmd, "--version"])
-        expect(stdout).toBe("")
-        expect(stderr).toMatch(/cannot find the path|\/bin\/sh/)
+    })
+
+    test.skipIf(!Bun.which("pnpm"))(`pnpm under ${arch} Node.js: kyora runs from Git Bash`, async () => {
+      const { root, run, installed, stop } = await machine()
+      try {
+        const install = await run(["pnpm", "add", "-g", "kyora"], [join(root, "pnpm"), node, dirname(Bun.which("pnpm")!)])
+        expect(install.code, install.stdout + install.stderr).toBe(0)
+        expect(await installed("pnpm")).toEqual(new Set([`cli-win32-${arch}`]))
+        for (const name of ["kyora", "kyora-vms"]) expect(await run([BASH, "-c", `${name} --version`], [join(root, "pnpm"), node])).toEqual(works)
+      } finally {
+        await stop()
+      }
+    })
+  }
+
+  test.skipIf(!Bun.which("deno"))("deno run runs it, from Git Bash or not", async () => {
+    const { run, stop } = await machine()
+    try {
+      const deno = [dirname(Bun.which("deno")!)]
+      for (const cmd of [["deno", "run", "-A", "--no-config", "npm:kyora", "--version"], [BASH, "-c", "deno run -A --no-config npm:kyora --version"]]) {
+        const { code, stdout, stderr } = await run(cmd, deno)
+        expect({ code, stdout }, stderr).toEqual({ code: 0, stdout: `${version}\n` })
       }
     } finally {
-      await registry.stop()
-      await rm(root, { recursive: true, force: true })
+      await stop()
     }
   })
 })

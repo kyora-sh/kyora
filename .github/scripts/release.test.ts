@@ -93,9 +93,9 @@ test("a tagged version counts as published while npm does not show it yet", () =
 })
 
 test("the CLI's packages publish platforms first, and a version from before the native CLI is left alone", () => {
-  const platforms = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "win32-x64"].map((platform) => `@kyora-sh/cli-${platform}`)
+  const platforms = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "win32-x64", "win32-arm64"].map((platform) => `@kyora-sh/cli-${platform}`)
   expect(cliPending({})).toEqual([...platforms, "kyora"])
-  expect(cliPending({ [platforms[0]!]: true, [platforms[3]!]: true })).toEqual([platforms[1]!, platforms[2]!, platforms[4]!, "kyora"])
+  expect(cliPending({ [platforms[0]!]: true, [platforms[3]!]: true })).toEqual([...platforms.filter((_, index) => index !== 0 && index !== 3), "kyora"])
   expect(cliPending({ ...Object.fromEntries(platforms.map((name) => [name, true])), kyora: true })).toEqual([])
   expect(cliPending({ kyora: true })).toBeUndefined()
   expect(cliTag("0.9.0")).toBe("cli-v0.9.0")

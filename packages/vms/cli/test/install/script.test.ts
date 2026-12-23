@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, parse, resolve } from "node:path"
+import { removeTree } from "../support/fake-vmd"
 import { sh, tempDir, write } from "../support/fixtures"
 
 setDefaultTimeout(60_000)
@@ -10,12 +11,18 @@ const WINDOWS = process.platform === "win32"
 /** the release's archives; elsewhere than on Windows a small script stands in for the binary without them */
 const archives = process.env.KYORA_TEST_ARCHIVES && resolve(process.env.KYORA_TEST_ARCHIVES)
 const native = join(import.meta.dir, "../../../native")
-const target = WINDOWS ? "x86_64-pc-windows-msvc" : `${process.arch === "arm64" ? "aarch64" : "x86_64"}-${process.platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}`
+const target = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-${WINDOWS ? "pc-windows-msvc" : process.platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}`
 const archive = `kyora-${target}.${WINDOWS ? "zip" : "tar.gz"}`
 const program = WINDOWS ? "kyora.exe" : "kyora"
 /** Path in PowerShell, PATH in Git Bash; a second one in other letters would win or lose by chance */
 const PATH = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
 const shells = (WINDOWS ? ["powershell", "pwsh"] : ["sh", "dash", "bash", "busybox"]).filter((shell) => Bun.which(shell))
+/** on an ARM machine Windows PowerShell also runs as a program of the other two kinds, which Windows tells of another machine */
+const EMULATED: Record<string, string[]> = {
+  "powershell for x64": ["cmd", "/c", "start", "/machine", "amd64", "/b", "/wait", "powershell"],
+  "powershell for x86": ["C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe"],
+}
+if (WINDOWS && process.arch === "arm64") shells.push(...Object.keys(EMULATED))
 
 let root: string
 let home: string
@@ -54,7 +61,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await server.stop(true)
-  await rm(root, { recursive: true, force: true })
+  await removeTree(root)
 })
 
 const dir = () => join(home, ".local", "bin")
@@ -68,7 +75,7 @@ const nothing = async () => {
 /** the script through a pipe, as its first line says to run it */
 async function install(env: Record<string, string> = {}, shell = shells[0]!, script?: string) {
   const text = script ?? (await Bun.file(join(native, WINDOWS ? "install.ps1" : "install.sh")).text())
-  const cmd = WINDOWS ? [shell, "-NoProfile", "-NonInteractive", "-Command", "[Console]::In.ReadToEnd() | Invoke-Expression"] : shell === "busybox" ? [shell, "sh"] : [shell]
+  const cmd = WINDOWS ? [...(EMULATED[shell] ?? [shell]), "-NoProfile", "-NonInteractive", "-Command", "[Console]::In.ReadToEnd() | Invoke-Expression"] : shell === "busybox" ? [shell, "sh"] : [shell]
   const base = WINDOWS ? { ...(process.env as Record<string, string>), USERPROFILE: home, TEMP: join(root, "tmp"), TMP: join(root, "tmp") } : { HOME: home, TMPDIR: join(root, "tmp"), PATH: "/usr/bin:/bin" }
   const child = Bun.spawn([Bun.which(cmd[0]!)!, ...cmd.slice(1)], { cwd: root, env: { ...base, KYORA_INSTALL_URL: server.url.origin, ...env }, stdin: Buffer.from(text), stdout: "pipe", stderr: "pipe" })
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
@@ -137,6 +144,15 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
     await nothing()
   })
 
+  test.skipIf(!WINDOWS)("a release from before this machine had a build says so, and the archive of another one is left alone", async () => {
+    sums = `${"0".repeat(64)}  kyora-riscv64-pc-windows-msvc.zip\n`
+    const { code, stderr } = await install()
+    expect(code).toBe(1)
+    expect(stderr.replace(/\s+/g, " ")).toContain(`kyora: kyora 2.10.0 has no build for Windows ${process.arch === "arm64" ? "ARM64" : "AMD64"}; nothing was installed`)
+    expect(requests).not.toContain(`/download/cli-v2.10.0/${archive}`)
+    await nothing()
+  })
+
   test("says so when no release holds the CLI, and when only another server is named", async () => {
     pages = [["@kyora-sh/sdk@100.0.0"]]
     const none = await install()
@@ -148,11 +164,18 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
     expect(await installed().exists()).toBe(false)
   })
 
-  test("a platform without a build is told so before anything is downloaded", async () => {
-    if (!WINDOWS) await write(root, "path/uname", "#!/bin/sh\necho Linux riscv64\n", 0o755)
-    const { code, stderr } = await install(WINDOWS ? { PROCESSOR_ARCHITECTURE: "ARM64", PROCESSOR_ARCHITEW6432: "ARM64" } : { PATH: `${join(root, "path")}:/usr/bin:/bin` })
+  test.each(WINDOWS ? ["Windows x86", "Windows ARM"] : ["Linux armv7l", "Linux i686", "Linux riscv64", "FreeBSD amd64"])("%s, which has no build, is named before anything is downloaded", async (platform) => {
+    if (!WINDOWS) await write(root, "path/uname", `#!/bin/sh\necho ${platform}\n`, 0o755)
+    const { code, stderr } = await install(WINDOWS ? { PROCESSOR_ARCHITECTURE: platform.split(" ")[1]!, PROCESSOR_ARCHITEW6432: "" } : { PATH: `${join(root, "path")}:/usr/bin:/bin` })
     expect(code).toBe(1)
-    expect(stderr.replace(/\s+/g, " ")).toContain(`kyora: there is no build for ${WINDOWS ? "Windows ARM64" : "Linux riscv64"}`)
+    expect(stderr.replace(/\s+/g, " ")).toContain(`kyora: there is no build for ${platform}`)
+    expect(requests).toEqual([])
+  })
+
+  test.skipIf(WINDOWS)("Git Bash is pointed to PowerShell", async () => {
+    await write(root, "path/uname", "#!/bin/sh\necho MINGW64_NT-10.0-26200-ARM64 x86_64\n", 0o755)
+    const { code, stderr } = await install({ PATH: `${join(root, "path")}:/usr/bin:/bin` })
+    expect({ code, stderr }).toEqual({ code: 1, stderr: "kyora: on Windows, run this in PowerShell: irm https://kyora.sh/install.ps1 | iex\n" })
     expect(requests).toEqual([])
   })
 })
