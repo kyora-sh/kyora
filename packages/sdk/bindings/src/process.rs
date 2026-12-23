@@ -12,7 +12,7 @@ mod generation {
     static GENERATION: AtomicU32 = AtomicU32::new(0);
     static WATCHED: AtomicBool = AtomicBool::new(false);
 
-    extern "C" fn forked() {
+    pub(super) extern "C" fn forked() {
         GENERATION.fetch_add(1, Relaxed);
     }
 
@@ -169,5 +169,28 @@ pub fn exit(limit: Duration) {
     if let Some(process) = PROCESS.get() {
         let settled = async { tokio::time::timeout(limit, process.cleanups.settled()).await };
         let _ = process.handle.block_on(settled);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_child_neither_uses_nor_drops_what_is_its_parents() {
+        let value = Arc::new(());
+        let [mut taken, dropped] = [0, 1].map(|_| Local::new(value.clone()));
+        let each = PerProcess::<u32>::new();
+        assert_eq!(each.get_or_try_init(|| Ok::<_, ()>(1)), Ok(&1));
+        assert!(taken.get().is_some());
+
+        generation::forked();
+        assert!(taken.get().is_none() && taken.take().is_none());
+        drop((taken, dropped));
+        assert_eq!(Arc::strong_count(&value), 3);
+        assert_eq!(each.get(), None);
+        assert_eq!(each.get_or_try_init(|| Ok::<_, ()>(2)), Ok(&2));
+        assert_eq!(each.get(), Some(&2));
     }
 }

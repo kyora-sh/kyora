@@ -1,6 +1,6 @@
 use crate::{
     Host, Message, Output, Placed, Problem, Reading, args,
-    host::{Ask, Line, Source, hidden},
+    host::{Ask, Line, Scope, Source, hidden},
     process::{Local, PerProcess, process},
 };
 use bytes::Bytes;
@@ -34,7 +34,7 @@ struct Settings {
 
 struct Connected {
     client: Client,
-    cleanups: Cleanups,
+    scope: Arc<Scope>,
 }
 
 /// A client's settings, and its connections in this process. A fork's child makes its own.
@@ -69,9 +69,16 @@ impl Session {
                 fetch: None,
                 limits: self.settings.config.limits(),
             };
+            let scope = Scope {
+                handle: process.handle.clone(),
+                cleanups: process.cleanups.under(),
+                running: Cleanups::default(),
+                closed: Default::default(),
+                patience: setup.limits.cleanup,
+            };
             Ok(Connected {
                 client: Client::with_setup(self.settings.config.client(), setup)?,
-                cleanups: process.cleanups.under(),
+                scope: Arc::new(scope),
             })
         })
     }
@@ -85,22 +92,34 @@ impl Session {
         given: Given,
         host: Arc<dyn Host>,
     ) -> Result<Call, Problem> {
-        let handle = &process()?.handle;
-        let connected = self.connected()?;
-        let cleanups = connected.cleanups.under();
-        let line = Line::new(host, cleanups.clone(), handle.clone());
+        let Connected { client, scope } = self.connected()?;
+        // before the look at `closed`: a `close` either waits for this call or keeps it from starting
+        let counted = scope.running.count();
+        if scope.closed.is_cancelled() {
+            return Err(Problem::internal("the session is closed"));
+        }
+        let line = Line::new(host, scope);
         let fetch = self.settings.config.fetch.then(|| line.fetch());
         let cancel = CancellationToken::new();
         let options: args::Options = args::read("options", &args)?;
         let work = Work {
-            client: connected.client.branch(fetch, cleanups),
+            client: client.branch(fetch, line.cleanups().clone()),
             line: line.clone(),
             args,
             call: options.call(cancel.clone()),
         };
         let work = work.start(method, given)?;
         let ending = line.clone();
-        handle.spawn(async move {
+        let released = scope.closed.child_token();
+        let release = released.clone();
+        scope.handle.spawn(async move {
+            let work = async {
+                tokio::select! {
+                    biased;
+                    ended = work => ended,
+                    _ = released.cancelled() => Err(ending.scope().cut("released")),
+                }
+            };
             // what the panic says could have a token in it
             let ended = AssertUnwindSafe(work).catch_unwind().await;
             let ended = ended.unwrap_or_else(|_| Err(Problem::internal("the native code failed")));
@@ -108,22 +127,42 @@ impl Session {
                 ending.owe_sources();
             }
             ending.host().post(Message::Ended(ended));
+            drop(counted);
         });
-        Ok(Call(Local::new(Started { cancel, line })))
+        Ok(Call(Local::new(Started {
+            cancel,
+            release,
+            line,
+        })))
     }
 
     /// Posts `Settled` once the cleanups that ended calls have left behind by now are through. Each
     /// has a limit of its own.
     pub fn settled(&self, host: Arc<dyn Host>) {
-        match (process(), self.connected.get()) {
-            (Ok(process), Some(connected)) => {
-                let cleanups = connected.cleanups.clone();
-                process.handle.spawn(async move {
-                    cleanups.settled().await;
-                    host.post(Message::Settled);
-                });
-            }
-            _ => host.post(Message::Settled),
+        let Some(Connected { scope, .. }) = self.connected.get() else {
+            return host.post(Message::Settled);
+        };
+        let cleanups = scope.cleanups.clone();
+        scope.handle.spawn(async move {
+            cleanups.settled().await;
+            host.post(Message::Settled);
+        });
+    }
+
+    /// Ends all calls that run like `release` and cuts the open streams, all with the reason "closed".
+    /// No call starts any more. Posts `Settled` once they have ended and their cleanups are through.
+    pub fn close(&self, host: Arc<dyn Host>) {
+        if let Some(Connected { scope, .. }) = self.connected.get() {
+            scope.closed.cancel();
+            let running = scope.running.clone();
+            let (cleanups, handle) = (scope.cleanups.clone(), &scope.handle);
+            handle.spawn(async move {
+                running.idle().await;
+                cleanups.settled().await;
+                host.post(Message::Settled);
+            });
+        } else {
+            host.post(Message::Settled);
         }
     }
 }
@@ -146,10 +185,11 @@ impl Settings {
 
 struct Started {
     cancel: CancellationToken,
+    release: tokio_util::sync::CancellationToken,
     line: Line,
 }
 
-/// A call that runs. Dropping it changes nothing.
+/// A handle on a call. Dropping it changes nothing: the call goes on and ends through `Ended`.
 pub struct Call(Local<Started>);
 
 impl Call {
@@ -158,6 +198,13 @@ impl Call {
     pub fn cancel(&self) {
         if let Some(started) = self.0.get() {
             started.cancel.cancel();
+        }
+    }
+    /// Ends the call at once if it has not ended, as cancelled with the reason "released". It takes back what it owns, but only
+    /// `cancel` stops a command. A stream that it has opened goes on.
+    pub fn release(&self) {
+        if let Some(started) = self.0.get() {
+            started.release.cancel();
         }
     }
     /// Posts `Settled` to the call's host once the cleanups of this call are through. Ask when it

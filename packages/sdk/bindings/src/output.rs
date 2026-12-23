@@ -49,7 +49,7 @@ impl Placed {
     }
     /// the sandbox as the server sent it, nothing once it is kept or released
     pub fn body(&self) -> Option<&Bytes> {
-        Some(&self.0.get()?.sandbox()?.body)
+        Some(&self.0.get()?.sandbox().body)
     }
     /// the caller has it now
     pub fn keep(&mut self) {
@@ -65,6 +65,8 @@ impl Placed {
 enum Chunks {
     Idle(BoxStream<'static, Result<Bytes, Problem>>),
     Reading,
+    /// closed before its end, which the next reader has to hear
+    Closed,
     Over,
 }
 
@@ -74,8 +76,8 @@ struct Open {
     line: Line,
 }
 
-/// A stream for the host, which asks for each chunk. It ends with the call that opened it: a cancel
-/// or the deadline of that call holds for it too.
+/// A stream for the host, which asks for each chunk. A cancel or the deadline of the call that opened
+/// it holds for it too, and it ends with its session.
 pub struct Reading(Local<Arc<Open>>);
 
 impl Reading {
@@ -83,11 +85,21 @@ impl Reading {
         chunks: impl Stream<Item = Result<Bytes, Problem>> + Send + 'static,
         line: &Line,
     ) -> Self {
-        Self(Local::new(Arc::new(Open {
+        let open = Arc::new(Open {
             chunks: Mutex::new(Chunks::Idle(chunks.boxed())),
-            closed: CancellationToken::new(),
+            closed: line.scope().closed.child_token(),
             line: line.clone(),
-        })))
+        });
+        let (closed, watched) = (open.closed.clone(), Arc::downgrade(&open));
+        let counted = line.scope().running.count();
+        line.scope().handle.spawn(async move {
+            closed.cancelled().await;
+            if let Some(open) = watched.upgrade() {
+                open.close();
+            }
+            drop(counted);
+        });
+        Self(Local::new(open))
     }
 
     /// The host gets one `Ended` with a chunk. One at a time.
@@ -96,11 +108,16 @@ impl Reading {
             return host.post(Message::Ended(Err(Problem::elsewhere())));
         };
         let chunks = std::mem::replace(&mut *open.lock(), Chunks::Reading);
-        let handle = open.line.handle().clone();
-        handle.spawn(async move { host.post(Message::Ended(open.read(chunks).await)) });
+        let scope = open.line.scope();
+        let (handle, counted) = (scope.handle.clone(), scope.running.count());
+        handle.spawn(async move {
+            host.post(Message::Ended(open.read(chunks).await));
+            drop(counted);
+        });
     }
 
-    /// Lets go of the connection. A `next` that still runs ends as cancelled.
+    /// Lets go of the connection. A `next` that runs, or the next one, ends as cancelled with the reason
+    /// "released".
     pub fn close(&self) {
         if let Some(open) = self.0.get() {
             open.close();
@@ -132,14 +149,17 @@ impl Open {
         let mut chunks = match chunks {
             Chunks::Idle(chunks) => chunks,
             Chunks::Reading => return Err(Problem::internal("the stream is being read already")),
-            Chunks::Over => {
+            ended @ (Chunks::Closed | Chunks::Over) => {
                 *self.lock() = Chunks::Over;
-                return Ok(Output::Chunk(None));
+                return match ended {
+                    Chunks::Closed => Err(self.line.scope().cut("released")),
+                    _ => Ok(Output::Chunk(None)),
+                };
             }
         };
         let next = tokio::select! {
             biased;
-            _ = self.closed.cancelled() => Some(Err(Problem::cancelled())),
+            _ = self.closed.cancelled() => Some(Err(self.line.scope().cut("released"))),
             next = chunks.next() => next,
         };
         let mut state = self.lock();
@@ -158,9 +178,9 @@ impl Open {
         self.closed.cancel();
         let mut state = self.lock();
         if let Chunks::Idle(chunks) = &mut *state {
-            let _runtime = self.line.handle().enter();
+            let _runtime = self.line.scope().handle.enter();
             let chunks = std::mem::replace(chunks, futures::stream::empty().boxed());
-            *state = Chunks::Over;
+            *state = Chunks::Closed;
             drop(state);
             drop(chunks);
             self.line.owe_sources();

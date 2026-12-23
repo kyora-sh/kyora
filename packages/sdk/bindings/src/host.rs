@@ -28,9 +28,6 @@ macro_rules! hidden {
 }
 pub(crate) use hidden;
 
-/// how long the end of a cancelled callback, or the close of a source, is waited for
-const CLEANUP: Duration = Duration::from_secs(5);
-
 /// The other language's side of a call. `post` is called on any thread and in order, and may
 /// neither wait nor fail: a message that nobody can take any more is dropped.
 pub trait Host: Send + Sync + 'static {
@@ -126,6 +123,29 @@ pub struct Request {
     pub body: Payload,
 }
 
+/// what the calls of a session have in common in one process
+pub(crate) struct Scope {
+    pub(crate) handle: Handle,
+    /// all that its ended calls have left behind
+    pub(crate) cleanups: Cleanups,
+    /// its calls and streams that have not ended
+    pub(crate) running: Cleanups,
+    /// the session is closed
+    pub(crate) closed: CancellationToken,
+    /// how long the end of a cancelled callback, or the close of a source, is waited for
+    pub(crate) patience: Duration,
+}
+
+impl Scope {
+    /// the end of a call or stream that was cut, by its session or for this reason
+    pub(crate) fn cut(&self, reason: &str) -> Problem {
+        Problem::cancelled(match self.closed.is_cancelled() {
+            true => "closed",
+            false => reason,
+        })
+    }
+}
+
 /// what a call says to its host
 #[derive(Clone)]
 pub(crate) struct Line(Arc<Inner>);
@@ -133,18 +153,18 @@ pub(crate) struct Line(Arc<Inner>);
 struct Inner {
     host: Arc<dyn Host>,
     cleanups: Cleanups,
-    handle: Handle,
+    scope: Arc<Scope>,
     next: AtomicU64,
     /// the sources that are not closed yet
     open: watch::Sender<usize>,
 }
 
 impl Line {
-    pub(crate) fn new(host: Arc<dyn Host>, cleanups: Cleanups, handle: Handle) -> Self {
+    pub(crate) fn new(host: Arc<dyn Host>, scope: &Arc<Scope>) -> Self {
         Self(Arc::new(Inner {
             host,
-            cleanups,
-            handle,
+            cleanups: scope.cleanups.under(),
+            scope: scope.clone(),
             next: AtomicU64::new(0),
             open: watch::Sender::new(0),
         }))
@@ -152,25 +172,27 @@ impl Line {
     pub(crate) fn host(&self) -> &Arc<dyn Host> {
         &self.0.host
     }
+    pub(crate) fn scope(&self) -> &Scope {
+        &self.0.scope
+    }
+    pub(crate) fn cleanups(&self) -> &Cleanups {
+        &self.0.cleanups
+    }
     /// posts `Settled` once nothing runs in the background for this call
     pub(crate) fn settled(&self, host: Arc<dyn Host>) {
         let cleanups = self.0.cleanups.clone();
-        self.0.handle.spawn(async move {
+        self.scope().handle.spawn(async move {
             cleanups.idle().await;
             host.post(Message::Settled);
         });
     }
-    pub(crate) fn handle(&self) -> &Handle {
-        &self.0.handle
-    }
-
     /// Goes on in the background and counts from now on, but only for so long: a callback that does
     /// not end holds up nobody, and what comes after it still comes.
     fn owe(&self, cleanup: impl Future<Output = ()> + Send + 'static) {
-        let counted = self.0.cleanups.count();
-        self.0.handle.spawn(async move {
+        let (counted, patience) = (self.0.cleanups.count(), self.scope().patience);
+        self.scope().handle.spawn(async move {
             let mut cleanup = std::pin::pin!(cleanup);
-            let late = tokio::time::timeout(CLEANUP, &mut cleanup).await.is_err();
+            let late = tokio::time::timeout(patience, &mut cleanup).await.is_err();
             drop(counted);
             if late {
                 cleanup.await;

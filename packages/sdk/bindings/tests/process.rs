@@ -1,0 +1,231 @@
+//! The end of a process and its forks. It runs with a proxy in its environment that nobody answers,
+//! which must not be used.
+
+use kyora_bindings::*;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, Sender, channel},
+    },
+    time::{Duration, Instant},
+};
+
+const PROXY: &str = "http://127.0.0.1:1";
+const LONG: Duration = Duration::from_secs(10);
+
+struct Inbox(Sender<Message>);
+impl Host for Inbox {
+    fn post(&self, message: Message) {
+        let _ = self.0.send(message);
+    }
+}
+
+fn inbox() -> (Arc<Inbox>, Receiver<Message>) {
+    let (sender, messages) = channel();
+    (Arc::new(Inbox(sender)), messages)
+}
+
+type Seen = Arc<Mutex<Vec<String>>>;
+
+/// answers what these tests ask for, and leaves commands, streams and the second create open
+fn serve(mut socket: TcpStream, seen: &Seen) {
+    let mut reader = BufReader::new(socket.try_clone().unwrap());
+    let (mut target, mut size) = (String::new(), 0);
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or_default() == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some(length) = line.to_lowercase().strip_prefix("content-length:") {
+            size = length.trim().parse().unwrap();
+        }
+        if target.is_empty() {
+            target = line.rsplit_once(' ').unwrap().0.into();
+        }
+    }
+    reader.read_exact(&mut vec![0; size]).unwrap();
+    let creates = {
+        let mut seen = seen.lock().unwrap();
+        seen.push(target.clone());
+        let creates = seen.iter().filter(|t| *t == "POST /v1/sandboxes");
+        creates.count()
+    };
+    let answer = |body: &str, length: usize| {
+        format!("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n{body}")
+    };
+    let answer = match target.as_str() {
+        "POST /v1/sandboxes" if creates == 1 => answer(r#"{"id":"s","status":"running"}"#, 29),
+        "POST /v1/sandboxes" => String::new(),
+        "POST /v1/sandboxes/s/exec" => {
+            let started = r#"{"type":"started","id":"e"}"#;
+            answer(
+                &format!("{started}\n{}\n", r#"{"type":"stdout","data":"a"}"#),
+                9999,
+            )
+        }
+        "GET /v1/storage/buckets/b/o/k" => answer("part", 9999),
+        _ => answer("{}", 2),
+    };
+    socket.write_all(answer.as_bytes()).unwrap();
+    if answer.is_empty() || answer.contains("9999") {
+        let _ = reader.read_to_end(&mut Vec::new());
+    }
+}
+
+fn server() -> (String, Seen) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Seen::default();
+    let all = seen.clone();
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let seen = all.clone();
+            std::thread::spawn(move || serve(socket.unwrap(), &seen));
+        }
+    });
+    (url, seen)
+}
+
+fn session(url: &str) -> Session {
+    let config = json!({"baseUrl": url, "userAgent": "test", "timeoutMs": 20000, "retry": false});
+    Session::new(config.to_string().as_bytes(), None).unwrap()
+}
+
+fn start(session: &Session, method: &str, args: Value) -> (Call, Receiver<Message>) {
+    let (host, messages) = inbox();
+    let args = args.to_string().into();
+    let call = session.start(method, args, Given::Nothing, host);
+    (call.unwrap(), messages)
+}
+
+fn ended(messages: &Receiver<Message>) -> Result<Output, Problem> {
+    match messages.recv_timeout(LONG).unwrap() {
+        Message::Ended(ended) => ended,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// a command that runs, and the question of its output, which nobody has answered
+fn command(session: &Session) -> (Call, Receiver<Message>, Reply) {
+    let run = json!({"key": "k", "body": {"cmd": ["true"], "key": "k", "resumable": true}});
+    let args = json!({"sandbox": "s", "run": run, "output": "taken"});
+    let (call, messages) = start(session, "exec", args);
+    match messages.recv_timeout(LONG).unwrap() {
+        Message::Ask { reply, .. } => (call, messages, reply),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn an_exit_sends_nothing_for_calls_that_run() {
+    let (url, seen) = server();
+    let session = session(&url);
+    let running = command(&session);
+    let begun = Instant::now();
+    exit(LONG);
+    assert!(begun.elapsed() < LONG / 2);
+    assert_eq!(*seen.lock().unwrap(), ["POST /v1/sandboxes/s/exec"]);
+
+    // what an ended call has left behind is waited for
+    let (_call, messages) = start(&session, "create", json!({"body": {}}));
+    drop(ended(&messages).unwrap());
+    exit(LONG);
+    let last = "DELETE /v1/sandboxes/s";
+    assert_eq!(seen.lock().unwrap().last().unwrap(), last);
+    drop(running);
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn a_forks_child_leaves_what_it_inherits_alone() {
+    let (url, seen) = server();
+    let session = session(&url);
+    let (created, messages) = start(&session, "create", json!({"body": {}}));
+    let Ok(Output::Sandbox(placed)) = ended(&messages) else {
+        panic!("no sandbox")
+    };
+    let object = json!({"operation": "getObject", "path": {"name": "b", "objectKey": "k"}});
+    let (opened, messages) = start(&session, "open", object);
+    let Ok(Output::Stream { body, .. }) = ended(&messages) else {
+        panic!("no stream")
+    };
+    let (running, output, reply) = command(&session);
+    let (creating, _ticket) = start(&session, "create", json!({"body": {}}));
+    let begun = Instant::now();
+    while seen.lock().unwrap().len() < 4 {
+        assert!(begun.elapsed() < LONG);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // the child has only this thread
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        let begun = Instant::now();
+        let (host, messages) = inbox();
+        body.next(host);
+        assert_eq!(ended(&messages).err().unwrap().kind(), "internal");
+        body.close();
+        running.cancel();
+        running.release();
+        reply.answer(Answer::Failed);
+        drop((created, placed, opened, body, running, creating));
+        exit(LONG);
+        let (_call, messages) = start(&session, "request", json!({"operation": "getMe"}));
+        assert!(matches!(
+            ended(&messages),
+            Ok(Output::Answer { status: 200, .. })
+        ));
+        drop(session);
+        exit(LONG);
+        assert!(begun.elapsed() < LONG / 2);
+        std::process::exit(0);
+    }
+    let (mut status, begun) = (-1, Instant::now());
+    while unsafe { libc::waitpid(child, &mut status, libc::WNOHANG) } == 0 {
+        if begun.elapsed() > 2 * LONG {
+            unsafe { libc::kill(child, libc::SIGKILL) };
+            panic!("the child never ended");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(status, 0);
+    let mut targets = seen.lock().unwrap().clone();
+    targets.sort();
+    let expected = [
+        "GET /v1/me",
+        "GET /v1/storage/buckets/b/o/k",
+        "POST /v1/sandboxes",
+        "POST /v1/sandboxes",
+        "POST /v1/sandboxes/s/exec",
+    ];
+    assert_eq!(targets, expected);
+
+    // all of it still works here
+    assert_eq!(placed.body().unwrap().len(), 29);
+    let (host, messages) = inbox();
+    body.next(host);
+    assert!(matches!(ended(&messages), Ok(Output::Chunk(Some(data))) if data == "part"));
+    reply.answer(Answer::Failed);
+    assert_eq!(ended(&output).err().unwrap().kind(), "failed");
+    drop(placed);
+    exit(LONG);
+    let last = "DELETE /v1/sandboxes/s";
+    assert_eq!(seen.lock().unwrap().last().unwrap(), last);
+}
+
+fn main() {
+    if std::env::var("HTTP_PROXY").as_deref() != Ok(PROXY) {
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY"] {
+            again.env(name, PROXY);
+        }
+        let status = again.env_remove("NO_PROXY").env_remove("no_proxy").status();
+        std::process::exit(status.unwrap().code().unwrap_or(1));
+    }
+    an_exit_sends_nothing_for_calls_that_run();
+    #[cfg(unix)]
+    a_forks_child_leaves_what_it_inherits_alone();
+    println!("2 passed");
+}

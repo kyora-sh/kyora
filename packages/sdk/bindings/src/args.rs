@@ -282,3 +282,49 @@ impl Config {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(json: &str) -> CallOptions {
+        let options: Options = read("options", json.as_bytes()).unwrap();
+        options.call(CancellationToken::new())
+    }
+
+    #[test]
+    fn null_is_no_limit_and_nothing_is_the_clients_own() {
+        assert_eq!(call("{}").timeout, None);
+        assert_eq!(call(r#"{"timeoutMs":null}"#).timeout, Some(Duration::MAX));
+        let short = Duration::from_micros(1500);
+        assert_eq!(call(r#"{"timeoutMs":1.5}"#).timeout, Some(short));
+        for ms in ["0", "-1"] {
+            let options = call(&format!(r#"{{"timeoutMs":{ms},"endsInMs":{ms}}}"#));
+            assert_eq!(options.timeout, Some(Duration::ZERO));
+            assert!(options.deadline.unwrap() <= Instant::now());
+        }
+        assert!(call(r#"{"endsInMs":1e300}"#).deadline.is_none());
+        assert!(call(r#"{"retry":null}"#).retry.is_none());
+        let once = call(r#"{"retry":false}"#).retry.unwrap();
+        assert_eq!(once.max_attempts, RetryOptions::DISABLED.max_attempts);
+        let some = call(r#"{"retry":{"maxDelayMs":7}}"#).retry.unwrap();
+        assert_eq!(some.max_delay, Some(Duration::from_millis(7)));
+        assert_eq!(some.max_attempts, None);
+    }
+
+    #[test]
+    fn a_sandbox_nobody_got_has_30_seconds_to_go() {
+        let config = r#"{"baseUrl":"","userAgent":"","timeoutMs":null,"limits":{"execIdleMs":1}}"#;
+        assert!(read::<Config>("config", config.as_bytes()).is_err());
+        let config: Config = read(
+            "config",
+            config.replace("execIdleMs", "cleanupMs").as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(config.client().timeout, Duration::MAX);
+        let limits = config.limits();
+        assert_eq!(limits.sandbox_delete, Duration::from_secs(30));
+        assert_eq!(limits.cleanup, Duration::from_millis(1));
+        assert_eq!(limits.exec_start, Limits::default().exec_start);
+    }
+}

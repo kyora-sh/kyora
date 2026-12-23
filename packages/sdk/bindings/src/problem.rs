@@ -31,12 +31,13 @@ impl Problem {
     pub(crate) fn elsewhere() -> Self {
         Self::internal("this belongs to the process that was forked")
     }
-    pub(crate) fn cancelled() -> Self {
+    /// `kind` is what ended it, apart from a cancel of the caller: "released" or "closed"
+    pub(crate) fn cancelled(kind: &str) -> Self {
         Self {
             data: json!({
                 "code": "cancelled", "class": "invalid", "status": 0, "retryable": false,
                 "retryAfterMs": null, "operation": null, "message": "call cancelled",
-                "reason": null,
+                "reason": {"kind": kind},
             }),
             body: None,
         }

@@ -35,7 +35,7 @@ workspace = true
 name = "bindings-conformance"
 path = "conformance/main.rs"
 
-# forks, so nothing else may run beside it
+# forks and ends, so nothing else may run beside it
 [[test]]
-name = "fork"
+name = "process"
 harness = false
