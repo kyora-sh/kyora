@@ -351,7 +351,7 @@ impl<'a> Sandboxes<'a> {
         seconds: Option<i64>,
         wait: &mut Wait<A>,
     ) -> Result<(A::Sandbox, bool)> {
-        let key = wait.call.key(wait.key.as_deref(), &Default::default())?;
+        let key = wait.call.key(wait.key.as_deref(), &body.headers)?;
         if let Some(key) = &key {
             wait.call
                 .headers
