@@ -1,11 +1,12 @@
 use crate::{
     CallOptions, Client, Detached, Error, Input, Result, RetryOptions,
+    error::{Break, Reason},
     http::{Cleanup, ResponseMode, fresh_key},
     wire::{ExecCancelResponse, ExecRequest},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::{Bytes, BytesMut};
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, TryStreamExt, stream::BoxStream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{pin::Pin, time::Duration};
@@ -48,6 +49,8 @@ pub struct ExecResult {
     pub truncated: Truncated,
     pub exec_id: Option<String>,
     pub key: Option<String>,
+    #[cfg(feature = "bindings")]
+    pub(crate) exit: Value,
 }
 
 #[non_exhaustive]
@@ -60,6 +63,41 @@ pub enum ExecEvent {
 pub type ExecStream = Pin<Box<dyn Stream<Item = Result<ExecEvent>> + Send>>;
 
 redacted_debug!(ExecEvent, ExecResult);
+
+/// what starts a command, always under a key
+pub(crate) enum Start {
+    Typed(ExecRequest),
+    #[cfg(feature = "bindings")]
+    Raw {
+        body: Bytes,
+        key: String,
+        stdin: usize,
+    },
+}
+
+impl Start {
+    fn key(&self) -> Option<&str> {
+        match self {
+            Self::Typed(request) => request.key.as_deref(),
+            #[cfg(feature = "bindings")]
+            Self::Raw { key, .. } => Some(key),
+        }
+    }
+    fn stdin(&self) -> usize {
+        match self {
+            Self::Typed(request) => request.stdin.as_ref().map_or(0, String::len),
+            #[cfg(feature = "bindings")]
+            Self::Raw { stdin, .. } => *stdin,
+        }
+    }
+    fn input(&self, input: Input) -> Result<Input> {
+        match self {
+            Self::Typed(request) => input.json(request),
+            #[cfg(feature = "bindings")]
+            Self::Raw { body, .. } => Ok(input.bytes(body.clone(), "application/json")),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Exec<'a>(&'a Client);
@@ -90,10 +128,12 @@ impl Exec<'_> {
         }
         request.key.get_or_insert_with(fresh_key);
         request.resumable = Some(true);
-        self.drive(sandbox, Some(request), None, options)
+        let events = self.drive(sandbox, Some(Start::Typed(request)), None, options, false);
+        Box::pin(events.map_ok(|(event, _)| event))
     }
     pub fn attach_stream(&self, sandbox: &str, id: &str, options: ExecOptions) -> ExecStream {
-        self.drive(sandbox, None, Some(id.into()), options)
+        let events = self.drive(sandbox, None, Some(id.into()), options, false);
+        Box::pin(events.map_ok(|(event, _)| event))
     }
     pub async fn run(
         &self,
@@ -122,20 +162,24 @@ impl Exec<'_> {
             .await
     }
 
-    fn drive(
+    /// With each event goes whether the next one is output that is there already: then nothing is waited
+    /// for, and only a cancel or the deadline comes before it. `untimed` takes an exit that does not say
+    /// how long the command ran.
+    pub(crate) fn drive(
         &self,
         sandbox: &str,
-        request: Option<ExecRequest>,
+        request: Option<Start>,
         exec_id: Option<String>,
         mut options: ExecOptions,
-    ) -> ExecStream {
+        untimed: bool,
+    ) -> BoxStream<'static, Result<(ExecEvent, bool)>> {
         let client = self.0.clone();
         let sandbox = sandbox.to_owned();
         options.call = options.call.bounded(crate::STREAM_TIMEOUT);
         let mut state = Command {
             result: ExecResult {
                 exec_id,
-                key: request.as_ref().and_then(|r| r.key.clone()),
+                key: request.as_ref().and_then(Start::key).map(str::to_owned),
                 ..Default::default()
             },
             offsets: options.from.unwrap_or_default(),
@@ -143,8 +187,10 @@ impl Exec<'_> {
             sandbox,
             request,
             options,
+            untimed,
             started: false,
             episode: None,
+            last: Break::Ended,
         };
         Box::pin(async_stream::try_stream! {
             let mut first = true;
@@ -153,6 +199,7 @@ impl Exec<'_> {
                 let response = match state.open(first, asked.take()).await {
                     Ok(response) => response,
                     Err(error) if state.recoverable(first, &error) => {
+                        state.last = error.refused_stream();
                         if error.retry_after_ms.is_some() {
                             asked = Some(error);
                         }
@@ -174,24 +221,35 @@ impl Exec<'_> {
                         state.options.call.guard(EXEC, next).await
                     };
                     let frame = match read {
-                        Ok(Some(v)) => v,
-                        Ok(None) => break,
+                        Ok(Ok(v)) => v,
+                        Ok(Err(broke)) => {
+                            state.last = broke;
+                            break;
+                        }
                         Err(err) => {
                             Err(state.failure(err).await)?
                         }
                     };
                     if frame["type"] == "detached" {
+                        let reason = frame["reason"].as_str();
+                        state.last = Break::LetGo(reason.map(|s| state.client.redact(s)));
                         break;
                     }
                     match state.handle(frame) {
-                        Err(e) if e.code == "bad_response" => break,
+                        Err(e) if e.code == "bad_response" => {
+                            state.last = Break::Garbled;
+                            break;
+                        }
                         Err(e) => Err(state.failure(e).await)?,
                         Ok(None) => continue,
                         Ok(Some(ExecEvent::Finished(result))) => {
-                            yield ExecEvent::Finished(result);
+                            yield (ExecEvent::Finished(result), false);
                             return;
                         }
-                        Ok(Some(event)) => yield event,
+                        Ok(Some(event)) => {
+                            let more = cfg!(feature = "bindings") && frames.more();
+                            yield (event, more);
+                        }
                     }
                 }
             }
@@ -215,12 +273,14 @@ struct Episode {
 struct Command {
     client: Client,
     sandbox: String,
-    request: Option<ExecRequest>,
+    request: Option<Start>,
     options: ExecOptions,
+    untimed: bool,
     result: ExecResult,
     offsets: Offsets,
     started: bool,
     episode: Option<Episode>,
+    last: Break,
 }
 
 impl Command {
@@ -272,11 +332,20 @@ impl Command {
             Cleanup::new(
                 async move { client.exec().cancel(&sandbox, &id, cleanup).await.map(drop) },
             )
+            .counted(&self.client)
             .finish(true, self.options.call.deadline)
             .await;
         }
         match err.code.as_str() {
-            "timeout" if err.status == 0 => self.detached(Error::timeout(EXEC)),
+            "timeout" if err.status == 0 => {
+                let ended = Error::timeout(EXEC);
+                #[cfg(feature = "bindings")]
+                let ended = match err.reason() {
+                    Some(reason) => ended.because(reason.clone()),
+                    None => ended,
+                };
+                self.detached(ended)
+            }
             "invalid_request" if err.status == 0 && !self.started => err,
             _ if err.detached.is_some() => err,
             _ if self.started
@@ -299,12 +368,13 @@ impl Command {
         };
         if !first {
             if self.result.exec_id.is_none() && self.started {
-                return Err(lost());
+                return Err(lost().because(Reason::NeverNamed(self.last.clone())));
             }
             let window = self
                 .options
                 .reattach_window
                 .unwrap_or(crate::REATTACH_WINDOW);
+            let late = |last: &Break| lost().because(Reason::NotAttached(last.clone(), window));
             let episode = self.episode.get_or_insert_with(|| Episode {
                 start: Instant::now(),
                 delay: self.client.limits.exec_delay,
@@ -316,21 +386,21 @@ impl Command {
                 delay = Duration::from_millis(ms);
                 if delay >= left.min(call.remaining()) || delay > self.client.retry_after_cap(&call)
                 {
-                    return Err(self.detached(err));
+                    return Err(self.detached(err.too_long()));
                 }
             }
             if left.is_zero() {
-                return Err(lost());
+                return Err(late(&self.last));
             }
             call.pause(EXEC, delay.min(left)).await?;
             episode.delay = (episode.delay * 2).min(Duration::from_secs(10));
             limit = limit.min(window.saturating_sub(episode.start.elapsed()));
             if limit.is_zero() {
-                return Err(lost());
+                return Err(late(&self.last));
             }
             call.retry = Some(RetryOptions::DISABLED);
-        } else if let Some(stdin) = self.request.as_ref().and_then(|r| r.stdin.as_ref()) {
-            limit += Duration::from_millis(stdin.len().div_ceil(16) as u64);
+        } else if let Some(request) = &self.request {
+            limit += Duration::from_millis(request.stdin().div_ceil(16) as u64);
         }
         let input = Input::id(&self.sandbox);
         let (op, input) = if let Some(id) = &self.result.exec_id {
@@ -340,7 +410,7 @@ impl Command {
                 input.path("execId", id.as_str()).query("from", from),
             )
         } else {
-            (EXEC, input.json(self.request.as_ref().ok_or_else(lost)?)?)
+            (EXEC, self.request.as_ref().ok_or_else(lost)?.input(input)?)
         };
         let mode = ResponseMode::Exec {
             until: Instant::now() + limit,
@@ -367,12 +437,12 @@ impl Command {
                 }
             }
             "stdout" | "stderr" => {
-                self.started = true;
                 let data = match v["b64"].as_str() {
                     Some(s) => STANDARD.decode(s).map_err(|_| Error::bad(EXEC, 200))?,
                     None => v["data"].as_str().unwrap_or_default().as_bytes().to_vec(),
                 };
                 if !data.is_empty() {
+                    self.started = true;
                     self.episode = None;
                 }
                 let (offset, captured, truncated) = if kind == "stdout" {
@@ -404,14 +474,15 @@ impl Command {
             }
             "gap" => {
                 let to = v["to"].as_u64().unwrap_or_default();
-                self.started = true;
                 self.episode = None;
                 match v["stream"].as_str() {
                     Some("stdout") if to > self.offsets.stdout => {
+                        self.started = true;
                         self.offsets.stdout = to;
                         result.truncated.stdout = true;
                     }
                     Some("stderr") if to > self.offsets.stderr => {
+                        self.started = true;
                         self.offsets.stderr = to;
                         result.truncated.stderr = true;
                     }
@@ -422,9 +493,11 @@ impl Command {
             "exit" => {
                 result.exit_code = v["code"].as_i64();
                 result.signal = v.get("signal").filter(|s| !s.is_null()).cloned();
-                result.duration_ms = v["durationMs"]
-                    .as_f64()
-                    .ok_or_else(|| Error::bad(EXEC, 200))?;
+                result.duration_ms = match v["durationMs"].as_f64() {
+                    Some(duration) => duration,
+                    None if self.untimed => 0.0,
+                    None => return Err(Error::bad(EXEC, 200)),
+                };
                 result.timed_out = v["timedOut"] == true;
                 result.truncated.stdout |= v["bytes"]["stdout"]
                     .as_u64()
@@ -432,17 +505,17 @@ impl Command {
                 result.truncated.stderr |= v["bytes"]["stderr"]
                     .as_u64()
                     .is_some_and(|n| n > self.offsets.stderr);
+                #[cfg(feature = "bindings")]
+                {
+                    result.exit = v;
+                }
                 return Ok(Some(ExecEvent::Finished(std::mem::take(result))));
             }
             "error" => {
-                return Err(Error::new(
-                    EXEC,
-                    "exec_error",
-                    0,
-                    &self
-                        .client
-                        .redact(v["message"].as_str().unwrap_or("command failed")),
-                ));
+                let message = v["message"].as_str().map(|s| self.client.redact(s));
+                let shown = message.as_deref().unwrap_or("command failed");
+                let error = Error::new(EXEC, "exec_error", 0, shown);
+                return Err(error.because(Reason::Exec(message)));
             }
             _ => {}
         }
@@ -482,6 +555,7 @@ impl Lines {
 struct Frames {
     response: reqwest::Response,
     lines: Lines,
+    ahead: Option<Value>,
     armed: bool,
     machine: Instant,
     handed: Option<Instant>,
@@ -494,6 +568,7 @@ impl Frames {
         Self {
             response,
             lines: Lines::default(),
+            ahead: None,
             armed,
             machine: Instant::now(),
             handed: None,
@@ -501,22 +576,39 @@ impl Frames {
             eof: false,
         }
     }
-    /// the next frame, or none once the stream broke; the time a caller holds a frame is not silence
-    async fn next(&mut self, idle: Duration) -> Result<Option<Value>> {
+    /// the next frame that is there already
+    fn here(&mut self) -> Result<Option<Value>> {
+        if let Some(frame) = self.ahead.take() {
+            return Ok(Some(frame));
+        }
+        while let Some(line) = self.lines.next()? {
+            if let Ok(frame @ Value::Object(_)) = serde_json::from_slice(&line) {
+                return Ok(Some(frame));
+            }
+        }
+        Ok(None)
+    }
+
+    /// whether the next frame is there already and is sound output
+    fn more(&mut self) -> bool {
+        self.ahead = self.here().unwrap_or_default();
+        self.ahead.as_ref().is_some_and(|frame| {
+            let data = frame["b64"].as_str();
+            matches!(frame["type"].as_str(), Some("stdout" | "stderr"))
+                && data.is_none_or(|data| STANDARD.decode(data).is_ok())
+        })
+    }
+
+    /// the next frame, or how the stream broke; the time a caller holds a frame is not silence
+    async fn next(&mut self, idle: Duration) -> Result<Result<Value, Break>> {
         if let Some(handed) = self.handed.take() {
             self.machine += handed.elapsed();
         }
         loop {
-            let Ok(line) = self.lines.next() else {
-                return Ok(None);
+            let Ok(frame) = self.here() else {
+                return Ok(Err(Break::Garbled));
             };
-            if let Some(line) = line {
-                let Ok(v) = serde_json::from_slice::<Value>(&line) else {
-                    continue;
-                };
-                if !v.is_object() {
-                    continue;
-                }
+            if let Some(v) = frame {
                 let kind = v["type"].as_str().unwrap_or_default();
                 self.armed |= matches!(kind, "started" | "attached" | "ping");
                 if kind == "ping" && v["from"] == "cloud" {
@@ -525,10 +617,10 @@ impl Frames {
                     self.machine = Instant::now()
                 }
                 self.handed = Some(Instant::now());
-                return Ok(Some(v));
+                return Ok(Ok(v));
             }
             if self.eof {
-                return Ok(None);
+                return Ok(Err(Break::Ended));
             }
             let chunk = if self.armed {
                 let left = if self.cloud {
@@ -537,7 +629,7 @@ impl Frames {
                     idle
                 };
                 if left.is_zero() {
-                    return Ok(None);
+                    return Ok(Err(Break::Silent(idle)));
                 }
                 timeout(left, self.response.chunk()).await.ok()
             } else {
@@ -551,10 +643,21 @@ impl Frames {
                 }
                 #[cfg(feature = "bindings")]
                 Some(Err(error)) if crate::bindings::failed(&error) => return Err(Error::failed()),
-                _ => return Ok(None),
+                Some(Err(error)) => return Ok(Err(Break::Lost(lost_words(&error)))),
+                Some(Ok(None)) => return Ok(Err(Break::Ended)),
+                None => return Ok(Err(Break::Silent(idle))),
             }
         }
     }
+}
+
+#[cfg_attr(not(feature = "bindings"), allow(unused_variables))]
+fn lost_words(error: &reqwest::Error) -> String {
+    #[cfg(feature = "bindings")]
+    if let crate::bindings::Broken::Lost(words) = crate::bindings::broken(error) {
+        return words;
+    }
+    String::new()
 }
 
 #[cfg(test)]

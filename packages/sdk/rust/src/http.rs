@@ -18,7 +18,7 @@ use std::{
     fmt::{self, Write},
     pin::Pin,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -88,6 +88,16 @@ pub enum Body {
 
 fn input_error() -> Error {
     Error::caller("failed to read input stream").because(Reason::Input)
+}
+
+/// what ends a call whose input stream failed with this
+#[cfg_attr(not(feature = "bindings"), allow(unused_variables))]
+fn input_failure(error: &Error) -> fn() -> Error {
+    #[cfg(feature = "bindings")]
+    if matches!(error.reason(), Some(Reason::Failed)) {
+        return Error::failed;
+    }
+    input_error
 }
 
 pub(crate) fn byte_stream<E>(
@@ -310,12 +320,6 @@ impl CallOptions {
         self.headers.clear();
         self
     }
-    pub(crate) fn cleanup() -> Self {
-        Self {
-            timeout: Some(Duration::from_secs(5)),
-            ..Self::default()
-        }
-    }
     pub(crate) fn key(&self, explicit: Option<&str>, input: &Headers) -> Result<Option<String>> {
         let key = header_key(input)?.or(header_key(&self.headers)?);
         let explicit = explicit.filter(|s| !s.is_empty());
@@ -339,11 +343,83 @@ fn header_key(headers: &Headers) -> Result<Option<&str>> {
     Ok(key)
 }
 
+/// what `Cleanups` has running, numbered as it comes
+#[cfg(feature = "bindings")]
+#[derive(Default)]
+struct Numbers {
+    next: u64,
+    running: std::collections::BTreeSet<u64>,
+    above: Option<Cleanups>,
+    held: Option<Counted>,
+}
+
+/// Counts the cleanups that go on after their call has ended. A count made `under` another one is
+/// one number there for as long as anything runs in it.
+#[cfg(feature = "bindings")]
+#[derive(Clone, Default)]
+pub struct Cleanups(tokio::sync::watch::Sender<Numbers>);
+
+#[cfg(feature = "bindings")]
+impl Cleanups {
+    pub fn under(&self) -> Self {
+        Self(tokio::sync::watch::Sender::new(Numbers {
+            above: Some(self.clone()),
+            ..Default::default()
+        }))
+    }
+    /// counts until the answer is dropped
+    pub fn count(&self) -> Counted {
+        let mut number = 0;
+        self.0.send_modify(|all| {
+            number = all.next;
+            all.next += 1;
+            if all.running.is_empty() {
+                all.held = all.above.as_ref().map(Self::count);
+            }
+            all.running.insert(number);
+        });
+        Counted(self.clone(), number)
+    }
+    /// waits for those that run now, not for the ones that come meanwhile
+    pub async fn settled(&self) {
+        let mut numbers = self.0.subscribe();
+        let end = numbers.borrow().next;
+        let settled = |all: &Numbers| all.running.first().is_none_or(|first| *first >= end);
+        let _ = numbers.wait_for(settled).await;
+    }
+    /// waits until nothing runs
+    pub async fn idle(&self) {
+        let _ = self
+            .0
+            .subscribe()
+            .wait_for(|all| all.running.is_empty())
+            .await;
+    }
+}
+
+#[cfg(feature = "bindings")]
+pub struct Counted(Cleanups, u64);
+#[cfg(feature = "bindings")]
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.0.send_modify(|all| {
+            all.running.remove(&self.1);
+            if all.running.is_empty() {
+                all.held = None;
+            }
+        });
+    }
+}
+#[cfg(feature = "bindings")]
+redacted_debug!(Cleanups, Counted);
+
 /// What a call owes when it ends early. One that is dropped outside of any runtime goes on in the one
 /// it was made in.
 pub(crate) struct Cleanup {
     action: Option<futures::future::BoxFuture<'static, Result<()>>>,
     runtime: Option<tokio::runtime::Handle>,
+    #[cfg(feature = "bindings")]
+    running: Cleanups,
 }
 
 impl Cleanup {
@@ -351,7 +427,22 @@ impl Cleanup {
         Self {
             action: Some(Box::pin(action)),
             runtime: tokio::runtime::Handle::try_current().ok(),
+            #[cfg(feature = "bindings")]
+            running: Cleanups::default(),
         }
+    }
+
+    /// `settled` of this client waits for it
+    #[cfg_attr(not(feature = "bindings"), allow(unused_mut, unused_variables))]
+    pub(crate) fn counted(mut self, client: &Client) -> Self {
+        #[cfg(feature = "bindings")]
+        self.running.clone_from(&client.running);
+        self
+    }
+
+    /// nothing is owed any more
+    pub(crate) fn disarm(mut self) {
+        self.action = None;
     }
 
     pub(crate) async fn finish(mut self, failed: bool, deadline: Option<Instant>) -> bool {
@@ -378,6 +469,14 @@ impl Drop for Cleanup {
     fn drop(&mut self) {
         let here = tokio::runtime::Handle::try_current().ok();
         if let (Some(action), Some(runtime)) = (self.action.take(), here.or(self.runtime.take())) {
+            #[cfg(feature = "bindings")]
+            let action = {
+                let counted = self.running.count();
+                async move {
+                    let _counted = counted;
+                    action.await
+                }
+            };
             runtime.spawn(action);
         }
     }
@@ -396,8 +495,10 @@ pub struct Limits {
     pub exec_delay: Duration,
     /// how long a refusal's body may take when the call has no deadline
     pub error_body: Duration,
-    /// how long cancelling an upload or a command may take
+    /// how long cancelling a ticket, an upload or a command may take
     pub cleanup: Duration,
+    /// how long deleting a sandbox nobody got may take
+    pub sandbox_delete: Duration,
     /// what an error shows instead of the token
     pub redacted: &'static str,
 }
@@ -410,6 +511,7 @@ impl Default for Limits {
             exec_delay: Duration::from_millis(250),
             error_body: Duration::from_secs(30),
             cleanup: Duration::from_secs(5),
+            sandbox_delete: Duration::from_secs(5),
             redacted: "[redacted]",
         }
     }
@@ -418,10 +520,14 @@ impl Default for Limits {
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
+    #[cfg(feature = "bindings")]
+    pub(crate) heads: Option<reqwest::Client>,
     pub(crate) config: ClientOptions,
     pub(crate) limits: Limits,
     #[cfg(feature = "bindings")]
     pub(crate) fetch: Option<crate::bindings::Fetch>,
+    #[cfg(feature = "bindings")]
+    pub(crate) running: Cleanups,
 }
 
 impl fmt::Debug for Client {
@@ -430,8 +536,10 @@ impl fmt::Debug for Client {
     }
 }
 
+/// not `now_v7`: a fork's child could inherit its lock while it is held
 pub(crate) fn fresh_key() -> String {
-    format!("sdk-{}", uuid::Uuid::now_v7())
+    let now = uuid::Timestamp::now(uuid::NoContext);
+    format!("sdk-{}", uuid::Uuid::new_v7(now))
 }
 
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -597,16 +705,25 @@ fn contains_encoded_token(value: &str, token: &str) -> bool {
     false
 }
 
+/// the client's own settings for redirects and retries come last, so no builder changes them
+pub(crate) fn sealed(http: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+    http.redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|_| Error::caller("cannot initialize HTTP client"))
+}
+
 impl Client {
     pub fn accepts_binary(id: &str) -> Result<bool> {
         Ok(operation(id)?.input == BodyKind::Binary)
     }
 
+    /// answers come as they were sent, also in an app that has reqwest's decoders on for something else
     pub fn new(config: ClientOptions) -> Result<Self> {
-        Self::build(config, reqwest::Client::builder())
+        let http = reqwest::Client::builder();
+        let http = http.no_gzip().no_deflate().no_brotli().no_zstd();
+        Self::build(config, http)
     }
-    /// the client's own settings for decoders, redirects and retries come last, so neither a builder nor the
-    /// features of the app's reqwest change them: answers come as they were sent
     pub(crate) fn build(mut config: ClientOptions, http: reqwest::ClientBuilder) -> Result<Self> {
         if config
             .token
@@ -625,21 +742,16 @@ impl Client {
         {
             return Err(Error::caller("invalid base URL"));
         }
-        let http = http
-            .no_gzip()
-            .no_deflate()
-            .no_brotli()
-            .no_zstd()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-            .map_err(|_| Error::caller("cannot initialize HTTP client"))?;
         Ok(Self {
-            http,
+            http: sealed(http)?,
             config,
             limits: Limits::default(),
             #[cfg(feature = "bindings")]
+            heads: None,
+            #[cfg(feature = "bindings")]
             fetch: None,
+            #[cfg(feature = "bindings")]
+            running: Cleanups::default(),
         })
     }
     pub(crate) fn redact(&self, value: &str) -> String {
@@ -680,7 +792,13 @@ impl Client {
         if let Some(fetch) = &self.fetch {
             return crate::bindings::fetch(self, fetch, op, request).await;
         }
-        let answer = self.http.execute(request).await;
+        let http = &self.http;
+        #[cfg(feature = "bindings")]
+        let http = match &self.heads {
+            Some(heads) if request.method() == reqwest::Method::HEAD => heads,
+            _ => http,
+        };
+        let answer = http.execute(request).await;
         answer.map_err(|e| Error::interrupted(op, &e, false))
     }
     pub(crate) async fn request<T, F, Fut>(
@@ -736,7 +854,7 @@ impl Client {
             .parse()
             .map_err(|_| Error::caller("invalid method"))?;
         let mut builder = self.http.request(method, url);
-        let mut keyed = op.keyed;
+        let mut keyed = op.keyed || matches!(mode, ResponseMode::Exec { .. });
         let mut input_failed = None;
         if let Some(body) = input.body {
             let content_type = input
@@ -753,9 +871,11 @@ impl Client {
                 }
                 Body::Bytes(data) => builder.body(data),
                 Body::Stream(stream) => {
-                    let failed = Arc::new(AtomicBool::new(false));
+                    let failed = Arc::new(OnceLock::new());
                     input_failed = Some(failed.clone());
-                    let stream = stream.inspect_err(move |_| failed.store(true, Ordering::Relaxed));
+                    let stream = stream.inspect_err(move |error| {
+                        let _ = failed.set(input_failure(error));
+                    });
                     builder.body(reqwest::Body::wrap_stream(stream))
                 }
             };
@@ -789,14 +909,8 @@ impl Client {
                         _ => send.await,
                     }
                     .map_err(|e| {
-                        if input_failed
-                            .as_ref()
-                            .is_some_and(|failed| failed.load(Ordering::Relaxed))
-                        {
-                            input_error()
-                        } else {
-                            e
-                        }
+                        let failure = input_failed.as_ref().and_then(|failed| failed.get());
+                        failure.map_or(e, |failure| failure())
                     })?;
                     let status = response.status();
                     if mode.accepts(status) {
