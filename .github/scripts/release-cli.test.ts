@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
-import { existsSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { platformPackages, tarballName } from "../../packages/vms/native/scripts/pack"
+import { installStandIns, onlyStandIns } from "./stand-ins"
 
 const { version } = await Bun.file(join(import.meta.dir, "../../packages/vms/cli/package.json")).json()
 const all = [...platformPackages, "kyora"]
@@ -60,26 +60,12 @@ const STAND_INS = { npm: NPM, gh: GH, git: GIT }
 
 const TOKEN = "made-up"
 
-/** throws unless npm, gh and git, looked up as the script looks them up, are the stand-ins, and no login is within its reach */
-async function onlyStandIns(env: Record<string, string>) {
-  for (const [name, text] of Object.entries(STAND_INS)) {
-    const found = Bun.which(name, { PATH: env.PATH })
-    if (!found || (await Bun.file(found).text()) !== text) throw new Error(`refusing to start: ${name} is ${found ?? "not there"}, not the stand-in`)
-  }
-  const { PATH: _path, HOME: home, STATE: _state, PUBLISHED_FROM: _from, KYORA_RELEASE_SHOWN_WAIT: _wait, NODE_AUTH_TOKEN: token, ...others } = env
-  const login = [...Object.keys(others), ...(token && token !== TOKEN ? ["NODE_AUTH_TOKEN"] : []), ...[".npmrc", ".config/gh", ".gitconfig", ".git-credentials", ".netrc"].filter((file) => existsSync(join(home!, file)))]
-  if (login.length) throw new Error(`refusing to start with ${login.join(", ")}`)
-}
-
 type Before = { published?: string[]; known?: string[]; held?: string[]; late?: string[]; tagged?: boolean; release?: "draft" | "published"; token?: string; from?: string; spoil?: (env: Record<string, string>) => unknown }
 
 async function publish(command: "cli-preflight" | "cli-publish", { published = [], known = ["kyora"], held = [], late = [], tagged, release, token = "", from = HEAD, spoil }: Before) {
   const root = await mkdtemp(join(tmpdir(), "kyora-release-cli-"))
   try {
-    for (const [name, text] of Object.entries(STAND_INS)) {
-      await Bun.write(join(root, "bin", name), text)
-      await chmod(join(root, "bin", name), 0o755)
-    }
+    await installStandIns(join(root, "bin"), STAND_INS)
     await mkdir(join(root, "npm"))
     for (const name of published) await Bun.write(join(root, "npm", `${flat(name)}@${version}`), "")
     for (const name of held) await Bun.write(join(root, "held", tarballName(name, version)), "")
@@ -91,7 +77,7 @@ async function publish(command: "cli-preflight" | "cli-publish", { published = [
     await mkdir(join(root, "tarballs"))
     const env: Record<string, string> = { PATH: join(root, "bin"), HOME: root, STATE: root, NODE_AUTH_TOKEN: token, PUBLISHED_FROM: from, KYORA_RELEASE_SHOWN_WAIT: "1" }
     await spoil?.(env)
-    await onlyStandIns(env)
+    await onlyStandIns(STAND_INS, env, ["STATE", "PUBLISHED_FROM", "KYORA_RELEASE_SHOWN_WAIT", ...(["", TOKEN].includes(env.NODE_AUTH_TOKEN!) ? ["NODE_AUTH_TOKEN"] : [])])
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "release.ts"), command, join(root, "dist"), join(root, "tarballs")], {
       env,
       stdout: "pipe",

@@ -4,6 +4,9 @@ name: Release
 # Once it merges (no changesets left), all preflights must pass before publishing. npm, crates.io,
 # PyPI and Maven publish from protected environments when KYORA_PUBLISH_NPM, KYORA_PUBLISH_CRATES,
 # KYORA_PUBLISH_PYPI and KYORA_PUBLISH_MAVEN respectively are "true". KYORA_PUBLISH_GO enables Go module tags when "true".
+# A Python version with a wheel per platform has them built before the preflights, which stop the release if one is missing.
+# In most releases pypi-wheels is skipped, and GitHub skips every later job in the chain with it unless the job's own if
+# says !cancelled(). So each of them says that, and asks for preflight's success itself.
 # The CLI (npm's kyora, its @kyora-sh/cli-* packages and the GitHub release cli-v<version> with the archives) publishes
 # when KYORA_PUBLISH_CLI is "true", and only from the push that merges the release pull request: to finish an interrupted
 # release, or one from before the variable was set, re-run that push's workflow.
@@ -45,9 +48,37 @@ jobs:
           pr-title: "chore: release"
           commit-message: "chore: release"
 
-  preflight:
+  # the commit to build the Python SDK's wheels from, empty when there are none to build
+  pypi-plan:
     needs: version
-    if: needs.version.outputs.pending == 'false'
+    if: needs.version.outputs.pending == 'false' && vars.KYORA_PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - id: plan
+        run: bun .github/scripts/release.ts pypi-plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  pypi-wheels:
+    needs: pypi-plan
+    if: needs.pypi-plan.outputs.commit != ''
+    uses: ./.github/workflows/python-wheels.yml
+    with:
+      release: true
+      ref: ${{ needs.pypi-plan.outputs.commit }}
+
+  preflight:
+    needs: [version, pypi-plan, pypi-wheels]
+    if: "!cancelled() && needs.version.result == 'success' && needs.version.outputs.pending == 'false'"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -97,6 +128,12 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
+      - if: needs.pypi-plan.outputs.commit != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: python-wheels-*
+          merge-multiple: true
+          path: dist/python-wheels
       - id: pypi
         if: vars.KYORA_PUBLISH_PYPI == 'true'
         run: bun .github/scripts/release.ts pypi-preflight
@@ -118,7 +155,9 @@ jobs:
 
   npm:
     needs: preflight
-    if: vars.KYORA_PUBLISH_NPM == 'true' && needs.preflight.outputs.npm != '0'
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      vars.KYORA_PUBLISH_NPM == 'true' && needs.preflight.outputs.npm != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: npm
@@ -147,14 +186,18 @@ jobs:
 
   cli-build:
     needs: preflight
-    if: vars.KYORA_PUBLISH_CLI == 'true' && needs.preflight.outputs.cli == '1'
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      vars.KYORA_PUBLISH_CLI == 'true' && needs.preflight.outputs.cli == '1'
     uses: ./.github/workflows/cli-build.yml
     with:
       release: true
 
   cli:
     needs: [preflight, cli-build]
-    if: vars.KYORA_PUBLISH_CLI == 'true' && needs.preflight.outputs.cli == '1'
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' && needs.cli-build.result == 'success' &&
+      vars.KYORA_PUBLISH_CLI == 'true' && needs.preflight.outputs.cli == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: npm
@@ -238,7 +281,7 @@ jobs:
       - run: bun .github/scripts/release.ts go-publish
 
   pypi:
-    needs: [preflight, npm]
+    needs: [pypi-plan, preflight, npm]
     # after npm, so a failed npm publish never leaves the Python SDK ahead of @kyora-sh/sdk
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
@@ -260,6 +303,12 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
+      - if: needs.pypi-plan.outputs.commit != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: python-wheels-*
+          merge-multiple: true
+          path: dist/python-wheels
       - id: build
         run: bun .github/scripts/release.ts pypi-build
         env:
