@@ -109,6 +109,7 @@ pub async fn shell(ctx: &Ctx) -> Result<i32> {
         &id,
         &Options {
             sandbox_name: sandbox["name"].as_str().map(str::to_owned),
+            fresh: false,
             session: session.to_owned(),
             control: !values.has("view"),
             window,
@@ -203,13 +204,14 @@ pub async fn attach(ctx: &Ctx) -> Result<i32> {
         ));
     }
     let sandbox = select(&ctx.api, input).await?;
-    enter(ctx, &sandbox, None).await
+    enter(ctx, &sandbox, false, None).await
 }
 
 /// the sandbox's main session
-async fn enter(ctx: &Ctx, sandbox: &Value, window: Option<Window>) -> Result<i32> {
+async fn enter(ctx: &Ctx, sandbox: &Value, fresh: bool, window: Option<Window>) -> Result<i32> {
     let options = Options {
         sandbox_name: Some(label_of(sandbox).to_owned()),
+        fresh,
         session: "main".into(),
         control: !ctx.values.has("view"),
         window,
@@ -330,7 +332,7 @@ pub async fn new(ctx: &Ctx) -> Result<i32> {
     };
     match window {
         Some(window) if !interactive => run(&ctx.api, &sandbox, window).await,
-        window => enter(ctx, &sandbox, window).await,
+        window => enter(ctx, &sandbox, true, window).await,
     }
 }
 

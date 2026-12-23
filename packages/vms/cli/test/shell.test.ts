@@ -196,6 +196,23 @@ print(json.dumps({"before": before, "raw": raw, "after": after, "code": os.waits
     }
   })
 
+  test("in a real pty: Ctrl-C while new opens its session says how to come back, and the sandbox stays", async () => {
+    if (!Bun.which("python3")) return
+    vmd = await startFakeVmd()
+    const asked = Promise.withResolvers<void>()
+    vmd.tty.handle = () => {
+      asked.resolve()
+      return new Promise<Response>(() => {})
+    }
+    const term = terminal(["new"], baseEnv(vmd.url))
+    await asked.promise
+    term.type("\x03")
+    expect(await term.done).toBe(130)
+    const [id] = vmd.sandboxes.keys()
+    expect(term.output).toContain(`back in: kyora vm attach ${id} · gone: kyora vm rm ${id}`)
+    expect(vmd.requests.filter((request) => request.startsWith("DELETE "))).toEqual([])
+  })
+
   test("in a real pty: shell, attach and new leave every mode of the terminal as they found it", async () => {
     if (!Bun.which("python3")) return
     vmd = await startFakePlatform({ ttyKeepaliveMs: 200 })

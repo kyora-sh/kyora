@@ -87,9 +87,10 @@ for (const args of [["create"], ["create", "--json", "--open"], ["new", "--", "e
     finish()
     interrupt()
     const result = await done
-    const [id] = server.sandboxes.keys()
-    expect(`${result.stdout}${result.stderr}`.match(/sb_\w+/)?.[0]).toBe(id)
-    expect(deletes(server)).toHaveLength(id ? 0 : 1)
+    const [kept] = server.sandboxes.values()
+    if (args[0] === "new") expect(result.stderr.match(/attach (\S+)/)?.[1]).toBe(kept?.name)
+    else expect(result.stdout.match(/sb_\w+/)?.[0]).toBe(kept?.id)
+    expect(deletes(server)).toHaveLength(kept ? 0 : 1)
   })
 }
 
