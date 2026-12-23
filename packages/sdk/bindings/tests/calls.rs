@@ -873,6 +873,29 @@ fn a_compressed_answer_comes_decoded_and_never_short() {
 }
 
 #[test]
+fn an_answer_without_a_body_has_nothing_to_decode() {
+    for (operation, length) in [("headObject", "5"), ("getObject", "0")] {
+        let (test, served) = direct();
+        let object = json!({"operation": operation, "path": {"name": "b", "objectKey": "k"}});
+        let _call = test.start("request", object, Given::Nothing);
+        let (head, mut socket) = served.recv().unwrap();
+        let sent = format!("content-length: {length}\r\n\r\n");
+        let sent = answer_head("gzip").replace("\r\n\r\n", &format!("\r\n{sent}"));
+        socket.write_all(sent.as_bytes()).unwrap();
+        let Ok(Output::Answer { headers, body, .. }) = test.ended() else {
+            panic!("{operation}")
+        };
+        assert!(body.is_empty());
+        if operation == "headObject" {
+            assert_eq!(headers["content-length"], length);
+            assert_eq!(headers["content-encoding"], "gzip");
+            let asks = |line: &String| line.to_lowercase().starts_with("accept-encoding");
+            assert!(!head.iter().any(asks), "{head:?}");
+        }
+    }
+}
+
+#[test]
 fn a_proxy_that_was_given_is_used() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy = format!("http://u:p@{}", listener.local_addr().unwrap());

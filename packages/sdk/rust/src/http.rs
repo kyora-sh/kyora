@@ -519,6 +519,8 @@ impl Default for Limits {
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
+    #[cfg(feature = "bindings")]
+    pub(crate) heads: Option<reqwest::Client>,
     pub(crate) config: ClientOptions,
     pub(crate) limits: Limits,
     #[cfg(feature = "bindings")]
@@ -702,6 +704,14 @@ fn contains_encoded_token(value: &str, token: &str) -> bool {
     false
 }
 
+/// the client's own settings for redirects and retries come last, so no builder changes them
+pub(crate) fn sealed(http: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+    http.redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|_| Error::caller("cannot initialize HTTP client"))
+}
+
 impl Client {
     pub fn accepts_binary(id: &str) -> Result<bool> {
         Ok(operation(id)?.input == BodyKind::Binary)
@@ -710,7 +720,6 @@ impl Client {
     pub fn new(config: ClientOptions) -> Result<Self> {
         Self::build(config, reqwest::Client::builder())
     }
-    /// the client's own settings for redirects and retries come last, so no builder changes them
     pub(crate) fn build(mut config: ClientOptions, http: reqwest::ClientBuilder) -> Result<Self> {
         if config
             .token
@@ -729,15 +738,12 @@ impl Client {
         {
             return Err(Error::caller("invalid base URL"));
         }
-        let http = http
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-            .map_err(|_| Error::caller("cannot initialize HTTP client"))?;
         Ok(Self {
-            http,
+            http: sealed(http)?,
             config,
             limits: Limits::default(),
+            #[cfg(feature = "bindings")]
+            heads: None,
             #[cfg(feature = "bindings")]
             fetch: None,
             #[cfg(feature = "bindings")]
@@ -782,7 +788,13 @@ impl Client {
         if let Some(fetch) = &self.fetch {
             return crate::bindings::fetch(self, fetch, op, request).await;
         }
-        let answer = self.http.execute(request).await;
+        let http = &self.http;
+        #[cfg(feature = "bindings")]
+        let http = match &self.heads {
+            Some(heads) if request.method() == reqwest::Method::HEAD => heads,
+            _ => http,
+        };
+        let answer = http.execute(request).await;
         answer.map_err(|e| Error::interrupted(op, &e, false))
     }
     pub(crate) async fn request<T, F, Fut>(

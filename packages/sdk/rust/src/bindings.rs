@@ -11,7 +11,7 @@ use crate::{
     ByteStream, CallOptions, CancellationToken, Client, ClientOptions, Error, ExecEvent,
     ExecOptions, Input, POLL_TIMEOUT, Result, STREAM_TIMEOUT, Truncated, Upload, UploadOptions,
     exec::Start,
-    http::{BodyKind, Cleanup, ResponseMode, operation, read},
+    http::{BodyKind, Cleanup, ResponseMode, operation, read, sealed},
     sandbox::{Audience, CREATE, Model, Place, Wait, look},
 };
 use bytes::Bytes;
@@ -75,6 +75,9 @@ pub type Fetch =
 pub struct Setup {
     /// proxies and certificates
     pub http: reqwest::ClientBuilder,
+    /// Sends the HEAD requests instead of `http`. A client that decodes answers takes the length and
+    /// the encoding out of their headers, and a HEAD is asked for just these.
+    pub heads: Option<reqwest::ClientBuilder>,
     /// sends the requests instead of `http`
     pub fetch: Option<Fetch>,
     pub limits: Limits,
@@ -358,6 +361,7 @@ pub struct Bindings<'a>(&'a Client);
 impl Client {
     pub fn with_setup(config: ClientOptions, setup: Setup) -> Result<Self> {
         let mut client = Self::build(config, setup.http)?;
+        client.heads = setup.heads.map(sealed).transpose()?;
         client.fetch = setup.fetch;
         client.limits = setup.limits;
         Ok(client)
