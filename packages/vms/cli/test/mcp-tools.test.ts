@@ -211,7 +211,7 @@ test("a create still unanswered when stdin ends: its VM is destroyed before the 
 })
 
 test("a queued create that cannot be cancelled when stdin ends: the server's stderr has the warning", async () => {
-  const slow = await startFakePlatform({ queueAhead: 1000, intercept: (route) => route.startsWith("DELETE /v1/queue/") ? Response.json({ error: "unavailable" }, { status: 503 }) : null })
+  const slow = await startFakePlatform({ queueAhead: 1000, queuePollMs: 200, intercept: (route) => route.startsWith("DELETE /v1/queue/") ? Response.json({ error: "unavailable" }, { status: 503 }) : null })
   try {
     const proc = serve(slow.url)
     const errors = new Response(proc.stderr).text()
@@ -222,6 +222,7 @@ test("a queued create that cannot be cancelled when stdin ends: the server's std
     expect(JSON.parse(await new Response(proc.stdout).text())).toMatchObject({ id: 1, result: { isError: true } })
     expect(await proc.exited).toBe(0)
     expect((await errors).match(/WARNING: .*/g)).toEqual([expect.stringMatching(/taking the create out of the queue failed \(.*unavailable.*\).*`kyora vm ls`/)])
+    expect(await errors).not.toContain("no capacity")
   } finally {
     await slow.stop()
   }

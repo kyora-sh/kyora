@@ -383,6 +383,7 @@ impl Api {
         let Err(error) = self
             .request("cancel the queued create", Method::DELETE, path)
             .timeout(SHORT)
+            .no_hint()
             .send()
             .await
         else {
