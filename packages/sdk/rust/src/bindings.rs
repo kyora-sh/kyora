@@ -4,12 +4,15 @@
 pub use crate::{error::Reason, http::Limits};
 
 use crate::{
-    CallOptions, Client, ClientOptions, Error, Input, Result, STREAM_TIMEOUT,
+    CallOptions, Client, ClientOptions, Error, ExecEvent, ExecOptions, Input, Result,
+    STREAM_TIMEOUT, Truncated,
+    exec::Start,
     http::{BodyKind, ResponseMode, operation, read},
 };
 use bytes::Bytes;
-use futures::{TryStreamExt, future::BoxFuture, stream::BoxStream};
+use futures::{StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream};
 use reqwest::{StatusCode, header::HeaderMap};
+use serde_json::Value;
 use std::{error::Error as _, fmt, sync::Arc};
 
 /// The caller's own code failed. That ends the call and nothing is tried again. The caller keeps
@@ -63,7 +66,46 @@ pub struct Reply {
     pub body: Bytes,
 }
 
-redacted_debug!(Fetched, Setup, Reply);
+pub enum Command {
+    /// a request as the caller wrote it, resumable and with this key in it
+    Run {
+        body: Bytes,
+        key: String,
+        /// the bytes of its stdin, which give the first line more time
+        stdin: usize,
+    },
+    /// a command that was started before, by its id
+    Attach(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stdio {
+    Stdout,
+    Stderr,
+}
+
+/// Gets each chunk of output. Nothing more is read before it is done; one that is dropped was
+/// cancelled or is past the deadline.
+pub type Write<'a> =
+    Box<dyn FnMut(Stdio, Vec<u8>) -> BoxFuture<'static, Result<(), Failed>> + Send + 'a>;
+
+pub struct Output<'a> {
+    pub write: Write<'a>,
+    /// an error's offsets leave out the chunk that `write` was not done with
+    pub queued: bool,
+}
+
+pub struct Exited {
+    /// the exit frame as the server sent it
+    pub exit: Value,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub truncated: Truncated,
+    pub exec_id: Option<String>,
+    pub key: Option<String>,
+}
+
+redacted_debug!(Fetched, Setup, Reply, Command, Output<'_>, Exited);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Bindings<'a>(&'a Client);
@@ -105,6 +147,60 @@ impl Bindings<'_> {
     /// a delete, false when nothing was there
     pub async fn deleted(self, id: &str, input: Input, options: CallOptions) -> Result<bool> {
         self.0.deleted(id, input, options).await
+    }
+    /// Runs or attaches to a command. An output that fails ends the call and leaves the command
+    /// running.
+    pub async fn exec(
+        self,
+        sandbox: &str,
+        command: Command,
+        mut options: ExecOptions,
+        mut output: Option<Output<'_>>,
+    ) -> Result<Exited> {
+        options.call = options.call.bounded(STREAM_TIMEOUT);
+        let call = options.call.clone();
+        let (start, id) = match command {
+            Command::Run { body, key, stdin } => (Some(Start::Raw { body, key, stdin }), None),
+            Command::Attach(id) => (None, Some(id)),
+        };
+        let mut events = self.0.exec().drive(sandbox, start, id, options, true);
+        let mut untaken = None;
+        while let Some(event) = events.next().await {
+            let (stdio, data) = match event {
+                Ok(ExecEvent::Stdout(data)) => (Stdio::Stdout, data),
+                Ok(ExecEvent::Stderr(data)) => (Stdio::Stderr, data),
+                Ok(ExecEvent::Finished(result)) => {
+                    return Ok(Exited {
+                        exit: result.exit,
+                        stdout: result.stdout,
+                        stderr: result.stderr,
+                        truncated: result.truncated,
+                        exec_id: result.exec_id,
+                        key: result.key,
+                    });
+                }
+                Err(mut error) => {
+                    if let (Some((stdio, size)), Some(detached)) = (untaken, &mut error.detached) {
+                        match stdio {
+                            Stdio::Stdout => detached.offsets.stdout -= size,
+                            Stdio::Stderr => detached.offsets.stderr -= size,
+                        }
+                    }
+                    return Err(error);
+                }
+            };
+            let Some(output) = &mut output else { continue };
+            let size = data.len() as u64;
+            let write = (output.write)(stdio, data);
+            let write = async { write.await.map_err(|Failed| Error::failed()) };
+            match call.race("execCommand", write).await {
+                Ok(()) => {}
+                Err(error) if error.reason() == Some(&Reason::Failed) => return Err(error),
+                // the next event is the same cancel or deadline, with its cleanup and the offsets
+                Err(_) => untaken = output.queued.then_some((stdio, size)),
+            }
+        }
+        Err(Error::bad("execCommand", 0))
     }
 }
 

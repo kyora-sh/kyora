@@ -717,7 +717,7 @@ impl Client {
             .parse()
             .map_err(|_| Error::caller("invalid method"))?;
         let mut builder = self.http.request(method, url);
-        let mut keyed = op.keyed;
+        let mut keyed = op.keyed || matches!(mode, ResponseMode::Exec { .. });
         let mut input_failed = None;
         if let Some(body) = input.body {
             let content_type = input

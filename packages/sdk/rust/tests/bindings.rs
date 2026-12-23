@@ -1,7 +1,7 @@
 #![cfg(feature = "bindings")]
 
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use kyora::{bindings::*, wire::ExecRequest, *};
 use serde_json::{Value, json};
 use std::{
@@ -685,4 +685,122 @@ async fn a_limit_as_large_as_it_gets_sends_an_upload_whole() {
     let upload = files.upload_tar("s", "tar", Default::default());
     upload.await.unwrap();
     assert_eq!(sent.lock().unwrap()[0].1, b"tar");
+}
+
+fn output(name: &str, data: &str) -> Vec<u8> {
+    format!("{}\n", json!({"type":name,"data":data})).into()
+}
+
+fn exited() -> Vec<u8> {
+    b"{\"type\":\"exit\",\"code\":0,\"signal\":null}\n".to_vec()
+}
+
+fn run(body: &str) -> Command {
+    Command::Run {
+        body: body.to_owned().into(),
+        key: "k".into(),
+        stdin: 0,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_raw_exec_repeats_its_body_and_hands_the_exit_out_as_it_came() {
+    let body = r#"{"z":1,"key":"k","resumable":true,"a":123456789012345678901234567890}"#;
+    let frames = vec![Ok(started()), Ok(output("stdout", "hi")), Ok(exited())];
+    let (kyora, sent) = client(vec![Err(lost("reset")), answer(200, frames)]);
+    let bindings = kyora.bindings();
+    let done = bindings.exec("s", run(body), Default::default(), None);
+    let done = done.await.unwrap();
+    assert_eq!(done.exit, json!({"type":"exit","code":0,"signal":null}));
+    assert_eq!(
+        (&done.stdout[..], done.key.as_deref()),
+        (&b"hi"[..], Some("k"))
+    );
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|(_, sent)| sent == body.as_bytes()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn output_is_waited_for_in_order_and_its_failure_leaves_the_command_running() {
+    let frames = || {
+        let output = [output("stdout", "a"), output("stderr", "b"), exited()];
+        let frames = [started()].into_iter().chain(output);
+        vec![answer(200, frames.map(Ok).collect())]
+    };
+    for fails in [false, true] {
+        let (kyora, sent) = client(frames());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let seen = log.clone();
+        let output = Output {
+            write: Box::new(move |stdio, data| {
+                let log = seen.clone();
+                Box::pin(async move {
+                    log.lock().unwrap().push((stdio, data.clone(), "begun"));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    log.lock().unwrap().push((stdio, data, "done"));
+                    if fails { Err(Failed) } else { Ok(()) }
+                })
+            }),
+            queued: false,
+        };
+        let bindings = kyora.bindings();
+        let result = bindings.exec("s", run("{}"), Default::default(), Some(output));
+        let result = result.await;
+        let mut expected = vec![
+            (Stdio::Stdout, b"a".to_vec(), "begun"),
+            (Stdio::Stdout, b"a".to_vec(), "done"),
+            (Stdio::Stderr, b"b".to_vec(), "begun"),
+            (Stdio::Stderr, b"b".to_vec(), "done"),
+        ];
+        if fails {
+            expected.truncate(2);
+            assert_eq!(result.err().unwrap().reason(), Some(&Reason::Failed));
+        } else {
+            assert!(result.is_ok());
+        }
+        assert_eq!(*log.lock().unwrap(), expected);
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_or_the_deadline_ends_an_output_that_waits() {
+    for (cancelled, queued) in [(true, true), (true, false), (false, true), (false, false)] {
+        let frames = vec![Ok(started()), Ok(output("stdout", "abc")), Ok(exited())];
+        let (kyora, sent) = client(vec![
+            answer(200, frames),
+            json_answer(200, json!({"cancelled":true})),
+        ]);
+        let cancel = CancellationToken::new();
+        let options = ExecOptions {
+            call: CallOptions {
+                timeout: (!cancelled).then_some(Duration::from_secs(1)),
+                cancel: cancel.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let output = Output {
+            write: Box::new(move |_, _| {
+                if cancelled {
+                    cancel.cancel();
+                }
+                std::future::pending().boxed()
+            }),
+            queued,
+        };
+        let bindings = kyora.bindings();
+        let result = bindings.exec("s", run("{}"), options, Some(output)).await;
+        let error = result.err().unwrap();
+        assert_eq!(error.code, if cancelled { "cancelled" } else { "timeout" });
+        let detached = error.detached.unwrap();
+        assert_eq!(detached.exec_id.as_deref(), Some("e"));
+        assert_eq!(detached.offsets.stdout, if queued { 0 } else { 3 });
+        let sent = targets(&sent);
+        let stopped = sent
+            .iter()
+            .any(|t| t == "POST /v1/sandboxes/s/execs/e/cancel");
+        assert_eq!(stopped, cancelled, "{sent:?}");
+    }
 }

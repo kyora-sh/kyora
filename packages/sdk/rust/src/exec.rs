@@ -48,6 +48,8 @@ pub struct ExecResult {
     pub truncated: Truncated,
     pub exec_id: Option<String>,
     pub key: Option<String>,
+    #[cfg(feature = "bindings")]
+    pub(crate) exit: Value,
 }
 
 #[non_exhaustive]
@@ -60,6 +62,41 @@ pub enum ExecEvent {
 pub type ExecStream = Pin<Box<dyn Stream<Item = Result<ExecEvent>> + Send>>;
 
 redacted_debug!(ExecEvent, ExecResult);
+
+/// what starts a command, always under a key
+pub(crate) enum Start {
+    Typed(ExecRequest),
+    #[cfg(feature = "bindings")]
+    Raw {
+        body: Bytes,
+        key: String,
+        stdin: usize,
+    },
+}
+
+impl Start {
+    fn key(&self) -> Option<&str> {
+        match self {
+            Self::Typed(request) => request.key.as_deref(),
+            #[cfg(feature = "bindings")]
+            Self::Raw { key, .. } => Some(key),
+        }
+    }
+    fn stdin(&self) -> usize {
+        match self {
+            Self::Typed(request) => request.stdin.as_ref().map_or(0, String::len),
+            #[cfg(feature = "bindings")]
+            Self::Raw { stdin, .. } => *stdin,
+        }
+    }
+    fn input(&self, input: Input) -> Result<Input> {
+        match self {
+            Self::Typed(request) => input.json(request),
+            #[cfg(feature = "bindings")]
+            Self::Raw { body, .. } => Ok(input.bytes(body.clone(), "application/json")),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Exec<'a>(&'a Client);
@@ -90,10 +127,10 @@ impl Exec<'_> {
         }
         request.key.get_or_insert_with(fresh_key);
         request.resumable = Some(true);
-        self.drive(sandbox, Some(request), None, options)
+        self.drive(sandbox, Some(Start::Typed(request)), None, options, false)
     }
     pub fn attach_stream(&self, sandbox: &str, id: &str, options: ExecOptions) -> ExecStream {
-        self.drive(sandbox, None, Some(id.into()), options)
+        self.drive(sandbox, None, Some(id.into()), options, false)
     }
     pub async fn run(
         &self,
@@ -122,12 +159,14 @@ impl Exec<'_> {
             .await
     }
 
-    fn drive(
+    /// `untimed` takes an exit that does not say how long the command ran
+    pub(crate) fn drive(
         &self,
         sandbox: &str,
-        request: Option<ExecRequest>,
+        request: Option<Start>,
         exec_id: Option<String>,
         mut options: ExecOptions,
+        untimed: bool,
     ) -> ExecStream {
         let client = self.0.clone();
         let sandbox = sandbox.to_owned();
@@ -135,7 +174,7 @@ impl Exec<'_> {
         let mut state = Command {
             result: ExecResult {
                 exec_id,
-                key: request.as_ref().and_then(|r| r.key.clone()),
+                key: request.as_ref().and_then(Start::key).map(str::to_owned),
                 ..Default::default()
             },
             offsets: options.from.unwrap_or_default(),
@@ -143,6 +182,7 @@ impl Exec<'_> {
             sandbox,
             request,
             options,
+            untimed,
             started: false,
             episode: None,
         };
@@ -215,8 +255,9 @@ struct Episode {
 struct Command {
     client: Client,
     sandbox: String,
-    request: Option<ExecRequest>,
+    request: Option<Start>,
     options: ExecOptions,
+    untimed: bool,
     result: ExecResult,
     offsets: Offsets,
     started: bool,
@@ -329,8 +370,8 @@ impl Command {
                 return Err(lost());
             }
             call.retry = Some(RetryOptions::DISABLED);
-        } else if let Some(stdin) = self.request.as_ref().and_then(|r| r.stdin.as_ref()) {
-            limit += Duration::from_millis(stdin.len().div_ceil(16) as u64);
+        } else if let Some(request) = &self.request {
+            limit += Duration::from_millis(request.stdin().div_ceil(16) as u64);
         }
         let input = Input::id(&self.sandbox);
         let (op, input) = if let Some(id) = &self.result.exec_id {
@@ -340,7 +381,7 @@ impl Command {
                 input.path("execId", id.as_str()).query("from", from),
             )
         } else {
-            (EXEC, input.json(self.request.as_ref().ok_or_else(lost)?)?)
+            (EXEC, self.request.as_ref().ok_or_else(lost)?.input(input)?)
         };
         let mode = ResponseMode::Exec {
             until: Instant::now() + limit,
@@ -422,9 +463,11 @@ impl Command {
             "exit" => {
                 result.exit_code = v["code"].as_i64();
                 result.signal = v.get("signal").filter(|s| !s.is_null()).cloned();
-                result.duration_ms = v["durationMs"]
-                    .as_f64()
-                    .ok_or_else(|| Error::bad(EXEC, 200))?;
+                result.duration_ms = match v["durationMs"].as_f64() {
+                    Some(duration) => duration,
+                    None if self.untimed => 0.0,
+                    None => return Err(Error::bad(EXEC, 200)),
+                };
                 result.timed_out = v["timedOut"] == true;
                 result.truncated.stdout |= v["bytes"]["stdout"]
                     .as_u64()
@@ -432,6 +475,10 @@ impl Command {
                 result.truncated.stderr |= v["bytes"]["stderr"]
                     .as_u64()
                     .is_some_and(|n| n > self.offsets.stderr);
+                #[cfg(feature = "bindings")]
+                {
+                    result.exit = v;
+                }
                 return Ok(Some(ExecEvent::Finished(std::mem::take(result))));
             }
             "error" => {
