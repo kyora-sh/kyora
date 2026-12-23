@@ -285,16 +285,16 @@ class Transport:
 
     def abandon(self, task: asyncio.Future[T], on_discard: Callable[[T], Awaitable[Any]] | None = None) -> None:
         """cancels `task` without waiting for it; it finishes as a cleanup, its result (if it still has one)
-        handed to `on_discard`"""
-        if on_discard is not None:
-
-            def discarded(done: asyncio.Future[T]) -> None:
-                if not done.cancelled() and done.exception() is None:
-                    self.cleanup(on_discard(done.result()))
-
-            task.add_done_callback(discarded)
+        handed to `on_discard` as part of it"""
         task.cancel()
-        self.cleanup(task)
+        if on_discard is None:
+            self.cleanup(task)
+            return
+
+        async def finish() -> None:
+            await self.cleanup(on_discard(await task))
+
+        self.cleanup(finish())
 
     async def within(self, awaitable: Awaitable[T], until: float, operation: str) -> T:
         """`awaitable`, or a timeout error at `until`"""

@@ -84,6 +84,21 @@ class Lines(httpx.AsyncByteStream):
         self.closed = True
 
 
+class SlowClose(Lines):
+    async def aclose(self) -> None:
+        await asyncio.sleep(0.2)
+        await super().aclose()
+
+
+async def late(body: Lines) -> httpx.Response:
+    """an answer that comes although its request was cancelled"""
+    try:
+        await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        await asyncio.sleep(0.05)
+    return httpx.Response(200, stream=body)
+
+
 def ndjson(chunks: list[Any], *, hang: bool = False, broken: bool = False, headers: dict[str, str] | None = None):
     """an NDJSON stream, one chunk per entry (a string is sent as is); `hang`: stays open after the last"""
     return httpx.Response(

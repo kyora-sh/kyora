@@ -7,7 +7,7 @@ from contextlib import AsyncExitStack
 
 import httpx
 import pytest
-from fakes import BASE, ID, Fake, Lines, error, json, ndjson, sandbox
+from fakes import BASE, ID, Fake, Lines, SlowClose, error, json, late, ndjson, sandbox
 
 from kyora import (
     DEFAULT_TIMEOUTS,
@@ -358,12 +358,25 @@ async def test_cancelling_a_paused_reader_closes_the_download(client):
     assert body.closed
 
 
-async def test_slow_close_does_not_replace_an_earlier_disconnect(sdk):
-    class SlowClose(Lines):
-        async def aclose(self):
-            await asyncio.sleep(0.2)
-            await super().aclose()
+async def test_closing_the_client_waits_until_an_answer_that_comes_late_is_closed(client):
+    body = SlowClose([], hang=False, broken=False)
+    asked = asyncio.Event()
 
+    async def handler(r, i):
+        asked.set()
+        return await late(body)
+
+    kyora, _ = client(handler)
+    call = asyncio.create_task(kyora.sandboxes.get("sb_1"))
+    await asked.wait()
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await kyora.aclose()
+    assert body.closed
+
+
+async def test_slow_close_does_not_replace_an_earlier_disconnect(sdk):
     client, answers, _ = sdk
     answers.append(httpx.Response(200, stream=SlowClose([], hang=False, broken=True)))
     stream = await result(client.storage.objects.get_stream("b", "k", timeout=0.1))

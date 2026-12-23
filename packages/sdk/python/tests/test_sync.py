@@ -3,7 +3,7 @@ import os
 import signal
 
 import pytest
-from fakes import BASE, ID, domain, error, json, ndjson, page, sandbox
+from fakes import BASE, ID, SlowClose, domain, error, json, late, ndjson, page, sandbox
 
 from kyora import Kyora, KyoraError, Retry
 
@@ -166,7 +166,7 @@ def test_an_interrupt_does_not_wait_for_a_cleanup_that_takes_too_long(ends, monk
 
     from kyora import _sync
 
-    monkeypatch.setattr(_sync, "SETTLE", 0.5 if ends == "at the limit" else 20.0)
+    monkeypatch.setattr(_sync, "SETTLE", 3.0 if ends == "at the limit" else 20.0)
     portal = _sync.Portal()
     enough = asyncio.Event()
 
@@ -183,7 +183,7 @@ def test_an_interrupt_does_not_wait_for_a_cleanup_that_takes_too_long(ends, monk
         begun = time.monotonic()
         with pytest.raises(KeyboardInterrupt):
             portal.run(call())
-        assert time.monotonic() - begun < 10
+        assert time.monotonic() - begun < 5.5
     finally:
         portal.loop.call_soon_threadsafe(enough.set)
         portal.close()
@@ -214,6 +214,26 @@ def test_an_interrupted_upload_raises_as_soon_as_it_is_aborted(sync, monkeypatch
     with pytest.raises(KeyboardInterrupt):
         kyora.files.upload_tar("sb_1", bytes(320 * KiB))
     assert deleted == ["/v1/sandboxes/sb_1/uploads/up_1"]
+    assert time.monotonic() - begun < _sync.SETTLE / 2
+
+
+def test_an_interrupt_waits_until_an_answer_that_comes_late_is_closed(sync, monkeypatch):
+    import time
+
+    from kyora import _sync
+
+    monkeypatch.setattr(_sync, "SETTLE", 20.0)
+    body = SlowClose([], hang=False, broken=False)
+
+    async def handler(r, i):
+        interrupt_soon()
+        return await late(body)
+
+    kyora, _ = sync(handler)
+    begun = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        kyora.sandboxes.get("sb_1")
+    assert body.closed
     assert time.monotonic() - begun < _sync.SETTLE / 2
 
 
