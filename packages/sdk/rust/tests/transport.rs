@@ -167,7 +167,14 @@ async fn stop_as_the_answer_ends<T>(
         _ = call => panic!("the call ended before its answer"),
     };
     socket.write_all(last.as_bytes()).await.unwrap();
+    settle_and_stop(stop).await;
+    socket
+}
+
+/// lets the connection take in what was sent, then cancels the call or lets its deadline pass
+async fn settle_and_stop(stop: Option<&CancellationToken>) {
     time::sleep(SETTLE).await;
+    tokio::task::yield_now().await;
     match stop {
         Some(cancel) => cancel.cancel(),
         None => {
@@ -176,7 +183,6 @@ async fn stop_as_the_answer_ends<T>(
             time::resume();
         }
     }
-    socket
 }
 
 fn stoppable(cancelled: bool) -> (CallOptions, CancellationToken, &'static str) {
@@ -323,6 +329,39 @@ async fn a_command_that_is_named_as_its_call_is_cancelled_is_cancelled_too() {
     let (ran, target) = tokio::join!(run, server.reply(200, json!({"cancelled":true})));
     assert_eq!(ran.unwrap_err().code, "cancelled");
     assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
+}
+
+#[tokio::test]
+async fn a_command_that_is_named_before_its_call_looks_at_the_answer_is_not_lost() {
+    for cancelled in [true, false] {
+        let server = Server::new().await;
+        let (call, cancel, code) = stoppable(cancelled);
+        let exec = server.client.exec();
+        let mut run = Box::pin(exec.run(
+            "s",
+            ExecRequest::default(),
+            ExecOptions {
+                call,
+                ..Default::default()
+            },
+        ));
+        let request = tokio::select! {
+            request = server.request() => request,
+            _ = &mut run => panic!("the call ended before its answer"),
+        };
+        let started = "{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n";
+        let _open = request.send(200, started, 1000).await;
+        settle_and_stop(cancelled.then_some(&cancel)).await;
+        let error = if cancelled {
+            let (ran, target) = tokio::join!(run, server.reply(200, json!({"cancelled":true})));
+            assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
+            ran.unwrap_err()
+        } else {
+            run.await.unwrap_err()
+        };
+        assert_eq!(error.code, code);
+        assert_eq!(error.detached.unwrap().exec_id.as_deref(), Some("e"));
+    }
 }
 
 #[tokio::test]

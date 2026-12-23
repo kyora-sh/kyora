@@ -164,8 +164,16 @@ impl Exec<'_> {
                 first = false;
                 let mut frames = Frames::new(response, state.result.exec_id.is_some());
                 let idle = state.options.idle.unwrap_or(crate::EXEC_IDLE);
+                // the first line names the command: one that is there is read even after a cancel
+                let mut unnamed = state.result.exec_id.is_none();
                 loop {
-                    let frame = match state.options.call.guard(EXEC, frames.next(idle)).await {
+                    let next = frames.next(idle);
+                    let read = if std::mem::take(&mut unnamed) {
+                        state.options.call.race(EXEC, next).await
+                    } else {
+                        state.options.call.guard(EXEC, next).await
+                    };
+                    let frame = match read {
                         Ok(Some(v)) => v,
                         Ok(None) => break,
                         Err(err) => {
