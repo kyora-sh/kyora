@@ -413,9 +413,10 @@ impl Bindings<'_> {
             error
         })
     }
-    /// waits for the cleanups that ended calls left behind, each up to its own limit
+    /// Waits for the cleanups that ended calls have left behind by now, each up to its own limit.
+    /// Those that other calls leave behind meanwhile are not waited for.
     pub async fn settled(self) {
-        self.0.running.none().await;
+        self.0.running.settled().await;
     }
     /// Runs or attaches to a command. An output that fails ends the call and leaves the command
     /// running.

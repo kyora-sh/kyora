@@ -96,6 +96,17 @@ fn targets(sent: &Sent) -> Vec<String> {
     sent.iter().map(|(target, _)| target.clone()).collect()
 }
 
+/// what a call answers, or a failure when it never ends: on a paused clock at once
+async fn ends<T>(call: impl Future<Output = T>) -> T {
+    let day = Duration::from_secs(24 * 3600);
+    let ended = tokio::time::timeout(day, call).await;
+    ended.expect("the call never ends")
+}
+
+async fn settled(kyora: &Client) {
+    ends(kyora.bindings().settled()).await;
+}
+
 /// timers count whole milliseconds
 fn took(begun: Instant, limit: Duration) -> bool {
     (limit..limit + Duration::from_millis(5)).contains(&begun.elapsed())
@@ -799,7 +810,7 @@ async fn a_cancel_or_the_deadline_ends_an_output_that_waits() {
             queued,
         };
         let bindings = kyora.bindings();
-        let result = bindings.exec("s", run("{}"), options, Some(output)).await;
+        let result = ends(bindings.exec("s", run("{}"), options, Some(output))).await;
         let error = result.err().unwrap();
         assert_eq!(error.code, if cancelled { "cancelled" } else { "timeout" });
         let detached = error.detached.unwrap();
@@ -826,7 +837,7 @@ async fn settled_waits_for_the_cleanups_that_ended_calls_left_behind() {
         // the part and the abort get no answer
         let (kyora, sent) = scripted(vec![json_answer(200, start.clone())], limits);
         let begun = Instant::now();
-        kyora.bindings().settled().await;
+        settled(&kyora).await;
         assert!(took(begun, Duration::ZERO));
 
         let pause = Duration::from_secs(1);
@@ -846,7 +857,7 @@ async fn settled_waits_for_the_cleanups_that_ended_calls_left_behind() {
             assert_eq!(upload.await.unwrap_err().code, "timeout");
         }
         let begun = Instant::now();
-        kyora.bindings().settled().await;
+        settled(&kyora).await;
         assert!(took(begun, limit), "dropped: {dropped}");
         let sent = targets(&sent);
         assert_eq!(sent.len(), 3);
@@ -884,7 +895,7 @@ async fn settled_waits_for_the_cancel_of_a_command_whose_call_was_dropped() {
     let pause = Duration::from_secs(1);
     assert!(tokio::time::timeout(pause, run).await.is_err());
     let begun = Instant::now();
-    bindings.settled().await;
+    settled(&kyora).await;
     assert!(took(begun, limit - pause));
     let sent = targets(&sent);
     assert_eq!(sent.last().unwrap(), "POST /v1/sandboxes/s/execs/e/cancel");
@@ -972,7 +983,7 @@ async fn a_sandbox_that_is_not_kept_is_deleted_only_when_this_call_made_it() {
                 } else {
                     std::thread::spawn(move || drop(made)).join().unwrap();
                 }
-                kyora.bindings().settled().await;
+                settled(&kyora).await;
                 let after = targets(&sent).split_off(before);
                 let deleted = ["DELETE /v1/sandboxes/s"];
                 let expected = if owned && !kept { &deleted[..] } else { &[] };
@@ -1011,7 +1022,7 @@ async fn a_restore_reports_each_step_and_hands_the_answers_out_as_they_came() {
             "sandbox running",
         ]
     );
-    kyora.bindings().settled().await;
+    settled(&kyora).await;
     let sent = sent.lock().unwrap();
     assert_eq!((sent.len(), &sent[0].1[..]), (5, body.as_bytes()));
 }
@@ -1053,7 +1064,7 @@ async fn a_report_that_fails_ends_the_call_at_once_and_takes_back_what_it_owns()
                 assert!(begun.elapsed() < Duration::from_millis(100));
             }
             let begun = Instant::now();
-            kyora.bindings().settled().await;
+            settled(&kyora).await;
             if !key && cleanup == gone {
                 assert!(took(begun, limit));
             }
@@ -1064,30 +1075,68 @@ async fn a_report_that_fails_ends_the_call_at_once_and_takes_back_what_it_owns()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_cancel_or_the_deadline_ends_a_report_that_waits() {
-    for cancelled in [true, false] {
-        let answers = vec![json_answer(201, sandbox("starting"))];
-        let (kyora, sent) = client(answers);
-        let cancel = CancellationToken::new();
-        let waiting = Waiting {
-            call: CallOptions {
-                timeout: (!cancelled).then_some(Duration::from_secs(1)),
-                cancel: cancel.clone(),
+async fn a_cancel_or_the_deadline_ends_every_report_that_waits() {
+    let limit = Duration::from_secs(10);
+    let (line, gone) = (Some("DELETE /v1/queue/t"), Some("DELETE /v1/sandboxes/s"));
+    for (tickets, waits_at, cleanup) in [
+        (0, 1, gone),
+        (0, 2, gone),
+        (1, 1, line),
+        (1, 2, line),
+        (2, 3, line),
+        // a snapshot, which nobody takes back
+        (0, 1, None),
+    ] {
+        for cancelled in [true, false] {
+            let answers = match (tickets, cleanup) {
+                (0, None) => vec![json_answer(201, json!({"id":"p","status":"pending"}))],
+                (0, _) => vec![json_answer(201, sandbox("starting"))],
+                _ => (0..tickets).map(|n| json_answer(202, ticket(n))).collect(),
+            };
+            let requests = answers.len();
+            let (kyora, sent) = client(answers);
+            let cancel = CancellationToken::new();
+            let mut events = 0;
+            let waiting = Waiting {
+                call: CallOptions {
+                    timeout: (!cancelled).then_some(limit),
+                    cancel: cancel.clone(),
+                    ..Default::default()
+                },
+                report: Some(Box::new(move |_| {
+                    events += 1;
+                    if events < waits_at {
+                        return async { Ok(()) }.boxed();
+                    }
+                    if cancelled {
+                        cancel.cancel();
+                    }
+                    std::future::pending().boxed()
+                })),
                 ..Default::default()
-            },
-            report: Some(Box::new(move |_| {
-                if cancelled {
-                    cancel.cancel();
-                }
-                std::future::pending().boxed()
-            })),
-            ..Default::default()
-        };
-        let made = kyora.bindings().create("{}".into(), None, waiting).await;
-        let error = made.err().unwrap();
-        assert_eq!(error.code, if cancelled { "cancelled" } else { "timeout" });
-        kyora.bindings().settled().await;
-        assert_eq!(targets(&sent)[1], "DELETE /v1/sandboxes/s");
+            };
+            let begun = Instant::now();
+            let bindings = kyora.bindings();
+            let error = match cleanup {
+                None => ends(bindings.snapshot("s", "{}".into(), waiting))
+                    .await
+                    .err(),
+                _ => ends(bindings.restore("{}".into(), None, waiting))
+                    .await
+                    .err(),
+            };
+            let error = error.unwrap();
+            assert_eq!(error.code, if cancelled { "cancelled" } else { "timeout" });
+            // the delete gets no answer, so the sandbox may still run
+            let named = (cleanup == gone).then_some("s");
+            assert_eq!(error.sandbox_id.as_deref(), named);
+            if !cancelled {
+                assert!(took(begun, limit));
+            }
+            settled(&kyora).await;
+            let sent = targets(&sent).split_off(requests);
+            assert_eq!(sent.first().map(String::as_str), cleanup, "{sent:?}");
+        }
     }
 }
 
@@ -1158,33 +1207,106 @@ async fn an_answer_that_names_nothing_is_kept_for_the_message() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_restore_waits_an_hour_at_most_for_its_placed_sandbox() {
+async fn a_wait_ends_after_an_hour_and_a_restores_wait_never_later() {
     let hour = Duration::from_secs(3600);
     let fetch: Fetch = Arc::new(|_| Box::pin(async { json_answer(200, sandbox("starting")) }));
-    let setup = Setup {
-        fetch: Some(fetch),
-        ..Default::default()
-    };
     let config = ClientOptions {
         base_url: "http://example.test".into(),
         ..Default::default()
     };
-    let kyora = Client::with_setup(config, setup).unwrap();
-    let waiting = Waiting {
-        call: CallOptions {
-            timeout: Some(hour * 2),
-            ..Default::default()
-        },
+    let setup = Setup {
+        fetch: Some(fetch),
         ..Default::default()
     };
-    let begun = Instant::now();
-    let made = kyora.bindings().restore("{}".into(), None, waiting).await;
-    assert_eq!(made.err().unwrap().code, "timeout");
-    let took = begun.elapsed();
-    assert!(
-        took <= hour && took > hour - Duration::from_secs(10),
-        "{took:?}"
-    );
+    let kyora = Client::with_setup(config, setup).unwrap();
+    let bindings = kyora.bindings();
+    for (flow, timeout, expected) in [
+        ("restore", None, hour),
+        ("restore", Some(hour * 2), hour),
+        ("snapshot", None, hour),
+        ("snapshot", Some(hour * 2), hour * 2),
+        ("wait", None, hour),
+        ("wait", Some(hour * 2), hour * 2),
+    ] {
+        let waiting = Waiting {
+            call: CallOptions {
+                timeout,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let begun = Instant::now();
+        let error = match flow {
+            "restore" => ends(bindings.restore("{}".into(), None, waiting))
+                .await
+                .err(),
+            "snapshot" => ends(bindings.snapshot("s", "{}".into(), waiting))
+                .await
+                .err(),
+            _ => ends(bindings.wait(Subject::Id("s".into()), waiting))
+                .await
+                .err(),
+        };
+        assert_eq!(error.unwrap().code, "timeout");
+        let took = begun.elapsed();
+        let soonest = expected - Duration::from_secs(10);
+        assert!(
+            soonest < took && took <= expected,
+            "{flow} {timeout:?} {took:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_create_carries_the_calls_headers() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let answers = Mutex::new(VecDeque::from([
+        json_answer(202, ticket(1)),
+        json_answer(201, sandbox("starting")),
+        json_answer(200, sandbox("running")),
+        json_answer(201, json!({"id":"p","status":"pending"})),
+        json_answer(200, json!({"id":"p","status":"ready"})),
+    ]));
+    let log = seen.clone();
+    let fetch: Fetch = Arc::new(move |request: reqwest::Request| {
+        let method = request.method().to_string();
+        let headers = request.headers();
+        let carried = ["x-call", "idempotency-key"].map(|name| headers.contains_key(name));
+        log.lock().unwrap().push((method, carried));
+        let answer = answers.lock().unwrap().pop_front().unwrap();
+        Box::pin(async move { answer })
+    });
+    let config = ClientOptions {
+        base_url: "http://example.test".into(),
+        ..Default::default()
+    };
+    let setup = Setup {
+        fetch: Some(fetch),
+        ..Default::default()
+    };
+    let kyora = Client::with_setup(config, setup).unwrap();
+    let waiting = |idempotency_key| Waiting {
+        call: CallOptions {
+            headers: Headers::from([("x-call".into(), "1".into())]),
+            ..Default::default()
+        },
+        idempotency_key,
+        ..Default::default()
+    };
+    let bindings = kyora.bindings();
+    let made = bindings.restore("{}".into(), None, waiting(Some("k".into())));
+    made.await.unwrap().keep();
+    let taken = bindings.snapshot("s", "{}".into(), waiting(None));
+    taken.await.unwrap();
+    let expected = [
+        ("POST", [true, true]),
+        ("GET", [false, false]),
+        ("GET", [false, false]),
+        ("POST", [true, false]),
+        ("GET", [false, false]),
+    ];
+    let expected = expected.map(|(method, carried)| (method.to_owned(), carried));
+    assert_eq!(*seen.lock().unwrap(), expected);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1231,10 +1353,11 @@ async fn a_cancelled_upload_ends_at_once_and_its_abort_goes_on() {
             tokio::time::sleep(pause).await;
             cancel.cancel();
         };
-        let (result, ()) = tokio::join!(kyora.bindings().upload(to, data, options), stop);
+        let upload = kyora.bindings().upload(to, data, options);
+        let (result, ()) = ends(async { tokio::join!(upload, stop) }).await;
         assert_eq!(result.unwrap_err().code, "cancelled");
         assert!(took(begun, pause));
-        kyora.bindings().settled().await;
+        settled(&kyora).await;
         assert!(took(begun, pause + limit));
         let sent = targets(&sent);
         assert_eq!(sent.len(), 3);
@@ -1367,4 +1490,44 @@ async fn an_exec_keeps_the_words_of_its_error_and_of_a_wait_that_is_too_long() {
     assert_eq!(error.reason(), Some(&Reason::TooLong(inner)));
     assert!(error.detached.is_some());
     assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settled_does_not_wait_for_the_cleanups_that_others_make_meanwhile() {
+    let second = Duration::from_secs(1);
+    let fetch: Fetch = Arc::new(move |request: reqwest::Request| {
+        let slow = request.method() == "DELETE";
+        Box::pin(async move {
+            if slow {
+                tokio::time::sleep(second * 3).await;
+            }
+            json_answer(200, sandbox("starting"))
+        })
+    });
+    let config = ClientOptions {
+        base_url: "http://example.test".into(),
+        ..Default::default()
+    };
+    let setup = Setup {
+        fetch: Some(fetch),
+        ..Default::default()
+    };
+    let kyora = Client::with_setup(config, setup).unwrap();
+    let other = kyora.clone();
+    let busy = tokio::spawn(async move {
+        loop {
+            let made = other
+                .bindings()
+                .create("{}".into(), None, Default::default());
+            drop(made.await);
+            tokio::time::sleep(second).await;
+        }
+    });
+    // deletes began at 0, 1 and 2 s
+    tokio::time::sleep(second * 5 / 2).await;
+    let begun = Instant::now();
+    settled(&kyora).await;
+    let took = begun.elapsed();
+    assert!(took > second * 2 && took < second * 3, "{took:?}");
+    busy.abort();
 }

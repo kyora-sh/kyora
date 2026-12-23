@@ -333,28 +333,46 @@ fn header_key(headers: &Headers) -> Result<Option<&str>> {
     Ok(key)
 }
 
-/// how many cleanups go on after their call has ended
+/// the cleanups that go on after their call has ended, numbered as they come
+#[cfg(feature = "bindings")]
+#[derive(Default)]
+struct Numbers {
+    next: u64,
+    running: std::collections::BTreeSet<u64>,
+}
+
 #[cfg(feature = "bindings")]
 #[derive(Clone, Default)]
-pub(crate) struct Running(tokio::sync::watch::Sender<usize>);
+pub(crate) struct Running(tokio::sync::watch::Sender<Numbers>);
 
 #[cfg(feature = "bindings")]
 impl Running {
     fn count(&self) -> Counted {
-        self.0.send_modify(|count| *count += 1);
-        Counted(self.clone())
+        let mut number = 0;
+        self.0.send_modify(|all| {
+            number = all.next;
+            all.next += 1;
+            all.running.insert(number);
+        });
+        Counted(self.clone(), number)
     }
-    pub(crate) async fn none(&self) {
-        let _ = self.0.subscribe().wait_for(|count| *count == 0).await;
+    /// waits for those that run now, not for the ones that come meanwhile
+    pub(crate) async fn settled(&self) {
+        let mut numbers = self.0.subscribe();
+        let end = numbers.borrow().next;
+        let settled = |all: &Numbers| all.running.first().is_none_or(|first| *first >= end);
+        let _ = numbers.wait_for(settled).await;
     }
 }
 
 #[cfg(feature = "bindings")]
-struct Counted(Running);
+struct Counted(Running, u64);
 #[cfg(feature = "bindings")]
 impl Drop for Counted {
     fn drop(&mut self) {
-        self.0.0.send_modify(|count| *count -= 1);
+        self.0.0.send_modify(|all| {
+            all.running.remove(&self.1);
+        });
     }
 }
 
@@ -437,7 +455,7 @@ pub struct Limits {
     pub exec_delay: Duration,
     /// how long a refusal's body may take when the call has no deadline
     pub error_body: Duration,
-    /// how long cancelling an upload or a command may take
+    /// how long cancelling a ticket, an upload or a command may take
     pub cleanup: Duration,
     /// how long deleting a sandbox nobody got may take
     pub sandbox_delete: Duration,
