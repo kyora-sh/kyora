@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { rm, truncate } from "node:fs/promises"
 import { join } from "node:path"
-import { baseEnv, cli, tempDir, write } from "./support/fixtures"
+import { startCutProxy } from "./support/cut-proxy"
+import { baseEnv, cli, spawnCli, tempDir, waitFor, write } from "./support/fixtures"
 
 setDefaultTimeout(30_000)
 
@@ -10,19 +11,23 @@ let server: ReturnType<typeof Bun.serve>
 const calls: string[] = []
 const sizes = new Map<string, number>()
 let override: Record<string, unknown> | null
+/** answers a request in place of the server, unless it gives null */
+let respond: ((request: Request, url: URL) => Promise<Response> | null) | null
 const signed: unknown[] = []
 
 beforeEach(async () => {
   root = await tempDir("storage")
   calls.length = signed.length = 0
   sizes.clear()
-  override = null
+  override = respond = null
   const uploads = new Map<number, number>()
-  server = Bun.serve({ hostname: "127.0.0.1", port: 0, maxRequestBodySize: 128 * 1024 ** 2, async fetch(request) {
+  server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, maxRequestBodySize: 128 * 1024 ** 2, async fetch(request) {
     const url = new URL(request.url)
     const method = request.method
     calls.push(method + " " + url.pathname + url.search)
     if (request.headers.get("authorization") !== "Bearer kysk_test") return new Response(null, { status: 401 })
+    const answer = await respond?.(request, url)
+    if (answer) return answer
     if (url.pathname.endsWith("/presign")) {
       signed.push(await request.json())
       return Response.json({ url: "https://example.test/download" })
@@ -60,7 +65,8 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-const run = (...args: string[]) => cli(["storage", ...args, "--json"], { cwd: root, env: baseEnv(server.url.origin, { KYORA_STORAGE_KEY: "kysk_test" }) })
+const env = (url = server.url.origin) => baseEnv(url, { KYORA_STORAGE_KEY: "kysk_test" })
+const run = (...args: string[]) => cli(["storage", ...args, "--json"], { cwd: root, env: env() })
 
 async function storage(...args: string[]) {
   const result = await run(...args)
@@ -105,6 +111,46 @@ describe("kyora vm storage", () => {
       expect(result.stderr).toContain(reason)
       expect(calls.map((call) => call.split(" ")[0])).toEqual([...methods])
     }
+  })
+
+  for (const [when, held] of [
+    ["while the answer to its start is held before the headers", "start"],
+    ["while the answer to its start is held in the body", "body"],
+    ["during a part", "part"],
+  ] as const) test("put: Ctrl-C " + when + " aborts the upload", async () => {
+    await big()
+    const started = JSON.stringify({ key: "big", uploadId: "u1", maxParts: 10_000, maxPartBytes: 1024 ** 2 })
+    const reached = Promise.withResolvers<void>()
+    const interrupted = Promise.withResolvers<void>()
+    const cut = startCutProxy(server.url.origin)
+    const start = async (request: Request) => {
+      if (held === "part") return new Response(started, { status: 201 })
+      const finish = held === "body" ? await cut.holdBody(server.requestIP(request)!.port, 201, started) : null
+      reached.resolve()
+      await interrupted.promise
+      finish?.()
+      return new Response(started, { status: 201 })
+    }
+    const part = async (request: Request) => {
+      await request.arrayBuffer()
+      reached.resolve()
+      await interrupted.promise
+      return new Response(null, { status: 500 })
+    }
+    respond = (request, url) => (url.searchParams.has("uploads") ? start(request) : url.searchParams.get("partNumber") === "2" ? part(request) : null)
+    const put = spawnCli(["storage", "put", "assets", "big", "big"], { cwd: root, env: env(cut.url) })
+    await Promise.race([reached.promise, put.done])
+    put.proc.kill("SIGINT")
+    let ended = false
+    const done = put.done.finally(() => (ended = true))
+    await waitFor(() => ended || put.stderr().includes("SIGINT: stopping the upload"), 10_000, "the interrupt")
+    if (held !== "part") interrupted.resolve()
+    const result = await done.finally(interrupted.resolve)
+    cut.stop()
+    expect(calls.at(-1)).toBe("DELETE /v1/storage/buckets/assets/o/big?uploadId=u1")
+    expect(calls.filter((call) => call.startsWith("POST "))).toEqual(["POST /v1/storage/buckets/assets/o/big?uploads"])
+    expect(result.code).toBe(130)
+    expect(result.stdout).toBe("")
   })
 
   test("ls follows the cursor, up to --limit", async () => {

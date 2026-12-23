@@ -26,7 +26,7 @@ fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
 }
 
 /// Prints only the id on stdout, so `id=$(kyora vm create)` works. A Ctrl-C while in line takes the create out of it, and a sandbox
-/// that arrives after one is destroyed rather than printed.
+/// that arrives after one is destroyed rather than printed. Once the sandbox is to stay, no Ctrl-C ends the command before its id is out.
 pub async fn create(ctx: &Ctx) -> Result<i32> {
     let [name, extra] = ctx.positionals();
     if extra.is_some() || (name.is_some() && ctx.values.text("name").is_some()) {
@@ -39,7 +39,7 @@ pub async fn create(ctx: &Ctx) -> Result<i32> {
         spec.insert("name".into(), name.into());
     }
     let open = ctx.values.has("open");
-    let sandbox = {
+    let (sandbox, held) = {
         let interrupt = Interrupt::new();
         let on_queued = queue_notes(wait);
         let created = ctx
@@ -59,7 +59,7 @@ pub async fn create(ctx: &Ctx) -> Result<i32> {
             }
             return Ok(code);
         }
-        created?
+        (created?, Interrupt::hold())
     };
     if !ctx.json {
         let id = id_of(&sandbox);
@@ -75,6 +75,7 @@ pub async fn create(ctx: &Ctx) -> Result<i32> {
     } else if !open {
         print_json(&sandbox);
     }
+    drop(held);
     if open {
         open_desktop(&ctx.api, sandbox, ctx.json).await
     } else {

@@ -42,6 +42,12 @@ impl Interrupt {
         }
     }
 
+    /// While the result is kept, a Ctrl-C that no `Interrupt` answers is ignored, as it is on Unix anyway once there was one.
+    /// On Windows it would end the process.
+    pub fn hold() -> impl Sized {
+        Signals::listen()
+    }
+
     pub fn token(&self) -> &CancellationToken {
         &self.token
     }
