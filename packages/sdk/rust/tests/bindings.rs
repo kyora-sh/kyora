@@ -374,6 +374,56 @@ async fn an_upload_says_what_was_wrong_with_an_answer() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_uploads_part_is_sent_again_when_lost_and_given_up_when_the_caller_fails() {
+    let limits = Limits {
+        single_upload: PART,
+        ..Default::default()
+    };
+    let start = || json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART,"maxParts":9});
+    let receipt = |n: i64| json!({"n":n,"partNumber":n,"etag":"e"});
+    let cut = |broken| answer(200, vec![Ok(b"{".to_vec()), Err(broken)]);
+    let failed = || Broken::Failed(Failed);
+    let data = [vec![1; PART], vec![2]].concat();
+
+    let (kyora, sent) = scripted(
+        vec![
+            json_answer(200, start()),
+            Err(lost("reset")),
+            json_answer(200, receipt(1)),
+            cut(lost("reset")),
+            json_answer(200, receipt(2)),
+            json_answer(200, json!({"bytes":1,"entries":1,"durationMs":1})),
+        ],
+        limits,
+    );
+    let files = kyora.files();
+    let upload = files.upload_tar("s", data.clone(), Default::default());
+    upload.await.unwrap();
+    let parts: Vec<_> = {
+        let sent = sent.lock().unwrap();
+        let puts = sent.iter().filter(|(target, _)| target.starts_with("PUT "));
+        puts.map(|(_, body)| body.clone()).collect()
+    };
+    let (first, last) = (vec![1; PART], vec![2]);
+    assert_eq!(parts, [first.clone(), first, last.clone(), last]);
+
+    for first in [Err(failed()), cut(failed())] {
+        let answers = vec![
+            json_answer(200, start()),
+            first,
+            json_answer(200, json!({})),
+        ];
+        let (kyora, sent) = scripted(answers, limits);
+        let files = kyora.files();
+        let upload = files.upload_tar("s", data.clone(), Default::default());
+        assert_eq!(upload.await.unwrap_err().reason(), Some(&Reason::Failed));
+        let sent = targets(&sent);
+        let methods: Vec<_> = sent.iter().filter_map(|t| t.split(' ').next()).collect();
+        assert_eq!(methods, ["POST", "PUT", "DELETE"]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_upload_tells_a_slow_source_from_a_broken_one() {
     let options = || UploadOptions {
         call: CallOptions {
