@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test"
+import { expect, setDefaultTimeout, test } from "bun:test"
 import { startCutProxy, type CutProxy } from "./support/cut-proxy"
 import type { FakeVmd } from "./support/fake-vmd"
 import { outageProxy } from "./support/outage"
 import { useScenarios } from "./support/scenario"
 
+setDefaultTimeout(30_000)
 const scenario = useScenarios()
 
 /** a create at the head of the line; its sandbox runs before `deliver` decides what of the answer gets through */
@@ -20,7 +21,7 @@ async function queued(deliver: (answer: Response, port: number, cut: CutProxy) =
     cut.stop()
     return proxy.stop()
   })
-  return { server, done, interrupt: () => create.proc.kill("SIGINT") }
+  return { server, cut, done, interrupt: () => create.proc.kill("SIGINT") }
 }
 
 const deletes = (server: FakeVmd) => server.requests.filter((request) => request.startsWith("DELETE "))
@@ -50,10 +51,29 @@ for (const where of ["before its headers", "in the middle of its body"]) {
     const result = await done.finally(rest.resolve)
     expect(result.code).toBe(130)
     expect(result.stdout).toBe("")
+    expect(result.stderr).not.toContain("WARNING")
     expect(deletes(server)).toEqual(cancels(server))
     expect(server.sandboxes.size).toBe(0)
   })
 }
+
+test("Ctrl-C with the network gone: a warning says that the sandbox may run", async () => {
+  const held = Promise.withResolvers<void>()
+  const rest = Promise.withResolvers<void>()
+  const { server, cut, done, interrupt } = await queued(async (answer) => {
+    held.resolve()
+    await rest.promise
+    return answer
+  })
+  await Promise.race([held.promise, done])
+  cut.stop()
+  interrupt()
+  const result = await done.finally(rest.resolve)
+  expect(result.code).toBe(130)
+  expect(result.stderr.match(/WARNING: .*/g)).toEqual([expect.stringMatching(/could not be taken out of the queue \(.*can't reach .*\).*`kyora vm ls`/)])
+  expect(deletes(server)).toEqual([])
+  expect(server.sandboxes.size).toBe(1)
+})
 
 test("Ctrl-C as the answer ends: the sandbox is named and stays, or it is gone", async () => {
   const held = Promise.withResolvers<() => void>()

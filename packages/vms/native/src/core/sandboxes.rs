@@ -378,13 +378,21 @@ impl Api {
     }
 
     /// Takes a create out of line, and destroys the sandbox it may have got: never for one whose answer was kept. Not tied to Ctrl-C, since
-    /// this is the cleanup after one.
+    /// this is the cleanup after one. Says so when it failed: the sandbox may run then, and nobody has its id.
     async fn cancel_queued(&self, path: &str) {
-        let _ = self
+        let Err(error) = self
             .request("cancel the queued create", Method::DELETE, path)
             .timeout(SHORT)
             .send()
-            .await;
+            .await
+        else {
+            return;
+        };
+        if !matches!(error.status(), Some(404 | 410)) {
+            note(format_args!(
+                "WARNING: the create could not be taken out of the queue ({error}). Its sandbox may run or still start: check `kyora vm ls` and stop it with `kyora vm rm`"
+            ));
+        }
     }
 
     pub async fn need_network_policy(&self, otherwise: &str) -> Result<()> {
