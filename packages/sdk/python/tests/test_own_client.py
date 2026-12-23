@@ -1,6 +1,7 @@
 """What a client does over an `http_client` of the caller's own, which may end with the caller's loop."""
 
 import asyncio
+import contextvars
 
 import httpx
 import pytest
@@ -76,6 +77,28 @@ async def test_a_stream_raises_what_the_transport_raises(in_memory):
     response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
     with pytest.raises(Mine):
         await response.aread()
+
+
+async def test_a_transport_is_read_and_closed_in_the_context_of_the_reader(in_memory):
+    """all but the first chunk, which is there as the stream opens"""
+    who, seen = contextvars.ContextVar("who"), []
+
+    class Notes(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(2):
+                seen.append(who.get())
+                yield b"x"
+
+        async def aclose(self):
+            seen.append(who.get())
+
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=Notes()))
+    who.set("opens")
+    stream = await kyora.storage.objects.get_stream("b", "k")
+    who.set("reads")
+    assert [chunk async for chunk in stream] == [b"x", b"x"]
+    await stream.aclose()
+    assert seen == ["opens", "reads", "reads"]
 
 
 async def test_an_answer_with_a_control_character_in_a_header(in_memory):

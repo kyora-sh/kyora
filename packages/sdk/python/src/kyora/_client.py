@@ -14,7 +14,7 @@ from pydantic import BaseModel, TypeAdapter
 from typing_extensions import Unpack
 
 from . import _exec, _http, _native
-from ._engine import Engine, Failed, millis, read
+from ._engine import Engine, Failed, Stream, millis
 from ._errors import ArgumentError, ArgumentTypeError, KyoraError, make_error
 from ._exec import Exec
 from ._http import (
@@ -99,7 +99,7 @@ from ._operations import OPERATIONS
 from ._paging import ListOptions, ListPage, follow, label_query, matching
 from ._problems import error, queue_ticket_id
 from ._tar import FileInputs, TarEntry, pack_files
-from ._wire import Settings, Wire, close
+from ._wire import Settings, Wire
 
 M = TypeVar("M", bound=BaseModel)
 DELIVERY_REQUEST: TypeAdapter[CreateSecretDeliveryRequest] = TypeAdapter(CreateSecretDeliveryRequest)
@@ -583,8 +583,8 @@ async def _iter_chunks(chunks: Iterable[bytes]) -> AsyncIterator[bytes]:
 class ByteStream:
     """An open answer's body, chunk by chunk, within the call's deadline; `aclose` frees the connection."""
 
-    def __init__(self, reading: _native.Reading, transport: Wire, operation: str) -> None:
-        self._reading = reading
+    def __init__(self, stream: Stream, transport: Wire, operation: str) -> None:
+        self._stream = stream
         self._transport = transport
         self._operation = operation
         self._closed = False
@@ -596,11 +596,11 @@ class ByteStream:
         if self._closed:
             raise StopAsyncIteration
         try:
-            chunk = await read(self._reading)
+            chunk = await self._stream.read()
         except Failed as failed:
             raise error(failed, self._operation, self._transport.base_url) from None
         except BaseException:
-            self._reading.close()
+            self._stream.close()
             raise
         if chunk is None:
             raise StopAsyncIteration
@@ -608,7 +608,7 @@ class ByteStream:
 
     async def aclose(self) -> None:
         self._closed = True
-        await close(self._reading)
+        await self._stream.aclose()
 
     async def __aenter__(self) -> ByteStream:
         return self

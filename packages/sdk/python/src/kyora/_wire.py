@@ -12,8 +12,7 @@ from typing import Any
 
 import httpx
 
-from . import _native
-from ._engine import CLEANUP_TIMEOUT, CLOSED, Engine, Failed, Hear, Once, Source, pump, read
+from ._engine import CLOSED, Engine, Failed, Hear, Source, Stream
 from ._errors import ArgumentError
 from ._http import (
     DEFAULT_RETRY,
@@ -179,10 +178,10 @@ class Wire:
         status, headers, body = await self._request("request", operation, parts, options)
         return status, httpx.Headers(headers), body
 
-    async def open(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> _native.Reading:
+    async def open(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> Stream:
         """a call whose answer the caller reads, and closes"""
-        _, _, reading = await self._request("open", operation, parts, options)
-        return reading
+        _, _, stream = await self._request("open", operation, parts, options)
+        return stream
 
     async def send(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> httpx.Response:
         """`open`, or a HEAD's answer, as the httpx.Response that `call` hands out"""
@@ -195,8 +194,8 @@ class Wire:
             response.elapsed = timedelta(seconds=time.perf_counter() - begun)
             return response
         until = end_of(options)  # type: ignore[arg-type]
-        status, headers, reading = await self._request("open", operation, parts, options)
-        body = Body(reading, operation, self.base_url, until, begun)
+        status, headers, stream = await self._request("open", operation, parts, options)
+        body = Body(stream, operation, self.base_url, until, begun)
         response = httpx.Response(status, headers=headers, request=request, stream=body)
         body.belongs_to(response, self.engine)
         return response
@@ -228,8 +227,8 @@ class Body(httpx.AsyncByteStream):
     """The body of an open answer. One that breaks off is an error of httpx, as with a client of its own. At
     the deadline its response is closed, whether or not anyone reads it."""
 
-    def __init__(self, reading: _native.Reading, operation: str, base_url: str, until: float, begun: float) -> None:
-        self.reading = reading
+    def __init__(self, stream: Stream, operation: str, base_url: str, until: float, begun: float) -> None:
+        self.stream = stream
         self.operation = operation
         self.base_url = base_url
         self.until = until
@@ -250,7 +249,7 @@ class Body(httpx.AsyncByteStream):
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         try:
-            while (chunk := await read(self.reading)) is not None:
+            while (chunk := await self.stream.read()) is not None:
                 yield chunk
         except Failed as failed:
             if self.expired:
@@ -264,19 +263,10 @@ class Body(httpx.AsyncByteStream):
     async def aclose(self) -> None:
         if self._timer is not None:
             self._timer.cancel()
-        await close(self.reading, self.until)
+        await self.stream.aclose(self.until)
         if self._response is not None and (response := self._response()) is not None:
             response.elapsed = timedelta(seconds=time.perf_counter() - self.begun)
             self._response = None
-
-
-async def close(reading: _native.Reading, until: float = INF) -> None:
-    """lets go of a stream and waits until its connection is free, up to `until`"""
-    reading.close()
-    done = Once()
-    reading.settled(done, pump())
-    # past the deadline a moment is left for the way to the native side and back
-    await asyncio.wait({done.answer}, timeout=max(0.1, min(CLEANUP_TIMEOUT, until - time.time())))
 
 
 async def read_whole(operation: str, response: httpx.Response) -> None:

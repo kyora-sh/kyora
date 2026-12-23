@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import gc
 import time
 
@@ -115,6 +116,55 @@ async def test_a_forgotten_stream_goes_with_its_client(client, open_one):
     await kyora.aclose()
     assert await left() == 0
     assert not [message for message in said if "never retrieved" in message]
+
+
+REQUEST = contextvars.ContextVar("request")
+
+
+@pytest.mark.parametrize("ends", ["read", "closed", "forgotten"])
+@pytest.mark.parametrize("opens", ["get_stream", "call"])
+async def test_a_stream_that_its_callers_context_leads_to_is_freed(either, opens, ends):
+    """as in a web application that keeps the state of a request in a context variable"""
+    kyora, _ = either(handler, retry=False)
+
+    async def request():
+        state = {}
+        REQUEST.set(state)
+        if opens == "call":
+            state["it"] = answer = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+            stream = answer.aiter_bytes()
+        else:
+            state["it"] = answer = stream = await kyora.storage.objects.get_stream("b", "k")
+        if ends == "read":
+            assert [chunk async for chunk in stream]
+        if ends != "forgotten":
+            await answer.aclose()
+
+    for _ in range(3):
+        await asyncio.create_task(request())
+    assert await left() == 0
+
+
+@pytest.mark.parametrize("opens", ["get_stream", "call"])
+async def test_a_stream_that_its_transport_breaks_is_freed(in_memory, opens):
+    class Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"one"
+            raise ValueError("mine")
+
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=Breaks()))
+
+    async def request():
+        with pytest.raises(ValueError):
+            if opens == "call":
+                await (await kyora.call("getObject", path={"name": "b", "objectKey": "k"})).aread()
+            else:
+                async with await kyora.storage.objects.get_stream("b", "k") as stream:
+                    assert not [chunk async for chunk in stream]
+
+    for _ in range(3):
+        await request()
+    assert await left() == 0
 
 
 async def test_a_blocking_call_that_is_over_leaves_nothing_in_memory(serve):

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
 import contextvars
 import itertools
 import json
@@ -13,7 +14,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -317,6 +318,11 @@ class Call:
         if self.native is not None:
             self.native.cancel()
 
+    def taken(self) -> BaseException | None:
+        """what was raised, to raise it once"""
+        raised, self.raised = self.raised, None
+        return raised
+
     async def run(self, owes: float | None) -> Any:
         """The call's output, what a callback raised, or Failed. A call that makes a sandbox owes its delete
         if it fails. That goes in the background, where the end of the program waits for it. It can't over the
@@ -330,21 +336,18 @@ class Call:
             await asyncio.shield(self.ending)
             raise
         output = message[1]
-        streams = message[0] == "ended" and isinstance(output, tuple) and isinstance(output[-1], _native.Reading)
-        if streams:
-            # its reader finds here what the caller's own client raises
-            output[-1].call = self
-        else:
-            limit = min(CLEANUP_TIMEOUT, self.until - time.time())
-            if owes is not None and message[0] == "failed" and (self.engine.client is not None or in_child()):
-                limit = owes
-            elif self.source is None and self.engine.client is None or owes is not None and self.raised is not None:
-                limit = 0
-            try:
-                await self._closed(limit)
-            except asyncio.CancelledError:
-                discard(message)
-                raise
+        if message[0] == "ended" and isinstance(output, tuple) and isinstance(output[-1], _native.Reading):
+            return *output[:-1], Stream(output[-1], self)
+        limit = min(CLEANUP_TIMEOUT, self.until - time.time())
+        if owes is not None and message[0] == "failed" and (self.engine.client is not None or in_child()):
+            limit = owes
+        elif self.source is None and self.engine.client is None or owes is not None and self.raised is not None:
+            limit = 0
+        try:
+            await self._closed(limit)
+        except asyncio.CancelledError:
+            discard(message)
+            raise
         if message[0] == "ended":
             return output
         failed = Failed(json.loads(output), message[2])
@@ -476,7 +479,7 @@ class Engine:
         try:
             if self.closed:
                 raise RuntimeError(CLOSED)
-            sent = json.dumps({**args, **native_options(options)}, separators=(",", ":"), default=os.fspath).encode()
+            sent = json.dumps({**args, **native_options(options)}, separators=(",", ":"), default=str).encode()
             call.native = self.session().start(method, sent, given, call, pump())  # type: ignore[arg-type]
         except BaseException:
             if source is not None:
@@ -559,15 +562,49 @@ class Engine:
             await asyncio.wait(tasks, timeout=CLEANUP_TIMEOUT)
 
 
-async def read(reading: _native.Reading) -> bytes | None:
+class Stream:
+    """An open answer. The native side keeps its call for as long, where Python's collector can't see it. So
+    that call holds nothing that may lead back here: what a read raised only until it is raised, and the
+    context of its caller only while a read or a close runs, whose caller's it then is."""
+
+    def __init__(self, reading: _native.Reading, call: Call) -> None:
+        self._reading = reading
+        self._call = call
+        call.context = contextvars.Context()
+
+    @contextlib.contextmanager
+    def _asking(self) -> Iterator[None]:
+        self._call.context = contextvars.copy_context()
+        try:
+            yield
+        finally:
+            self._call.context = contextvars.Context()
+
+    async def read(self) -> bytes | None:
+        with self._asking():
+            return await read(self._reading, self._call)
+
+    def close(self) -> None:
+        self._reading.close()
+
+    async def aclose(self, until: float = INF) -> None:
+        """lets go of it and waits until its connection is free, up to `until`"""
+        with self._asking():
+            self._reading.close()
+            done = Once()
+            self._reading.settled(done, pump())
+            # past the deadline a moment is left for the way to the native side and back
+            await asyncio.wait({done.answer}, timeout=max(0.1, min(CLEANUP_TIMEOUT, until - time.time())))
+
+
+async def read(reading: _native.Reading, call: Call | None = None) -> bytes | None:
     """the next chunk of a stream, None at its end"""
     once = Once()
     reading.next(once, pump())
     message = await once.answer
     if message[0] == "failed":
-        call = getattr(reading, "call", None)
         if call is not None and call.raised is not None:
-            raise call.raised
+            raise call.taken()
         raise Failed(json.loads(message[1]), message[2])
     return message[1]
 

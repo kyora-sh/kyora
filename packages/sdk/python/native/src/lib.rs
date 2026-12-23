@@ -314,7 +314,7 @@ impl Owed {
 }
 
 /// a stream that is read chunk by chunk, each one an `ended`
-#[pyclass(frozen, dict, module = "kyora._native", name = "Reading")]
+#[pyclass(frozen, module = "kyora._native", name = "Reading")]
 struct Body(Reading);
 
 #[pymethods]
