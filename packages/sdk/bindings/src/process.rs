@@ -140,10 +140,14 @@ impl Process {
                 .enable_all()
                 .build()
         };
-        // tokio panics when the system gives it no thread at all
+        // without a thread tokio panics and never closes the files it has opened, so one is tried first
         let refused = |_| Err(std::io::Error::other("the system refuses a new thread"));
         let started = generation::watch()
-            .and_then(|()| std::panic::catch_unwind(build).unwrap_or_else(refused));
+            .and_then(|()| std::thread::Builder::new().spawn(|| ()))
+            .and_then(|tried| {
+                let _ = tried.join();
+                std::panic::catch_unwind(build).unwrap_or_else(refused)
+            });
         let runtime = started.map_err(|error| {
             Problem::internal(&format!("cannot start kyora's threads: {error}"))
         })?;
