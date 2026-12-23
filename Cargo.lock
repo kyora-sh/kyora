@@ -867,6 +867,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "kyora-bindings"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "flate2",
+ "futures",
+ "http",
+ "http-body-util",
+ "kyora",
+ "libc",
+ "once_cell",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tar",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "kyora-cli"
 version = "0.9.0"
 dependencies = [
