@@ -566,6 +566,7 @@ impl Client {
         Ok(operation(id)?.input == BodyKind::Binary)
     }
 
+    /// answers come as they were sent, whatever decoders the app's reqwest has
     pub fn new(mut config: ClientOptions) -> Result<Self> {
         if config
             .token
@@ -585,6 +586,10 @@ impl Client {
             return Err(Error::caller("invalid base URL"));
         }
         let http = reqwest::Client::builder()
+            .no_gzip()
+            .no_deflate()
+            .no_brotli()
+            .no_zstd()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .build()

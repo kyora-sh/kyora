@@ -874,6 +874,27 @@ async fn expect_closed(socket: &mut TcpStream) {
 }
 
 #[tokio::test]
+async fn a_compressed_object_keeps_its_size_and_its_bytes() {
+    let server = Server::new().await;
+    let objects = server.client.storage().objects();
+    let answers = async {
+        for body in ["", "bytes"] {
+            let mut socket = server.request().await.stream;
+            let head = "HTTP/1.1 200 Test\r\ncontent-encoding: gzip\r\ncontent-length: 5\r\n";
+            let answer = format!("{head}connection: close\r\n\r\n{body}");
+            socket.write_all(answer.as_bytes()).await.unwrap();
+        }
+    };
+    let asks = async {
+        let info = objects.head("b", "k", Default::default()).await;
+        assert_eq!(info.unwrap().size, 5);
+        let read = objects.get("b", "k", Default::default()).await;
+        assert_eq!(read.unwrap(), "bytes");
+    };
+    tokio::join!(answers, asks);
+}
+
+#[tokio::test]
 async fn redirect_discards_open_body_and_location() {
     let server = Server::new().await;
     let (result, mut socket) = tokio::join!(
