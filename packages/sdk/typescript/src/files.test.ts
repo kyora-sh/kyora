@@ -356,6 +356,65 @@ describe("uploads and waits under one deadline", () => {
     expect(requests[0]!.body!.length).toBe(3 * MiB)
   })
 
+  for (const [name, sizes] of Object.entries({
+    "chunks of odd sizes": [5, 20 * MiB + 1, 0, 13 * MiB, 40 * MiB - 7, 9],
+    "one chunk past the limit": [64 * MiB + 2],
+    "a chunk of several parts": [MiB, 100 * MiB, 3],
+    "a chunk that ends with the first part": [32 * MiB, 32 * MiB, 32 * MiB, 1],
+    "just the limit": [40 * MiB, 24 * MiB],
+    "past half the limit": [MiB, 33 * MiB],
+  })) {
+    test(`a stream arrives whole and in order: ${name}`, async () => {
+      const total = sizes.reduce((sum, size) => sum + size, 0)
+      const data = new Uint8Array(total)
+      for (let i = 0; i < total; i += 4099) data[i] = 1 + (i % 255)
+      let sent = 0
+      const chunks = sizes.map((size) => data.slice(sent, (sent += size)))
+      const { kyora, requests } = client(multipart(32 * MiB))
+      await kyora.files.uploadTar("sb_1", new ReadableStream({
+        pull(controller) {
+          const chunk = chunks.shift()
+          if (chunk) controller.enqueue(chunk)
+          else controller.close()
+        },
+      }))
+      const bodies = requests.filter((request) => /\/(files|parts\/\d+)$/.test(request.url.pathname)).map((request) => request.body!)
+      expect(bodies.map((body) => body.length)).toEqual(total <= 64 * MiB ? [total] : Array.from({ length: Math.ceil(total / (32 * MiB)) }, (_, i) => Math.min(32 * MiB, total - i * 32 * MiB)))
+      expect(Buffer.concat(bodies).equals(data)).toBe(true)
+    })
+  }
+
+  test("an empty chunk is not kept: its buffer may be gone by the next read", async () => {
+    const empty = new Uint8Array(new ArrayBuffer(8), 0, 0)
+    const { kyora, requests } = client(() => json(200, {}))
+    let pulls = 0
+    await kyora.files.uploadTar("sb_1", new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulls++ === 0) return controller.enqueue(empty)
+        structuredClone(empty.buffer, { transfer: [empty.buffer] })
+        controller.enqueue(new Uint8Array([9]))
+        controller.close()
+      },
+    }, { highWaterMark: 0 }))
+    expect([...requests[0]!.body!]).toEqual([9])
+  })
+
+  test("past half a part a chunk is copied as it comes, not kept until the part is full", async () => {
+    const first = new Uint8Array(33 * MiB).fill(1)
+    const chunks = [first, new Uint8Array(MiB).fill(1)]
+    const { kyora, requests } = client(multipart(32 * MiB))
+    await kyora.files.uploadTar("sb_1", new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const chunk = chunks.shift()
+        if (!chunk) return controller.close()
+        if (chunk !== first) first.fill(2)
+        controller.enqueue(chunk)
+      },
+    }, { highWaterMark: 0 }))
+    expect(requests[0]!.body!.length).toBe(34 * MiB)
+    expect(requests[0]!.body!.every((byte) => byte === 1)).toBe(true)
+  })
+
   test("timeoutMs bounds the whole multipart upload, not each part", async () => {
     const { kyora, requests } = client(multipart(32 * MiB, 80))
     await expect(kyora.files.uploadTar("sb_1", new Uint8Array(65 * MiB), { timeoutMs: 200 })).rejects.toMatchObject({ code: "timeout" })
@@ -413,6 +472,21 @@ describe("uploads that stall or fail early", () => {
     setTimeout(() => controller.abort(new Error("stop")), 30)
     await expect(kyora.files.uploadTar("sb_1", source.stream, { signal: controller.signal })).rejects.toThrow("stop")
     expect(source.cancelled()).toBe(true)
+  })
+
+  test("a stream that fails after an abort leaves no rejection unhandled", async () => {
+    const unhandled: unknown[] = []
+    const record = (error: unknown) => void unhandled.push(error)
+    process.on("unhandledRejection", record)
+    try {
+      const { kyora } = client(() => json(200, {}))
+      const broken = new ReadableStream<Uint8Array>({ pull: async (controller) => controller.error(new Error("broken")) })
+      await expect(kyora.files.uploadTar("sb_1", broken, { signal: AbortSignal.abort(new Error("stop")) })).rejects.toThrow("stop")
+      await Bun.sleep(10)
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off("unhandledRejection", record)
+    }
   })
 
   test("a failed createUpload cancels the stream", async () => {

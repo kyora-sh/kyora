@@ -13,13 +13,14 @@ export interface WorkerdOptions {
   built?: boolean
 }
 
-/** the first line workerd writes once its socket listens */
-async function listening(stream: ReadableStream<Uint8Array>): Promise<{ port: number }> {
+/** the ports workerd writes once its sockets listen, a line each */
+async function listening(stream: ReadableStream<Uint8Array>): Promise<{ http: number; inspector: number }> {
   const decoder = new TextDecoder()
   let text = ""
   for await (const chunk of stream) {
     text += decoder.decode(chunk, { stream: true })
-    if (text.includes("\n")) return JSON.parse(text)
+    const ports = Object.fromEntries(text.split("\n").slice(0, -1).map((line) => JSON.parse(line)).map(({ event, port }) => [event, port]))
+    if (ports.listen && ports["listen-inspector"]) return { http: ports.listen, inspector: ports["listen-inspector"] }
   }
   throw new Error("workerd ended before it listened")
 }
@@ -49,7 +50,7 @@ const config :Workerd.Config = (
   sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "main")],
 );
 `)
-  const child = Bun.spawn([workerd, "serve", "--control-fd=1", join(dir, "config.capnp")], {
+  const child = Bun.spawn([workerd, "serve", "--control-fd=1", "--inspector-addr=127.0.0.1:0", join(dir, "config.capnp")], {
     env: { ...process.env, ...options.env }, stdout: "pipe", stderr: "inherit",
   })
   const stop = async () => {
@@ -57,8 +58,8 @@ const config :Workerd.Config = (
     await child.exited
   }
   try {
-    const { port } = await listening(child.stdout)
-    return { url: `http://127.0.0.1:${port}`, stop }
+    const { http, inspector } = await listening(child.stdout)
+    return { url: `http://127.0.0.1:${http}`, inspector: `ws://127.0.0.1:${inspector}/main`, stop }
   } catch (error) {
     await stop()
     throw error
