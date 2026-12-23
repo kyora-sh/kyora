@@ -18,9 +18,9 @@ const program = WINDOWS ? "kyora.exe" : "kyora"
 const PATH = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
 const shells = (WINDOWS ? ["powershell", "pwsh"] : ["sh", "dash", "bash", "busybox"]).filter((shell) => Bun.which(shell))
 /** on an ARM machine Windows PowerShell also runs as a program of the other two kinds, which Windows tells of another machine: as x64 when an x64 program starts it */
-const EMULATED: Record<string, string[]> = process.env.KYORA_TEST_NODE_X64
+const EMULATED: Record<string, string[]> = WINDOWS && process.arch === "arm64"
   ? {
-      "powershell for x64": [join(process.env.KYORA_TEST_NODE_X64, "node.exe"), "-e", "process.exit(require('child_process').spawnSync('powershell', process.argv.slice(1), { stdio: 'inherit' }).status)", "--"],
+      "powershell for x64": [join(process.env.KYORA_TEST_NODE_X64 ?? "", "node.exe"), "-e", "process.exit(require('child_process').spawnSync('powershell', process.argv.slice(1), { stdio: 'inherit' }).status ?? 1)", "--"],
       "powershell for x86": ["C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe"],
     }
   : {}
@@ -169,7 +169,7 @@ describe.skipIf(WINDOWS && !archives)("the install script", () => {
   test.each(WINDOWS ? ["Windows x86", "Windows ARM"] : ["Linux armv7l", "Linux i686", "Linux riscv64", "FreeBSD amd64"])("%s, which has no build, is named before anything is downloaded", async (platform) => {
     if (!WINDOWS) await write(root, "path/uname", `#!/bin/sh\necho ${platform}\n`, 0o755)
     // set inside PowerShell: Windows gives a program its own values of these variables
-    const script = WINDOWS ? `$env:PROCESSOR_ARCHITEW6432 = "${platform.split(" ")[1]}"\n${await Bun.file(join(native, "install.ps1")).text()}` : undefined
+    const script = WINDOWS ? `$env:PROCESSOR_ARCHITEW6432 = ""\n$env:PROCESSOR_ARCHITECTURE = "${platform.split(" ")[1]}"\n${await Bun.file(join(native, "install.ps1")).text()}` : undefined
     const { code, stderr } = await install(WINDOWS ? {} : { PATH: `${join(root, "path")}:/usr/bin:/bin` }, shells[0]!, script)
     expect(code).toBe(1)
     expect(stderr.replace(/\s+/g, " ")).toContain(`kyora: there is no build for ${platform}`)

@@ -211,7 +211,10 @@ jobs:
       # PowerShell 5.1 on its own: under the step above it has the module path of the runner's PowerShell 7
       - if: runner.os == 'Windows'
         shell: powershell
-        run: bun test test/install/script.test.ts
+        # and without the runner's own modules, which it searches for 22 seconds at every start on ARM
+        run: |
+          $env:PSModulePath = "$PSHOME\Modules"
+          bun test test/install/script.test.ts
         working-directory: packages/vms/cli
         env:
           KYORA_TEST_ARCHIVES: ${{ github.workspace }}/dist
