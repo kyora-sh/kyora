@@ -18,8 +18,8 @@ export interface CutProxy {
   /** drops every connection open right now, both ends at once: to the client, a reset network */
   cut(): number
   endReply(port: number, data: Uint8Array): void
-  /** starts an answer in place of the server's and leaves it open; resolves once the client has read all but what its socket buffers */
-  beginReply(port: number, data: Uint8Array): Promise<void>
+  /** answers in place of the server and holds the end of the body back; resolves once the client reads the body, to what lets the rest go */
+  holdBody(port: number, status: number, body: Uint8Array | string): Promise<() => void>
   stop(): void
 }
 
@@ -78,13 +78,18 @@ export function startCutProxy(target: string, holdFirst?: { after: number; until
     endReply(port, data) {
       takeOver(port).end(data)
     },
-    beginReply(port, data) {
+    async holdBody(port, status, body) {
       const client = takeOver(port)
+      const rest = Buffer.from(body)
+      // more than the sockets buffer: once the blanks are out, the client has the headers and reads the body
+      const blanks = Buffer.alloc(32 * 1024 ** 2, " ")
+      const head = `HTTP/1.1 ${status} Held\r\ncontent-type: application/json\r\ncontent-length: ${blanks.length + rest.length}\r\nconnection: close\r\n\r\n`
       const sent = Promise.withResolvers<void>()
       client.data.onSent = sent.resolve
-      send(client, data)
+      send(client, Buffer.concat([Buffer.from(head), blanks]))
       if (client.data.pending.length === 0) sent.resolve()
-      return sent.promise
+      await sent.promise
+      return () => void client.end(rest)
     },
     stop() {
       proxy.cut()

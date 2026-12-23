@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { rm, truncate } from "node:fs/promises"
 import { join } from "node:path"
+import { startCutProxy } from "./support/cut-proxy"
 import { baseEnv, cli, spawnCli, tempDir, waitFor, write } from "./support/fixtures"
 
 setDefaultTimeout(30_000)
@@ -20,7 +21,7 @@ beforeEach(async () => {
   sizes.clear()
   override = respond = null
   const uploads = new Map<number, number>()
-  server = Bun.serve({ hostname: "127.0.0.1", port: 0, maxRequestBodySize: 128 * 1024 ** 2, async fetch(request) {
+  server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, maxRequestBodySize: 128 * 1024 ** 2, async fetch(request) {
     const url = new URL(request.url)
     const method = request.method
     calls.push(method + " " + url.pathname + url.search)
@@ -64,7 +65,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-const env = () => baseEnv(server.url.origin, { KYORA_STORAGE_KEY: "kysk_test" })
+const env = (url = server.url.origin) => baseEnv(url, { KYORA_STORAGE_KEY: "kysk_test" })
 const run = (...args: string[]) => cli(["storage", ...args, "--json"], { cwd: root, env: env() })
 
 async function storage(...args: string[]) {
@@ -121,20 +122,14 @@ describe("kyora vm storage", () => {
     const started = JSON.stringify({ key: "big", uploadId: "u1", maxParts: 10_000, maxPartBytes: 1024 ** 2 })
     const reached = Promise.withResolvers<void>()
     const interrupted = Promise.withResolvers<void>()
-    const start = async () => {
+    const cut = startCutProxy(server.url.origin)
+    const start = async (request: Request) => {
       if (held === "part") return new Response(started, { status: 201 })
-      if (held === "start") {
-        reached.resolve()
-        await interrupted.promise
-        return new Response(started, { status: 201 })
-      }
-      return new Response(new ReadableStream({ async start(out) {
-        out.enqueue(started.slice(0, 20))
-        reached.resolve()
-        await interrupted.promise
-        out.enqueue(started.slice(20))
-        out.close()
-      } }), { status: 201 })
+      const finish = held === "body" ? await cut.holdBody(server.requestIP(request)!.port, 201, started) : null
+      reached.resolve()
+      await interrupted.promise
+      finish?.()
+      return new Response(started, { status: 201 })
     }
     const part = async (request: Request) => {
       await request.arrayBuffer()
@@ -142,8 +137,8 @@ describe("kyora vm storage", () => {
       await interrupted.promise
       return new Response(null, { status: 500 })
     }
-    respond = (request, url) => (url.searchParams.has("uploads") ? start() : url.searchParams.get("partNumber") === "2" ? part(request) : null)
-    const put = spawnCli(["storage", "put", "assets", "big", "big"], { cwd: root, env: env() })
+    respond = (request, url) => (url.searchParams.has("uploads") ? start(request) : url.searchParams.get("partNumber") === "2" ? part(request) : null)
+    const put = spawnCli(["storage", "put", "assets", "big", "big"], { cwd: root, env: env(cut.url) })
     await Promise.race([reached.promise, put.done])
     put.proc.kill("SIGINT")
     let ended = false
@@ -151,6 +146,7 @@ describe("kyora vm storage", () => {
     await waitFor(() => ended || put.stderr().includes("SIGINT: stopping the upload"), 10_000, "the interrupt")
     if (held !== "part") interrupted.resolve()
     const result = await done.finally(interrupted.resolve)
+    cut.stop()
     expect(calls.at(-1)).toBe("DELETE /v1/storage/buckets/assets/o/big?uploadId=u1")
     expect(calls.filter((call) => call.startsWith("POST "))).toEqual(["POST /v1/storage/buckets/assets/o/big?uploads"])
     expect(result.code).toBe(130)
