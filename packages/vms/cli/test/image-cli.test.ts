@@ -74,7 +74,7 @@ test("image ls by name, image versions, image rm name@N", async () => {
   expect(bare.stderr).toContain("name@N")
 })
 
-test("images build <name> --from --allow: the hosts are the build sandbox's egress allowlist, as build.allow, from kyora vms images, image and kyora image", async () => {
+test("images build <name> --from --allow: the hosts are the build sandbox's egress allowlist, as build.allow, from kyora vm images, image and kyora image", async () => {
   const args = ["build", "ci-web", "--from", "gha-runner", "--package", "jq", "--allow", "Example.com", "--allow", "*.pkg.dev"]
   for (const [command, entry] of [[["images"], undefined], [["image"], undefined], [["image"], KYORA_ENTRY]] as Array<[string[], string | undefined]>) {
     const before = cloud.created.length
@@ -109,7 +109,7 @@ test("images build --from --allow: a bad host or too many is build.allow's error
   for (const args of [["images"], ["images", "build", "gha-runner", "--node", "box-1"], ["images", "build", "gha-runner", "--all"]]) {
     const fleet = await cli([...args, "--allow", "example.com"], { cwd: root, env: env() })
     expect(fleet.code).not.toBe(0)
-    expect(fleet.stderr).toContain("usage: kyora vms images [--json], or images build <profile>")
+    expect(fleet.stderr).toContain("usage: kyora vm images [--json], or images build <profile>")
   }
   const top = await cli(["image", "build", "ci-web", "--from", "gha-runner", "--package", "jq", "--allow", "bad_host"], { cwd: root, env: env(), entry: KYORA_ENTRY })
   expect(top.code).toBe(2)

@@ -6,21 +6,21 @@ const env = { HOME: TEST_HOME, PATH: process.env.PATH }
 const { version } = await Bun.file(join(import.meta.dir, "..", "package.json")).json()
 
 test("--version and -v print the package's version", async () => {
-  for (const args of [["--version"], ["-v"], ["vms", "--version"], ["vms", "ls", "-v"]]) {
+  for (const args of [["--version"], ["-v"], ["vm", "--version"], ["vm", "ls", "-v"]]) {
     expect(await cli(args, { env, entry: KYORA_ENTRY })).toEqual({ code: 0, stdout: `${version}\n`, stderr: "" })
   }
 })
 
 test("help is the same text whichever way it is asked for", async () => {
   const text = (name: string) => Bun.file(join(import.meta.dir, "../../native/src/commands/help", `${name}.txt`)).text()
-  const [root, vms] = [await text("kyora"), `kyora vms: ${await text("vms")}`]
+  const [root, vms] = [await text("kyora"), `kyora vm: ${await text("vms")}`]
   for (const args of [[], ["help"], ["--help"], ["-h"]]) expect(await cli(args, { env, entry: KYORA_ENTRY })).toEqual({ code: 0, stdout: root, stderr: "" })
-  for (const args of [["vms"], ["vms", "help"], ["vms", "-h"], ["vms", "ls", "--help"]]) expect(await cli(args, { env, entry: KYORA_ENTRY })).toEqual({ code: 0, stdout: vms, stderr: "" })
+  for (const args of [["vm"], ["vm", "help"], ["vm", "-h"], ["vm", "ls", "--help"]]) expect(await cli(args, { env, entry: KYORA_ENTRY })).toEqual({ code: 0, stdout: vms, stderr: "" })
   expect(await cli([], { env, entry: ENTRY })).toEqual({ code: 0, stdout: vms, stderr: "" })
 })
 
 test("options a command does not take are refused before anything runs", async () => {
-  const refused = async (...args: string[]) => (await cli(["vms", ...args], { env, entry: KYORA_ENTRY })).stderr.split("\n")[0]
+  const refused = async (...args: string[]) => (await cli(["vm", ...args], { env, entry: KYORA_ENTRY })).stderr.split("\n")[0]
   expect(await refused("ls", "--ttl", "1h")).toBe("[kyora] ls does not take --ttl")
   expect(await refused("ls", "--json", "--all", "--ttl", "1h")).toBe("[kyora] ls does not take --all")
   expect(await refused("health", "--", "b")).toBe("[kyora] health takes no command after --")

@@ -102,7 +102,7 @@ function kept({ server, results, notes }: Trial, code = 125) {
   expect(results[0]!.code, notes.join("\n")).toBe(code)
   expect(server.destroyed).toEqual([])
   expect(server.sandboxes.size).toBe(1)
-  expect(notes.some((line) => line.includes(`kept ${id}`) && line.includes(`kyora vms pull ${id} /work/out --to `))).toBe(true)
+  expect(notes.some((line) => line.includes(`kept ${id}`) && line.includes(`kyora vm pull ${id} /work/out --to `))).toBe(true)
 }
 
 function broken(reply: Response, bytes: number) {
@@ -559,7 +559,7 @@ test("destroy still warns and preserves the command exit when the network stays 
   expect(trial.results).toEqual([{ code: 17, complete: true }])
   expect(Date.now() - at).toBeGreaterThanOrEqual(2290)
   expect(Date.now() - at).toBeLessThan(3000)
-  expect(trial.notes.join("\n")).toContain(`kyora vms rm ${server.execs[0]!.id}`)
+  expect(trial.notes.join("\n")).toContain(`kyora vm rm ${server.execs[0]!.id}`)
   expect(trial.notes.join("\n")).toContain("WARNING:")
 }, 6000)
 

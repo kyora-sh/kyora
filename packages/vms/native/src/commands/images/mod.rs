@@ -50,7 +50,7 @@ pub async fn main(args: &[String]) -> Result<i32> {
     call.run().await
 }
 
-/// `kyora vms image …` and `kyora vms images …`, which is also the fleet's list and the rebuild of a profile on its machines
+/// `kyora vm image …` and `kyora vm images …`, which is also the fleet's list and the rebuild of a profile on its machines
 pub async fn vms(ctx: &Ctx) -> Result<i32> {
     let help = Group::Vms.command();
     let call = Call {
@@ -95,7 +95,7 @@ impl Call<'_> {
         Error::usage(self.help, message)
     }
 
-    /// `usage: kyora vms image <words>`
+    /// `usage: kyora vm image <words>`
     fn usage_of(&self, words: &str) -> Error {
         self.usage(format!("usage: {} image {words}", Group::Vms.command()))
     }
@@ -137,8 +137,8 @@ impl Call<'_> {
         self.usage(format!(
             "usage: {vms} image build [kyora.image.json] [--name N] [--region R] [--json]
        {vms} image build <name> --from gha-runner [--file setup.sh] [--package P]... [--allow HOST]... [--region R]
-       {vms} image lock [kyora.image.json] [--name N]        pin the newest version in kyora.image.lock
-       {vms} image check [dir] [--json]                     what CI makes of dir/.github/kyora.yml; 1 when it refuses some
+       {vms} image lock [kyora.image.json] [--name N]         pin the newest version in kyora.image.lock
+       {vms} image check [dir] [--json]                       what CI makes of dir/.github/kyora.yml; 1 when it refuses some
        {vms} image ls | versions <name> | rm <name@N|img_…> | usage
        {vms} image push <file.ext4> --name N [--region R]"
         ))

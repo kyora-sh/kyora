@@ -1,105 +1,105 @@
 run commands in disposable VMs
 
 happy path:
-  kyora vms new [name] [-- cmd…]            start a fresh VM and enter its shell
-  kyora vms ls [name|id-prefix]             your sandboxes, by name
-  kyora vms usage [--json]                 monthly spend estimate and spend limit
-  kyora vms top [--once|--json]             live usage of your running VMs (--interval 2, --region ID)
-  kyora vms attach [name|id-prefix]         back into its main shell (also ssh)
-  kyora vms rm <name|id-prefix>… | --all    destroy sandboxes (--all confirms; --yes for scripts)
-  kyora vms run [options] -- <cmd…>        upload this directory, run <cmd> in a fresh
+  kyora vm new [name] [-- cmd…]             start a fresh VM and enter its shell
+  kyora vm ls [name|id-prefix]              your sandboxes, by name
+  kyora vm usage [--json]                   monthly spend estimate and spend limit
+  kyora vm top [--once|--json]              live usage of your running VMs (--interval 2, --region ID)
+  kyora vm attach [name|id-prefix]          back into its main shell (also ssh)
+  kyora vm rm <name|id-prefix>… | --all     destroy sandboxes (--all confirms; --yes for scripts)
+  kyora vm run [options] -- <cmd…>          upload this directory, run <cmd> in a fresh
                                             sandbox, stream its output, fetch --out, destroy
 
 more commands (every sandbox argument accepts a name, id or unique id prefix):
-  kyora vms rename <x> <name>               change a sandbox name
-  kyora vms ttl <x> <duration|none>         set total lifetime from creation
-  kyora vms completion bash|zsh|fish        shell completions with sandbox names
-  kyora vms create [name] [options]         start a sandbox, print its id; --open also opens its desktop in
-                                            your browser, as kyora vms desktop does (--image desktop)
-  kyora vms network <id> --allow HOST... [--no-registries | --none]
+  kyora vm rename <x> <name>                change a sandbox name
+  kyora vm ttl <x> <duration|none>          set total lifetime from creation
+  kyora vm completion bash|zsh|fish         shell completions with sandbox names
+  kyora vm create [name] [options]          start a sandbox, print its id; --open also opens its desktop in
+                                            your browser, as kyora vm desktop does (--image desktop)
+  kyora vm network <id> --allow HOST... [--no-registries | --none]
                                             replace allowed hosts, optionally drop registries
                                             --no-registries keeps omitted hosts; --none clears them
                                             unless --allow supplies a replacement
-  kyora vms exec <id> [options] -- <cmd…>   run a command in a sandbox
-  kyora vms push <id> [dir] [--dest /work]  upload a directory (git-aware, like run; --no-git,
+  kyora vm exec <id> [options] -- <cmd…>    run a command in a sandbox
+  kyora vm push <id> [dir] [--dest /work]   upload a directory (git-aware, like run; --no-git,
                                             --git, --git-depth, --git-base, --shards too)
-  kyora vms pull <id> <path>… [--to dir]    download sandbox paths and unpack them here
-  kyora vms screenshot <id> [-o file.png]   a screenshot of a desktop sandbox's screen (--image desktop)
-  kyora vms computer <id> <action> [args…]  drive its desktop: left_click 640 400, type "hello", key ctrl+l,
+  kyora vm pull <id> <path>… [--to dir]     download sandbox paths and unpack them here
+  kyora vm screenshot <id> [-o file.png]    a screenshot of a desktop sandbox's screen (--image desktop)
+  kyora vm computer <id> <action> [args…]   drive its desktop: left_click 640 400, type "hello", key ctrl+l,
                                             scroll down 5, … (actions under "desktop" below)
-  kyora vms shell <id> [-- cmd…]            a terminal in the sandbox: a tmux session that keeps running
+  kyora vm shell <id> [-- cmd…]             a terminal in the sandbox: a tmux session that keeps running
                                             when you detach or the network drops (options under "shell")
-  kyora vms share <x> screen|tty:SESSION   show a live run to your team, view only (--ttl 2h); another X display
+  kyora vm share <x> screen|tty:SESSION     show a live run to your team, view only (--ttl 2h); another X display
                                             with --socket PATH [--xauthority PATH], a constrained viewer --quality low;
                                             --mode broadcast for larger audiences, --mode vnc (default);
                                             a broadcast's --keys full shows viewers the characters typed (masked by default);
                                             --record BUCKET[/PREFIX] keeps it as fMP4 and HLS in your bucket (a broadcast),
                                             in segments of --segment-seconds N (2-10, default 10)
-  kyora vms share <x> --list|--revoke ID   list active shares or revoke one and close its viewers
-  kyora vms share <x> screen --control      print a link to the desktop with full control (--ttl 2h, at most 24h);
+  kyora vm share <x> --list|--revoke ID     list active shares or revoke one and close its viewers
+  kyora vm share <x> screen --control       print a link to the desktop with full control (--ttl 2h, at most 24h);
                                             --list shows it, --revoke ID ends it, desktop <x> --stop ends all;
                                             an account without durable links gets one that must be opened
                                             within 60 s, and --ttl does not apply to it
-  kyora vms desktop <x> [--no-open]         open a desktop sandbox's screen in your browser, full control, behind
+  kyora vm desktop <x> [--no-open]          open a desktop sandbox's screen in your browser, full control, behind
                                             your kyora login; prints its URL (run it again to sign in again);
                                             --no-open and --json print the 60 s sign-in link instead of opening it
-  kyora vms desktop <x> --stop              end the desktop link and close its viewers
-  kyora vms expose <id> <port> [--name label] [--public] [--trusted]   print a private URL through kyora cloud
-  kyora vms expose [<id>] --list            list exposed ports, or all held names
-  kyora vms unexpose [<id>] <label>         release a name (30-day cooldown for other accounts)
-  kyora vms snapshot <x> [--full] [--name N] [--ttl 7d] [--no-wait]
+  kyora vm desktop <x> --stop               end the desktop link and close its viewers
+  kyora vm expose <id> <port> [--name label] [--public] [--trusted]    print a private URL through kyora cloud
+  kyora vm expose [<id>] --list             list exposed ports, or all held names
+  kyora vm unexpose [<id>] <label>          release a name (30-day cooldown for other accounts)
+  kyora vm snapshot <x> [--full] [--name N] [--ttl 7d] [--no-wait]
                                             save a sandbox's files (--full: memory too, if allowed); prints snap_…
-  kyora vms snapshot ls | show <snap> | rm <snap>…
-                                            your snapshots (also kyora vms snapshots)
-  kyora vms restore <snap> [create options] [--no-resume]
+  kyora vm snapshot ls | show <snap> | rm <snap>…
+                                            your snapshots (also kyora vm snapshots)
+  kyora vm restore <snap> [create options] [--no-resume]
                                             a new sandbox from a snapshot; waits until it runs
-  kyora vms ls --label key=value            only sandboxes with that label (repeatable)
-  kyora vms domain add <hostname> --to <label> [--dcv http|txt]
+  kyora vm ls --label key=value             only sandboxes with that label (repeatable)
+  kyora vm domain add <hostname> --to <label> [--dcv http|txt]
                                             serve a public name on your own domain: prints the DNS
                                             records to add (a CNAME to custom.kyora.run); --page <name>
                                             instead of --to serves one of your public pages
-  kyora vms domain ls | status <hostname> | rm <hostname>
+  kyora vm domain ls | status <hostname> | rm <hostname>
                                             your custom domains and their current status
-  kyora vms networks create <name> --cidr <cidr>
+  kyora vm networks create <name> --cidr <cidr>
                                             a private IPv4 subnet your sandboxes can join (--private-network)
-  kyora vms networks ls | show <id|name> | rm <id|name>
+  kyora vm networks ls | show <id|name> | rm <id|name>
                                             your private networks and their members (--json)
-  kyora vms resize <id> --disk <size>       grow a running sandbox disk, for example --disk 60G
-  kyora vms health                          is the host up, is the key accepted
-  kyora vms regions [default <id>|global]   kyora cloud's regions, what is free in each, and
+  kyora vm resize <id> --disk <size>        grow a running sandbox disk, for example --disk 60G
+  kyora vm health                           is the host up, is the key accepted
+  kyora vm regions [default <id>|global]    kyora cloud's regions, what is free in each, and
                                             where your creates go; make one your default
-  kyora vms images [--json]                 fleet image availability
-  kyora vms images build <profile> --node <name> | --all   admin: rebuild now
-  kyora vms image build [kyora.image.json]  build your image from a spec in a throwaway sandbox and store it
+  kyora vm images [--json]                  fleet image availability
+  kyora vm images build <profile> --node <name> | --all    admin: rebuild now
+  kyora vm image build [kyora.image.json]   build your image from a spec in a throwaway sandbox and store it
                                             as name@N (the same spec, files and base: reused at once); --json,
                                             --name N, --region R; create --image name[@N] boots it
-  kyora vms images build <name> --from gha-runner [--file setup.sh] [--package P]... [--allow HOST]...
+  kyora vm images build <name> --from gha-runner [--file setup.sh] [--package P]... [--allow HOST]...
                                             the same from a setup script or packages on a kyora image: a CI
                                             class image or --image; --allow is build.allow; images is image
                                             for every subcommand
-  kyora vms image check [dir]               what CI makes of dir/.github/kyora.yml: each warning, exit 1 when
+  kyora vm image check [dir]                what CI makes of dir/.github/kyora.yml: each warning, exit 1 when
                                             it refuses some (a Dockerfile, a file it can't read); --json
-  kyora vms image lock [kyora.image.json]   pin the newest version in kyora.image.lock: create --image name
+  kyora vm image lock [kyora.image.json]    pin the newest version in kyora.image.lock: create --image name
                                             here boots the pinned one
-  kyora vms image ls | versions <name> | rm <name@N|img_…> | usage
+  kyora vm image ls | versions <name> | rm <name@N|img_…> | usage
                                             your images by name, one name's versions, delete one, storage
-  kyora vms image push <file.ext4> --name N [--region R]   store an ext4 you built yourself as name's next version
-  kyora vms nodes                           kyora cloud's machines (admins only)
-  kyora vms session …                       move a Claude Code session to a VM and back
-                                            (also `kyora session …`; `kyora vms session --help`)
-  kyora vms storage …                       private object storage: buckets, put, get, ls, rm,
-                                            presign (`kyora vms storage --help`)
+  kyora vm image push <file.ext4> --name N [--region R]    store an ext4 you built yourself as name's next version
+  kyora vm nodes                            kyora cloud's machines (admins only)
+  kyora vm session …                        move a Claude Code session to a VM and back
+                                            (also `kyora session …`; `kyora vm session --help`)
+  kyora vm storage …                        private object storage: buckets, put, get, ls, rm,
+                                            presign (`kyora vm storage --help`)
 
 account (kyora cloud):
-  kyora vms login [--url URL]               sign in through the browser; the token is kept
+  kyora vm login [--url URL]                sign in through the browser; the token is kept
                                             in ~/.config/kyora/credentials.json (0600)
-  kyora vms login --org ORG                 a token that acts as an org you're in (its sandboxes,
+  kyora vm login --org ORG                  a token that acts as an org you're in (its sandboxes,
                                             caps and tokens are shared by its members)
-  kyora vms org ls                          your orgs, and which account commands act as
-  kyora vms org use <org>|personal          act as that org from now on (or as yourself again)
-  kyora vms logout [--url URL]              forget the tokens for that server here
-  kyora vms whoami                          whose token is in use
-  kyora vms tokens create|ls|revoke         scoped API tokens (tokens --help for options)
+  kyora vm org ls                           your orgs, and which account commands act as
+  kyora vm org use <org>|personal           act as that org from now on (or as yourself again)
+  kyora vm logout [--url URL]               forget the tokens for that server here
+  kyora vm whoami                           whose token is in use
+  kyora vm tokens create|ls|revoke          scoped API tokens (tokens --help for options)
 
 sandbox (run, create, new):
   --no-share        never allow view share links, for this sandbox or restores of its snapshots
@@ -127,7 +127,7 @@ sandbox (run, create, new):
   --image NAME      the guest image, e.g. desktop (default: $KYORA_VMS_IMAGE, else the machine's
                     default image); desktop for a screen to drive (computer use); one of your
                     account's images as name (its newest; the version kyora.image.lock pins, if
-                    this directory has one), name@N, name@sha256:… or img_… (kyora vms image ls)
+                    this directory has one), name@N, name@sha256:… or img_… (kyora vm image ls)
   --arch arm64      create only, Linux on Apple silicon (limited capacity). Boots desktop
                     on network open. Use --open --json for desktopLink.loginUrl.
   --os linux|macos|windows  macos (create and run) boots macOS on arm64 (image macos-15)
@@ -181,9 +181,9 @@ run:
   --to DIR          where --out lands (default --dir), laid out as under /work
   --keep            keep the sandbox and print its id instead of destroying it. Without it,
                     an --out that failed to download (not a missing path) or a lost stream
-                    keeps it 1h (KYORA_VMS_KEEP_ON_FAILURE_TTL, seconds) for kyora vms pull,
+                    keeps it 1h (KYORA_VMS_KEEP_ON_FAILURE_TTL, seconds) for kyora vm pull,
                     and a command its exec limit refused on every try (it never ran) keeps it
-                    as long, or until its idle timeout, for kyora vms exec or kyora vms rm
+                    as long, or until its idle timeout, for kyora vm exec or kyora vm rm
 
 shell (a persistent terminal):
   --name NAME       the session (default main); another name is another session
@@ -222,5 +222,5 @@ A command that succeeded but left an --out path missing is 125 too, and the mess
 
 config: KYORA_VMS_URL, and KYORA_VMS_KEY (a server's kvms_… key) or KYORA_TOKEN (a
 kyora cloud kyora_… token), from the environment, else KEY=VALUE lines in
-~/.config/kyora-vms/env, else the `kyora vms login` for that URL. With nothing set it
+~/.config/kyora-vms/env, else the `kyora vm login` for that URL. With nothing set it
 is kyora cloud, https://api.kyora.sh (a kvms_ key alone still means https://vms.kyora.sh).

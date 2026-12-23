@@ -10,7 +10,7 @@ import { cli, KYORA_ENTRY, platformEnv } from "./support/fixtures"
 import { cloud, imageFile, keysOf, root, useAccountImages } from "./support/account-images"
 
 /**
- * `kyora vms image push|ls|rm|usage` (account-images.ts) against the fake kyora cloud's account
+ * `kyora vm image push|ls|rm|usage` (account-images.ts) against the fake kyora cloud's account
  * image routes: only the chunks the account lacks go up, holes never do, a chunk repeated inside an
  * image goes once, and a second image sharing chunks uploads only its new ones.
  */

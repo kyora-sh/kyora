@@ -1,53 +1,53 @@
-# kyora vms completion fish | source
+# kyora vm completion fish | source
 complete -c kyora -f
-complete -c kyora -n '__fish_use_subcommand' -a 'vms detach back session switch top support projects link deploy deployments image images login logout whoami org help'
-complete -c kyora -n '__fish_seen_subcommand_from image images; and not __fish_seen_subcommand_from vms' -a 'build check lock ls versions rm push usage'
-complete -c kyora -n '__fish_seen_subcommand_from vms; and not __fish_seen_subcommand_from new ls usage top attach rm run create shell share desktop ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore' -a 'new ls usage top attach rm run create shell share desktop ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore'
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from attach ssh shell share desktop ls exec push pull rm screenshot computer rename ttl resize network; and not __fish_seen_subcommand_from snapshot snapshots restore tokens' -a '(kyora vms __complete 2>/dev/null)'
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from completion' -a 'bash zsh fish'
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from tokens' -a 'create ls revoke'
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l scope -r -a 'vms:read vms:write vms:exec vms:share public-urls images images:build storage storage:presign projects:read deploys'
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l project -r
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l image -r
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from create ls list show rm delete restore' -a 'create ls list show rm delete restore'
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from snapshot; and not __fish_seen_subcommand_from ls list show rm delete restore' -a '(kyora vms __complete 2>/dev/null)'
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from snapshot snapshots' -l json
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l full
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l name -r
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l ttl -r
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l no-wait
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l no-share
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l size
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l network
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l allow
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l cpus
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l allocated-cpus
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l cpu-limit
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l max-memory
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l autoscale
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l memory
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l disk
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l ttl
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l idle
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l display
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l region
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l wait
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l no-wait
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l name
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l no-resume
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from restore' -l json
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from ls; and not __fish_seen_subcommand_from snapshot snapshots tokens' -l label -r
-complete -c kyora -n '__fish_seen_subcommand_from vms; and __fish_seen_subcommand_from image images' -a 'build check lock ls versions rm push usage'
+complete -c kyora -n '__fish_use_subcommand' -a 'vm detach back session switch top support projects link deploy deployments image images login logout whoami org help'
+complete -c kyora -n '__fish_seen_subcommand_from image images; and not __fish_seen_subcommand_from vm vms' -a 'build check lock ls versions rm push usage'
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and not __fish_seen_subcommand_from new ls usage top attach rm run create shell share desktop ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore' -a 'new ls usage top attach rm run create shell share desktop ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore'
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from attach ssh shell share desktop ls exec push pull rm screenshot computer rename ttl resize network; and not __fish_seen_subcommand_from snapshot snapshots restore tokens' -a '(kyora vm __complete 2>/dev/null)'
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from completion' -a 'bash zsh fish'
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from tokens' -a 'create ls revoke'
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l scope -r -a 'vms:read vms:write vms:exec vms:share public-urls images images:build storage storage:presign projects:read deploys'
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l project -r
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l image -r
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from create ls list show rm delete restore' -a 'create ls list show rm delete restore'
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from snapshot; and not __fish_seen_subcommand_from ls list show rm delete restore' -a '(kyora vm __complete 2>/dev/null)'
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from snapshot snapshots' -l json
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l full
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l name -r
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l ttl -r
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l no-wait
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l no-share
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l size
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l network
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l allow
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l cpus
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l allocated-cpus
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l cpu-limit
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l max-memory
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l autoscale
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l memory
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l disk
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l ttl
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l idle
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l display
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l region
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l wait
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l no-wait
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l name
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l no-resume
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from restore' -l json
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from ls; and not __fish_seen_subcommand_from snapshot snapshots tokens' -l label -r
+complete -c kyora -n '__fish_seen_subcommand_from vm vms; and __fish_seen_subcommand_from image images' -a 'build check lock ls versions rm push usage'
 complete -c kyora-vms -f
 complete -c kyora-vms -n 'true; and not __fish_seen_subcommand_from new ls usage top attach rm run create shell share desktop ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore' -a 'new ls usage top attach rm run create shell share desktop ssh exec push pull screenshot computer rename ttl resize network completion health regions images image nodes session storage tokens login logout whoami snapshot snapshots restore'
-complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from attach ssh shell share desktop ls exec push pull rm screenshot computer rename ttl resize network; and not __fish_seen_subcommand_from snapshot snapshots restore tokens' -a '(kyora vms __complete 2>/dev/null)'
+complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from attach ssh shell share desktop ls exec push pull rm screenshot computer rename ttl resize network; and not __fish_seen_subcommand_from snapshot snapshots restore tokens' -a '(kyora vm __complete 2>/dev/null)'
 complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from completion' -a 'bash zsh fish'
 complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from tokens' -a 'create ls revoke'
 complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l scope -r -a 'vms:read vms:write vms:exec vms:share public-urls images images:build storage storage:presign projects:read deploys'
 complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l project -r
 complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from tokens; and __fish_seen_subcommand_from create' -l image -r
 complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from create ls list show rm delete restore' -a 'create ls list show rm delete restore'
-complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from snapshot; and not __fish_seen_subcommand_from ls list show rm delete restore' -a '(kyora vms __complete 2>/dev/null)'
+complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from snapshot; and not __fish_seen_subcommand_from ls list show rm delete restore' -a '(kyora vm __complete 2>/dev/null)'
 complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from snapshot snapshots' -l json
 complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l full
 complete -c kyora-vms -n 'true; and __fish_seen_subcommand_from snapshot snapshots; and not __fish_seen_subcommand_from restore ls list show rm delete' -l name -r

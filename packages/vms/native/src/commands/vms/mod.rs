@@ -202,7 +202,7 @@ fn flags(verb: &str) -> Option<&'static [&'static [&'static str]]> {
     })
 }
 
-/// one parsed `kyora vms <verb> …`
+/// one parsed `kyora vm <verb> …`
 pub struct Ctx {
     /// the verb, with its aliases resolved
     pub verb: String,
@@ -211,7 +211,7 @@ pub struct Ctx {
     /// what follows `--`: the remote command, or a computer action's arguments
     pub tail: Option<Vec<String>>,
     pub json: bool,
-    /// `kyora vms` alone in a terminal, which lists the sandboxes
+    /// `kyora vm` alone in a terminal, which lists the sandboxes
     pub bare: bool,
     pub networks: Vec<options::PrivateNetwork>,
     pub config: Config,
@@ -228,7 +228,7 @@ pub fn usage(message: impl Into<String>) -> Error {
     Error::usage(Group::Vms.command(), message)
 }
 
-/// `kyora vms …`, which `kyora-vms …` also is
+/// `kyora vm …`, which `kyora-vms …` also is
 pub async fn main(args: &[String]) -> Result<i32> {
     match args.split_first() {
         Some((group, rest)) if group == "top" => return sandbox::top(rest).await,

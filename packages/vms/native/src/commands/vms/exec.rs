@@ -17,7 +17,7 @@ pub async fn exec(ctx: &Ctx) -> Result<i32> {
         Some((id, rest)) if !id.is_empty() => (id, rest),
         _ => {
             return Err(usage(
-                "exec needs a sandbox id: kyora vms exec <id> -- <cmd…>",
+                "exec needs a sandbox id: kyora vm exec <id> -- <cmd…>",
             ));
         }
     };
@@ -56,7 +56,7 @@ pub fn words(ctx: &Ctx, rest: &[String]) -> Result<Vec<String>> {
 pub async fn command(values: &Values, cmd: Vec<String>) -> Result<Command> {
     if cmd.is_empty() {
         return Err(usage(
-            "no command: put it after --, e.g. `kyora vms run -- cargo build --release`",
+            "no command: put it after --, e.g. `kyora vm run -- cargo build --release`",
         ));
     }
     let given = |name: &str| values.text(name).filter(|value| !value.is_empty());
