@@ -19,10 +19,14 @@ def run(*command: str) -> str:
     return subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
-def python(version: str, target: str) -> str:
-    """uv's name for the Python of this version that runs on `target`, or of the oldest there is for it"""
+def available(version: str, target: str) -> str:
+    """this version, or the oldest there is for `target`"""
     listed = next(each for each in LISTED["platforms"] if each["target"] == target)
-    version = max(version, listed.get("oldest", version), key=lambda each: int(each.rstrip("t").split(".")[1]))
+    return max(version, listed.get("oldest", version), key=lambda each: int(each.rstrip("t").split(".")[1]))
+
+
+def python(version: str, target: str) -> str:
+    """uv's name for the Python of this version that runs on `target`"""
     machine, _, system, *libc = target.split("-")
     system = {"darwin": "macos"}.get(system, system)
     variant = "+freethreaded" if version.endswith("t") else ""
@@ -40,7 +44,7 @@ def build(target: str) -> None:
             compatibility = tag.split(".")[0].removesuffix("_x86_64").removesuffix("_aarch64")
             command += ["--zig", "--compatibility", compatibility, "--interpreter", each["interpreter"]]
         else:
-            name = python(each["interpreter"], target)
+            name = python(available(each["interpreter"], target), target)
             run("uv", "python", "install", name)
             command += ["--interpreter", run("uv", "python", "find", name)]
         run(*command)
@@ -50,12 +54,16 @@ def build(target: str) -> None:
 
 def check(target: str) -> None:
     for version in (version for each in LISTED["pythons"] for version in each["checked_with"]):
+        version = available(version, target)
+        if "linux" not in target:
+            # with only the free-threaded one there from the build, uv would take it for the other too
+            run("uv", "python", "install", python(version, target))
         with tempfile.TemporaryDirectory() as environment:
             run("uv", "venv", "--quiet", "--allow-existing", "--python", python(version, target), environment)
             install = ["uv", "pip", "install", "--quiet", "--python", environment]
             run(*install, "--requirements", "pyproject.toml")
             run(*install, "--no-index", "--no-deps", "--find-links", "dist", "kyora")
-            print(run("uv", "run", "--no-project", "--python", environment, "wheels/smoke.py"), flush=True)
+            print(run("uv", "run", "--no-project", "--python", environment, "wheels/smoke.py", version), flush=True)
 
 
 def test(target: str) -> None:
