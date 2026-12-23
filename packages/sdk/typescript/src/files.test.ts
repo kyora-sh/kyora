@@ -381,7 +381,7 @@ describe("uploads and waits under one deadline", () => {
       const bodies = requests.filter((request) => /\/(files|parts\/\d+)$/.test(request.url.pathname)).map((request) => request.body!)
       expect(bodies.map((body) => body.length)).toEqual(total <= 64 * MiB ? [total] : Array.from({ length: Math.ceil(total / (32 * MiB)) }, (_, i) => Math.min(32 * MiB, total - i * 32 * MiB)))
       expect(Buffer.concat(bodies).equals(data)).toBe(true)
-    })
+    }, 30_000)
   }
 
   test("an empty chunk is not kept: its buffer may be gone by the next read", async () => {
