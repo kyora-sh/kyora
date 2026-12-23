@@ -119,7 +119,7 @@ class Portal:
             return answer.result()
         except BaseException:
             # an interrupt (Ctrl-C) cancels the call as cancelling its task would, and lets its cleanup run;
-            # an error of the call itself is raised at once
+            # an error of the call itself is raised at once, and so is all that a signal handler raises after close()
             if self.loop.is_closed():
                 raise
             if answer.done():
@@ -382,7 +382,8 @@ class SyncExecStream:
             raise StopIteration from None
 
     def close(self) -> None:
-        self._portal.run(self._stream.aclose())
+        if self._portal.loop.is_running():
+            self._portal.run(self._stream.aclose())
 
     def __enter__(self) -> SyncExecStream:
         return self
@@ -408,7 +409,8 @@ class SyncByteStream:
             raise StopIteration from None
 
     def close(self) -> None:
-        self._portal.run(self._stream.aclose())
+        if self._portal.loop.is_running():
+            self._portal.run(self._stream.aclose())
 
     def __enter__(self) -> SyncByteStream:
         return self

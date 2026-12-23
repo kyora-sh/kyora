@@ -213,6 +213,19 @@ def test_a_signal_handler_can_close_the_client_and_exit():
         portal.close()
 
 
+@pytest.mark.parametrize(
+    "opens",
+    [lambda k: k.exec.stream("sb_1", {"cmd": ["x"]}), lambda k: k.files.download_tar("sb_1", ["/work"])],
+    ids=["exec", "download"],
+)
+def test_a_program_can_close_the_client_and_exit_inside_a_stream(sync, opens):
+    kyora, _ = sync(lambda r, i: ndjson([{"type": "stdout", "data": "x"}], hang=True))
+    with pytest.raises(SystemExit), opens(kyora) as stream:
+        next(iter(stream))
+        kyora.close()
+        raise SystemExit(0)
+
+
 @pytest.mark.parametrize("ends", ["at the limit", "at a second interrupt"])
 def test_an_interrupt_does_not_wait_for_a_cleanup_that_takes_too_long(ends, monkeypatch):
     import time
