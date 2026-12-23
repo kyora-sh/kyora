@@ -12,6 +12,7 @@ const TARGETS = [
   { target: "x86_64-unknown-linux-musl", os: "linux", cpu: "x64" },
   { target: "aarch64-unknown-linux-musl", os: "linux", cpu: "arm64" },
   { target: "x86_64-pc-windows-msvc", os: "win32", cpu: "x64" },
+  { target: "aarch64-pc-windows-msvc", os: "win32", cpu: "arm64" },
 ]
 
 export const platformPackages = TARGETS.map(({ os, cpu }) => `@kyora-sh/cli-${os}-${cpu}`)
