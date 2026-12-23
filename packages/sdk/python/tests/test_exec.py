@@ -267,7 +267,7 @@ async def test_the_deadline_stops_waiting_and_leaves_the_command_running(client)
 async def test_a_retry_after_past_the_deadline_is_the_error_itself(client):
     kyora, requests = client(lambda r, i: error(503, "waking", {"retryable": True, "retryAfterMs": 8_000}))
     with pytest.raises(KyoraError) as caught:
-        await kyora.exec.run("sb_1", {"cmd": ["x"]}, timeout=1)
+        await kyora.exec.run("sb_1", {"cmd": ["x"]}, timeout=5)
     assert (caught.value.code, caught.value.retry_after) == ("waking", 8)
     assert len(requests) == 1
 

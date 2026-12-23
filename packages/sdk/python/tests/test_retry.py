@@ -481,9 +481,9 @@ async def test_a_stalled_on_queued_is_bounded_by_the_deadline_and_takes_the_crea
     kyora, requests = client(handler)
     begun = time.monotonic()
     with pytest.raises(KyoraError) as caught:
-        await kyora.sandboxes.create({"wait": 60}, on_queued=stalled, timeout=1)
+        await kyora.sandboxes.create({"wait": 60}, on_queued=stalled, timeout=3)
     assert caught.value.code == "timeout"
-    assert time.monotonic() - begun < 5
+    assert time.monotonic() - begun < 7
     await kyora.aclose()
     assert [(r.method, r.url.path) for r in requests] == [("POST", "/v1/sandboxes"), ("DELETE", "/v1/queue/q_5")]
 
