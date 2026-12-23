@@ -221,8 +221,9 @@ fn tell(host: &Bound<'_, PyAny>, message: Message) -> PyResult<()> {
             } => host.call1(("ended", (data.to_string(), bytes(&stdout), bytes(&stderr)))),
             Output::Entries(entries) => {
                 let entry = |e: kyora_bindings::Entry| {
+                    let [name, linkname] = e.raw.map(|name| bytes(&name));
                     let data = bytes(&e.data);
-                    (e.name, e.kind, e.mode, e.size, e.mtime, e.linkname, data)
+                    (name, e.kind, e.mode, e.size, e.mtime, linkname, data)
                 };
                 host.call1(("ended", entries.into_iter().map(entry).collect::<Vec<_>>()))
             }

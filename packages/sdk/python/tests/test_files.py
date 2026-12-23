@@ -1,5 +1,7 @@
 import asyncio
 import contextlib
+import io
+import tarfile
 import time
 from pathlib import PurePosixPath
 
@@ -8,7 +10,7 @@ import pytest
 from fakes import domain, error, hang, json, page, released, sandbox
 
 from kyora import FileInput, KyoraError, models
-from kyora._tar import pack_files, unpack
+from kyora._tar import pack_files
 
 pytestmark = pytest.mark.anyio
 MiB = 1024 * 1024
@@ -34,9 +36,10 @@ def test_domain_request_is_constructible_with_exactly_one_target():
         models.CreateDomainRequest(hostname=host, page="site", label="web")
 
 
-def test_packs_files_with_their_parent_directories_and_reads_them_back():
+async def test_packs_files_with_their_parent_directories_and_reads_them_back(client):
     archive = pack_files([FileInput("a/b/c.txt", "hi"), FileInput("run.sh", b"#!/bin/sh\n", 0o755)])
-    entries = unpack(archive)
+    kyora, _ = client(lambda r, i: httpx.Response(200, content=archive))
+    entries = await kyora.files.download("sb_1", ["/work"])
     assert [(e.name, e.type) for e in entries] == [
         ("a", "dir"),
         ("a/b", "dir"),
@@ -47,9 +50,25 @@ def test_packs_files_with_their_parent_directories_and_reads_them_back():
     assert entries[3].mode == 0o755
 
 
-def test_long_and_non_ascii_names_survive():
+async def test_long_and_non_ascii_names_survive(client):
     name = "deep/" + "x" * 150 + "/ü.txt"
-    assert unpack(pack_files({name: "u"}))[-1].name == name
+    kyora, _ = client(lambda r, i: httpx.Response(200, content=pack_files({name: "u"})))
+    assert (await kyora.files.download("sb_1", ["/work"]))[-1].name == name
+
+
+@pytest.mark.parametrize("format", [tarfile.GNU_FORMAT, tarfile.PAX_FORMAT])
+async def test_names_that_are_not_utf_8_keep_their_bytes(client, format):
+    names = [b"a\xff", b"a\xfe", b"b/" * 80 + b"\xff"]
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=format, errors="surrogateescape") as archive:
+        for name in names:
+            info = tarfile.TarInfo(name.decode("utf-8", "surrogateescape"))
+            info.type, info.linkname = tarfile.SYMTYPE, b"to \xfd".decode("utf-8", "surrogateescape")
+            archive.addfile(info)
+    kyora, _ = client(lambda r, i: httpx.Response(200, content=out.getvalue()))
+    entries = await kyora.files.download("sb_1", ["/work"])
+    assert [e.name.encode("utf-8", "surrogateescape") for e in entries] == names
+    assert {e.linkname.encode("utf-8", "surrogateescape") for e in entries} == {b"to \xfd"}
 
 
 def test_refuses_a_path_that_leaves_the_destination():
@@ -57,14 +76,6 @@ def test_refuses_a_path_that_leaves_the_destination():
         pack_files({"../etc/passwd": "x"})
     with pytest.raises(ValueError):
         pack_files({"./": "x"})
-
-
-def test_a_truncated_archive_is_an_error():
-    archive = pack_files({"a.txt": "x" * 2000})
-    with pytest.raises(ValueError):
-        unpack(archive[:1024])
-    with pytest.raises(ValueError):
-        unpack(archive[:700])
 
 
 async def test_upload_sends_one_tar_to_the_destination(client):
@@ -75,8 +86,8 @@ async def test_upload_sends_one_tar_to_the_destination(client):
     assert (request.method, request.url.path) == ("PUT", "/v1/sandboxes/sb_1/files")
     assert request.url.params["dest"] == "/work/job"
     assert request.headers["content-type"] == "application/x-tar"
-    file = next(e for e in unpack(request.body) if e.type == "file")
-    assert (file.name, file.data) == ("inbox/contract.pdf", b"%PDF")
+    with tarfile.open(fileobj=io.BytesIO(request.body)) as archive:
+        assert archive.extractfile("inbox/contract.pdf").read() == b"%PDF"
 
 
 def multipart(part_size, delay=0.0, hang_delete=False, stall=None):

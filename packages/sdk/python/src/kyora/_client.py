@@ -560,6 +560,11 @@ class PartSource:
                 pass
 
 
+def _named(name: bytes) -> str:
+    """as tarfile reads names: one that isn't UTF-8 keeps its bytes, which os.fsencode gives back"""
+    return name.decode("utf-8", "surrogateescape")
+
+
 def upload_data(archive: Archive) -> bytes | PartSource:
     if isinstance(archive, (bytes, bytearray, memoryview)):
         return bytes(archive)
@@ -649,7 +654,10 @@ class Files:
         """the entries of `paths`, read whole into memory; for large trees, use download_tar"""
         args = {"sandbox": sandbox, "paths": [str(path) for path in paths]}
         entries = await self._transport.run("download", "pullFiles", args, options)
-        return [TarEntry(name.rstrip("/") if kind == "dir" else name, kind, *rest) for name, kind, *rest in entries]
+        return [
+            TarEntry(_named(name.rstrip(b"/") if kind == "dir" else name), kind, mode, size, mtime, _named(link), data)
+            for name, kind, mode, size, mtime, link, data in entries
+        ]
 
     async def read(self, sandbox: str, path: str, **options: Unpack[CallOptions]) -> bytes:
         """one file's bytes"""

@@ -124,8 +124,13 @@ async def test_an_answer_that_is_no_sandbox_and_no_ticket(client, answers, statu
 
 @pytest.mark.parametrize(
     "body, words",
-    [(pack_files({"a": "x" * 2000})[:2560], "the archive is truncated"), (b"\1" * 2048, "not a tar archive")],
-    ids=["cut", "no tar"],
+    [
+        (pack_files({"a": "x" * 2000})[:2560], "the archive is truncated"),
+        (pack_files({"a": "x" * 2000})[:1024], "the archive is truncated"),
+        (pack_files({"a": "x" * 2000})[:700], "the archive is truncated"),
+        (b"\1" * 2048, "not a tar archive"),
+    ],
+    ids=["cut at its end", "cut between blocks", "cut in a block", "no tar"],
 )
 async def test_an_archive_that_cannot_be_read(client, body, words):
     _, seen = await failure(
