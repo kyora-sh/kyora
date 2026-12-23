@@ -523,7 +523,7 @@ class Engine:
         try:
             if self.closed:
                 raise RuntimeError(CLOSED)
-            sent = json.dumps({**args, **native_options(options)}, separators=(",", ":"), default=str).encode()
+            sent = json.dumps({**named(args), **native_options(options)}, separators=(",", ":"), default=str).encode()
             call.native = self.session().start(method, sent, given, call, pump())  # type: ignore[arg-type]
         except BaseException:
             if source is not None:
@@ -658,6 +658,13 @@ async def chunks(reading: _native.Reading) -> AsyncIterator[bytes]:
             yield chunk
     finally:
         reading.close()
+
+
+def named(args: Mapping[str, Any]) -> dict[str, Any]:
+    """A call's arguments, those that become part of a path as text. One that is None counts as missing, which is
+    what an environment variable gives that isn't set."""
+    names = [name for name in ("sandbox", "attach", "bucket", "key") if name in args]
+    return {**args, **{name: "" if args[name] is None else str(args[name]) for name in names}}
 
 
 def native_options(options: CallOptions) -> dict[str, Any]:

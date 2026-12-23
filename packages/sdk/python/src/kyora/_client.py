@@ -111,10 +111,9 @@ SINGLE_UPLOAD_BYTES = 64 * 1024 * 1024
 """an archive up to this size goes up in one PUT; a larger one in parts"""
 TRANSFER_TIMEOUT = 600.0
 """one request per part of a large upload may take this long"""
-JOINED_BYTES = 64 * 1024
-"""chunks of a stream are joined up to this size on their way up, so that a pause of it holds up little"""
-ITERATED_BYTES = 1024 * 1024
-"""the same for an iterable that is not asynchronous, which can't pause without stopping the event loop"""
+JOINED_BYTES = 1024 * 1024
+"""small chunks of a stream are joined up to this size on their way up. A part is read whole before it is sent, so
+that holds nothing up"""
 
 Archive = bytes | bytearray | memoryview | IO[bytes] | Iterable[bytes] | AsyncIterable[bytes]
 
@@ -532,7 +531,6 @@ class PartSource:
     """an archive's data for the native side, small chunks joined"""
 
     def __init__(self, archive: Archive) -> None:
-        self._joined = JOINED_BYTES
         self._done = False
         if isinstance(archive, AsyncIterable):
             self._chunks = archive.__aiter__()
@@ -540,12 +538,11 @@ class PartSource:
             self._chunks = _file_chunks(archive)  # type: ignore[arg-type]
         else:
             self._chunks = _iter_chunks(archive)  # type: ignore[arg-type]
-            self._joined = ITERATED_BYTES
 
     async def chunk(self) -> bytes | None:
         joined: list[bytes] = []
         size = 0
-        while size < self._joined and not self._done:
+        while size < JOINED_BYTES and not self._done:
             try:
                 chunk = bytes(await self._chunks.__anext__())
             except StopAsyncIteration:
@@ -651,7 +648,7 @@ class Files:
 
     async def download(self, sandbox: str, paths: Iterable[str], **options: Unpack[CallOptions]) -> list[TarEntry]:
         """the entries of `paths`, read whole into memory; for large trees, use download_tar"""
-        args = {"sandbox": sandbox, "paths": list(paths)}
+        args = {"sandbox": sandbox, "paths": [str(path) for path in paths]}
         entries = await self._transport.run("download", "pullFiles", args, options)
         return [TarEntry(name.rstrip("/") if kind == "dir" else name, kind, *rest) for name, kind, *rest in entries]
 

@@ -897,3 +897,84 @@ async def test_paths_of_pathlib(client):
     kyora, requests = client(lambda r, i: httpx.Response(200, content=archive))
     assert await kyora.files.read("sb_1", PurePosixPath("/work/a.txt")) == b"a"
     assert requests[0].url.params["path"] == "/work/a.txt"
+
+
+NAMED = {
+    "exec.run": (lambda kyora, id: kyora.exec.run(id, {"cmd": ["x"]}), "execCommand: id", "/v1/sandboxes/7/exec"),
+    "exec.attach": (
+        lambda kyora, id: kyora.exec.attach("sb_1", id),
+        "attachExec: execId",
+        "/v1/sandboxes/sb_1/execs/7/stream",
+    ),
+    "upload": (lambda kyora, id: kyora.files.upload(id, {"a": b"x"}), "pushFiles: id", "/v1/sandboxes/7/files"),
+    "download": (lambda kyora, id: kyora.files.download(id, ["/a"]), "pullFiles: id", "/v1/sandboxes/7/files"),
+    "snapshot": (lambda kyora, id: kyora.snapshots.create(id), "createSnapshot: id", "/v1/sandboxes/7/snapshots"),
+    "bucket": (
+        lambda kyora, id: kyora.storage.objects.put(id, "k", b"x"),
+        "putObject: name",
+        "/v1/storage/buckets/7/o/k",
+    ),
+    "key": (
+        lambda kyora, id: kyora.storage.objects.put("b", id, chunks(3)),
+        "putObject: objectKey",
+        "/v1/storage/buckets/b/o/7",
+    ),
+}
+
+
+@pytest.mark.parametrize("call", NAMED)
+async def test_an_id_that_is_none_is_missing_and_an_int_is_its_text(client, call):
+    send, missing, path = NAMED[call]
+    kyora, requests = client(lambda r, i: error(404, "not_found"))
+    with pytest.raises(KyoraError, match=f"^{missing} is required$") as raised:
+        await send(kyora, None)
+    assert raised.value.code == "invalid_request" and requests == []
+    with pytest.raises(KyoraError) as raised:
+        await send(kyora, 7)
+    assert raised.value.code == "not_found" and [r.url.path for r in requests] == [path]
+
+
+async def test_paths_of_a_download_are_sent_as_text(client):
+    kyora, requests = client(lambda r, i: httpx.Response(200, content=pack_files([FileInput("a.txt", b"a")])))
+    await kyora.files.download("sb_1", [7, None])
+    assert requests[0].url.params.get_list("path") == ["7", "None"]
+
+
+@pytest.mark.parametrize("source", ["async", "iterable"])
+async def test_a_stream_of_pieces_of_any_size_arrives_in_order(client, source):
+    sizes = [1, 0, 70_000, MiB - 1, 2, 3 * MiB + 1, 0, 65_537, 17]
+    pieces = [bytes([number + 1]) * size for number, size in enumerate(sizes)]
+
+    async def stream():
+        for piece in pieces:
+            yield piece
+
+    kyora, requests = client(multipart(32 * MiB))
+    await kyora.files.upload_tar("sb_1", stream() if source == "async" else iter(pieces))
+    assert [r.body for r in requests] == [b"".join(pieces)]
+
+
+@pytest.mark.parametrize("ends", ["error", "cancel"])
+async def test_a_stream_that_breaks_off_between_small_pieces_is_closed_once_and_nothing_is_sent(client, ends):
+    closed, waits, mine = [], asyncio.Event(), ValueError("mine")
+
+    async def stream():
+        try:
+            for _ in range(3):
+                yield b"x" * 1000
+            waits.set()
+            if ends == "cancel":
+                await asyncio.sleep(60)
+            raise mine
+        finally:
+            closed.append(True)
+
+    kyora, requests = client(multipart(32 * MiB))
+    upload = asyncio.ensure_future(kyora.files.upload_tar("sb_1", stream()))
+    await waits.wait()
+    if ends == "cancel":
+        upload.cancel()
+    with pytest.raises(asyncio.CancelledError if ends == "cancel" else ValueError) as raised:
+        await upload
+    assert ends == "cancel" or raised.value is mine
+    assert closed == [True] and requests == []
