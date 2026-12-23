@@ -513,11 +513,14 @@ fn a_second_reader_is_refused_and_the_first_goes_on() {
             Message::Ended(ended) => {
                 break assert!(matches!(ended, Ok(Output::Chunk(Some(data))) if data == "b"));
             }
-            Message::Ask {
-                ask: Ask::Pull(BODY),
-                reply,
-                ..
-            } => reply.answer(Answer::Chunk(None)),
+            // the source ends and is closed while its last chunk is on the way
+            Message::Ask { ask, reply, .. } => reply.answer(match ask {
+                Ask::Pull(BODY) => Answer::Chunk(None),
+                ask => {
+                    assert_eq!(asks(&ask), format!("close {BODY}"));
+                    Answer::Done
+                }
+            }),
             other => panic!("{}", name(&other)),
         }
     }
