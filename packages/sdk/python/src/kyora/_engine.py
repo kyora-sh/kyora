@@ -10,6 +10,7 @@ import itertools
 import json
 import os
 import sys
+import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
@@ -36,12 +37,14 @@ forks = 0
 """how many forks this process is away from the one that imported the package"""
 _pumps: dict[int, _native.Pump] = {}
 """one for each process, by its number of forks: a child may neither use nor drop its parent's"""
-_ended = False
+_ending: int | None = None
+"""the thread that ends the program, once no call gets an answer any more"""
 
 
 def over() -> bool:
-    """whether the program has ended so far that no call gets an answer any more"""
-    return _ended or sys.is_finalizing()
+    """whether a call would keep the program from ending. Only the thread that ends it is told so: any other one
+    waits for its answer until Python stops it"""
+    return _ending == threading.get_ident() or sys.is_finalizing()
 
 
 def pump() -> _native.Pump:
@@ -49,13 +52,10 @@ def pump() -> _native.Pump:
         raise RuntimeError(CLOSED)
     pump = _pumps.get(forks)
     if pump is None:
-        pump = _pumps.setdefault(forks, _native.Pump())
-        if "multiprocessing.process" in sys.modules:
-            from multiprocessing import parent_process, util
-
-            # a process that multiprocessing has forked ends without its exit handlers
-            if parent_process() is not None:
-                util.Finalize(None, _clean_up, exitpriority=0)
+        made = _native.Pump()
+        pump = _pumps.setdefault(forks, made)
+        if pump is made:
+            _begin()
     if pump.here():
         # the collector can run a __del__ on any thread
         raise RuntimeError("a call on the thread that hands over the answers of all calls would wait for itself")
@@ -86,29 +86,59 @@ def _clean_up() -> None:
         pass
 
 
+def _begin() -> None:
+    """sees to the end of a process whose parent's exit handlers don't count for it"""
+    if forks:
+        atexit.register(_Last())
+    if sys.version_info < (3, 13) and "multiprocessing.process" in sys.modules:
+        from multiprocessing import parent_process
+
+        # it may run no exit handlers there, but it waits for its threads
+        if parent_process() is not None:
+            threading.Thread(target=_end_child, name="kyora-end", daemon=False).start()
+
+
+def _end_child() -> None:
+    threading.main_thread().join()
+    while threads := _threads():
+        for thread in threads:
+            thread.join()
+    _clean_up()
+
+
+def _threads() -> list[threading.Thread]:
+    """the other threads that a program waits for"""
+    own = (threading.main_thread(), threading.current_thread())
+    return [thread for thread in threading.enumerate() if not thread.daemon and thread not in own]
+
+
 class _Last:
     """An exit handler that does its work when Python lets go of it: once all handlers have run, whatever their
     order. So until then each of them can make calls, and what they leave to clean up is waited for once.
     Afterwards the pump may not be in the interpreter any more: a thread that is there when the interpreter
     ends can crash the process. It is no argument of a handler, since Python 3.14.0 to 3.14.3 never lets go
-    of those."""
+    of those. Each process has its own: a fork's child may only drop its parent's."""
 
-    called = False
+    def __init__(self) -> None:
+        self.process = forks
 
     def __call__(self) -> None:
-        self.called = True
+        pass
 
     def __del__(self) -> None:
-        global _ended
-        if not self.called:
-            # a process that multiprocessing has forked empties the list of handlers as it begins
+        global _ending
+        if self.process != forks or sys.is_finalizing():
             return
         try:
             _clean_up()
         finally:
-            _ended = True
-            if (pump := _pumps.get(forks)) is not None:
-                pump.pause(1.0)
+            if sys.version_info >= (3, 14) and _threads():
+                # Python 3.15 waits for them now, and then for the handlers once more
+                atexit.register(_Last())
+            else:
+                _ending = threading.get_ident()
+                if (pump := _pumps.get(forks)) is not None:
+                    pump.pause(1.0)
 
 
 if hasattr(os, "register_at_fork"):

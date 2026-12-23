@@ -43,9 +43,9 @@ def child(work):
 def program(serve):
     """runs a script against a fake and answers what it wrote; it has to end well and say nothing on stderr"""
 
-    def run(handler, script, meanwhile=lambda process: None, code=0):
+    def run(handler, script, meanwhile=lambda process: None, code=0, start=START):
         fake = serve(handler)
-        source = START + textwrap.dedent(script)
+        source = start + textwrap.dedent(script)
         process = subprocess.Popen(
             [sys.executable, "-c", source, fake.url],
             stdout=subprocess.PIPE,
@@ -346,27 +346,63 @@ def test_the_end_of_a_program_waits_for_the_delete_of_a_sandbox_nobody_got(progr
     assert deletes(requests) == ["/v1/sandboxes/sb_1"] and gone == [True]
 
 
-@forks
-def test_the_end_of_a_process_of_multiprocessing_waits_for_it_too(program):
+def slowly(gone):
+    """a delete that takes a second"""
     import asyncio
-
-    gone = []
 
     async def delete():
         await asyncio.sleep(1)
         gone.append(True)
         return json(204)
 
+    return restoring(delete)
+
+
+def test_the_end_waits_for_it_when_an_exit_handler_was_the_first_to_import_the_package(program):
+    gone = []
+    script = f"""
+        def last():
+            exec("from kyora import Kyora, KyoraError\\n" + {RESTORE!r}, globals())
+        atexit.register(last)
+        """
+    out, requests = program(slowly(gone), script, start="import atexit, sys\nurl = sys.argv[1]\n")
+    assert out == ["timeout"]
+    assert deletes(requests) == ["/v1/sandboxes/sb_1"] and gone == [True]
+
+
+@forks
+@pytest.mark.parametrize("where", ["the program", "an exit handler"])
+def test_the_end_of_a_forks_child_waits_for_it_too(program, where):
+    gone = []
+    script = f"""
+        def fork():
+            if os.fork():
+                os.wait()
+            else:
+                exec({RESTORE!r}, globals())
+        fork() if {where == "the program"} else at_last.append(fork)
+        """
+    out, requests = program(slowly(gone), script)
+    assert out == ["timeout"]
+    assert deletes(requests) == ["/v1/sandboxes/sb_1"] and gone == [True]
+
+
+@forks
+@pytest.mark.parametrize("thread", ["its own", "another"])
+def test_the_end_of_a_process_of_multiprocessing_waits_for_it_too(program, thread):
+    gone = []
     script = f"""
         import multiprocessing
-        def work():
+        def restore():
             exec({RESTORE!r}, globals())
+        def work():
+            restore() if {thread == "its own"} else threading.Thread(target=restore).start()
         process = multiprocessing.get_context("fork").Process(target=work)
         process.start()
         process.join()
         assert process.exitcode == 0
         """
-    out, requests = program(restoring(delete), script)
+    out, requests = program(slowly(gone), script)
     assert out == ["timeout"]
     assert deletes(requests) == ["/v1/sandboxes/sb_1"] and gone == [True]
 
@@ -451,6 +487,68 @@ def test_an_exit_handler_from_before_the_import_can_still_call(program, calls):
 
     out, _ = program(handler, textwrap.dedent(LATE[calls]) + "at_last.append(work)\n")
     assert out == ["sb_2", "x"]
+
+
+@forks
+def test_a_process_that_an_exit_handler_starts_can_call(program):
+    out, _ = program(
+        account,
+        """
+        import multiprocessing
+        def work():
+            print(Kyora(base_url=url).sandboxes.get("sb_2").id, flush=True)
+        def last():
+            process = multiprocessing.get_context("fork").Process(target=work)
+            process.start()
+            process.join()
+            assert process.exitcode == 0
+        at_last.append(last)
+        print(Kyora(base_url=url).sandboxes.get("sb_1").id, flush=True)
+        """,
+    )
+    assert out == ["sb_1", "sb_2"]
+
+
+def test_a_thread_that_an_exit_handler_starts_does_not_hold_up_the_end(program):
+    """Python 3.15 waits for that thread, so its call needs an answer"""
+    import asyncio
+
+    async def handler(r, i):
+        await asyncio.sleep(0.5)
+        return account(r, i)
+
+    out, _ = program(
+        handler,
+        """
+        kyora = Kyora(base_url=url)
+        def last():
+            threading.Thread(target=lambda: print(kyora.sandboxes.get("sb_1").id, flush=True)).start()
+        atexit.register(last)
+        """,
+    )
+    assert out == ["sb_1"] or sys.version_info < (3, 15)
+
+
+@pytest.mark.parametrize("call", ['kyora.sandboxes.get("sb_1")', 'asyncio.run(aio.sandboxes.get("sb_1"))'])
+def test_a_thread_that_still_calls_as_a_program_ends_says_nothing(program, call):
+    out, _ = program(
+        account,
+        f"""
+        kyora, aio, go = Kyora(base_url=url), AsyncKyora(base_url=url), threading.Event()
+        class Held:
+            def close(self):
+                pass
+            def __del__(self):
+                go.set()
+                time.sleep(0.5)
+        def work():
+            go.wait()
+            {call}
+        threading.Thread(target=work, daemon=True).start()
+        atexit.register(Held().close)
+        """,
+    )
+    assert out == []
 
 
 def test_a_program_ends_only_when_the_native_thread_has_left_the_interpreter(program):
