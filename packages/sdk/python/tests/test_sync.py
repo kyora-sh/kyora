@@ -160,6 +160,38 @@ def test_an_interrupted_call_raises_as_soon_as_its_cleanup_has_run(cleanup, monk
         portal.close()
 
 
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_an_interrupt_as_a_call_is_handed_over_ends_it(when, monkeypatch):
+    import inspect
+    import threading
+
+    from kyora import _sync
+
+    portal = _sync.Portal()
+    schedule = portal.loop.call_soon_threadsafe
+    started = threading.Event()
+
+    async def wait():
+        started.set()
+        await asyncio.Event().wait()
+
+    def interrupted(callback, *args, **options):
+        monkeypatch.undo()
+        if when == "after":
+            schedule(callback, *args, **options)
+            assert started.wait(10)
+        signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(portal.loop, "call_soon_threadsafe", interrupted)
+    call = wait()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            portal.run(call)
+        assert inspect.getcoroutinestate(call) == inspect.CORO_CLOSED
+    finally:
+        portal.close()
+
+
 @pytest.mark.parametrize("ends", ["at the limit", "at a second interrupt"])
 def test_an_interrupt_does_not_wait_for_a_cleanup_that_takes_too_long(ends, monkeypatch):
     import time
