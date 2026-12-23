@@ -1075,7 +1075,7 @@ async fn a_download_that_breaks_hands_out_what_came_before() {
             let mut socket = server.request().await.send(200, "a", 2).await;
             socket.shutdown().await.unwrap();
             // the client closes its side once it has seen the break
-            let _ = socket.read_to_end(&mut Vec::new()).await;
+            expect_closed(&mut socket).await;
         });
         let mut stream = stream.unwrap();
         if late {
