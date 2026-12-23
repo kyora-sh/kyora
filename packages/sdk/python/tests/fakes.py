@@ -172,9 +172,8 @@ async def read_body(reader: asyncio.StreamReader, headers: httpx.Headers) -> byt
 
 
 class Fake(Answers):
-    """kyora on a local port. It runs on `loop`, or
-    without one on a thread of its own, for a blocking client. A handler or a body that raises an
-    httpx.TransportError breaks the connection off."""
+    """kyora on a local port. It runs on `loop`, or without one on a thread of its own, for a blocking client.
+    A handler or a body that raises an httpx.TransportError breaks the connection off."""
 
     def __init__(self, handler: Handler, loop: asyncio.AbstractEventLoop | None = None) -> None:
         super().__init__(handler)
