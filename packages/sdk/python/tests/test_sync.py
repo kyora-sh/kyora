@@ -3,7 +3,7 @@ import signal
 
 import httpx
 import pytest
-from fakes import ID, InMemory, SlowClose, domain, error, interrupt, json, late, ndjson, page, released, sandbox
+from fakes import ID, InMemory, SlowClose, domain, error, hang, interrupt, json, late, ndjson, page, released, sandbox
 
 from kyora import Kyora, KyoraError, Retry
 
@@ -491,6 +491,37 @@ def test_close_sends_the_abort_of_an_upload_over_an_http_client_of_ones_own(sync
     kyora.close()
     assert isinstance(ended()[0], BaseException)
     assert [r.url.path for r in requests if r.method == "DELETE"] == ["/v1/sandboxes/sb_1/uploads/up_1"]
+
+
+def test_an_interrupted_call_waits_for_a_cleanup_that_its_cleanup_starts():
+    """the ticket's delete, whose first answer breaks off and takes longer to close than the second one to come"""
+    from test_retry import ticket
+
+    events = []
+
+    class Broken(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"{"
+            raise httpx.ReadError("connection reset")
+
+        async def aclose(self):
+            await asyncio.sleep(1)
+            events.append("closed")
+
+    async def handler(r, i):
+        if r.method == "GET":
+            interrupt_soon()
+            await hang()
+        if r.method == "DELETE":
+            events.append("deleted")
+            return json(204) if len(events) > 1 else httpx.Response(200, stream=Broken())
+        return json(202, ticket("q_1"))
+
+    http = httpx.AsyncClient(transport=InMemory(handler))
+    with Kyora(token="kyora_test", base_url="https://kyora.test", http_client=http) as kyora:
+        with pytest.raises(KeyboardInterrupt):
+            kyora.sandboxes.create({"wait": 30})
+        assert events == ["deleted", "deleted", "closed"]
 
 
 def test_what_an_interrupted_call_answers_anyway_is_closed():
