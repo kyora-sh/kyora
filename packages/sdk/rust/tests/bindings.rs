@@ -210,18 +210,17 @@ async fn a_refusals_body_stays_as_it_came_unless_it_shows_the_token() {
     let plain = r#"{"error":"nope","n":123456789012345678901234567890,"a":1.10}"#;
     let shown = r#"{"error":"nope","n":123456789012345678901234567890,"t":"kyora_test"}"#;
     let encoded = json!({"error":"nope","t":STANDARD_NO_PAD.encode(TOKEN)}).to_string();
-    for (body, expected) in [
-        (plain, plain.to_owned()),
-        (shown, shown.replace(TOKEN, "[token]")),
-        (encoded.as_str(), "[token]".to_owned()),
+    let no_text = b"\xff\xfe not text".to_vec();
+    for (body, code, expected) in [
+        (plain.into(), "nope", plain.into()),
+        (shown.into(), "nope", shown.replace(TOKEN, "[token]").into()),
+        (encoded.into(), "nope", b"[token]".to_vec()),
+        (no_text.clone(), "http_400", no_text),
     ] {
-        let (kyora, _) = client(vec![answer(400, vec![Ok(body.into())])]);
-        let reply = kyora
-            .bindings()
-            .reply("getMe", Input::default(), once())
-            .await;
-        let error = reply.err().unwrap();
-        assert_eq!((error.code.as_str(), error.status), ("nope", 400));
+        let (kyora, _) = client(vec![answer(400, vec![Ok(body)])]);
+        let reply = kyora.bindings().reply("getMe", Input::default(), once());
+        let error = reply.await.err().unwrap();
+        assert_eq!((error.code.as_str(), error.status), (code, 400));
         assert_eq!(error.reason(), Some(&Reason::Refused(expected.into())));
     }
 }
@@ -239,15 +238,19 @@ async fn a_refusal_whose_body_is_lost_keeps_its_status() {
 }
 
 #[tokio::test]
-async fn a_builder_that_follows_redirects_does_not_make_the_client_follow_them() {
+async fn the_callers_builder_is_used_but_never_follows_redirects() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     let config = ClientOptions {
-        base_url: format!("http://{}", listener.local_addr().unwrap()),
+        base_url: format!("http://example.test:{}", address.port()),
         ..Default::default()
     };
-    let policy = reqwest::redirect::Policy::limited(5);
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("example.test", address)
+        .redirect(reqwest::redirect::Policy::limited(5));
     let setup = Setup {
-        http: reqwest::Client::builder().no_proxy().redirect(policy),
+        http,
         ..Default::default()
     };
     let kyora = Client::with_setup(config, setup).unwrap();
