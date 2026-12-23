@@ -17,8 +17,14 @@
   }
 
   $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-  if ($arch -ne "AMD64") { throw "kyora: there is no build for Windows $arch" }
-  $archive = "kyora-x86_64-pc-windows-msvc.zip"
+  # an x64 PowerShell on an ARM machine is told AMD64: the registry has the machine's own
+  $machine = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment").PROCESSOR_ARCHITECTURE
+  if ($arch -eq "AMD64" -and $machine -eq "ARM64") { $arch = $machine }
+  $archive = switch ($arch) {
+    "AMD64" { "kyora-x86_64-pc-windows-msvc.zip" }
+    "ARM64" { "kyora-aarch64-pc-windows-msvc.zip" }
+    default { throw "kyora: there is no build for Windows $arch" }
+  }
   $dir = Join-Path $env:USERPROFILE ".local\bin"
   $program = Join-Path $dir "kyora.exe"
 
@@ -36,14 +42,18 @@
   New-Item -ItemType Directory -Force $tmp, $dir | Out-Null
   try {
     Write-Output "downloading kyora $version"
-    foreach ($file in "SHA256SUMS", $archive) {
+    $download = {
+      param($file)
       try { Invoke-WebRequest -UseBasicParsing "$downloads/cli-v$version/$file" -OutFile (Join-Path $tmp $file) }
       catch { throw "kyora: cannot download $file of kyora $version ($_)" }
     }
+    & $download "SHA256SUMS"
     $expected = Get-Content (Join-Path $tmp "SHA256SUMS") | ForEach-Object { , ($_ -split '\s+') } | Where-Object { $_[1] -eq $archive } | ForEach-Object { $_[0] }
+    if (-not $expected) { throw "kyora: kyora $version has no build for Windows $arch; nothing was installed" }
+    & $download $archive
     # .NET, as PowerShell 5.1 does not find Get-FileHash and Expand-Archive when PowerShell 7 started it
     $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes((Join-Path $tmp $archive)))
-    if (-not $expected -or ([BitConverter]::ToString($hash) -replace "-") -ne $expected) { throw "kyora: $archive does not match its checksum in SHA256SUMS; nothing was installed" }
+    if (([BitConverter]::ToString($hash) -replace "-") -ne $expected) { throw "kyora: $archive does not match its checksum in SHA256SUMS; nothing was installed" }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp $archive), $tmp)

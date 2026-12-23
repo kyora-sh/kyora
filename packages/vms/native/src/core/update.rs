@@ -39,6 +39,8 @@ const ARCHIVE: Option<&str> = if cfg!(all(target_os = "linux", target_arch = "x8
     Some("kyora-aarch64-apple-darwin.tar.gz")
 } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
     Some("kyora-x86_64-pc-windows-msvc.zip")
+} else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+    Some("kyora-aarch64-pc-windows-msvc.zip")
 } else {
     None
 };

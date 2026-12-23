@@ -1,12 +1,14 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdir, readdir, realpath, rm } from "node:fs/promises"
+import { mkdir, readdir, realpath } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { removeTree } from "../support/fake-vmd"
 import { tempDir, waitFor } from "../support/fixtures"
 
 setDefaultTimeout(60_000)
 
 const archives = process.env.KYORA_TEST_ARCHIVES && resolve(process.env.KYORA_TEST_ARCHIVES)
-const archive = "kyora-x86_64-pc-windows-msvc.zip"
+/** an ARM machine runs the x64 kyora too, which stays one */
+const kinds = process.arch === "arm64" ? ["aarch64", "x86_64"] : ["x86_64"]
 const { version } = await Bun.file(join(import.meta.dir, "../../package.json")).json()
 
 function zip(call: string) {
@@ -16,7 +18,37 @@ function zip(call: string) {
 
 // test/update.test.ts has the rest, on systems where a running program can be overwritten
 describe.skipIf(!archives || process.platform !== "win32")("kyora update on Windows", () => {
-  test("replaces a kyora that runs, and another while that one still does", async () => {
+  test.each(kinds)("a kyora for %s takes no other machine's archive when the newest release has none for it", async (kind) => {
+    const root = await realpath(await tempDir("update"))
+    zip(`ExtractToDirectory('${join(archives!, `kyora-${kind}-pc-windows-msvc.zip`)}', '${root}')`)
+    const program = join(root, "kyora.exe")
+    const before = Bun.hash(await Bun.file(program).bytes())
+    const requests: string[] = []
+    const others = ["aarch64", "x86_64"].filter((other) => other !== kind).map((other) => `kyora-${other}-pc-windows-msvc.zip`)
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        const { origin, pathname } = new URL(request.url)
+        requests.push(pathname)
+        if (pathname !== "/releases") return new Response(others.map((name) => `${"0".repeat(64)}  ${name}\n`).join(""))
+        return Response.json([{ tag_name: "cli-v99.0.0", draft: false, prerelease: false, assets: ["SHA256SUMS", ...others].map((name) => ({ name, browser_download_url: `${origin}/${name}` })) }])
+      },
+    })
+    try {
+      const child = Bun.spawn([program, "update"], { env: { ...process.env, KYORA_UPDATE_URL: `${server.url.origin}/releases` }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+      const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+      expect({ code, stdout, stderr }).toEqual({ code: 125, stdout: "", stderr: `[kyora] kyora 99.0.0 has no kyora-${kind}-pc-windows-msvc.zip\n` })
+      expect(requests).toEqual(["/releases", "/SHA256SUMS"])
+      expect(Bun.hash(await Bun.file(program).bytes())).toBe(before)
+    } finally {
+      await server.stop(true)
+      await removeTree(root)
+    }
+  })
+
+  test.each(kinds)("a kyora for %s replaces one that runs, and another while that one still does", async (kind) => {
+    const archive = `kyora-${kind}-pc-windows-msvc.zip`
     const root = await realpath(await tempDir("update"))
     const dir = join(root, "bin")
     const program = join(dir, "kyora.exe")
@@ -71,7 +103,7 @@ describe.skipIf(!archives || process.platform !== "win32")("kyora update on Wind
       for (const child of running) child.kill()
       await Promise.all(running.map((child) => child.exited))
       await server.stop(true)
-      await rm(root, { recursive: true, force: true })
+      await removeTree(root)
     }
   })
 })
