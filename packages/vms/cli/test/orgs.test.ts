@@ -80,7 +80,7 @@ test("an org-only login has no personal token to fall back to or mint with", asy
   await seed({ token: "", login: "bob", orgs: { acme: { token: MINTED, id: "usr_acme", login: "acme", actor: "bob", expiresAt: null } }, use: "acme" })
   await active(MINTED, "acme")
   expect((await run("org", "use", "personal")).stderr).toContain("there is no personal login")
-  expect((await run("org", "use", "globex")).stderr).toContain("run kyora vms login --org globex")
+  expect((await run("org", "use", "globex")).stderr).toContain("run kyora vm login --org globex")
   await seed({ token: PERSONAL, login: "bob", use: "ghost" })
   await active(PERSONAL, null)
 }, 30_000)

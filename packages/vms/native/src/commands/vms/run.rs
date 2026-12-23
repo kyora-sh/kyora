@@ -670,11 +670,11 @@ impl Run<'_> {
     fn later(&self, label: &str) -> String {
         let paths = self.left_to_fetch();
         if paths.is_empty() {
-            return format!("kyora vms exec {label} -- …");
+            return format!("kyora vm exec {label} -- …");
         }
         let paths: Vec<String> = paths.iter().map(|path| shell_word(path)).collect();
         format!(
-            "kyora vms pull {} {} --to {}",
+            "kyora vm pull {} {} --to {}",
             self.id(),
             paths.join(" "),
             shell_word(&self.plan.to.to_string_lossy())
@@ -693,7 +693,7 @@ impl Run<'_> {
             None => self.id().to_owned(),
         };
         note(format_args!(
-            "kept {}: `{}`, `kyora vms rm {label}` when done",
+            "kept {}: `{}`, `kyora vm rm {label}` when done",
             self.named(),
             self.later(&label)
         ));
@@ -766,7 +766,7 @@ impl Run<'_> {
             )
         };
         note(format_args!(
-            "kept {}{until}: {what}, `{}`, `kyora vms rm {label}` when done",
+            "kept {}{until}: {what}, `{}`, `kyora vm rm {label}` when done",
             self.named(),
             self.later(label)
         ));

@@ -40,7 +40,7 @@ cd packages/shared/usage && bun test src/tokens.test.ts
 cd packages/vms/cli && bun test src/shim.test.ts -t "signals"
 ```
 
-Full builds and test runs are heavy. Run them in CI or a kyora VM (`kyora vms run -- cargo test -p kyora --locked`) rather than on a laptop.
+Full builds and test runs are heavy. Run them in CI or a kyora VM (`kyora vm run -- cargo test -p kyora --locked`) rather than on a laptop.
 
 ## Bun
 
@@ -50,10 +50,10 @@ Use Bun, not Node.js: `bun <file>`, `bun test`, `bun build`, `bun install`, `bun
 
 ```
 packages/sdk/rust         `kyora`, the async Rust API client
-packages/vms/cli          npm's `kyora`, which starts the binary (`kyora-vms` is its deprecated alias for `kyora vms`), and the CLI's tests
+packages/vms/cli          npm's `kyora`, which starts the binary (`kyora-vms` is its deprecated alias for `kyora vm`), and the CLI's tests
 packages/vms/native       the `kyora` CLI as one Rust binary, and the scripts that install it
 packages/vms/shared       wire formats the CLI shares with kyora cloud: image chunks, deploy types, meter counters
-packages/vms/image        the image builder the CLI uploads into a builder VM (`kyora vms image build`, also `kyora image build`)
+packages/vms/image        the image builder the CLI uploads into a builder VM (`kyora vm image build`, also `kyora image build`)
 packages/switch/cli       the guide to `kyora switch`, and its tests
 packages/switch/native    `kyora switch`, a Rust library of the CLI
 packages/shared/usage     engine quota state and live usage probing

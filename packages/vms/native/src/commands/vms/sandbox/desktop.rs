@@ -26,7 +26,7 @@ pub async fn desktop(ctx: &Ctx) -> Result<i32> {
     let target = filled(target)
         .filter(|_| extra.is_none() && !(stop && no_open))
         .ok_or_else(|| {
-            usage("usage: kyora vms desktop <sandbox> [--no-open], or desktop <sandbox> --stop")
+            usage("usage: kyora vm desktop <sandbox> [--no-open], or desktop <sandbox> --stop")
         })?;
     if stop {
         let id = resolve_destructive(&ctx.api, target).await?;

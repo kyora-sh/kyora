@@ -33,7 +33,7 @@ for (const failures of [0, 1, 2]) {
       expect(result.stderr).toContain(`WARNING: sandbox ${id} is still running`)
       expect(result.stderr).toContain("(ref r1)")
       expect(result.stderr).toContain("(ref r2)")
-      expect(result.stderr).toContain(`keeps running and billing until \`kyora vms rm ${id}\` stops it`)
+      expect(result.stderr).toContain(`keeps running and billing until \`kyora vm rm ${id}\` stops it`)
     }
   }, 10_000)
 }

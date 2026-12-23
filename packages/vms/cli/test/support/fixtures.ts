@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { KEY, TOKEN } from "./fake-vmd"
 
-/** the CLI's two names: `kyora vms <args…>` is what `kyora-vms <args…>` runs */
+/** the CLI's two names: `kyora vm <args…>` is what `kyora-vms <args…>` runs */
 export const ENTRY = "kyora-vms"
 export const KYORA_ENTRY = "kyora"
 

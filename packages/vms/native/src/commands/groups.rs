@@ -34,7 +34,14 @@ const fn spelling(name: &'static str, group: Group) -> Spelling {
 
 /// Every spelling of every group. The first one of a group is its name: usage hints and help headers print it.
 const SPELLINGS: &[Spelling] = &[
-    spelling("vms", Group::Vms),
+    spelling("vm", Group::Vms),
+    Spelling {
+        name: "vms",
+        group: Group::Vms,
+        deprecated: Some(
+            "kyora vms is deprecated and will be removed in a later version; use kyora vm",
+        ),
+    },
     spelling("login", Group::Account),
     spelling("logout", Group::Account),
     spelling("whoami", Group::Account),
@@ -64,7 +71,7 @@ const SPELLINGS: &[Spelling] = &[
     spelling("-v", Group::Version),
 ];
 
-/// programs that are one group under a name of their own: `kyora-vms <args…>` is `kyora vms <args…>`
+/// programs that are one group under a name of their own: `kyora-vms <args…>` is `kyora vm <args…>`
 const PROGRAMS: &[(&str, Group)] = &[("kyora-vms", Group::Vms)];
 
 pub fn find(name: &str) -> Option<&'static Spelling> {
@@ -86,7 +93,7 @@ impl Group {
             .map_or("", |spelling| spelling.name)
     }
 
-    /// as a person types it: `kyora vms`
+    /// as a person types it: `kyora vm`
     pub fn command(self) -> String {
         format!("kyora {}", self.name())
     }

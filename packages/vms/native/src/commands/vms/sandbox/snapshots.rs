@@ -58,24 +58,24 @@ pub async fn snapshot(ctx: &Ctx) -> Result<i32> {
             return list(ctx).await;
         }
         return Err(usage(
-            "usage: kyora vms snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json], or kyora vms snapshot ls | show <snapshot> | rm <snapshot>...",
+            "usage: kyora vm snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json], or kyora vm snapshot ls | show <snapshot> | rm <snapshot>...",
         ));
     };
     match *first {
         "restore" => restore(ctx, rest).await,
         "create" if rest.len() > 1 => Err(usage(
-            "usage: kyora vms snapshot create <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]",
+            "usage: kyora vm snapshot create <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]",
         )),
         "create" => create(ctx, rest.first().copied()).await,
-        "ls" | "list" if !rest.is_empty() => Err(usage("usage: kyora vms snapshot ls [--json]")),
+        "ls" | "list" if !rest.is_empty() => Err(usage("usage: kyora vm snapshot ls [--json]")),
         "ls" | "list" => list(ctx).await,
         "show" => show(ctx, rest).await,
         "rm" | "delete" => remove(ctx, rest).await,
         _ if plural => Err(usage(format!(
-            "unknown snapshot command \"{first}\"; run `kyora vms --help`"
+            "unknown snapshot command \"{first}\"; run `kyora vm --help`"
         ))),
         _ if !rest.is_empty() => Err(usage(
-            "usage: kyora vms snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]",
+            "usage: kyora vm snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]",
         )),
         sandbox => create(ctx, Some(sandbox)).await,
     }
@@ -230,7 +230,7 @@ async fn take(
     let ends = [
         ApiError::new(format!("snapshot {id} not found"), 404, Some("not_found")),
         ApiError::new(
-            format!("snapshot {id} timed out; it may still finish (kyora vms snapshot show {id})"),
+            format!("snapshot {id} timed out; it may still finish (kyora vm snapshot show {id})"),
             0,
             Some("snapshot_timeout"),
         ),
@@ -259,7 +259,7 @@ fn size(snapshot: &Value, unknown: &str) -> String {
 async fn create(ctx: &Ctx, sandbox: Option<&str>) -> Result<i32> {
     check_flags(ctx, CREATE_FLAGS, "snapshot")?;
     let sandbox = filled(sandbox).ok_or_else(|| {
-        usage("usage: kyora vms snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]")
+        usage("usage: kyora vm snapshot <sandbox> [--full] [--name NAME] [--ttl 7d] [--no-wait] [--json]")
     })?;
     let wait = !ctx.values.has("no-wait");
     let mut body = Map::new();
@@ -287,7 +287,7 @@ async fn create(ctx: &Ctx, sandbox: Option<&str>) -> Result<i32> {
     if let Some(code) = interrupt.code() {
         note(match seen {
             Some(id) => format!(
-                "stopped waiting; snapshot {id} continues server side (kyora vms snapshot show {id})"
+                "stopped waiting; snapshot {id} continues server side (kyora vm snapshot show {id})"
             ),
             None => "stopped before the snapshot was asked for; nothing was taken".into(),
         });
@@ -310,7 +310,7 @@ async fn create(ctx: &Ctx, sandbox: Option<&str>) -> Result<i32> {
         ));
     } else {
         note(format_args!(
-            "snapshot {id} is being taken (kyora vms snapshot show {id})"
+            "snapshot {id} is being taken (kyora vm snapshot show {id})"
         ));
     }
     Ok(0)
@@ -354,10 +354,10 @@ async fn list(ctx: &Ctx) -> Result<i32> {
 async fn show(ctx: &Ctx, given: &[&str]) -> Result<i32> {
     check_flags(ctx, &[], "snapshot show")?;
     let [given] = given[..] else {
-        return Err(usage("usage: kyora vms snapshot show <snapshot> [--json]"));
+        return Err(usage("usage: kyora vm snapshot show <snapshot> [--json]"));
     };
     let given = filled(Some(given))
-        .ok_or_else(|| usage("usage: kyora vms snapshot show <snapshot> [--json]"))?;
+        .ok_or_else(|| usage("usage: kyora vm snapshot show <snapshot> [--json]"))?;
     let id = resolve(&ctx.api, &mut None, given).await?;
     let snapshot = get(&ctx.api, &id, None).await?;
     if ctx.json {
@@ -391,7 +391,7 @@ async fn show(ctx: &Ctx, given: &[&str]) -> Result<i32> {
 async fn remove(ctx: &Ctx, given: &[&str]) -> Result<i32> {
     check_flags(ctx, &[], "snapshot rm")?;
     if given.is_empty() {
-        return Err(usage("usage: kyora vms snapshot rm <snapshot>... [--json]"));
+        return Err(usage("usage: kyora vm snapshot rm <snapshot>... [--json]"));
     }
     let mut listed = None;
     let mut ids: Vec<String> = Vec::new();
@@ -495,7 +495,7 @@ async fn boot(
     error.message.push_str(&if destroyed {
         format!("; {id} was destroyed")
     } else {
-        format!("; destroy {id} yourself (kyora vms rm {id}), it may still start")
+        format!("; destroy {id} yourself (kyora vm rm {id}), it may still start")
     });
     Err(Error::Api(error))
 }
@@ -513,7 +513,7 @@ async fn restore(ctx: &Ctx, given: &[&str]) -> Result<i32> {
         [given] if !given.is_empty() => *given,
         _ => {
             return Err(usage(
-                "usage: kyora vms restore <snapshot> [create options] [--no-resume] [--json]",
+                "usage: kyora vm restore <snapshot> [create options] [--no-resume] [--json]",
             ));
         }
     };

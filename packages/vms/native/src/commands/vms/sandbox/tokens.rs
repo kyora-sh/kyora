@@ -31,7 +31,7 @@ const OPTIONS: &[Opt] = &[
 ];
 
 fn usage(message: impl Into<String>) -> Error {
-    Error::usage("kyora vms tokens", message)
+    Error::usage("kyora vm tokens", message)
 }
 
 /// API tokens with a scope of their own, for programs
@@ -65,7 +65,7 @@ pub async fn tokens(args: &[String]) -> Result<i32> {
             .and_then(|login| credentials::text(login, "token"));
         config.key = Some(personal.map(str::to_owned).ok_or_else(|| {
             Error::failed(format!(
-                "there is no personal login for {} here; run kyora vms login",
+                "there is no personal login for {} here; run kyora vm login",
                 config.url
             ))
         })?);

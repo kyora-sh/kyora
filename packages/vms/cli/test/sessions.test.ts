@@ -29,7 +29,7 @@ describe("usage", () => {
     expect(help).toMatchObject({ code: 0, stderr: "" })
     expect(help.stdout).toStartWith("kyora session: move a coding agent's session (repo and conversation) to a kyora VM, let it run, sync it back\n\nthe short way:\n  kyora detach [name] ")
     for (const line of ["--permission-mode MODE  the agent's permission mode in the VM (default bypassPermissions)", "  kyora back [name] ", "--unsafe-copy-credentials SLOT ", "refs/kyora/<name>-remote when kyora/<name> moved here too.\n"]) expect(help.stdout).toContain(line)
-    for (const args of [["session"], ["session", "help"], ["session", "-h"], ["session", "up", "--help"], ["help", "session"], ["detach", "--help"], ["back", "-h"], ["vms", "session", "--help"]]) {
+    for (const args of [["session"], ["session", "help"], ["session", "-h"], ["session", "up", "--help"], ["help", "session"], ["detach", "--help"], ["back", "-h"], ["vm", "session", "--help"]]) {
       expect(await kyora(args, { cwd: root })).toEqual(help)
     }
   })
