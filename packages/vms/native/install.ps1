@@ -57,23 +57,27 @@
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp $archive), $tmp)
+    # tries for up to 5 seconds, as a virus scanner may hold a program for a moment
+    $patiently = {
+      param($change)
+      for ($try = 1; ; $try++) {
+        try { & $change; return }
+        catch { if ($try -eq 50) { throw } }
+        Start-Sleep -Milliseconds 100
+      }
+    }
     # renames at the end, so there is never half a program at its path; the temporary folder may be on another disk
-    Move-Item (Join-Path $tmp "kyora.exe") $fresh
+    & $patiently { Move-Item (Join-Path $tmp "kyora.exe") $fresh }
     & $fresh --version | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "kyora: kyora $version does not run on this machine; nothing was installed" }
     # Windows renames a running program but does not overwrite or delete it: that one goes with a later install
     $old = Join-Path $dir ".kyora-update-old-$PID.exe"
-    # a virus scanner may hold a new program for a moment; the old one is back between two tries
-    for ($try = 1; ; $try++) {
-      try {
-        if (Test-Path $program) { Move-Item $program $old }
-        Move-Item $fresh $program
-        break
-      }
+    & $patiently {
+      if (Test-Path $program) { Move-Item $program $old }
+      try { Move-Item $fresh $program }
       catch {
-        if ((Test-Path $old) -and -not (Test-Path $program)) { Move-Item $old $program }
-        if ($try -eq 50) { throw }
-        Start-Sleep -Milliseconds 100
+        if (Test-Path $old) { & $patiently { Move-Item $old $program } }
+        throw $_
       }
     }
     Remove-Item (Join-Path $dir ".kyora-update-old*.exe") -ErrorAction SilentlyContinue

@@ -414,7 +414,7 @@ fn swap(fresh: &Path, program: &Path) -> std::io::Result<()> {
     patiently(|| {
         fs::rename(program, &old)?;
         fs::rename(fresh, program).inspect_err(|_| {
-            let _ = fs::rename(&old, program);
+            let _ = patiently(|| fs::rename(&old, program));
         })
     })
 }
@@ -703,20 +703,29 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// for a second a scanner holds one of the two programs, and the old one whenever it has made way
     #[cfg(windows)]
     #[test]
     fn a_swap_waits_for_a_program_that_is_open_elsewhere() {
+        let hold = |path: &Path| {
+            let mut open = fs::OpenOptions::new();
+            std::os::windows::fs::OpenOptionsExt::share_mode(open.read(true), 1).open(path)
+        };
         for held in ["fresh", PROGRAM] {
             let dir = std::env::temp_dir().join(format!("kyora-wait-{}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
             let (program, fresh) = (dir.join(PROGRAM), dir.join("fresh"));
+            let old = dir.join(format!("{OLD}-{}.exe", std::process::id()));
             fs::write(&program, "old").unwrap();
             fs::write(&fresh, "new").unwrap();
-            let mut open = fs::OpenOptions::new();
-            std::os::windows::fs::OpenOptionsExt::share_mode(open.read(true), 1);
-            let open = open.open(dir.join(held)).unwrap();
+            let open = hold(&dir.join(held)).unwrap();
             let scanner = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(1));
+                let started = std::time::Instant::now();
+                while started.elapsed() < Duration::from_secs(1) {
+                    if let Ok(_open) = hold(&old) {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
                 drop(open);
             });
             swap(&fresh, &program).unwrap();
