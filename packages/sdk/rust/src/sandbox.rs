@@ -724,7 +724,7 @@ impl<'a> Snapshots<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ClientOptions;
+    use crate::{CancellationToken, ClientOptions};
     use serde_json::{Value, json};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -732,19 +732,26 @@ mod tests {
         sync::mpsc,
     };
 
-    /// fails at the report of this name
-    struct Fails(&'static str);
+    /// fails at the report of this name, or never ends it and says that it was reached
+    struct Stops {
+        at: &'static str,
+        stuck: Option<CancellationToken>,
+    }
 
-    impl Fails {
-        fn at(&self, report: &str) -> Result<()> {
-            if self.0 == report {
-                return Err(Error::caller("stop"));
+    impl Stops {
+        async fn report(&self, name: &str) -> Result<()> {
+            if self.at != name {
+                return Ok(());
             }
-            Ok(())
+            let Some(reached) = &self.stuck else {
+                return Err(Error::caller("stop"));
+            };
+            reached.cancel();
+            std::future::pending().await
         }
     }
 
-    impl Audience for Fails {
+    impl Audience for Stops {
         type Ticket = QueueTicket;
         type Sandbox = Sandbox;
         type Snapshot = Snapshot;
@@ -756,16 +763,16 @@ mod tests {
             Typed::place(op, status, body)
         }
         async fn replayed(&mut self, _: Option<bool>) -> Result<()> {
-            self.at("replayed")
+            self.report("replayed").await
         }
         async fn queued(&mut self, _: &QueueTicket) -> Result<()> {
-            self.at("queued")
+            self.report("queued").await
         }
         async fn sandbox(&mut self, _: &Sandbox) -> Result<()> {
-            self.at("sandbox")
+            self.report("sandbox").await
         }
         async fn snapshot(&mut self, _: &Snapshot) -> Result<()> {
-            self.at("snapshot")
+            self.report("snapshot").await
         }
     }
 
@@ -793,9 +800,9 @@ mod tests {
                 let reply = format!(
                     "HTTP/1.1 {status} X\r\ncontent-length: {size}\r\nconnection: close\r\n\r\n{body}"
                 );
-                socket.write_all(reply.as_bytes()).await.unwrap();
                 let target = head.split(" HTTP/").next().unwrap_or_default();
                 seen.send(target.to_owned()).unwrap();
+                socket.write_all(reply.as_bytes()).await.unwrap();
             }
         });
         (client.unwrap(), targets)
@@ -819,51 +826,91 @@ mod tests {
         json!(ticket)
     }
 
-    fn wait(fails: &'static str, key: Option<&str>) -> Wait<Fails> {
+    fn wait(at: &'static str, key: Option<&str>) -> Wait<Stops> {
         Wait {
             call: CallOptions::default(),
             interval: None,
             key: key.map(str::to_owned),
             wait: None,
-            audience: Fails(fails),
+            audience: Stops { at, stuck: None },
+        }
+    }
+
+    /// an answer that names something, a report that hears of it, and the request that takes it back
+    fn owned() -> [(u16, Value, &'static str, &'static str); 4] {
+        [
+            (201, sandbox(), "replayed", "DELETE /v1/sandboxes/s"),
+            (201, sandbox(), "sandbox", "DELETE /v1/sandboxes/s"),
+            (202, ticket(), "replayed", "DELETE /v1/queue/t"),
+            (202, ticket(), "queued", "DELETE /v1/queue/t"),
+        ]
+    }
+
+    async fn asked(targets: &mut mpsc::UnboundedReceiver<String>, expected: [&str; 2]) {
+        for expected in expected {
+            let target = tokio::time::timeout(Duration::from_secs(5), targets.recv());
+            assert_eq!(target.await.unwrap().unwrap(), expected);
         }
     }
 
     #[tokio::test]
     async fn a_report_that_fails_takes_back_what_the_call_owns() {
-        for (status, body, fails, cleanup) in [
-            (201, sandbox(), "replayed", "DELETE /v1/sandboxes/s"),
-            (201, sandbox(), "sandbox", "DELETE /v1/sandboxes/s"),
-            (202, ticket(), "replayed", "DELETE /v1/queue/t"),
-            (202, ticket(), "queued", "DELETE /v1/queue/t"),
-        ] {
+        for (status, body, at, cleanup) in owned() {
             let (client, mut targets) = serve(status, body, 200).await;
             let snapshots = client.snapshots();
-            let restored = snapshots.restored(Input::default(), None, wait(fails, None));
+            let restored = snapshots.restored(Input::default(), None, wait(at, None));
             let error = restored.await.err().unwrap();
             assert_eq!(error.message, "stop");
-            for expected in ["POST /v1/sandboxes", cleanup] {
-                let target = tokio::time::timeout(Duration::from_secs(5), targets.recv());
-                assert_eq!(target.await.unwrap().unwrap(), expected, "{fails}");
+            asked(&mut targets, ["POST /v1/sandboxes", cleanup]).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_report_that_never_ends_holds_up_neither_a_cancel_nor_a_drop() {
+        for (status, body, at, cleanup) in owned() {
+            for dropped in [true, false] {
+                let (client, mut targets) = serve(status, body.clone(), 200).await;
+                let mut wait = wait(at, None);
+                let reached = if dropped {
+                    CancellationToken::new()
+                } else {
+                    wait.call.cancel.clone()
+                };
+                wait.audience.stuck = Some(reached.clone());
+                let snapshots = client.snapshots();
+                let mut restored = Box::pin(snapshots.restored(Input::default(), None, wait));
+                if dropped {
+                    tokio::select! {
+                        _ = &mut restored => panic!("the report ended"),
+                        _ = reached.cancelled() => drop(restored),
+                    }
+                } else {
+                    let ended = tokio::time::timeout(Duration::from_secs(5), restored);
+                    let error = ended.await.unwrap().err().unwrap();
+                    assert_eq!(error.code, "cancelled");
+                }
+                asked(&mut targets, ["POST /v1/sandboxes", cleanup]).await;
             }
         }
     }
 
     #[tokio::test]
     async fn a_report_that_fails_names_a_sandbox_that_may_still_run() {
-        for fails in ["replayed", "sandbox"] {
+        for at in ["replayed", "sandbox"] {
             // somebody else's, or not deleted
-            for (key, deletes, named) in [
-                (Some("k"), 200, Some("s")),
-                (None, 403, Some("s")),
-                (None, 200, None),
+            for (key, deletes, named, requests) in [
+                (Some("k"), 200, Some("s"), 1),
+                (None, 403, Some("s"), 2),
+                (None, 200, None, 2),
             ] {
-                let (client, _targets) = serve(201, sandbox(), deletes).await;
+                let (client, mut targets) = serve(201, sandbox(), deletes).await;
                 let snapshots = client.snapshots();
-                let restored = snapshots.restored(Input::default(), None, wait(fails, key));
+                let restored = snapshots.restored(Input::default(), None, wait(at, key));
                 let error = restored.await.err().unwrap();
                 assert_eq!(error.message, "stop");
-                assert_eq!(error.sandbox_id.as_deref(), named, "{fails} {deletes}");
+                assert_eq!(error.sandbox_id.as_deref(), named, "{at} {deletes}");
+                let asked = std::iter::from_fn(|| targets.try_recv().ok());
+                assert_eq!(asked.count(), requests, "{at} {deletes}");
             }
         }
     }

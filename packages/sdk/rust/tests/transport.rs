@@ -182,6 +182,30 @@ async fn a_call_dropped_outside_of_its_runtime_takes_back_what_it_owns() {
     }
 }
 
+#[tokio::test]
+async fn a_create_whose_first_callback_panics_takes_back_what_it_owns() {
+    for (status, answer, owned) in [
+        (201, json!(sandbox("running")), "/v1/sandboxes/s"),
+        (202, queued(), "/v1/queue/t"),
+    ] {
+        let server = Server::new().await;
+        let client = server.client.clone();
+        let task = tokio::spawn(async move {
+            let options = WaitOptions {
+                on_progress: Some(Box::new(|_| panic!("stop"))),
+                ..Default::default()
+            };
+            client.sandboxes().create(Default::default(), options).await
+        });
+        server.reply(status, answer).await;
+        assert_eq!(
+            server.reply(200, json!({})).await,
+            format!("DELETE {owned}")
+        );
+        assert!(task.await.unwrap_err().is_panic());
+    }
+}
+
 const SETTLE: Duration = Duration::from_millis(50);
 
 /// answers a call, and cancels it (or lets its deadline pass) once the whole answer is there but before
@@ -476,6 +500,10 @@ async fn a_wait_ends_after_an_hour_and_a_restores_wait_never_later() {
         time::resume();
         let range = expected - Duration::from_secs(1)..expected + Duration::from_secs(60);
         assert!(range.contains(&took), "{restores} {given:?} {took:?}");
+        if restores && given.is_none() {
+            let target = server.reply(200, json!({})).await;
+            assert_eq!(target, "DELETE /v1/sandboxes/s");
+        }
     }
 }
 
