@@ -181,6 +181,17 @@ class Connection(asyncio.StreamReaderProtocol):
         return True
 
 
+def allow_resets(loop: asyncio.AbstractEventLoop) -> None:
+    """asyncio on Windows raises in a callback of its own when it closes a connection that the client has reset"""
+    before = loop.get_exception_handler() or asyncio.BaseEventLoop.default_exception_handler
+
+    def handle(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        if not isinstance(context.get("exception"), ConnectionResetError):
+            before(loop, context)
+
+    loop.set_exception_handler(handle)
+
+
 async def read_body(reader: asyncio.StreamReader, headers: httpx.Headers) -> bytes:
     if headers.get("transfer-encoding") != "chunked":
         return await reader.readexactly(int(headers.get("content-length", 0)))
@@ -212,6 +223,8 @@ class Fake(Answers):
         )
 
     async def serve(self) -> asyncio.Server:
+        if sys.platform == "win32":
+            allow_resets(self.loop)
         return await self.loop.create_server(lambda: Connection(self), sock=self.socket)
 
     async def stop(self) -> None:

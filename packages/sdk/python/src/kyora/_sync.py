@@ -6,6 +6,7 @@ import asyncio
 import concurrent.futures
 import sys
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping
 from typing import Any, Generic, Literal, TypeVar
 
@@ -103,7 +104,10 @@ class Run(Generic[T]):
             pass
 
     def wait_for(self, seconds: float) -> None:
-        self._ended.acquire(timeout=seconds)
+        until = time.monotonic() + seconds
+        while (remaining := until - time.monotonic()) > 0:
+            if self._ended.acquire(timeout=remaining if STEP < 0 else min(STEP, remaining)):
+                break
 
 
 class Side:

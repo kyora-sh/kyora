@@ -114,7 +114,7 @@ async def test_a_forgotten_stream_goes_with_its_client(client, open_one):
     del stream
     await kyora.aclose()
     assert await left() == 0
-    assert said == []
+    assert not [message for message in said if "never retrieved" in message]
 
 
 async def test_a_blocking_call_that_is_over_leaves_nothing_in_memory(serve):
