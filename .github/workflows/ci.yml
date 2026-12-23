@@ -265,7 +265,8 @@ jobs:
   python:
     strategy:
       matrix:
-        python: ["3.10", "3.13"]
+        # 3.14.3 is the last one that never lets go of an exit handler's arguments
+        python: ["3.10", "3.13", "3.14.3"]
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
     timeout-minutes: 30
     defaults:

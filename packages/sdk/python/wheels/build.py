@@ -67,7 +67,8 @@ def check(target: str) -> None:
 
 
 def test(target: str) -> None:
-    run("uv", "sync", "--quiet", "--locked", "--no-install-project", "--python", python("3.13", target))
+    version = "3.15" if target == "aarch64-apple-darwin" else "3.13"
+    run("uv", "sync", "--quiet", "--locked", "--no-install-project", "--python", python(version, target))
     run("uv", "pip", "install", "--quiet", "--no-index", "--no-deps", "--find-links", "dist", "kyora")
     subprocess.run(["uv", "run", "--no-sync", "pytest", "--durations=10"], cwd=ROOT, check=True)
 
