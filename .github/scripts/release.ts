@@ -281,11 +281,13 @@ export const cliTag = (version: string) => `cli-v${version}`
 
 /**
  * The CLI's packages still to publish, in order: kyora last, so whoever gets it finds its platform's package. A kyora on
- * npm without all of them is a version from before the native CLI, with nothing left to do.
+ * npm with none of them is a version from before the native CLI, with nothing left to do. With some of them it is a
+ * release npm took and does not show in full: the rest is still to publish.
  */
 export function cliPending(published: Record<string, boolean>): string[] | undefined {
   const missing = [...platformPackages, CLI_NAME].filter((name) => !published[name])
-  return published[CLI_NAME] && missing.length ? undefined : missing
+  const native = platformPackages.some((name) => published[name])
+  return published[CLI_NAME] && missing.length && !native ? undefined : missing
 }
 
 async function cliState() {

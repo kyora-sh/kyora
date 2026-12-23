@@ -113,6 +113,7 @@ test.concurrent("a release that stopped anywhere goes on from there", async () =
     [{ published: all }, [...tagging, releasing]],
     [{ published: all, tagged: true }, [releasing]],
     [{ published: all, tagged: true, release: "draft" }, [`gh release delete ${tag}`, releasing]],
+    [{ published: all.filter((name) => name !== platformPackages[2]), known: all, tagged: true, release: "published" }, packages([platformPackages[2]!])],
   ]
   for (const [before, expected] of cases) {
     expect((await publish("cli-preflight", before)).stdout).toEndWith("cli=1\n")
