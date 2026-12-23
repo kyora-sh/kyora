@@ -542,6 +542,8 @@ impl Frames {
                     self.eof = true;
                     self.lines.pending = Bytes::from_static(b"\n");
                 }
+                #[cfg(feature = "bindings")]
+                Some(Err(error)) if crate::bindings::failed(&error) => return Err(Error::failed()),
                 _ => return Ok(None),
             }
         }

@@ -170,21 +170,37 @@ impl Error {
             ..Self::new("", "cancelled", 0, "call cancelled")
         }
     }
+    #[cfg(feature = "bindings")]
+    pub(crate) fn failed() -> Self {
+        Self {
+            class: Class::Invalid,
+            retryable: false,
+            ..Self::new("", "callback_failed", 0, "a callback failed")
+        }
+    }
+    #[cfg(feature = "bindings")]
+    pub(crate) fn broken(op: &'static str, what: &crate::bindings::Broken) -> Self {
+        match what {
+            crate::bindings::Broken::Failed(_) => Self::failed(),
+            crate::bindings::Broken::Lost(_) => Self::network(op),
+        }
+    }
     pub(crate) fn network(op: &'static str) -> Self {
         Self::new(op, "network_error", 0, "request or response interrupted")
     }
     /// a `network_error` that keeps what broke, when that is asked for
     pub(crate) fn interrupted(op: &'static str, error: &reqwest::Error, answered: bool) -> Self {
+        #[cfg(feature = "bindings")]
+        let err = Self::broken(op, &crate::bindings::broken(error));
+        #[cfg(not(feature = "bindings"))]
+        let err = Self::network(op);
         #[cfg(feature = "cli")]
-        return Self {
+        let err = Self {
             cause: Some(Box::new(crate::cause::Cause::transport(error, answered))),
-            ..Self::network(op)
+            ..err
         };
-        #[cfg(not(feature = "cli"))]
-        {
-            let _ = (error, answered);
-            Self::network(op)
-        }
+        let _ = (error, answered);
+        err
     }
 
     pub(crate) fn response(

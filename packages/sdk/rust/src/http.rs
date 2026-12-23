@@ -67,7 +67,7 @@ pub(crate) struct Operation {
     pub output: BodyKind,
 }
 
-fn operation(id: &str) -> Result<&'static Operation> {
+pub(crate) fn operation(id: &str) -> Result<&'static Operation> {
     let all = OPERATIONS.iter();
     #[cfg(feature = "cli")]
     let all = all.chain(crate::cli::OPERATIONS);
@@ -370,7 +370,7 @@ impl Drop for Cleanup {
     }
 }
 
-/// sizes, times and words that no caller sets
+/// what only the bindings set
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// the largest upload that goes up in one request
@@ -407,6 +407,8 @@ pub struct Client {
     http: reqwest::Client,
     pub(crate) config: ClientOptions,
     pub(crate) limits: Limits,
+    #[cfg(feature = "bindings")]
+    pub(crate) fetch: Option<crate::bindings::Fetch>,
 }
 
 impl fmt::Debug for Client {
@@ -610,6 +612,8 @@ impl Client {
             http,
             config,
             limits: Limits::default(),
+            #[cfg(feature = "bindings")]
+            fetch: None,
         })
     }
     pub(crate) fn redact(&self, value: &str) -> String {
@@ -628,6 +632,10 @@ impl Client {
     }
     /// the one place that sends
     async fn execute(&self, op: &'static str, request: reqwest::Request) -> Result<Response> {
+        #[cfg(feature = "bindings")]
+        if let Some(fetch) = &self.fetch {
+            return crate::bindings::fetch(self, fetch, op, request).await;
+        }
         let answer = self.http.execute(request).await;
         answer.map_err(|e| Error::interrupted(op, &e, false))
     }
@@ -774,6 +782,10 @@ impl Client {
                             incomplete_body: true,
                             ..Error::timeout(id)
                         })?;
+                    #[cfg(feature = "bindings")]
+                    if body.as_ref().is_err_and(crate::bindings::failed) {
+                        return Err(Error::failed());
+                    }
                     let mut error = Error::response(
                         self,
                         id,
