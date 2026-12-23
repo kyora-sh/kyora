@@ -61,9 +61,10 @@ test("Ctrl-C as the answer ends: the sandbox is named and stays, or it is gone",
     held.resolve(await cut.holdBody(port, 201, await answer.bytes()))
     return new Response(null)
   })
+  void done.then(() => held.reject(new Error("the create ended before its answer")))
   const finish = await held.promise
-  interrupt()
   finish()
+  interrupt()
   const result = await done
   expect([...server.sandboxes.keys()].join()).toBe(result.stdout.trim())
   expect(deletes(server)).toHaveLength(result.stdout ? 0 : 1)
