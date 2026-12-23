@@ -583,7 +583,8 @@ async fn many_uploads_that_start_as_they_are_cancelled_are_all_aborted() {
         single_upload: PART,
         ..Default::default()
     };
-    let files = hosted(fetch, limits).files();
+    let kyora = hosted(fetch, limits);
+    let files = kyora.files();
     let uploads = (0..UPLOADS).map(|_| {
         let options = UploadOptions {
             call: CallOptions {
