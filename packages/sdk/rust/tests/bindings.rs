@@ -1,7 +1,7 @@
 #![cfg(feature = "bindings")]
 
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use kyora::{bindings::*, wire::ExecRequest, *};
 use serde_json::{Value, json};
 use std::{
@@ -56,6 +56,11 @@ fn scripted(answers: Vec<Answered>, limits: Limits) -> (Client, Sent) {
             }
         })
     });
+    (hosted(fetch, limits), sent)
+}
+
+/// a client that sends its requests through `fetch`
+fn hosted(fetch: Fetch, limits: Limits) -> Client {
     let config = ClientOptions {
         base_url: "http://example.test".into(),
         token: Some(TOKEN.into()),
@@ -69,7 +74,7 @@ fn scripted(answers: Vec<Answered>, limits: Limits) -> (Client, Sent) {
         },
         ..Default::default()
     };
-    (Client::with_setup(config, setup).unwrap(), sent)
+    Client::with_setup(config, setup).unwrap()
 }
 
 fn client(answers: Vec<Answered>) -> (Client, Sent) {
@@ -549,41 +554,54 @@ async fn a_body_that_is_always_ready_ends_at_a_cancel_and_at_the_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_upload_that_starts_as_it_is_cancelled_is_aborted_however_many_chunks_came_first() {
+async fn many_uploads_that_start_as_they_are_cancelled_are_all_aborted() {
+    const UPLOADS: usize = 100;
+    let cancel = CancellationToken::new();
+    let deleted = Arc::new(Mutex::new(0));
+    let (answers, seen) = (cancel.clone(), deleted.clone());
+    let fetch: Fetch = Arc::new(move |request: reqwest::Request| {
+        let (answers, seen) = (answers.clone(), seen.clone());
+        Box::pin(async move {
+            if request.method() == "DELETE" {
+                *seen.lock().unwrap() += 1;
+                return json_answer(200, json!({}));
+            }
+            let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART,"maxParts":9});
+            let start = start.to_string().into_bytes();
+            let chunks: Vec<_> = start.chunks(20).map(|c| Ok(c.to_vec().into())).collect();
+            let body = async move { answers.cancelled().await }
+                .into_stream()
+                .flat_map(move |()| stream::iter(chunks.clone()));
+            Ok(Fetched {
+                status: 200,
+                headers: Default::default(),
+                body: body.boxed(),
+            })
+        })
+    });
     let limits = Limits {
         single_upload: PART,
         ..Default::default()
     };
-    for chunks in 0..300 {
-        let cancel = CancellationToken::new();
-        let stop = cancel.clone();
-        let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART,"maxParts":9});
-        let last = stream::once(async move {
-            stop.cancel();
-            Ok(start.to_string().into())
-        });
-        let first = Ok(Fetched {
-            status: 200,
-            headers: Default::default(),
-            body: stream::iter(vec![Ok(bytes::Bytes::new()); chunks])
-                .chain(last)
-                .boxed(),
-        });
-        let (kyora, sent) = scripted(vec![first, json_answer(200, json!({}))], limits);
-        let files = kyora.files();
+    let files = hosted(fetch, limits).files();
+    let uploads = (0..UPLOADS).map(|_| {
         let options = UploadOptions {
             call: CallOptions {
-                cancel,
+                cancel: cancel.clone(),
                 ..Default::default()
             },
             ..Default::default()
         };
-        let upload = files.upload_tar("s", vec![0; PART + 1], options);
-        assert_eq!(upload.await.unwrap_err().code, "cancelled");
-        let sent = targets(&sent);
-        let aborted = sent.len() == 2 && sent[1].starts_with("DELETE ");
-        assert!(aborted, "{chunks} chunks, {sent:?}");
+        files.upload_tar("s", vec![0; PART + 1], options)
+    });
+    let (ended, ()) = tokio::join!(futures::future::join_all(uploads), async {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        cancel.cancel();
+    });
+    for upload in ended {
+        assert_eq!(upload.unwrap_err().code, "cancelled");
     }
+    assert_eq!(*deleted.lock().unwrap(), UPLOADS);
 }
 
 #[tokio::test(start_paused = true)]
