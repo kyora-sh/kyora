@@ -318,6 +318,7 @@ jobs:
       - run: bun test packages/sdk/rust/scripts/generate.test.ts
       - run: cargo fmt -p kyora --check
       - run: cargo clippy -p kyora --all-targets --locked -- -D warnings
+      - run: cargo clippy -p kyora --all-targets --features bindings --locked -- -D warnings
       - run: cargo clippy -p kyora --all-targets --all-features --locked -- -D warnings
       - run: cargo build -p kyora --locked
       - run: cargo test -p kyora --locked

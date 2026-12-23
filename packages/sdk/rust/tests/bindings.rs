@@ -358,6 +358,7 @@ async fn an_upload_says_what_was_wrong_with_an_answer() {
             single_upload: PART,
             ..Default::default()
         };
+        let requests = answers.len();
         let (kyora, sent) = scripted(answers, limits);
         let data = vec![0; 2 * PART];
         let error = if object {
@@ -368,7 +369,9 @@ async fn an_upload_says_what_was_wrong_with_an_answer() {
             files.upload_tar("s", data, Default::default()).await.err()
         };
         assert_eq!(error.unwrap().reason(), Some(&reason), "object: {object}");
-        let aborted = targets(&sent).last().unwrap().starts_with("DELETE ");
+        let sent = targets(&sent);
+        assert_eq!(sent.len(), requests, "{sent:?}");
+        let aborted = sent.last().unwrap().starts_with("DELETE ");
         assert_eq!(aborted, aborts, "{reason:?}");
     }
 }
