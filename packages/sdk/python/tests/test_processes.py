@@ -407,6 +407,21 @@ def test_the_end_of_a_process_of_multiprocessing_waits_for_it_too(program, threa
     assert deletes(requests) == ["/v1/sandboxes/sb_1"] and gone == [True]
 
 
+@forks
+def test_a_pool_that_ends_its_processes_loses_no_delete(program):
+    gone = []
+    script = f"""
+        import multiprocessing
+        def work(_):
+            exec({RESTORE!r}, globals())
+        with multiprocessing.get_context("fork").Pool(1) as pool:
+            pool.map(work, [1])
+        """
+    out, requests = program(slowly(gone), script)
+    assert out == ["timeout"]
+    assert deletes(requests) == ["/v1/sandboxes/sb_1"] and gone == [True]
+
+
 def test_the_end_of_a_program_waits_only_so_long(program):
     begun = time.monotonic()
     program(restoring(hang), "_engine.CLOSE_TIMEOUT = 1.0\n" + RESTORE)

@@ -25,7 +25,7 @@ from ._http import INF, CallOptions, Retry, WaitOptions, end_of
 CLEANUP_TIMEOUT = 5.0
 """seconds a call that has ended waits for the caller's own source and connections to be closed"""
 OWED = {"create": CLEANUP_TIMEOUT, "restore": 30.0}
-"""seconds a failed call over the caller's own client waits for the delete of what it made"""
+"""seconds a failed call waits for the delete of what it made where the end of the program can't"""
 CLOSED = "Cannot send a request, as the client has been closed."
 CLOSE_TIMEOUT = 30.0
 """seconds a client's close and the end of the program wait for cleanups"""
@@ -90,12 +90,15 @@ def _begin() -> None:
     """sees to the end of a process whose parent's exit handlers don't count for it"""
     if forks:
         atexit.register(_Last())
-    if sys.version_info < (3, 13) and "multiprocessing.process" in sys.modules:
-        from multiprocessing import parent_process
-
+    if sys.version_info < (3, 13) and in_child():
         # it may run no exit handlers there, but it waits for its threads
-        if parent_process() is not None:
-            threading.Thread(target=_end_child, name="kyora-end", daemon=False).start()
+        threading.Thread(target=_end_child, name="kyora-end", daemon=False).start()
+
+
+def in_child() -> bool:
+    """whether multiprocessing started this process. A pool ends its processes as soon as their work is done"""
+    process = sys.modules.get("multiprocessing.process")
+    return process is not None and process.parent_process() is not None
 
 
 def _end_child() -> None:
@@ -317,7 +320,7 @@ class Call:
     async def run(self, owes: float | None) -> Any:
         """The call's output, what a callback raised, or Failed. A call that makes a sandbox owes its delete
         if it fails. That goes in the background, where the end of the program waits for it. It can't over the
-        caller's own client, so then the call waits, `owes` seconds and past its deadline."""
+        caller's own client or in a pool, so then the call waits, `owes` seconds and past its deadline."""
         try:
             message = await self._outcome()
         except asyncio.CancelledError:
@@ -333,9 +336,9 @@ class Call:
             output[-1].call = self
         else:
             limit = min(CLEANUP_TIMEOUT, self.until - time.time())
-            if owes is not None and message[0] == "failed" and self.engine.client is not None:
+            if owes is not None and message[0] == "failed" and (self.engine.client is not None or in_child()):
                 limit = owes
-            elif owes is not None and self.raised is not None:
+            elif self.source is None and self.engine.client is None or owes is not None and self.raised is not None:
                 limit = 0
             try:
                 await self._closed(limit)
@@ -352,8 +355,8 @@ class Call:
         raise self.raised
 
     async def _closed(self, limit: float) -> None:
-        """waits for the close of the caller's own source and connections"""
-        if limit > 0 and (self.source is not None or self.engine.client is not None):
+        """waits for the close of the caller's own source and connections, and for an owed delete"""
+        if limit > 0:
             await asyncio.wait({asyncio.ensure_future(self.settled())}, timeout=limit)
 
     async def _receive_end(self) -> tuple[Any, ...]:
