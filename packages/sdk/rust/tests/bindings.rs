@@ -801,19 +801,22 @@ fn run(body: &str) -> Command {
 #[tokio::test(start_paused = true)]
 async fn a_raw_exec_repeats_its_body_and_hands_the_exit_out_as_it_came() {
     let body = r#"{"z":1,"key":"k","resumable":true,"a":123456789012345678901234567890}"#;
-    let frames = vec![Ok(started()), Ok(output("stdout", "hi")), Ok(exited())];
-    let (kyora, sent) = client(vec![Err(lost("reset")), answer(200, frames)]);
-    let bindings = kyora.bindings();
-    let done = bindings.exec("s", run(body), Default::default(), None);
-    let done = done.await.unwrap();
-    assert_eq!(done.exit, json!({"type":"exit","code":0,"signal":null}));
-    assert_eq!(
-        (&done.stdout[..], done.key.as_deref()),
-        (&b"hi"[..], Some("k"))
-    );
-    let sent = sent.lock().unwrap();
-    assert_eq!(sent.len(), 2);
-    assert!(sent.iter().all(|(_, sent)| sent == body.as_bytes()));
+    let refused = json_answer(503, json!({"error":"exec_not_started"}));
+    for first in [Err(lost("reset")), refused] {
+        let frames = vec![Ok(started()), Ok(output("stdout", "hi")), Ok(exited())];
+        let (kyora, sent) = client(vec![first, answer(200, frames)]);
+        let bindings = kyora.bindings();
+        let done = bindings.exec("s", run(body), Default::default(), None);
+        let done = done.await.unwrap();
+        assert_eq!(done.exit, json!({"type":"exit","code":0,"signal":null}));
+        assert_eq!(
+            (&done.stdout[..], done.key.as_deref()),
+            (&b"hi"[..], Some("k"))
+        );
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(sent.iter().all(|(_, sent)| sent == body.as_bytes()));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -856,8 +859,32 @@ async fn output_is_waited_for_in_order_and_its_failure_leaves_the_command_runnin
             assert!(result.is_ok());
         }
         assert_eq!(*log.lock().unwrap(), expected);
+        settled(&kyora).await;
         assert_eq!(sent.lock().unwrap().len(), 1);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_exec_that_is_dropped_leaves_its_command_running() {
+    let frames = vec![Ok(started()), Ok(output("stdout", "a")), Ok(exited())];
+    let (kyora, sent) = client(vec![answer(200, frames)]);
+    let begun = CancellationToken::new();
+    let reached = begun.clone();
+    let output = Output {
+        write: Box::new(move |_| {
+            reached.cancel();
+            std::future::pending().boxed()
+        }),
+        queued: false,
+    };
+    let bindings = kyora.bindings();
+    let mut exec = Box::pin(bindings.exec("s", run("{}"), Default::default(), Some(output)));
+    tokio::select! {
+        _ = &mut exec => panic!("the exec ended"),
+        _ = begun.cancelled() => drop(exec),
+    }
+    settled(&kyora).await;
+    assert_eq!(sent.lock().unwrap().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
