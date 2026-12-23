@@ -1,7 +1,7 @@
 use futures::{StreamExt, TryStreamExt};
 use kyora::{wire::*, *};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{task::Poll, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -386,8 +386,48 @@ async fn a_cancel_stops_an_exec_that_always_has_output_ready() {
     });
     assert!(matches!(first, Some(Ok(ExecEvent::Stdout(_)))));
     time::sleep(SETTLE).await;
+    let next = futures::poll!(events.next());
+    assert!(matches!(next, Poll::Ready(Some(Ok(ExecEvent::Stdout(_))))));
     cancel.cancel();
     assert_eq!(events.next().await.unwrap().unwrap_err().code, "cancelled");
+}
+
+#[tokio::test]
+async fn an_upload_that_only_gets_empty_chunks_ends_at_a_cancel_and_at_its_deadline() {
+    let limit = Duration::from_secs(10);
+    for pauses_first in [true, false] {
+        for cancelled in [true, false] {
+            let server = Server::new().await;
+            let (mut call, cancel, code) = stoppable(cancelled);
+            if !pauses_first && !cancelled {
+                call.deadline = Some(Instant::now() + Duration::from_millis(100));
+            }
+            let (mut reads, begun, stop) = (0_u64, std::time::Instant::now(), cancel.clone());
+            let source = futures::stream::poll_fn(move |_| {
+                reads += 1;
+                assert!(begun.elapsed() < limit, "the upload reads on");
+                if pauses_first && reads == 1 {
+                    return Poll::Pending;
+                }
+                if cancelled && reads == 2 {
+                    stop.cancel();
+                }
+                Poll::Ready(Some(Ok::<_, std::io::Error>(bytes::Bytes::new())))
+            });
+            let files = server.client.files();
+            let options = UploadOptions {
+                call,
+                ..Default::default()
+            };
+            let mut upload = Box::pin(files.upload_tar("s", Upload::stream(source), options));
+            if pauses_first {
+                assert!(futures::poll!(&mut upload).is_pending());
+                settle_and_stop(cancelled.then_some(&cancel)).await;
+            }
+            let ended = timeout(limit * 2, upload).await.unwrap();
+            assert_eq!(ended.unwrap_err().code, code);
+        }
+    }
 }
 
 #[tokio::test]
