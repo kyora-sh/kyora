@@ -144,64 +144,106 @@ const TRANSFER_TIMEOUT_MS = DEFAULT_TIMEOUTS.transferMs
 const MIN_PART_BYTES = 64 * 1024
 const MAX_PART_BYTES = 256 * 1024 * 1024
 
-/** an archive read in parts of a given size, from bytes or a stream; `unread` puts a part back */
+/** an archive read in parts of a given size, from bytes or a stream */
 interface PartSource {
+  /** all of it when it has at most `size` bytes; else null, and `next` starts at its first byte */
+  whole(size: number): Promise<Uint8Array | null>
   next(size: number): Promise<Uint8Array>
-  unread(part: Uint8Array): void
   cancel(): void
 }
 
 function bytesSource(bytes: Uint8Array): PartSource {
   let offset = 0
   return {
+    whole: async (size) => (bytes.length <= size ? bytes : null),
     next: async (size) => {
       const part = bytes.subarray(offset, offset + size)
       offset += part.length
       return part
     },
-    unread: (part) => {
-      offset -= part.length
-    },
     cancel: () => {},
   }
 }
 
+/** what follows the first `size` bytes; a small rest is copied, so that it does not keep the whole chunk in memory */
+function restOf(chunk: Uint8Array, size: number): Uint8Array[] {
+  if (chunk.length <= size) return []
+  const rest = chunk.subarray(size)
+  return [rest.length < size ? rest.slice() : rest]
+}
+
+/**
+ * Chunks are joined once a part is complete, while they may be few. From half a part on, or at once
+ * in a stream known to be long, the part's array is made first and filled as they come: joining at
+ * the end would hold all of it twice, more than a Worker's memory.
+ */
 function streamSource(stream: ReadableStream<Uint8Array>): PartSource {
   const reader = stream.getReader()
+  /** read, but not handed out yet */
   let held: Uint8Array[] = []
-  let heldBytes = 0
-  let done = false
+  let long = false
+
+  async function next(size: number): Promise<Uint8Array> {
+    const ready = held[0]
+    if (ready && ready.length >= size) {
+      held.splice(0, 1, ...restOf(ready, size))
+      return ready.subarray(0, size)
+    }
+    let chunks: Uint8Array[] = []
+    let part: Uint8Array | undefined
+    let filled = 0
+    const join = (length: number) => {
+      const joined = new Uint8Array(length)
+      let offset = 0
+      for (const chunk of chunks) {
+        joined.set(chunk, offset)
+        offset += chunk.length
+      }
+      chunks = []
+      return joined
+    }
+    while (filled < size) {
+      let chunk = held.shift()
+      if (!chunk) {
+        const read = await reader.read()
+        if (read.done) break
+        chunk = read.value
+      }
+      const taken = chunk.subarray(0, size - filled)
+      held.unshift(...restOf(chunk, taken.length))
+      if (part) part.set(taken, filled)
+      else chunks.push(taken)
+      filled += taken.length
+      if (!part && (long || filled > size / 2)) part = join(size)
+    }
+    return (part ?? join(filled)).subarray(0, filled)
+  }
+
   return {
-    async next(size) {
-      while (heldBytes < size && !done) {
-        const chunk = await reader.read()
-        if (chunk.done) done = true
-        else if (chunk.value.length > 0) {
-          held.push(chunk.value)
-          heldBytes += chunk.value.length
-        }
-      }
-      const out = new Uint8Array(Math.min(size, heldBytes))
-      let filled = 0
-      const rest: Uint8Array[] = []
-      for (const chunk of held) {
-        const take = Math.min(chunk.length, out.length - filled)
-        out.set(chunk.subarray(0, take), filled)
-        filled += take
-        if (take < chunk.length) rest.push(chunk.subarray(take))
-      }
-      held = rest
-      heldBytes -= out.length
-      return out
-    },
-    unread(part) {
-      held.unshift(part)
-      heldBytes += part.length
+    next,
+    async whole(size) {
+      const start = await next(size + 1)
+      if (start.length <= size) return start
+      held.unshift(start)
+      long = true
+      return null
     },
     cancel() {
       reader.cancel().catch(() => {})
     },
   }
+}
+
+/** hands each part to `send`, in a call of its own: a loop would keep a part in memory while the next one is read */
+async function sendParts(next: () => Promise<Uint8Array>, send: (part: Uint8Array, n: number) => Promise<void>): Promise<void> {
+  const one = async (n: number) => {
+    const part = await next()
+    if (part.length === 0) return false
+    await send(part, n)
+    return true
+  }
+  let n = 1
+  while (await one(n)) n++
 }
 
 /** how long the cleanup of a failed upload may take */
@@ -614,13 +656,13 @@ export class Files {
     const call: CallOptions = { deadline, timeoutMs: TRANSFER_TIMEOUT_MS, ...(options.signal ? { signal: options.signal } : {}), ...(options.retry !== undefined ? { retry: options.retry } : {}), ...(options.headers ? { headers: options.headers } : {}) }
     const source = archive instanceof Uint8Array ? bytesSource(archive) : streamSource(archive)
     // a stalled stream ends at the deadline or the abort, like a request does
-    const read = (size: number) => bounded(source.next(size), deadline, options.signal, "uploadTar")
+    const within = <T>(work: Promise<T>) => bounded(work, deadline, options.signal, "uploadTar")
     let upload: CreateUploadResponse | null = null
     try {
       // a first part that is the whole archive goes up as it is
-      const first = await read(SINGLE_UPLOAD_BYTES + 1)
-      if (first.length <= SINGLE_UPLOAD_BYTES) {
-        return await this.transport.json<PushFilesResponse>("pushFiles", { path: { id: sandbox }, query: { dest: options.dest }, body: first, contentType }, call)
+      const whole = await within(source.whole(SINGLE_UPLOAD_BYTES))
+      if (whole) {
+        return await this.transport.json<PushFilesResponse>("pushFiles", { path: { id: sandbox }, query: { dest: options.dest }, body: whole, contentType }, call)
       }
       const { status, body: opened } = await this.transport.jsonWithStatus<CreateUploadResponse>("createUpload", { path: { id: sandbox }, body: { ...(options.dest ? { dest: options.dest } : {}), contentType } }, call)
       if (typeof opened?.uploadId !== "string" || !opened.uploadId.trim()) {
@@ -631,18 +673,16 @@ export class Files {
       if (!Number.isInteger(size) || size < MIN_PART_BYTES || size > MAX_PART_BYTES) {
         throw new KyoraError({ code: "bad_response", status, message: `createUpload: kyora asked for ${size}-byte parts`, operation: "createUpload" })
       }
-      source.unread(first)
+      const path = { id: sandbox, upload: upload.uploadId }
       const parts: Array<{ n: number; etag: string }> = []
-      for (let n = 1; ; n++) {
-        const part = await read(size)
-        if (part.length === 0) break
-        const { status, body: answer } = await this.transport.jsonWithStatus<UploadPartResponse>("uploadPart", { path: { id: sandbox, upload: upload.uploadId, n }, body: part }, call)
+      await sendParts(() => within(source.next(size)), async (part, n) => {
+        const { status, body: answer } = await this.transport.jsonWithStatus<UploadPartResponse>("uploadPart", { path: { ...path, n }, body: part }, call)
         if (answer?.n !== n || typeof answer.etag !== "string" || !answer.etag.trim()) {
           throw new KyoraError({ code: "bad_response", status, message: "uploadPart: invalid part receipt", operation: "uploadPart" })
         }
         parts.push({ n, etag: answer.etag })
-      }
-      return await this.transport.json<PushFilesResponse>("completeUpload", { path: { id: sandbox, upload: upload.uploadId }, body: { parts } }, call)
+      })
+      return await this.transport.json<PushFilesResponse>("completeUpload", { path, body: { parts } }, call)
     } catch (error) {
       source.cancel()
       if (upload) {
@@ -863,12 +903,12 @@ export class Objects {
     const call: CallOptions = { deadline, timeoutMs: TRANSFER_TIMEOUT_MS, ...(rest.signal ? { signal: rest.signal } : {}), ...(rest.retry !== undefined ? { retry: rest.retry } : {}), ...(rest.headers ? { headers: rest.headers } : {}) }
     const path = { name: bucket, objectKey: key }
     const source = typeof data === "string" ? bytesSource(new TextEncoder().encode(data)) : data instanceof Uint8Array ? bytesSource(data) : streamSource(data)
-    const read = (size: number) => bounded(source.next(size), deadline, rest.signal, "putObject")
+    const within = <T>(work: Promise<T>) => bounded(work, deadline, rest.signal, "putObject")
     let upload: MultipartStartResponse | null = null
     try {
-      const first = await read(SINGLE_UPLOAD_BYTES + 1)
-      if (first.length <= SINGLE_UPLOAD_BYTES) {
-        return await this.transport.json<PutObjectResponse>("putObject", { path, body: first, contentType: contentType ?? "application/octet-stream" }, call)
+      const whole = await within(source.whole(SINGLE_UPLOAD_BYTES))
+      if (whole) {
+        return await this.transport.json<PutObjectResponse>("putObject", { path, body: whole, contentType: contentType ?? "application/octet-stream" }, call)
       }
       const { status, body: opened } = await this.transport.jsonWithStatus<MultipartStartResponse>("multipartObject", { path, query: { uploads: "" } }, { ...call, headers: { ...call.headers, ...(contentType ? { "content-type": contentType } : {}) } })
       if (!opened || typeof opened.uploadId !== "string" || !opened.uploadId.trim()) {
@@ -882,19 +922,17 @@ export class Objects {
       if (!Number.isInteger(size) || size < MIN_PART_BYTES || size > MAX_PART_BYTES) {
         throw new KyoraError({ code: "bad_response", status, message: `multipartObject: kyora allows ${size}-byte parts`, operation: "multipartObject" })
       }
-      source.unread(first)
+      const { uploadId, maxParts } = upload
       const parts: Array<{ partNumber: number; etag: string }> = []
-      for (let partNumber = 1; ; partNumber++) {
-        const part = await read(size)
-        if (part.length === 0) break
-        if (partNumber > upload.maxParts) throw new KyoraError({ code: "invalid_request", status: 0, message: `putObject: more than ${upload.maxParts} parts of ${size} bytes`, operation: "putObject", class: "invalid", retryable: false })
-        const { status, body: answer } = await this.transport.jsonWithStatus<PutPartResponse>("putObject", { path, query: { uploadId: upload.uploadId, partNumber }, body: part, contentType: "application/octet-stream" }, call)
+      await sendParts(() => within(source.next(size)), async (part, partNumber) => {
+        if (partNumber > maxParts) throw new KyoraError({ code: "invalid_request", status: 0, message: `putObject: more than ${maxParts} parts of ${size} bytes`, operation: "putObject", class: "invalid", retryable: false })
+        const { status, body: answer } = await this.transport.jsonWithStatus<PutPartResponse>("putObject", { path, query: { uploadId, partNumber }, body: part, contentType: "application/octet-stream" }, call)
         if (answer?.partNumber !== partNumber || typeof answer.etag !== "string" || !answer.etag.trim()) {
           throw new KyoraError({ code: "bad_response", status, message: "putObject: invalid part receipt", operation: "putObject" })
         }
         parts.push({ partNumber, etag: answer.etag })
-      }
-      return await this.transport.json<PutObjectResponse>("multipartObject", { path, query: { uploadId: upload.uploadId }, body: { parts } }, call)
+      })
+      return await this.transport.json<PutObjectResponse>("multipartObject", { path, query: { uploadId }, body: { parts } }, call)
     } catch (error) {
       source.cancel()
       if (upload) {

@@ -20,8 +20,6 @@ const kyora = new Kyora({ token: process.env.KYORA_TOKEN, region: "eu" })
 
 `token` defaults to `KYORA_TOKEN`. `baseUrl` defaults to `KYORA_VMS_URL` when set, then `https://api.kyora.sh`. `region` is where creates and restores go when they name none; without it kyora picks. A scoped token (see `tokens.create`) is the usual choice for a service: it can be limited to labels, regions, sizes and a number of sandboxes.
 
-In a Cloudflare Worker the SDK finds these variables from compatibility date 2026-08-04, or from 2025-04-01 with the `nodejs_compat` flag. In any other Worker pass `token: env.KYORA_TOKEN`, or requests go out without a token.
-
 ## Example: a document agent sandbox
 
 An agent gets a fresh sandbox per document: the document goes in, a command processes it, the result comes out, and the sandbox is destroyed.
@@ -195,6 +193,18 @@ await kyora.networks.delete(network.id) // once it has no members
 ```
 
 Private networks are enabled per account; until then these calls fail with `privnet_not_enabled`, whose message says how to get them.
+
+## Cloudflare Workers
+
+In a Cloudflare Worker the SDK finds `KYORA_TOKEN` and `KYORA_VMS_URL` from compatibility date 2026-08-04, or from 2025-04-01 with the `nodejs_compat` flag. In any other Worker pass `token: env.KYORA_TOKEN`, or requests go out without a token.
+
+One client can serve all requests: make it outside the handler. A Worker has 128 MB of memory for all requests it handles at once:
+
+- An upload from a stream holds less than 100 MiB, however long the stream is. One from bytes holds no second copy, `files.upload` holds one.
+- `files.download`, `files.read` and `storage.objects.get` hold everything they read. For large ones pass on the stream of `files.downloadTar` or `storage.objects.getStream`.
+- `exec.run` keeps up to 16 MiB of each output stream. Lower `maxOutputBytes` and read the output in `onOutput`.
+
+A command may run for as long as the client of the Worker stays connected. When it leaves, the Worker's request ends and the command keeps running: pass your own `key`, and the same request with the same key gets it back. To cancel the command instead, pass `signal: request.signal` and give the promise of `exec.run` to `ctx.waitUntil`.
 
 ## Everything else
 
