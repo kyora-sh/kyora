@@ -63,7 +63,7 @@ for (const where of ["before its headers", "in the middle of its body"]) {
       await rest.promise
       return answer
     })
-    await held.promise
+    await Promise.race([held.promise, done])
     expect(server.sandboxes.size).toBe(1)
     interrupt()
     const result = await done.finally(rest.resolve)
@@ -78,7 +78,7 @@ test("Ctrl-C as the answer ends: the sandbox is named and stays, or it is gone",
   const held = Promise.withResolvers<void>()
   const rest = Promise.withResolvers<void>()
   const { server, done, interrupt } = await queued((answer) => halves(answer, rest.promise, held.resolve))
-  await held.promise
+  await Promise.race([held.promise, done])
   interrupt()
   rest.resolve()
   const result = await done

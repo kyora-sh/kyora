@@ -144,7 +144,7 @@ describe("kyora vm storage", () => {
     }
     respond = (request, url) => (url.searchParams.has("uploads") ? start() : url.searchParams.get("partNumber") === "2" ? part(request) : null)
     const put = spawnCli(["storage", "put", "assets", "big", "big"], { cwd: root, env: env() })
-    await reached.promise
+    await Promise.race([reached.promise, put.done])
     put.proc.kill("SIGINT")
     let ended = false
     const done = put.done.finally(() => (ended = true))
