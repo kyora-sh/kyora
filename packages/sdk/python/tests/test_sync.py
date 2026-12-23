@@ -1,3 +1,7 @@
+import asyncio
+import os
+import signal
+
 import pytest
 from fakes import BASE, ID, domain, error, json, ndjson, page, sandbox
 
@@ -122,11 +126,13 @@ def test_a_token_that_is_refused_leaves_no_thread_behind():
     assert threading.active_count() == before
 
 
+def interrupt_soon():
+    """a Ctrl-C, once the main thread waits for the call this runs in"""
+    asyncio.get_running_loop().call_later(0.1, os.kill, os.getpid(), signal.SIGINT)
+
+
 @pytest.mark.parametrize("cleanup", [0, 1])
 def test_an_interrupted_call_raises_as_soon_as_its_cleanup_has_run(cleanup, monkeypatch):
-    import asyncio
-    import os
-    import signal
     import time
 
     from kyora import _sync
@@ -136,7 +142,7 @@ def test_an_interrupted_call_raises_as_soon_as_its_cleanup_has_run(cleanup, monk
     cleaned = []
 
     async def call():
-        asyncio.get_running_loop().call_later(0.1, os.kill, os.getpid(), signal.SIGINT)
+        interrupt_soon()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -152,6 +158,78 @@ def test_an_interrupted_call_raises_as_soon_as_its_cleanup_has_run(cleanup, monk
         assert time.monotonic() - begun < _sync.SETTLE / 2
     finally:
         portal.close()
+
+
+def test_a_second_interrupt_does_not_wait_for_the_cleanup(monkeypatch):
+    import time
+
+    from kyora import _sync
+
+    monkeypatch.setattr(_sync, "SETTLE", 20.0)
+    portal = _sync.Portal()
+    slow = asyncio.Event()
+    cleaned = []
+
+    async def call():
+        interrupt_soon()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            interrupt_soon()
+            await slow.wait()
+            cleaned.append(True)
+            raise
+
+    try:
+        begun = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            portal.run(call())
+        assert cleaned == []
+        assert time.monotonic() - begun < _sync.SETTLE / 2
+    finally:
+        portal.loop.call_soon_threadsafe(slow.set)
+        portal.close()
+    assert cleaned == [True]
+
+
+def test_an_interrupted_upload_is_aborted_before_raising(sync, monkeypatch):
+    from test_files import KiB, multipart
+
+    from kyora import _client
+
+    monkeypatch.setattr(_client, "SINGLE_UPLOAD_BYTES", 256 * KiB)
+    deleted = []
+    base = multipart(128 * KiB, stall=2)
+
+    async def handler(r, i):
+        if r.url.path.endswith("/parts/2"):
+            interrupt_soon()
+        if r.method == "DELETE":
+            await asyncio.sleep(0.2)
+            deleted.append(r.url.path)
+        return await base(r, i)
+
+    kyora, _ = sync(handler)
+    with pytest.raises(KeyboardInterrupt):
+        kyora.files.upload_tar("sb_1", bytes(320 * KiB))
+    assert deleted == ["/v1/sandboxes/sb_1/uploads/up_1"]
+
+
+def test_a_timeout_does_not_wait_for_the_abort_it_leaves_running(sync, monkeypatch):
+    import time
+
+    from test_files import KiB, multipart
+
+    from kyora import _client, _http
+
+    monkeypatch.setattr(_client, "SINGLE_UPLOAD_BYTES", 256 * KiB)
+    kyora, _ = sync(multipart(128 * KiB, stall=2, hang_delete=True))
+    begun = time.monotonic()
+    with pytest.raises(KyoraError, match="deadline"):
+        kyora.files.upload_tar("sb_1", bytes(320 * KiB), timeout=0.3)
+    assert time.monotonic() - begun < _http.CLEANUP_TIMEOUT / 2
+    monkeypatch.setattr(_http, "CLEANUP_TIMEOUT", 0.1)
+    kyora.close()
 
 
 def test_close_lets_pending_cleanups_finish():
