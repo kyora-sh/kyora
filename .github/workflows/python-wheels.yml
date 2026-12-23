@@ -44,6 +44,9 @@ jobs:
       run:
         working-directory: packages/sdk/python
     steps:
+      - if: runner.os == 'Windows'
+        run: git config --system core.autocrlf false
+        working-directory: .
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
@@ -69,6 +72,9 @@ jobs:
         run: >-
           docker run --rm -v "$PWD:/sdk" -w /sdk python:3.10-alpine
           sh -c "pip install -q uv && python wheels/build.py check ${{ matrix.target }}"
+      # on Linux the python job of ci.yml runs them
+      - if: ${{ !inputs.release && runner.os != 'Linux' }}
+        run: uv run --no-project wheels/build.py test ${{ matrix.target }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-wheels-${{ matrix.target }}

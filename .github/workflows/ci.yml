@@ -276,11 +276,37 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python }}
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: python
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run scripts/generate.py --check
       - run: uv run pytest
+
+  # whether this change can alter the Python SDK's wheels
+  python-wheels-changed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - id: diff
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD -- packages/sdk/python packages/sdk/bindings packages/sdk/rust \
+            Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/python-wheels.yml)
+          echo "$files"
+          echo "changed=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  python-wheels:
+    needs: python-wheels-changed
+    if: needs.python-wheels-changed.outputs.changed == 'true'
+    uses: ./.github/workflows/python-wheels.yml
 
   rust-sdk-macos:
     runs-on: macos-latest
@@ -320,7 +346,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: bun packages/sdk/rust/scripts/generate.ts --check
       - run: bun test packages/sdk/rust/scripts/generate.test.ts
-      - run: cargo fmt -p kyora -p kyora-bindings --check
+      - run: cargo fmt -p kyora -p kyora-bindings -p kyora-python --check
       - run: cargo clippy -p kyora --all-targets --locked -- -D warnings
       - run: cargo clippy -p kyora --all-targets --features bindings --locked -- -D warnings
       - run: cargo clippy -p kyora --all-targets --all-features --locked -- -D warnings
@@ -329,7 +355,7 @@ jobs:
       - run: cargo test -p kyora --features bindings --locked --test bindings
       - run: cargo test -p kyora --all-features --locked
       - run: cargo test -p kyora --locked --example sdk-conformance
-      - run: cargo clippy -p kyora-bindings --all-targets --locked -- -D warnings
+      - run: cargo clippy -p kyora-bindings -p kyora-python --all-targets --locked -- -D warnings
       - run: cargo test -p kyora-bindings --locked
       - run: cargo doc -p kyora -p kyora-bindings --all-features --locked --no-deps
         env:
@@ -420,16 +446,18 @@ jobs:
         if: startsWith(matrix.sdk, 'python')
         with:
           python-version: "3.13"
+      - if: startsWith(matrix.sdk, 'rust') || startsWith(matrix.sdk, 'python')
+        run: rustup show
+      - if: startsWith(matrix.sdk, 'rust') || startsWith(matrix.sdk, 'python')
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ${{ startsWith(matrix.sdk, 'python') && 'python' || '' }}
       - run: uv sync --locked
         if: startsWith(matrix.sdk, 'python')
         working-directory: packages/sdk/python
       - run: bun install --frozen-lockfile
       - run: bun test
         working-directory: packages/sdk/conformance
-      - if: startsWith(matrix.sdk, 'rust')
-        run: rustup show
-      - if: startsWith(matrix.sdk, 'rust')
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: matrix.sdk == 'rust'
         run: cargo build --locked -p kyora --example sdk-conformance
       - if: startsWith(matrix.sdk, 'rust-bindings')
@@ -458,10 +486,10 @@ jobs:
 
   ci-ok:
     if: ${{ always() }}
-    needs: [ts, native, native-build, cli-native, cli-native-windows, native-pack, cli-install, cli-npm, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
+    needs: [ts, native, native-build, cli-native, cli-native-windows, native-pack, cli-install, cli-npm, lint, python, python-wheels-changed, python-wheels, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['cli-native-windows'].result == 'success' && needs['native-pack'].result == 'success' && needs['cli-install'].result == 'success' && needs['cli-npm'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
+          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['cli-native-windows'].result == 'success' && needs['native-pack'].result == 'success' && needs['cli-install'].result == 'success' && needs['cli-npm'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && (needs['python-wheels'].result == 'success' || needs['python-wheels-changed'].outputs.changed == 'false') && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
         run: test "$CHECKS_PASSED" = true
