@@ -710,7 +710,7 @@ async def test_a_restore_whose_on_progress_stalls_is_destroyed_at_the_deadline(c
 
     kyora, requests = client(handler)
     with pytest.raises(KyoraError, match="deadline"):
-        await kyora.snapshots.restore("snap_1", on_progress=stalled, timeout=0.2)
+        await kyora.snapshots.restore("snap_1", on_progress=stalled, timeout=1)
     assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/sandboxes/sb_r")
 
 

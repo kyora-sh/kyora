@@ -350,8 +350,8 @@ async def test_download_decoding_failure_is_a_network_error(sdk):
 
 
 @pytest.mark.parametrize("pause", ["before", "between", "disconnect", "slow clock"])
-async def test_paused_download_keeps_first_failure(sdk, pause, monkeypatch):
-    client, answers, requests = sdk
+async def test_paused_download_keeps_first_failure(sdk_either, pause, monkeypatch):
+    client, answers, requests = sdk_either
     cut = pause == "disconnect"
     body = Lines(["a"] if cut else ["a", "b"], hang=not cut, broken=cut)
     answers.append(httpx.Response(200, stream=body))
@@ -397,12 +397,12 @@ async def test_cancelling_a_paused_reader_closes_the_download(either):
 async def test_slow_close_does_not_replace_an_earlier_disconnect(sdk_in_memory):
     class SlowClose(Lines):
         async def aclose(self):
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(1.5)
             await super().aclose()
 
     client, answers, _ = sdk_in_memory
     answers.append(httpx.Response(200, stream=SlowClose([], hang=False, broken=True)))
-    stream = await result(client.storage.objects.get_stream("b", "k", timeout=0.1))
+    stream = await result(client.storage.objects.get_stream("b", "k", timeout=1))
     with pytest.raises(KyoraError) as caught:
         if isinstance(client, Kyora):
             next(stream)

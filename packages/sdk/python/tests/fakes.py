@@ -108,6 +108,8 @@ class Connection(asyncio.StreamReaderProtocol):
                 pass
         except (Gone, ConnectionError, asyncio.IncompleteReadError):
             pass
+        except Exception as unreadable:
+            self.fake.failures.append(unreadable)
         finally:
             del self.fake.connections[task]
             writer.close()

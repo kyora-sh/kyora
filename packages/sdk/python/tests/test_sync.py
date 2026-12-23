@@ -236,9 +236,9 @@ def test_what_an_interrupted_call_answers_anyway_is_closed():
         with pytest.raises(KeyboardInterrupt):
             portal.run(call())
         assert done.wait(5)
-        assert closed == [True]
     finally:
         portal.close()
+    assert closed == [True]
 
 
 def test_pages_and_domains_block_and_pass_their_arguments(sync):

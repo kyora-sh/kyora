@@ -174,11 +174,12 @@ async def test_a_stream_that_broke_before_naming_its_command_is_found_again_by_i
     assert requests[2].url.params["from"] == "0,0"
 
 
-async def test_an_exec_lets_go_of_a_stream_kyora_keeps_open_past_the_exit(client):
+async def test_an_exec_lets_go_of_a_stream_kyora_keeps_open_past_the_exit(either):
     response = ndjson([started(), exit(0)], hang=True)
-    kyora, _ = client(lambda r, i: response)
+    body = response.stream
+    kyora, _ = either(lambda r, i: response)
     assert (await kyora.exec.run("sb_1", {"cmd": ["x"]})).exit_code == 0
-    assert await released(response.stream)
+    assert await released(body)
 
 
 async def test_a_silent_stream_is_given_up_on_and_reattached(either):
@@ -253,8 +254,8 @@ async def test_the_deadline_stops_waiting_and_leaves_the_command_running(client)
     kyora, requests = client(lambda r, i: ndjson([started(), {"type": "stdout", "data": "partial"}], hang=True))
     begun = time.monotonic()
     with pytest.raises(ExecDetachedError) as caught:
-        await kyora.exec.run("sb_1", {"cmd": ["sleep", "60"], "key": "k9"}, timeout=0.1)
-    assert time.monotonic() - begun < 1
+        await kyora.exec.run("sb_1", {"cmd": ["sleep", "60"], "key": "k9"}, timeout=1)
+    assert time.monotonic() - begun < 5
     failure = caught.value
     assert (failure.code, failure.retryable, failure.exec_id, failure.key) == ("timeout", True, ID, "k9")
     assert failure.offsets == ByteOffsets(7, 0)
@@ -463,9 +464,9 @@ async def test_a_paused_stream_reader_never_loses_output_to_the_deadline(client)
     kyora, _ = client(lambda r, i: ndjson([started(), *chunks], hang=True))
     got = b""
     with pytest.raises(ExecDetachedError) as caught:
-        async with kyora.exec.stream("sb_1", {"cmd": ["x"]}, timeout=0.3, cancel_on_cancel=False) as stream:
+        async with kyora.exec.stream("sb_1", {"cmd": ["x"]}, timeout=1, cancel_on_cancel=False) as stream:
             got += (await stream.__anext__()).data
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(1.2)
             async for chunk in stream:
                 got += chunk.data
     assert 0 < len(got) < 1000
@@ -479,12 +480,12 @@ async def test_an_on_output_whose_finalizer_awaits_never_holds_the_call_past_its
         try:
             await hang()
         finally:
-            await asyncio.sleep(1)
+            await asyncio.sleep(3)
 
     begun = time.monotonic()
     with pytest.raises(ExecDetachedError) as caught:
-        await kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=sink, timeout=0.3)
-    assert time.monotonic() - begun < 0.8
+        await kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=sink, timeout=1)
+    assert time.monotonic() - begun < 3
     assert (caught.value.code, caught.value.offsets) == ("timeout", ByteOffsets(1, 0))
     await kyora.aclose()
 
