@@ -1,5 +1,5 @@
 import pytest
-from fakes import BASE, error, json, sandbox
+from fakes import error, json, sandbox
 
 from kyora import AuthError, Kyora, Retry
 
@@ -64,12 +64,9 @@ async def test_an_account_without_private_networks_gets_privnet_not_enabled_once
     assert len(requests) == 1
 
 
-def test_the_blocking_client_has_the_same_networks(respx_mock):
-    from fakes import Fake
-
-    fake = Fake(handler)
-    respx_mock.route(url__startswith=BASE).mock(side_effect=fake)
-    with Kyora(token="kyora_test", base_url=BASE, retry=Retry(base_delay=0.001, max_delay=0.005)) as kyora:
+def test_the_blocking_client_has_the_same_networks(serve):
+    fake = serve(handler)
+    with Kyora(token="kyora_test", base_url=fake.url, retry=Retry(base_delay=0.001, max_delay=0.005)) as kyora:
         assert [n.id for n in kyora.networks.list()] == [NET]
         assert kyora.networks.create({"name": "backend", "cidr": "10.20.0.0/24"}).member_count == 0
         assert kyora.networks.get(NET).members[0].sandbox_id == "sb_1"
