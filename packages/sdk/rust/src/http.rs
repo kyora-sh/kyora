@@ -370,10 +370,43 @@ impl Drop for Cleanup {
     }
 }
 
+/// sizes, times and words that no caller sets
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// the largest upload that goes up in one request
+    pub single_upload: usize,
+    /// how long the first line of an exec may take
+    pub exec_start: Duration,
+    /// how long the first line of a reattach may take
+    pub exec_attach: Duration,
+    /// the first pause before a reattach
+    pub exec_delay: Duration,
+    /// how long a refusal's body may take when the call has no deadline
+    pub error_body: Duration,
+    /// how long cancelling a ticket, an upload or a command may take
+    pub cleanup: Duration,
+    /// what an error shows instead of the token
+    pub redacted: &'static str,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            single_upload: 64 * 1024 * 1024,
+            exec_start: crate::EXEC_START_TIMEOUT,
+            exec_attach: crate::EXEC_ATTACH_TIMEOUT,
+            exec_delay: Duration::from_millis(250),
+            error_body: Duration::from_secs(30),
+            cleanup: Duration::from_secs(5),
+            redacted: "[redacted]",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     pub(crate) config: ClientOptions,
+    pub(crate) limits: Limits,
 }
 
 impl fmt::Debug for Client {
@@ -546,7 +579,11 @@ impl Client {
         Ok(operation(id)?.input == BodyKind::Binary)
     }
 
-    pub fn new(mut config: ClientOptions) -> Result<Self> {
+    pub fn new(config: ClientOptions) -> Result<Self> {
+        Self::build(config, reqwest::Client::builder())
+    }
+    /// the client's own settings for redirects and retries come last, so no builder changes them
+    pub(crate) fn build(mut config: ClientOptions, http: reqwest::ClientBuilder) -> Result<Self> {
         if config
             .token
             .as_ref()
@@ -564,17 +601,22 @@ impl Client {
         {
             return Err(Error::caller("invalid base URL"));
         }
-        let http = reqwest::Client::builder()
+        let http = http
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .build()
             .map_err(|_| Error::caller("cannot initialize HTTP client"))?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            limits: Limits::default(),
+        })
     }
     pub(crate) fn redact(&self, value: &str) -> String {
+        let word = self.limits.redacted;
         match &self.config.token {
-            Some(t) if contains_encoded_token(value, t) => "[redacted]".into(),
-            Some(t) => value.replace(t, "[redacted]"),
+            Some(t) if contains_encoded_token(value, t) => word.into(),
+            Some(t) => value.replace(t, word),
             None => value.into(),
         }
     }
@@ -583,6 +625,11 @@ impl Client {
             .unwrap_or_default()
             .apply(self.config.retry.unwrap_or_default())
             .max_retry_after
+    }
+    /// the one place that sends
+    async fn execute(&self, op: &'static str, request: reqwest::Request) -> Result<Response> {
+        let answer = self.http.execute(request).await;
+        answer.map_err(|e| Error::interrupted(op, &e, false))
     }
     pub(crate) async fn request<T, F, Fut>(
         &self,
@@ -676,7 +723,7 @@ impl Client {
             let refused = AtomicBool::new(false);
             let result = options
                 .guard(id, async {
-                    let send = self.http.execute(request);
+                    let send = self.execute(id, request);
                     let response = match mode {
                         ResponseMode::Exec { until, recover } => {
                             tokio::time::timeout_at(until, send).await.map_err(|_| {
@@ -696,7 +743,7 @@ impl Client {
                         {
                             input_error()
                         } else {
-                            Error::interrupted(id, &e, false)
+                            e
                         }
                     })?;
                     let status = response.status();
@@ -717,7 +764,7 @@ impl Client {
                         .map(str::to_owned);
                     let mut end = options
                         .deadline
-                        .unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
+                        .unwrap_or_else(|| Instant::now() + self.limits.error_body);
                     if let ResponseMode::Exec { until, .. } = mode {
                         end = end.min(until);
                     }

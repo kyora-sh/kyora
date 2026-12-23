@@ -9,7 +9,6 @@ use futures::{Stream, StreamExt};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-const SINGLE: usize = 64 * 1024 * 1024;
 const BINARY: &str = "application/octet-stream";
 
 #[derive(Debug, Default)]
@@ -144,9 +143,10 @@ impl Destination<'_> {
             Self::Object(..) => ("putObject", "multipartObject", BINARY),
         };
         let content_type = options.content_type.as_deref().unwrap_or(default_type);
-        let first = call.guard(put, source.part(SINGLE + 1)).await?;
+        let single = client.limits.single_upload;
+        let first = call.guard(put, source.part(single + 1)).await?;
         call.timeout = Some(TRANSFER_TIMEOUT);
-        if first.len() <= SINGLE {
+        if first.len() <= single {
             let mut input = self.input().bytes(first, content_type);
             if matches!(self, Self::Files(_)) {
                 input = input.query("dest", options.dest);
@@ -184,7 +184,7 @@ impl Destination<'_> {
                 i64::MAX,
             ),
             Self::Object(..) => (
-                part_size.min(SINGLE as i64),
+                part_size.min(single as i64),
                 answer["maxParts"].as_i64().unwrap_or_default(),
             ),
         };
@@ -194,8 +194,11 @@ impl Destination<'_> {
             max,
             status,
         };
-        let mut cleanup = CallOptions::cleanup();
-        cleanup.retry = Some(crate::RetryOptions::DISABLED);
+        let mut cleanup = CallOptions {
+            timeout: Some(client.limits.cleanup),
+            retry: Some(crate::RetryOptions::DISABLED),
+            ..Default::default()
+        };
         let abort = match self {
             Self::Files(_) => "abortUpload",
             Self::Object(..) => {

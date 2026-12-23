@@ -262,8 +262,9 @@ impl Command {
             && let Some(id) = &self.result.exec_id
         {
             let cleanup = CallOptions {
+                timeout: Some(self.client.limits.cleanup),
                 retry: Some(RetryOptions::DISABLED),
-                ..CallOptions::cleanup()
+                ..Default::default()
             };
             let client = self.client.clone();
             let sandbox = self.sandbox.clone();
@@ -292,9 +293,9 @@ impl Command {
         let mut call = self.options.call.clone();
         let lost = || Error::new(EXEC, "stream_lost", 0, "cannot reattach the command");
         let mut limit = if self.result.exec_id.is_some() {
-            crate::EXEC_ATTACH_TIMEOUT
+            self.client.limits.exec_attach
         } else {
-            crate::EXEC_START_TIMEOUT
+            self.client.limits.exec_start
         };
         if !first {
             if self.result.exec_id.is_none() && self.started {
@@ -306,7 +307,7 @@ impl Command {
                 .unwrap_or(crate::REATTACH_WINDOW);
             let episode = self.episode.get_or_insert_with(|| Episode {
                 start: Instant::now(),
-                delay: Duration::from_millis(250),
+                delay: self.client.limits.exec_delay,
             });
             let left = window.saturating_sub(episode.start.elapsed());
             let mut delay = episode.delay;
