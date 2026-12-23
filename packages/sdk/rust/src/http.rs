@@ -310,12 +310,6 @@ impl CallOptions {
         self.headers.clear();
         self
     }
-    pub(crate) fn cleanup() -> Self {
-        Self {
-            timeout: Some(Duration::from_secs(5)),
-            ..Self::default()
-        }
-    }
     pub(crate) fn key(&self, explicit: Option<&str>, input: &Headers) -> Result<Option<String>> {
         let key = header_key(input)?.or(header_key(&self.headers)?);
         let explicit = explicit.filter(|s| !s.is_empty());
@@ -387,6 +381,11 @@ impl Cleanup {
         self
     }
 
+    /// nothing is owed any more
+    pub(crate) fn disarm(mut self) {
+        self.action = None;
+    }
+
     pub(crate) async fn finish(mut self, failed: bool, deadline: Option<Instant>) -> bool {
         let confirmed = match (failed, &mut self.action, deadline) {
             (true, Some(action), Some(end)) => {
@@ -440,6 +439,8 @@ pub struct Limits {
     pub error_body: Duration,
     /// how long cancelling an upload or a command may take
     pub cleanup: Duration,
+    /// how long deleting a sandbox nobody got may take
+    pub sandbox_delete: Duration,
     /// what an error shows instead of the token
     pub redacted: &'static str,
 }
@@ -452,6 +453,7 @@ impl Default for Limits {
             exec_delay: Duration::from_millis(250),
             error_body: Duration::from_secs(30),
             cleanup: Duration::from_secs(5),
+            sandbox_delete: Duration::from_secs(5),
             redacted: "[redacted]",
         }
     }

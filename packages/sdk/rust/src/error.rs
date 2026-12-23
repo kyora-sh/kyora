@@ -77,6 +77,13 @@ pub enum Reason {
     Dots(String),
     /// an answer that is not JSON, or not what was asked for
     Unreadable,
+    /// JSON, but no sandbox, snapshot or ticket: what came
+    Unexpected(bytes::Bytes),
+    /// a sandbox or snapshot that ended while a call waited for it, as it was last seen
+    #[cfg(feature = "bindings")]
+    Ended(crate::bindings::Seen),
+    /// the call ended between two polls of its ticket
+    InLine,
     /// the call ended while an upload waited for its source
     Source,
     NoUploadId,

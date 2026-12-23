@@ -34,6 +34,13 @@ fn answer(status: u16, body: Vec<Result<Vec<u8>, Broken>>) -> Answered {
     })
 }
 
+fn replayed(answered: Answered, value: &'static str) -> Answered {
+    let mut fetched = answered?;
+    let value = value.parse().unwrap();
+    fetched.headers.insert("idempotent-replayed", value);
+    Ok(fetched)
+}
+
 fn json_answer(status: u16, body: Value) -> Answered {
     answer(status, vec![Ok(body.to_string().into())])
 }
@@ -881,4 +888,318 @@ async fn settled_waits_for_the_cancel_of_a_command_whose_call_was_dropped() {
     let sent = targets(&sent);
     assert_eq!(sent.last().unwrap(), "POST /v1/sandboxes/s/execs/e/cancel");
     assert_eq!(sent.len(), 2);
+}
+
+fn sandbox(status: &str) -> Value {
+    json!({"id":"s","status":status})
+}
+
+fn ticket(ahead: u32) -> Value {
+    json!({"ticket":"t","status":"queued","ahead":ahead})
+}
+
+fn keyed() -> Waiting<'static> {
+    Waiting {
+        idempotency_key: Some("k".into()),
+        ..Default::default()
+    }
+}
+
+/// reports that note each event, and fail at the one of this number
+fn noted(fails_at: Option<usize>) -> (Report<'static>, Arc<Mutex<Vec<Event>>>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let seen = events.clone();
+    let report = move |event| {
+        let events = seen.clone();
+        async move {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let mut events = events.lock().unwrap();
+            events.push(event);
+            if fails_at == Some(events.len()) {
+                return Err(Failed);
+            }
+            Ok(())
+        }
+        .boxed()
+    };
+    (Box::new(report), events)
+}
+
+fn names(events: &Mutex<Vec<Event>>) -> Vec<String> {
+    let events = events.lock().unwrap();
+    let name = |event: &Event| match event {
+        Event::Replayed(value) => format!("replayed {value:?}"),
+        Event::Queued(ticket) => format!("queued {}", ticket.id),
+        Event::Sandbox(sandbox) => format!("sandbox {}", sandbox.status),
+        Event::Snapshot(snapshot) => format!("snapshot {}", snapshot.status),
+    };
+    events.iter().map(name).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sandbox_that_is_not_kept_is_deleted_only_when_this_call_made_it() {
+    let answers: [fn() -> Vec<Answered>; 2] = [
+        || vec![json_answer(201, sandbox("starting"))],
+        || {
+            let placed = json_answer(200, sandbox("starting"));
+            vec![json_answer(202, ticket(1)), placed]
+        },
+    ];
+    for (queued, answers) in answers.into_iter().enumerate() {
+        for (key, value, owned) in [
+            (false, None, true),
+            (true, Some("false"), true),
+            (true, Some("true"), false),
+            (true, None, false),
+        ] {
+            for kept in [false, true] {
+                let mut answers = answers();
+                if let Some(value) = value {
+                    let first = answers.remove(0);
+                    answers.insert(0, replayed(first, value));
+                }
+                answers.push(json_answer(200, json!({})));
+                let (kyora, sent) = client(answers);
+                let waiting = if key { keyed() } else { Default::default() };
+                let made = kyora.bindings().create("{}".into(), None, waiting).await;
+                let made = made.unwrap();
+                assert_eq!(made.sandbox().unwrap().id, "s");
+                let before = targets(&sent).len();
+                assert_eq!(before, 1 + queued);
+                if kept {
+                    assert_eq!(made.keep().unwrap().status, "starting");
+                } else {
+                    std::thread::spawn(move || drop(made)).join().unwrap();
+                }
+                kyora.bindings().settled().await;
+                let after = targets(&sent).split_off(before);
+                let deleted = ["DELETE /v1/sandboxes/s"];
+                let expected = if owned && !kept { &deleted[..] } else { &[] };
+                assert_eq!(after, expected, "{queued} {key} {value:?} {kept}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restore_reports_each_step_and_hands_the_answers_out_as_they_came() {
+    let body = r#"{"z":1,"fromSnapshot":"p","n":123456789012345678901234567890}"#;
+    let running = r#"{"id":"s","status":"running","z":1.10,"n":123456789012345678901234567890}"#;
+    let (kyora, sent) = client(vec![
+        json_answer(202, ticket(2)),
+        json_answer(202, ticket(1)),
+        json_answer(201, sandbox("placing")),
+        json_answer(200, sandbox("a status of tomorrow")),
+        answer(200, vec![Ok(running.into())]),
+    ]);
+    let (report, events) = noted(None);
+    let waiting = Waiting {
+        report: Some(report),
+        ..Default::default()
+    };
+    let made = kyora.bindings().restore(body.into(), None, waiting).await;
+    assert_eq!(made.unwrap().keep().unwrap().body, running);
+    assert_eq!(
+        names(&events),
+        [
+            "replayed None",
+            "queued t",
+            "queued t",
+            "sandbox placing",
+            "sandbox a status of tomorrow",
+            "sandbox running",
+        ]
+    );
+    kyora.bindings().settled().await;
+    let sent = sent.lock().unwrap();
+    assert_eq!((sent.len(), &sent[0].1[..]), (5, body.as_bytes()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_that_fails_ends_the_call_at_once_and_takes_back_what_it_owns() {
+    let limit = Duration::from_secs(30);
+    let limits = Limits {
+        sandbox_delete: limit,
+        ..Default::default()
+    };
+    let (line, gone) = ("DELETE /v1/queue/t", "DELETE /v1/sandboxes/s");
+    for (tickets, fails_at, cleanup) in [
+        (0, 1, gone),
+        (0, 2, gone),
+        (1, 1, line),
+        (1, 2, line),
+        (2, 3, line),
+    ] {
+        for key in [false, true] {
+            let answers = match tickets {
+                0 => vec![json_answer(201, sandbox("starting"))],
+                _ => (0..tickets).map(|n| json_answer(202, ticket(n))).collect(),
+            };
+            let (kyora, sent) = scripted(answers, limits);
+            let (report, events) = noted(Some(fails_at));
+            let waiting = Waiting {
+                report: Some(report),
+                ..if key { keyed() } else { Default::default() }
+            };
+            let begun = Instant::now();
+            let made = kyora.bindings().restore("{}".into(), None, waiting).await;
+            let error = made.err().unwrap();
+            assert_eq!(error.reason(), Some(&Reason::Failed));
+            assert_eq!(names(&events).len(), fails_at);
+            let named = key && cleanup == gone;
+            assert_eq!(error.sandbox_id.as_deref(), named.then_some("s"));
+            if cleanup == gone {
+                assert!(begun.elapsed() < Duration::from_millis(100));
+            }
+            let begun = Instant::now();
+            kyora.bindings().settled().await;
+            if !key && cleanup == gone {
+                assert!(took(begun, limit));
+            }
+            let last = targets(&sent).pop().unwrap();
+            assert_eq!(last == cleanup, !key, "{fails_at} {last}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_or_the_deadline_ends_a_report_that_waits() {
+    for cancelled in [true, false] {
+        let answers = vec![json_answer(201, sandbox("starting"))];
+        let (kyora, sent) = client(answers);
+        let cancel = CancellationToken::new();
+        let waiting = Waiting {
+            call: CallOptions {
+                timeout: (!cancelled).then_some(Duration::from_secs(1)),
+                cancel: cancel.clone(),
+                ..Default::default()
+            },
+            report: Some(Box::new(move |_| {
+                if cancelled {
+                    cancel.cancel();
+                }
+                std::future::pending().boxed()
+            })),
+            ..Default::default()
+        };
+        let made = kyora.bindings().create("{}".into(), None, waiting).await;
+        let error = made.err().unwrap();
+        assert_eq!(error.code, if cancelled { "cancelled" } else { "timeout" });
+        kyora.bindings().settled().await;
+        assert_eq!(targets(&sent)[1], "DELETE /v1/sandboxes/s");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_a_model_ends_keeps_it_as_it_was_last_seen() {
+    let bindings = |body: Value| client(vec![json_answer(200, body)]).0;
+    for status in ["failed", "deleted"] {
+        let body = json!({"id":"p","status":status,"error":"disk of kyora_test is full"});
+        let kyora = bindings(body);
+        let taken = kyora
+            .bindings()
+            .snapshot("s", "{}".into(), Default::default());
+        let error = taken.await.err().unwrap();
+        let Some(Reason::Ended(seen)) = error.reason() else {
+            panic!("{error:?}")
+        };
+        assert_eq!((seen.id.as_str(), seen.status.as_str()), ("p", status));
+        let body: Value = serde_json::from_slice(&seen.body).unwrap();
+        assert_eq!(body["error"], "disk of [token] is full");
+    }
+    let kyora = bindings(sandbox("lost"));
+    let wait = kyora
+        .bindings()
+        .wait(Subject::Id("s".into()), Default::default());
+    let error = wait.await.err().unwrap();
+    assert_eq!(error.code, "sandbox_ended");
+    assert!(matches!(error.reason(), Some(Reason::Ended(seen)) if seen.status == "lost"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_names_nothing_is_kept_for_the_message() {
+    let named = |body: &str| Reason::Unexpected(body.to_owned().into());
+    for (answers, body, status) in [
+        (vec![(201, "[1]")], Some("[1]"), 201),
+        (vec![(201, "")], Some(""), 201),
+        (vec![(201, r#"{"id":""}"#)], Some(r#"{"id":""}"#), 201),
+        (vec![(201, "{")], None, 201),
+        (
+            vec![(202, r#"{"status":"queued","ticket":" "}"#)],
+            Some(r#"{"status":"queued","ticket":" "}"#),
+            202,
+        ),
+        (
+            vec![
+                (202, r#"{"status":"queued","ticket":"t"}"#),
+                (202, r#"{"id":"s","status":"starting"}"#),
+            ],
+            Some(r#"{"id":"s","status":"starting"}"#),
+            202,
+        ),
+    ] {
+        let answers = answers.into_iter();
+        let answers = answers.map(|(status, body)| answer(status, vec![Ok(body.into())]));
+        let mut answers: Vec<_> = answers.collect();
+        answers.push(json_answer(200, json!({})));
+        let (kyora, _) = client(answers);
+        let made = kyora
+            .bindings()
+            .create("{}".into(), None, Default::default());
+        let error = made.await.err().unwrap();
+        assert_eq!(
+            (error.code.as_str(), error.status),
+            ("bad_response", status)
+        );
+        let reason = body.map_or(Reason::Unreadable, named);
+        assert_eq!(error.reason(), Some(&reason));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restore_waits_an_hour_at_most_for_its_placed_sandbox() {
+    let hour = Duration::from_secs(3600);
+    let fetch: Fetch = Arc::new(|_| Box::pin(async { json_answer(200, sandbox("starting")) }));
+    let setup = Setup {
+        fetch: Some(fetch),
+        ..Default::default()
+    };
+    let config = ClientOptions {
+        base_url: "http://example.test".into(),
+        ..Default::default()
+    };
+    let kyora = Client::with_setup(config, setup).unwrap();
+    let waiting = Waiting {
+        call: CallOptions {
+            timeout: Some(hour * 2),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let begun = Instant::now();
+    let made = kyora.bindings().restore("{}".into(), None, waiting).await;
+    assert_eq!(made.err().unwrap().code, "timeout");
+    let took = begun.elapsed();
+    assert!(
+        took <= hour && took > hour - Duration::from_secs(10),
+        "{took:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deadline_between_two_polls_of_a_ticket_says_so() {
+    let mut answers = vec![json_answer(202, ticket(1))];
+    answers.extend((0..8).map(|_| Err(lost("reset"))));
+    let (kyora, _) = client(answers);
+    let waiting = Waiting {
+        call: CallOptions {
+            timeout: Some(Duration::from_secs(3)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let made = kyora.bindings().create("{}".into(), None, waiting).await;
+    let error = made.err().unwrap();
+    assert_eq!(error.code, "timeout");
+    assert_eq!(error.reason(), Some(&Reason::InLine));
 }

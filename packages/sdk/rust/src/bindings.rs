@@ -4,16 +4,21 @@
 pub use crate::{error::Reason, http::Limits};
 
 use crate::{
-    CallOptions, Client, ClientOptions, Error, ExecEvent, ExecOptions, Input, Result,
+    CallOptions, Client, ClientOptions, Error, ExecEvent, ExecOptions, Input, POLL_TIMEOUT, Result,
     STREAM_TIMEOUT, Truncated,
     exec::Start,
-    http::{BodyKind, ResponseMode, operation, read},
+    http::{BodyKind, Cleanup, ResponseMode, operation, read},
+    sandbox::{Audience, CREATE, Model, Place, Wait, look},
 };
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream};
 use reqwest::{StatusCode, header::HeaderMap};
-use serde_json::Value;
-use std::{error::Error as _, fmt, sync::Arc};
+use serde::Deserialize;
+use serde_json::{Value, error::Category};
+use std::{error::Error as _, fmt, sync::Arc, time::Duration};
+use tokio::runtime::Handle;
+
+const JSON: &str = "application/json";
 
 /// The caller's own code failed. That ends the call and nothing is tried again. The caller keeps
 /// what was raised.
@@ -105,7 +110,193 @@ pub struct Exited {
     pub key: Option<String>,
 }
 
-redacted_debug!(Fetched, Setup, Reply, Command, Output<'_>, Exited);
+/// A sandbox, a snapshot or a ticket as the server sent it. Only the id is asked for: what else it
+/// has or lacks is for the caller to judge.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Seen {
+    /// of a ticket, the ticket
+    pub id: String,
+    pub status: String,
+    pub body: Bytes,
+}
+
+/// a sandbox to wait for: by its id, or as it was last seen
+pub enum Subject {
+    Id(String),
+    Seen(Seen),
+}
+
+/// what a create or a wait reports, in the order it happens
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// whether the server says that an earlier request under this key made the sandbox
+    Replayed(Option<bool>),
+    Queued(Seen),
+    Sandbox(Seen),
+    Snapshot(Seen),
+}
+
+/// Gets each event. The call goes on once it is done; one that is dropped was cancelled or is past
+/// the deadline.
+pub type Report<'a> = Box<dyn FnMut(Event) -> BoxFuture<'static, Result<(), Failed>> + Send + 'a>;
+
+#[derive(Default)]
+pub struct Waiting<'a> {
+    pub call: CallOptions,
+    pub interval: Option<Duration>,
+    pub idempotency_key: Option<String>,
+    /// false: a restore or a snapshot is not waited for
+    pub wait: Option<bool>,
+    pub report: Option<Report<'a>>,
+}
+
+impl<'a> From<Waiting<'a>> for Wait<Raw<'a>> {
+    fn from(waiting: Waiting<'a>) -> Self {
+        Self {
+            call: waiting.call,
+            interval: waiting.interval,
+            key: waiting.idempotency_key,
+            wait: waiting.wait,
+            audience: Raw(waiting.report),
+        }
+    }
+}
+
+/// A sandbox its caller has not taken yet. One that this call made is deleted when it is dropped
+/// without `keep`, also outside of the runtime.
+pub struct Owed {
+    sandbox: Option<Seen>,
+    removal: Option<Cleanup>,
+    runtime: Handle,
+}
+
+impl Owed {
+    fn new(client: &Client, (sandbox, owned): (Seen, bool)) -> Self {
+        Self {
+            removal: owned.then(|| client.sandboxes().removal(&sandbox.id)),
+            sandbox: Some(sandbox),
+            runtime: Handle::current(),
+        }
+    }
+    pub fn sandbox(&self) -> Option<&Seen> {
+        self.sandbox.as_ref()
+    }
+    /// the caller has it now
+    pub fn keep(mut self) -> Option<Seen> {
+        if let Some(removal) = self.removal.take() {
+            removal.disarm();
+        }
+        self.sandbox.take()
+    }
+}
+
+impl Drop for Owed {
+    fn drop(&mut self) {
+        let _runtime = self.runtime.enter();
+        drop(self.removal.take());
+    }
+}
+
+redacted_debug!(
+    Fetched,
+    Setup,
+    Reply,
+    Command,
+    Output<'_>,
+    Exited,
+    Seen,
+    Subject,
+    Waiting<'_>,
+    Owed
+);
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Peek {
+    id: Value,
+    status: Value,
+    ticket: Value,
+}
+
+impl Peek {
+    fn new(op: &'static str, status: u16, body: &Bytes) -> Result<Self> {
+        let json: &[u8] = if body.is_empty() { b"null" } else { body };
+        serde_json::from_slice(json).map_err(|error| match error.classify() {
+            Category::Data => unexpected(op, status, body),
+            _ => Error::bad(op, status).because(Reason::Unreadable),
+        })
+    }
+    fn seen(&self, op: &'static str, status: u16, id: &Value, body: &Bytes) -> Result<Seen> {
+        let id = id.as_str().filter(|id| !id.trim().is_empty());
+        Ok(Seen {
+            id: id.ok_or_else(|| unexpected(op, status, body))?.into(),
+            status: self.status.as_str().unwrap_or_default().into(),
+            body: body.clone(),
+        })
+    }
+}
+
+fn unexpected(op: &'static str, status: u16, body: &Bytes) -> Error {
+    Error::bad(op, status).because(Reason::Unexpected(body.clone()))
+}
+
+impl Model for Seen {
+    fn read(op: &'static str, status: u16, body: &Bytes) -> Result<Self> {
+        let peek = Peek::new(op, status, body)?;
+        peek.seen(op, status, &peek.id, body)
+    }
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn status(&self) -> &str {
+        &self.status
+    }
+    fn ended(&self, error: Error) -> Error {
+        error.because(Reason::Ended(self.clone()))
+    }
+}
+
+/// the answers as they came, and a report that is awaited and can fail
+pub(crate) struct Raw<'a>(Option<Report<'a>>);
+
+impl Raw<'_> {
+    async fn tell(&mut self, event: Event) -> Result<()> {
+        let Some(report) = &mut self.0 else {
+            return Ok(());
+        };
+        report(event).await.map_err(|Failed| Error::failed())
+    }
+}
+
+impl Audience for Raw<'_> {
+    type Ticket = Seen;
+    type Sandbox = Seen;
+    type Snapshot = Seen;
+    /// a create may answer 202 with a sandbox that starts, a poll's 202 is always a ticket
+    fn place(op: &'static str, status: u16, body: &Bytes) -> Result<Place<Seen, Seen>> {
+        let peek = Peek::new(op, status, body)?;
+        if status == 202 && peek.status == "queued" {
+            let ticket = peek.seen(op, status, &peek.ticket, body)?;
+            return Ok(Place::Queued(ticket));
+        }
+        if status == 202 && op != CREATE {
+            return Err(unexpected(op, status, body));
+        }
+        peek.seen(op, status, &peek.id, body).map(Place::Placed)
+    }
+    async fn replayed(&mut self, value: Option<bool>) -> Result<()> {
+        self.tell(Event::Replayed(value)).await
+    }
+    async fn queued(&mut self, ticket: &Seen) -> Result<()> {
+        self.tell(Event::Queued(ticket.clone())).await
+    }
+    async fn sandbox(&mut self, sandbox: &Seen) -> Result<()> {
+        self.tell(Event::Sandbox(sandbox.clone())).await
+    }
+    async fn snapshot(&mut self, snapshot: &Seen) -> Result<()> {
+        self.tell(Event::Snapshot(snapshot.clone())).await
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Bindings<'a>(&'a Client);
@@ -147,6 +338,58 @@ impl Bindings<'_> {
     /// a delete, false when nothing was there
     pub async fn deleted(self, id: &str, input: Input, options: CallOptions) -> Result<bool> {
         self.0.deleted(id, input, options).await
+    }
+    /// `seconds` is the wait in the body, which gives the call more time
+    pub async fn create(
+        self,
+        body: Bytes,
+        seconds: Option<i64>,
+        waiting: Waiting<'_>,
+    ) -> Result<Owed> {
+        let body = Input::default().bytes(body, JSON);
+        let sandboxes = self.0.sandboxes();
+        let placed = sandboxes.place(body, seconds, &mut waiting.into()).await;
+        self.shown(placed).map(|placed| Owed::new(self.0, placed))
+    }
+    /// a create whose body names a snapshot, and the wait until its sandbox runs
+    pub async fn restore(
+        self,
+        body: Bytes,
+        seconds: Option<i64>,
+        waiting: Waiting<'_>,
+    ) -> Result<Owed> {
+        let body = Input::default().bytes(body, JSON);
+        let snapshots = self.0.snapshots();
+        let restored = snapshots.restored(body, seconds, waiting.into()).await;
+        self.shown(restored).map(|placed| Owed::new(self.0, placed))
+    }
+    pub async fn snapshot(self, sandbox: &str, body: Bytes, waiting: Waiting<'_>) -> Result<Seen> {
+        let body = Input::id(sandbox).bytes(body, JSON);
+        self.shown(self.0.snapshots().taken(body, waiting.into()).await)
+    }
+    /// waits until a sandbox runs
+    pub async fn wait(self, sandbox: Subject, mut waiting: Waiting<'_>) -> Result<Seen> {
+        waiting.call = waiting.call.bounded(Some(POLL_TIMEOUT));
+        let sandbox = match sandbox {
+            Subject::Seen(seen) => seen,
+            Subject::Id(id) => {
+                let call = waiting.call.clone();
+                self.shown(look(self.0, "getSandbox", Input::id(&id), call).await)?
+            }
+        };
+        let sandboxes = self.0.sandboxes();
+        self.shown(sandboxes.running(sandbox, waiting.into()).await)
+    }
+    /// no token in the answers that an error keeps
+    fn shown<T>(self, result: Result<T>) -> Result<T> {
+        result.map_err(|mut error| {
+            if let Some(Reason::Unexpected(body) | Reason::Ended(Seen { body, .. })) =
+                &mut error.notes().reason
+            {
+                *body = self.0.redacted_body(body);
+            }
+            error
+        })
     }
     /// waits for the cleanups that ended calls left behind, each up to its own limit
     pub async fn settled(self) {

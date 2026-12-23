@@ -1,5 +1,6 @@
 use crate::{
     CallOptions, Client, Error, Input, Result, RetryOptions,
+    error::Reason,
     http::{Cleanup, ResponseMode, decode, read},
     wire::*,
 };
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, time::Duration};
 use tokio::time::Instant;
 
-const CREATE: &str = "createSandbox";
+pub(crate) const CREATE: &str = "createSandbox";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sandboxes<'a>(&'a Client);
@@ -46,6 +47,10 @@ pub(crate) trait Model: Sized + Send + Sync {
     fn read(op: &'static str, status: u16, body: &Bytes) -> Result<Self>;
     fn id(&self) -> &str;
     fn status(&self) -> &str;
+    /// the error of a wait that this model ends
+    fn ended(&self, error: Error) -> Error {
+        error
+    }
 }
 
 macro_rules! models {
@@ -186,7 +191,7 @@ impl<A> Wait<A> {
     }
 }
 
-async fn look<M: Model>(
+pub(crate) async fn look<M: Model>(
     client: &Client,
     op: &'static str,
     input: Input,
@@ -306,16 +311,15 @@ impl<'a> Sandboxes<'a> {
         Ok((Input::default().json(spec)?, seconds))
     }
 
-    fn removal(&self, id: &str) -> Cleanup {
+    pub(crate) fn removal(&self, id: &str) -> Cleanup {
         let client = self.0.clone();
         let id = id.to_owned();
-        Cleanup::new(async move {
-            let sandboxes = client.sandboxes();
-            sandboxes
-                .delete(&id, CallOptions::cleanup())
-                .await
-                .map(drop)
-        })
+        let options = CallOptions {
+            timeout: Some(client.limits.sandbox_delete),
+            ..Default::default()
+        };
+        Cleanup::new(async move { client.sandboxes().delete(&id, options).await.map(drop) })
+            .counted(self.0)
     }
 
     /// The error of a call that has its sandbox already: one it made itself is deleted, one that may
@@ -328,6 +332,9 @@ impl<'a> Sandboxes<'a> {
         deadline: Option<Instant>,
     ) -> Error {
         let deleted = match cleanup {
+            // the caller's own failure comes out at once, the delete goes on without it
+            #[cfg(feature = "bindings")]
+            Some(_) if error.reason() == Some(&Reason::Failed) => true,
             Some(cleanup) => cleanup.finish(true, deadline).await,
             None => false,
         };
@@ -390,7 +397,7 @@ impl<'a> Sandboxes<'a> {
                     return Err(self.taken_back(error, id, cleanup, deadline).await);
                 }
                 if let Some(cleanup) = cleanup {
-                    cleanup.finish(false, deadline).await;
+                    cleanup.disarm();
                 }
                 return Ok((sandbox, owned));
             }
@@ -398,12 +405,12 @@ impl<'a> Sandboxes<'a> {
         let cleanup = owned.then(|| {
             let client = self.0.clone();
             let ticket = ticket.id().to_owned();
-            Cleanup::new(async move {
-                let sandboxes = client.sandboxes();
-                sandboxes
-                    .cancel_ticket(&ticket, CallOptions::cleanup())
-                    .await
-            })
+            let options = CallOptions {
+                timeout: Some(client.limits.cleanup),
+                ..Default::default()
+            };
+            Cleanup::new(async move { client.sandboxes().cancel_ticket(&ticket, options).await })
+                .counted(self.0)
         });
         let result = async {
             let told = wait.audience.replayed(replayed);
@@ -460,7 +467,8 @@ impl<'a> Sandboxes<'a> {
                     if e.retry_after_ms.is_some() && (delay >= call.remaining() || delay > cap) {
                         return Err(e);
                     }
-                    call.pause("getQueueTicket", delay).await?;
+                    let paused = call.pause("getQueueTicket", delay).await;
+                    paused.map_err(|e| e.because(Reason::InLine))?;
                 }
                 Err(e) => return Err(e),
             }
@@ -596,7 +604,8 @@ impl<'a> Sandboxes<'a> {
             match model.status() {
                 "running" => return Ok(model),
                 "failed" | "lost" | "destroyed" => {
-                    return Err(Error::new(OP, "sandbox_ended", 0, "sandbox ended"));
+                    let error = Error::new(OP, "sandbox_ended", 0, "sandbox ended");
+                    return Err(model.ended(error));
                 }
                 _ => wait.pause(OP).await?,
             }
@@ -641,8 +650,14 @@ impl<'a> Snapshots<'a> {
             wait.call.race(OP, told).await?;
             match snapshot.status() {
                 "ready" => return Ok(snapshot),
-                "failed" => return Err(Error::new(OP, "snapshot_failed", 0, "snapshot failed")),
-                "deleted" => return Err(Error::new(OP, "not_found", 404, "snapshot deleted")),
+                "failed" => {
+                    let error = Error::new(OP, "snapshot_failed", 0, "snapshot failed");
+                    return Err(snapshot.ended(error));
+                }
+                "deleted" => {
+                    let error = Error::new(OP, "not_found", 404, "snapshot deleted");
+                    return Err(snapshot.ended(error));
+                }
                 _ => wait.pause(OP).await?,
             }
             snapshot = look(self.0, OP, Input::id(&id), wait.call.clone()).await?;
@@ -712,7 +727,7 @@ impl<'a> Snapshots<'a> {
         match sandboxes.running(sandbox, wait).await {
             Ok(sandbox) => {
                 if let Some(cleanup) = cleanup {
-                    cleanup.finish(false, deadline).await;
+                    cleanup.disarm();
                 }
                 Ok((sandbox, owned))
             }
