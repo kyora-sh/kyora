@@ -8,14 +8,14 @@ pub use crate::{
 };
 
 use crate::{
-    CallOptions, CancellationToken, Client, ClientOptions, Error, ExecEvent, ExecOptions, Input,
-    POLL_TIMEOUT, Result, STREAM_TIMEOUT, Truncated, Upload, UploadOptions,
+    ByteStream, CallOptions, CancellationToken, Client, ClientOptions, Error, ExecEvent,
+    ExecOptions, Input, POLL_TIMEOUT, Result, STREAM_TIMEOUT, Truncated, Upload, UploadOptions,
     exec::Start,
     http::{BodyKind, Cleanup, ResponseMode, operation, read},
     sandbox::{Audience, CREATE, Model, Place, Wait, look},
 };
 use bytes::Bytes;
-use futures::{StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream};
+use futures::{Stream, StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream};
 use reqwest::{StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, error::Category, value::RawValue};
@@ -52,6 +52,13 @@ impl fmt::Display for Broken {
 }
 
 impl std::error::Error for Broken {}
+
+/// The caller's own data for a request or an upload. When it fails, the call ends as `Failed`.
+pub fn given_stream(
+    data: impl Stream<Item = Result<Bytes, Broken>> + Send + 'static,
+) -> ByteStream {
+    Box::pin(data.map_err(|_| Error::failed()))
+}
 
 /// an answer of the caller's own HTTP client
 pub struct Fetched {

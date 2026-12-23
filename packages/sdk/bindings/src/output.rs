@@ -124,8 +124,8 @@ impl Reading {
         }
     }
 
-    /// Posts `Settled` once the cleanups of the stream and of its call are through. After a `close`
-    /// or a cancel, ask when no `next` runs any more.
+    /// Posts `Settled` once the cleanups of the stream and of its call are through. After a cancel
+    /// call `close` first, and after either ask when no `next` runs any more.
     pub fn settled(&self, host: Arc<dyn Host>) {
         match self.0.get() {
             Some(open) => open.line.settled(host),
@@ -163,10 +163,12 @@ impl Open {
             next = chunks.next() => next,
         };
         let mut state = self.lock();
-        if matches!(next, Some(Ok(_))) && !self.closed.is_cancelled() {
+        let (more, closed) = (matches!(next, Some(Ok(_))), self.closed.is_cancelled());
+        if more && !closed {
             *state = Chunks::Idle(chunks);
         } else {
-            *state = Chunks::Over;
+            // a chunk that came with the close is not the end, and the next reader hears so
+            *state = if more { Chunks::Closed } else { Chunks::Over };
             drop(state);
             drop(chunks);
             self.line.owe_sources();
@@ -175,6 +177,8 @@ impl Open {
     }
 
     fn close(&self) {
+        // a session that closes meanwhile waits for what follows
+        let _counted = self.line.scope().running.count();
         self.closed.cancel();
         let mut state = self.lock();
         if let Chunks::Idle(chunks) = &mut *state {

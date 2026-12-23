@@ -18,7 +18,7 @@ use std::{
     fmt::{self, Write},
     pin::Pin,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -88,6 +88,16 @@ pub enum Body {
 
 fn input_error() -> Error {
     Error::caller("failed to read input stream").because(Reason::Input)
+}
+
+/// what ends a call whose input stream failed with this
+#[cfg_attr(not(feature = "bindings"), allow(unused_variables))]
+fn input_failure(error: &Error) -> fn() -> Error {
+    #[cfg(feature = "bindings")]
+    if matches!(error.reason(), Some(Reason::Failed)) {
+        return Error::failed;
+    }
+    input_error
 }
 
 pub(crate) fn byte_stream<E>(
@@ -523,8 +533,10 @@ impl fmt::Debug for Client {
     }
 }
 
+/// not `now_v7`: a fork's child could inherit its lock while it is held
 pub(crate) fn fresh_key() -> String {
-    format!("sdk-{}", uuid::Uuid::now_v7())
+    let now = uuid::Timestamp::now(uuid::NoContext);
+    format!("sdk-{}", uuid::Uuid::new_v7(now))
 }
 
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -836,9 +848,11 @@ impl Client {
                 }
                 Body::Bytes(data) => builder.body(data),
                 Body::Stream(stream) => {
-                    let failed = Arc::new(AtomicBool::new(false));
+                    let failed = Arc::new(OnceLock::new());
                     input_failed = Some(failed.clone());
-                    let stream = stream.inspect_err(move |_| failed.store(true, Ordering::Relaxed));
+                    let stream = stream.inspect_err(move |error| {
+                        let _ = failed.set(input_failure(error));
+                    });
                     builder.body(reqwest::Body::wrap_stream(stream))
                 }
             };
@@ -872,14 +886,8 @@ impl Client {
                         _ => send.await,
                     }
                     .map_err(|e| {
-                        if input_failed
-                            .as_ref()
-                            .is_some_and(|failed| failed.load(Ordering::Relaxed))
-                        {
-                            input_error()
-                        } else {
-                            e
-                        }
+                        let failure = input_failed.as_ref().and_then(|failed| failed.get());
+                        failure.map_or(e, |failure| failure())
                     })?;
                     let status = response.status();
                     if mode.accepts(status) {

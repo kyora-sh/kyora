@@ -496,6 +496,13 @@ async fn an_upload_tells_a_slow_source_from_a_broken_one() {
         .unwrap();
     assert_eq!(error.code, "caller_error");
     assert_eq!(error.reason(), Some(&Reason::Input));
+    let given = given_stream(stream::iter([Err(Broken::Failed(Failed))]));
+    let error = files
+        .upload_tar("s", Upload::Stream(given), options())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.reason(), Some(&Reason::Failed));
     assert!(sent.lock().unwrap().is_empty());
 }
 
@@ -950,7 +957,7 @@ async fn output_that_is_there_comes_in_one_batch_and_waits_for_nothing_else() {
 #[tokio::test(start_paused = true)]
 async fn a_cancel_while_a_batch_is_read_counts_none_of_it() {
     let cancel = CancellationToken::new();
-    let stop = cancel.clone();
+    let (stop, late) = (cancel.clone(), cancel.clone());
     let read = [started(), output("stdout", "a").repeat(50_000)].concat();
     let body = async move {
         std::thread::spawn(move || stop.cancel());
@@ -970,7 +977,10 @@ async fn a_cancel_while_a_batch_is_read_counts_none_of_it() {
         ..Default::default()
     };
     let output = Output {
-        write: Box::new(|_| std::future::pending().boxed()),
+        write: Box::new(move |_| {
+            late.cancel();
+            std::future::pending().boxed()
+        }),
         queued: false,
     };
     let bindings = kyora.bindings();

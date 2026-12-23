@@ -69,7 +69,7 @@ fn serve(mut socket: TcpStream, seen: &Seen) {
         "POST /v1/sandboxes" if creates == 1 => answer(r#"{"id":"s","status":"running"}"#, 29),
         "POST /v1/sandboxes" => String::new(),
         "POST /v1/sandboxes/s/exec" => {
-            let started = r#"{"type":"started","id":"e"}"#;
+            let started = r#"{"type":"started","id":"e","resumable":true}"#;
             answer(
                 &format!("{started}\n{}\n", r#"{"type":"stdout","data":"a"}"#),
                 9999,
@@ -144,6 +144,58 @@ fn an_exit_sends_nothing_for_calls_that_run() {
     let last = "DELETE /v1/sandboxes/s";
     assert_eq!(seen.lock().unwrap().last().unwrap(), last);
     drop(running);
+}
+
+/// holds up the thread that posts, until it is opened
+#[derive(Default)]
+struct Gate {
+    state: Mutex<(usize, bool)>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn wait(&self, done: impl Fn(&(usize, bool)) -> bool) {
+        let state = self.state.lock().unwrap();
+        let wait = self.changed.wait_timeout_while(state, LONG, |s| !done(s));
+        assert!(!wait.unwrap().1.timed_out());
+    }
+}
+
+impl Host for Gate {
+    fn post(&self, _: Message) {
+        self.state.lock().unwrap().0 += 1;
+        self.changed.notify_all();
+        self.wait(|(_, open)| *open);
+    }
+}
+
+fn an_exit_keeps_its_limit_whatever_the_host_does() {
+    let (url, seen) = server();
+    let session = session(&url);
+    let (_call, messages) = start(&session, "create", json!({"body": {}}));
+    let placed = ended(&messages).unwrap();
+
+    // both threads of the runtime are held up
+    let gate = Arc::new(Gate::default());
+    let calls = [(); 2].map(|()| {
+        let args = json!({"sandbox": "s"}).to_string().into();
+        session.start("upload", args, Given::Source(1), gate.clone())
+    });
+    gate.wait(|(held, _)| *held == 2);
+    drop(placed);
+    let (limit, begun) = (Duration::from_millis(200), Instant::now());
+    exit(limit);
+    assert!((limit..LONG / 2).contains(&begun.elapsed()));
+    assert_eq!(*seen.lock().unwrap(), ["POST /v1/sandboxes"]);
+
+    gate.state.lock().unwrap().1 = true;
+    gate.changed.notify_all();
+    // in a runtime of the package too
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    runtime.unwrap().block_on(async { exit(LONG) });
+    let last = "DELETE /v1/sandboxes/s";
+    assert_eq!(seen.lock().unwrap().last().unwrap(), last);
+    drop(calls);
 }
 
 #[cfg(unix)]
@@ -234,7 +286,8 @@ fn main() {
         std::process::exit(status.unwrap().code().unwrap_or(1));
     }
     an_exit_sends_nothing_for_calls_that_run();
+    an_exit_keeps_its_limit_whatever_the_host_does();
     #[cfg(unix)]
     a_forks_child_leaves_what_it_inherits_alone();
-    println!("2 passed");
+    println!("3 passed");
 }

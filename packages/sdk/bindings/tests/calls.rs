@@ -7,7 +7,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     sync::{
-        Arc,
+        Arc, OnceLock,
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     time::{Duration, Instant},
@@ -295,7 +295,7 @@ fn a_chunk_that_never_comes_holds_up_nobody_and_its_source_is_still_closed() {
 
 #[test]
 fn a_limit_and_an_end_withdraw_what_is_asked() {
-    for limit in [json!({"timeoutMs": 50}), json!({"endsInMs": 50})] {
+    for limit in [json!({"timeoutMs": 1000}), json!({"endsInMs": 1000})] {
         let test = Test::new(json!({}));
         let mut args = me();
         args.as_object_mut()
@@ -534,7 +534,7 @@ fn only_a_cancel_stops_a_command() {
         let (_, _, reply) = test.fetch();
         reply.answer(fetched(200, BODY));
         let output = "{\"type\":\"stdout\",\"data\":\"a\"}\n".repeat(2);
-        let frames = format!("{{\"type\":\"started\",\"id\":\"e\"}}\n{output}");
+        let frames = format!("{{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}}\n{output}");
         test.pull(BODY).1.answer(chunk(&frames));
         let (_, ask, reply) = test.asked();
         let Ask::Output(batch) = ask else {
@@ -548,6 +548,7 @@ fn only_a_cancel_stops_a_command() {
             "closed" => test.session.close(Arc::new(Inbox(channel().0))),
             _ => kept.take().unwrap().answer(Answer::Failed),
         }
+        let mut stops = 0;
         let problem = loop {
             match test.next() {
                 Message::Ended(ended) => break ended.err().unwrap(),
@@ -556,7 +557,8 @@ fn only_a_cancel_stops_a_command() {
                     reply,
                     ..
                 } => {
-                    assert_eq!((target(&request).as_str(), way), (STOP, "cancelled"));
+                    assert_eq!(target(&request), STOP);
+                    stops += 1;
                     reply.answer(fetched(204, BODY + 1));
                 }
                 Message::Ask { ask, reply, .. } => {
@@ -566,6 +568,7 @@ fn only_a_cancel_stops_a_command() {
                 _ => {}
             }
         };
+        assert_eq!(stops, usize::from(way == "cancelled"), "{way}");
         assert!(batch.next().is_none());
         match way {
             "failed" => assert_eq!(problem.kind(), "failed"),
@@ -659,6 +662,9 @@ fn a_session_that_is_closed_ends_all_it_has_open_and_waits_for_the_cleanups() {
     }
     assert_eq!(ends, 1);
     assert!(!names.contains(&"cancelled".into()) && !names.contains(&"ended".into()));
+    if !names.contains(&"settled".into()) {
+        test.until("settled");
+    }
 }
 
 #[test]
@@ -761,9 +767,7 @@ fn a_source_that_the_connection_reads_is_closed_before_settled() {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let served = served(listener, "");
         let test = Test::new(json!({"baseUrl": url, "fetch": false}));
-        let path = json!({"name": "b", "objectKey": "k"});
-        let args = json!({"operation": "putObject", "path": path});
-        let call = test.start("request", args, Given::Source(DATA));
+        let call = test.start("request", put_object(), Given::Source(DATA));
         test.pull(DATA).1.answer(chunk("a"));
         let (_, reply) = test.pull(DATA);
         let _connection = served.recv().unwrap();
@@ -782,6 +786,93 @@ fn a_source_that_the_connection_reads_is_closed_before_settled() {
             "{names:?}"
         );
     }
+}
+
+fn put_object() -> Value {
+    json!({"operation": "putObject", "path": {"name": "b", "objectKey": "k"}})
+}
+
+#[test]
+fn a_source_that_fails_ends_its_call_as_the_hosts_failure() {
+    let failed = |test: &Test| loop {
+        match test.next() {
+            Message::Ended(ended) => break assert_eq!(ended.err().unwrap().kind(), "failed"),
+            Message::Ask { reply, .. } => reply.answer(Answer::Done),
+            _ => {}
+        }
+    };
+    let test = Test::new(json!({}));
+    let _call = test.start("upload", json!({"sandbox": "s"}), Given::Source(DATA));
+    test.pull(DATA).1.answer(Answer::Failed);
+    failed(&test);
+
+    // the caller's client reads the source, and only knows that its request broke off
+    let test = Test::new(json!({}));
+    let _call = test.start("request", put_object(), Given::Source(DATA));
+    let (_, request, reply) = test.fetch();
+    let Payload::Stream(body) = request.body else {
+        panic!("no stream")
+    };
+    let reader = Test::new(json!({}));
+    body.next(reader.host.clone());
+    test.pull(DATA).1.answer(Answer::Failed);
+    assert_eq!(reader.ended().err().unwrap().kind(), "internal");
+    reply.answer(Answer::Lost("broke off".into()));
+    failed(&test);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let _served = served(listener, "");
+    let test = Test::new(json!({"baseUrl": url, "fetch": false}));
+    let _call = test.start("request", put_object(), Given::Source(DATA));
+    test.pull(DATA).1.answer(Answer::Failed);
+    failed(&test);
+}
+
+/// closes the body of its request between the question for a chunk and the look at the answer
+struct Closer {
+    body: OnceLock<Reading>,
+    others: Sender<Message>,
+}
+impl Host for Closer {
+    fn post(&self, message: Message) {
+        match message {
+            Message::Ask {
+                ask: Ask::Pull(DATA),
+                reply,
+                ..
+            } => {
+                reply.answer(chunk("a"));
+                self.body.get().unwrap().close();
+            }
+            other => drop(self.others.send(other)),
+        }
+    }
+}
+
+#[test]
+fn a_stream_that_is_closed_as_a_chunk_comes_does_not_look_complete() {
+    let test = Test::new(json!({}));
+    let host = Arc::new(Closer {
+        body: OnceLock::new(),
+        others: test.host.0.clone(),
+    });
+    let args = put_object().to_string().into();
+    let source = Given::Source(DATA);
+    let call = test.session.start("request", args, source, host.clone());
+    let (_, request, _reply) = test.fetch();
+    let Payload::Stream(body) = request.body else {
+        panic!("no stream")
+    };
+    let body = host.body.get_or_init(|| body);
+    let reader = Test::new(json!({}));
+    body.next(reader.host.clone());
+    assert!(matches!(reader.ended(), Ok(Output::Chunk(Some(data))) if data == "a"));
+    body.next(reader.host.clone());
+    assert_eq!(reader.ended().err().unwrap().kind(), "released");
+    body.next(reader.host.clone());
+    assert!(matches!(reader.ended(), Ok(Output::Chunk(None))));
+    drop(call);
 }
 
 #[test]

@@ -1147,8 +1147,7 @@ async fn main() -> Fallible<()> {
         println!("{reply}");
         io::stdout().flush()?;
         if input["op"] == "shutdown" {
-            // it blocks, which a thread of a runtime may not
-            tokio::task::spawn_blocking(|| exit(Duration::from_secs(5))).await?;
+            exit(Duration::from_secs(5));
             break;
         }
     }

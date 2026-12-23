@@ -1,7 +1,11 @@
 use crate::Problem;
+use futures::FutureExt;
 use kyora::bindings::Cleanups;
 use once_cell::race::OnceBox;
-use std::time::Duration;
+use std::{
+    sync::{Arc, Condvar, Mutex, PoisonError},
+    time::Duration,
+};
 use tokio::runtime::{Builder, Handle, Runtime};
 
 /// which process of a line of forks this is; a pid would come back
@@ -163,19 +167,32 @@ pub(crate) fn process() -> Result<&'static Process, Problem> {
 }
 
 /// For the end of the process: waits for the cleanups that ended calls of all sessions have left
-/// behind by now, at most this long. Calls that still run just end with the process, and nothing is
-/// sent for them. Blocks.
+/// behind, at most this long. A session that has some is waited for until it has none. Calls that
+/// still run just end with the process, and nothing is sent for them. Blocks, so a host that answers
+/// on this thread waits for [`crate::Session::settled`] first.
 pub fn exit(limit: Duration) {
-    if let Some(process) = PROCESS.get() {
-        let settled = async { tokio::time::timeout(limit, process.cleanups.settled()).await };
-        let _ = process.handle.block_on(settled);
+    let Some(process) = PROCESS.get() else { return };
+    let mut settled = Box::pin(process.cleanups.settled());
+    if settled.as_mut().now_or_never().is_some() {
+        return;
     }
+    // the limit is this thread's own, because a host can hold up the runtime and its clock
+    let through = Arc::new((Mutex::new(false), Condvar::new()));
+    let told = through.clone();
+    process.handle.spawn(async move {
+        settled.await;
+        *told.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        told.1.notify_one();
+    });
+    let waits = through.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = through
+        .1
+        .wait_timeout_while(waits, limit, |through| !*through);
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     #[test]
     fn a_child_neither_uses_nor_drops_what_is_its_parents() {

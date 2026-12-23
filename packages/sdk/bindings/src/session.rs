@@ -9,6 +9,7 @@ use kyora::{
     Answer, Body, CallOptions, CancellationToken, Client, ExecOptions, Input, UploadOptions,
     bindings::{
         Cleanups, Command, Destination, Exited, Output as Sink, Seen, Setup, Subject, Waiting,
+        given_stream,
     },
 };
 use reqwest::{Certificate, ClientBuilder, Proxy};
@@ -264,7 +265,7 @@ impl Work {
         };
         input.body = match given {
             Given::Bytes(bytes) => Some(Body::Bytes(bytes)),
-            Given::Source(id) => Some(Body::stream(self.source(id).chunks())),
+            Given::Source(id) => Some(Body::Stream(given_stream(self.source(id).chunks()))),
             Given::Nothing => match request.body {
                 Some(body) => {
                     input.content_type.get_or_insert_with(|| JSON.into());
@@ -442,7 +443,7 @@ impl Work {
         let data = match given {
             Given::Nothing => Bytes::new().into(),
             Given::Bytes(bytes) => bytes.into(),
-            Given::Source(id) => kyora::Upload::stream(self.source(id).chunks()),
+            Given::Source(id) => kyora::Upload::Stream(given_stream(self.source(id).chunks())),
         };
         Ok(Box::pin(async move {
             let to = match &place {
