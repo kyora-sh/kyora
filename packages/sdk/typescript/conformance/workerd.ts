@@ -26,17 +26,15 @@ async function listening(stream: ReadableStream<Uint8Array>): Promise<{ port: nu
 
 /** starts a worker in workerd, bundled the way wrangler does */
 export async function startWorkerd(entry: string, options: WorkerdOptions = {}) {
-  const root = join(import.meta.dir, "..")
-  const bundle = await Bun.build({
-    entrypoints: [entry],
-    target: "browser",
-    conditions: ["workerd", "worker", "browser"],
-    external: ["node:*"],
-    tsconfig: join(root, options.built ? "tsconfig.build.json" : "tsconfig.json"),
-  })
+  // Bun.build in the Bun this repository pins takes no other tsconfig, and tsconfig.json leads to src
+  const bundle = Bun.spawnSync([
+    process.execPath, "build", entry, "--target=browser", "--conditions=workerd", "--conditions=worker", "--conditions=browser",
+    "--external=node:*", `--tsconfig-override=${options.built ? "tsconfig.build.json" : "tsconfig.json"}`,
+  ], { cwd: join(import.meta.dir, "..") })
+  if (!bundle.success) throw new Error(`bundling ${entry} failed: ${bundle.stderr}`)
   const dir = await mkdtemp(join(tmpdir(), "kyora-workerd-"))
   const list = (items: string[]) => `[${items.join(", ")}]`
-  await writeFile(join(dir, "worker.js"), await bundle.outputs[0]!.text())
+  await writeFile(join(dir, "worker.js"), bundle.stdout)
   await writeFile(join(dir, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
