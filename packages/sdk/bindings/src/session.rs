@@ -1,6 +1,6 @@
 use crate::{
     Host, Message, Output, Placed, Problem, Reading, args,
-    host::{Ask, Line, Scope, Source, hidden},
+    host::{Ask, Batch, Line, Scope, Source, hidden},
     process::{Local, PerProcess, process},
 };
 use bytes::Bytes;
@@ -8,8 +8,7 @@ use futures::{FutureExt, StreamExt, future::BoxFuture};
 use kyora::{
     Answer, Body, CallOptions, CancellationToken, Client, ExecOptions, Input, UploadOptions,
     bindings::{
-        Cleanups, Command, Destination, Exited, Output as Sink, Seen, Setup, Stdio, Subject,
-        Waiting,
+        Cleanups, Command, Destination, Exited, Output as Sink, Seen, Setup, Subject, Waiting,
     },
 };
 use reqwest::{Certificate, ClientBuilder, Proxy};
@@ -406,9 +405,9 @@ impl Work {
         let line = self.line.clone();
         let output = exec.output.map(|counts| Sink {
             queued: counts == args::Counts::Taken,
-            write: Box::new(move |stdio: Stdio, data| {
+            write: Box::new(move |batch| {
                 let line = line.clone();
-                async move { line.done(Ask::Output(stdio, data.into())).await }.boxed()
+                async move { line.done(Ask::Output(Batch::new(batch))).await }.boxed()
             }),
         });
         Ok(Box::pin(async move {

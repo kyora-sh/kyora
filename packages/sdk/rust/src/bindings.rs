@@ -8,8 +8,8 @@ pub use crate::{
 };
 
 use crate::{
-    CallOptions, Client, ClientOptions, Error, ExecEvent, ExecOptions, Input, POLL_TIMEOUT, Result,
-    STREAM_TIMEOUT, Truncated, Upload, UploadOptions,
+    CallOptions, CancellationToken, Client, ClientOptions, Error, ExecEvent, ExecOptions, Input,
+    POLL_TIMEOUT, Result, STREAM_TIMEOUT, Truncated, Upload, UploadOptions,
     exec::Start,
     http::{BodyKind, Cleanup, ResponseMode, operation, read},
     sandbox::{Audience, CREATE, Model, Place, Wait, look},
@@ -19,7 +19,13 @@ use futures::{StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream};
 use reqwest::{StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, error::Category, value::RawValue};
-use std::{error::Error as _, fmt, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    error::Error as _,
+    fmt,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 const JSON: &str = "application/json";
 
@@ -92,14 +98,61 @@ pub enum Stdio {
     Stderr,
 }
 
-/// Gets each chunk of output. Nothing more is read before it is done; one that is dropped was
-/// cancelled or is past the deadline.
+/// The chunks of output that came together. The host takes one after the other and is done with one
+/// when it asks for the next.
+pub struct Batch {
+    left: Mutex<Left>,
+    cancel: CancellationToken,
+}
+
+#[derive(Default)]
+struct Left {
+    waiting: VecDeque<(Stdio, Vec<u8>)>,
+    held: Option<(Stdio, usize)>,
+}
+
+impl Batch {
+    /// Nothing at the end, and nothing any more once the call was cancelled or has ended.
+    pub fn next(&self) -> Option<(Stdio, Vec<u8>)> {
+        let mut left = self.lock();
+        left.held = None;
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let chunk = left.waiting.pop_front()?;
+        left.held = Some((chunk.0, chunk.1.len()));
+        Some(chunk)
+    }
+    fn lock(&self) -> MutexGuard<'_, Left> {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn size((stdio, data): &(Stdio, Vec<u8>)) -> (Stdio, usize) {
+    (*stdio, data.len())
+}
+
+/// when it ends or is dropped, the host gets no more chunks
+struct Handed(Arc<Batch>);
+impl Handed {
+    fn end(self) -> Left {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+impl Drop for Handed {
+    fn drop(&mut self) {
+        self.0.lock().waiting.clear();
+    }
+}
+
+/// Gets output as it comes, and is done when it has taken all chunks. Nothing more is read before; one
+/// that is dropped was cancelled or is past the deadline.
 pub type Write<'a> =
-    Box<dyn FnMut(Stdio, Vec<u8>) -> BoxFuture<'static, Result<(), Failed>> + Send + 'a>;
+    Box<dyn FnMut(Arc<Batch>) -> BoxFuture<'static, Result<(), Failed>> + Send + 'a>;
 
 pub struct Output<'a> {
     pub write: Write<'a>,
-    /// an error's offsets leave out the chunk that `write` was not done with
+    /// an error's offsets leave out the chunk that the host was not done with
     pub queued: bool,
 }
 
@@ -431,12 +484,13 @@ impl Bindings<'_> {
             Command::Attach(id) => (None, Some(id)),
         };
         let mut events = self.0.exec().drive(sandbox, start, id, options, true);
-        let mut untaken = None;
+        let mut waiting = VecDeque::new();
+        let mut untaken = Vec::new();
         while let Some(event) = events.next().await {
-            let (stdio, data) = match event {
-                Ok(ExecEvent::Stdout(data)) => (Stdio::Stdout, data),
-                Ok(ExecEvent::Stderr(data)) => (Stdio::Stderr, data),
-                Ok(ExecEvent::Finished(result)) => {
+            let (chunk, more) = match event {
+                Ok((ExecEvent::Stdout(data), more)) => ((Stdio::Stdout, data), more),
+                Ok((ExecEvent::Stderr(data), more)) => ((Stdio::Stderr, data), more),
+                Ok((ExecEvent::Finished(result), _)) => {
                     return Ok(Exited {
                         exit: result.exit,
                         stdout: result.stdout,
@@ -447,29 +501,45 @@ impl Bindings<'_> {
                     });
                 }
                 Err(mut error) => {
-                    if let (Some((stdio, size)), Some(detached)) = (untaken, &mut error.detached) {
-                        match stdio {
-                            Stdio::Stdout => detached.offsets.stdout -= size,
-                            Stdio::Stderr => detached.offsets.stderr -= size,
+                    untaken.extend(waiting.iter().map(size));
+                    if let Some(detached) = &mut error.detached {
+                        for (stdio, size) in untaken {
+                            match stdio {
+                                Stdio::Stdout => detached.offsets.stdout -= size as u64,
+                                Stdio::Stderr => detached.offsets.stderr -= size as u64,
+                            }
                         }
                     }
                     return Err(error);
                 }
             };
             let Some(output) = &mut output else { continue };
-            let size = data.len() as u64;
-            let write = (output.write)(stdio, data);
+            waiting.push_back(chunk);
+            if more {
+                continue;
+            }
+            let batch = Arc::new(Batch {
+                left: Mutex::new(Left {
+                    waiting: std::mem::take(&mut waiting),
+                    held: None,
+                }),
+                cancel: call.cancel.clone(),
+            });
+            let handed = Handed(batch.clone());
+            let write = (output.write)(batch);
             let write = async { write.await.map_err(|Failed| Error::failed()) };
-            match call.race("execCommand", write).await {
-                Ok(()) => {}
+            let written = match call.race("execCommand", write).await {
                 Err(error) if error.reason() == Some(&Reason::Failed) => {
                     // a cancel that came with it still stops the command, as the stream's end does
                     while call.cancel.is_cancelled() && events.next().await.is_some() {}
                     return Err(error);
                 }
-                // the next event is the same cancel or deadline, with its cleanup and the offsets
-                Err(_) => untaken = output.queued.then_some((stdio, size)),
-            }
+                written => written.is_ok(),
+            };
+            // after a cancel or the deadline the next event is the same, with its cleanup and the offsets
+            let left = handed.end();
+            let held = left.held.filter(|_| !written && output.queued);
+            untaken = left.waiting.iter().map(size).chain(held).collect();
         }
         Err(Error::bad("execCommand", 0))
     }

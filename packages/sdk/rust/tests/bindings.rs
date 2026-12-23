@@ -764,9 +764,10 @@ async fn output_is_waited_for_in_order_and_its_failure_leaves_the_command_runnin
         let log = Arc::new(Mutex::new(Vec::new()));
         let seen = log.clone();
         let output = Output {
-            write: Box::new(move |stdio, data| {
+            write: Box::new(move |batch| {
                 let log = seen.clone();
                 Box::pin(async move {
+                    let (stdio, data) = batch.next().unwrap();
                     log.lock().unwrap().push((stdio, data.clone(), "begun"));
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     log.lock().unwrap().push((stdio, data, "done"));
@@ -813,7 +814,7 @@ async fn a_cancel_stops_the_command_when_the_output_fails_with_it() {
             ..Default::default()
         };
         let output = Output {
-            write: Box::new(move |_, _| {
+            write: Box::new(move |_| {
                 cancel.cancel();
                 async { Err(Failed) }.boxed()
             }),
@@ -844,9 +845,10 @@ async fn output_goes_on_after_a_reattach_where_it_broke_off() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let seen = log.clone();
     let output = Output {
-        write: Box::new(move |_, data| {
+        write: Box::new(move |batch| {
             let log = seen.clone();
             Box::pin(async move {
+                let (_, data) = batch.next().unwrap();
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 log.lock().unwrap().push(data);
                 Ok(())
@@ -885,7 +887,8 @@ async fn a_cancel_or_the_deadline_ends_an_output_that_waits() {
             ..Default::default()
         };
         let output = Output {
-            write: Box::new(move |_, _| {
+            write: Box::new(move |batch| {
+                assert!(batch.next().is_some());
                 if cancelled {
                     cancel.cancel();
                 }
@@ -905,6 +908,162 @@ async fn a_cancel_or_the_deadline_ends_an_output_that_waits() {
             .iter()
             .any(|t| t == "POST /v1/sandboxes/s/execs/e/cancel");
         assert_eq!(stopped, cancelled, "{sent:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn output_that_is_there_comes_in_one_batch_and_waits_for_nothing_else() {
+    let ping = b"{\"type\":\"ping\"}\n".to_vec();
+    let last = output("stdout", "f");
+    let (start, end) = last.split_at(9);
+    let reads = [
+        [started(), output("stdout", "a"), output("stderr", "b")].concat(),
+        [
+            output("stdout", "c"),
+            output("stdout", "d"),
+            ping,
+            output("stdout", "e"),
+            b"no frame\n".to_vec(),
+            start.to_vec(),
+        ]
+        .concat(),
+        [end.to_vec(), exited()].concat(),
+    ];
+    let (kyora, _) = client(vec![answer(200, reads.into_iter().map(Ok).collect())]);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    let output = Output {
+        write: Box::new(move |batch| {
+            let chunks = std::iter::from_fn(|| batch.next()).map(|(_, data)| data);
+            seen.lock().unwrap().push(chunks.collect::<Vec<_>>());
+            async { Ok(()) }.boxed()
+        }),
+        queued: true,
+    };
+    let bindings = kyora.bindings();
+    let result = ends(bindings.exec("s", run("{}"), Default::default(), Some(output))).await;
+    let expected = [&[&b"a"[..], b"b"][..], &[b"c", b"d"], &[b"e"], &[b"f"]];
+    assert_eq!(*log.lock().unwrap(), expected);
+    assert_eq!(result.unwrap().stdout, b"acdef");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_while_a_batch_is_read_counts_none_of_it() {
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let read = [started(), output("stdout", "a").repeat(50_000)].concat();
+    let body = async move {
+        std::thread::spawn(move || stop.cancel());
+        Ok(read.into())
+    };
+    let answer = Ok(Fetched {
+        status: 200,
+        headers: Default::default(),
+        body: stream::once(body).chain(stream::pending()).boxed(),
+    });
+    let (kyora, _) = client(vec![answer, json_answer(200, json!({"cancelled":true}))]);
+    let options = ExecOptions {
+        call: CallOptions {
+            cancel,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let output = Output {
+        write: Box::new(|_| std::future::pending().boxed()),
+        queued: false,
+    };
+    let bindings = kyora.bindings();
+    let result = ends(bindings.exec("s", run("{}"), options, Some(output))).await;
+    let error = result.err().unwrap();
+    assert_eq!(error.code, "cancelled");
+    assert_eq!(error.detached.unwrap().offsets.stdout, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn output_before_a_broken_line_comes_before_the_reattach() {
+    let broken = b"{\"type\":\"stdout\",\"b64\":\"?\"}\n".to_vec();
+    let reads = [
+        [started(), output("stdout", "a"), broken].concat(),
+        [output("stdout", "b"), exited()].concat(),
+    ];
+    let (kyora, sent) = client(reads.map(|read| answer(200, vec![Ok(read)])).into());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    let output = Output {
+        write: Box::new(move |batch| {
+            let (_, data) = batch.next().unwrap();
+            let requests = sent.lock().unwrap().len();
+            seen.lock().unwrap().push((data, requests));
+            async { Ok(()) }.boxed()
+        }),
+        queued: false,
+    };
+    let bindings = kyora.bindings();
+    let result = ends(bindings.exec("s", run("{}"), Default::default(), Some(output))).await;
+    assert!(result.is_ok());
+    assert_eq!(
+        *log.lock().unwrap(),
+        [(b"a".to_vec(), 1), (b"b".to_vec(), 2)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_that_is_cut_counts_only_what_the_host_took() {
+    let ways = [(true, true), (true, false), (false, true), (false, false)];
+    for ((cancelled, queued), answers) in ways.into_iter().flat_map(|w| [(w, true), (w, false)]) {
+        let frames = [
+            started(),
+            output("stdout", "a"),
+            output("stderr", "bc"),
+            output("stdout", "def"),
+            exited(),
+        ];
+        let (kyora, _) = client(vec![
+            answer(200, vec![Ok(frames.concat())]),
+            json_answer(200, json!({"cancelled":true})),
+        ]);
+        let cancel = CancellationToken::new();
+        let options = ExecOptions {
+            call: CallOptions {
+                timeout: (!cancelled).then_some(Duration::from_secs(1)),
+                cancel: cancel.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let kept = Arc::new(Mutex::new(None));
+        let keeps = kept.clone();
+        let output = Output {
+            write: Box::new(move |batch| {
+                let chunks = [batch.next().unwrap(), batch.next().unwrap()];
+                assert_eq!(chunks.map(|(_, data)| data.len()), [1, 2]);
+                *keeps.lock().unwrap() = Some(batch.clone());
+                let cancel = cancel.clone();
+                async move {
+                    if cancelled {
+                        cancel.cancel();
+                        // one that is done and does not ask again is done with its last chunk too
+                        assert!(queued || batch.next().is_none());
+                    }
+                    if !answers || !cancelled {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                }
+                .boxed()
+            }),
+            queued,
+        };
+        let bindings = kyora.bindings();
+        let result = ends(bindings.exec("s", run("{}"), options, Some(output))).await;
+        let offsets = result.err().unwrap().detached.unwrap().offsets;
+        let done = !queued || (cancelled && answers);
+        assert_eq!(
+            (offsets.stdout, offsets.stderr),
+            (1, if done { 2 } else { 0 })
+        );
+        assert!(kept.lock().unwrap().take().unwrap().next().is_none());
     }
 }
 
@@ -968,7 +1127,8 @@ async fn settled_waits_for_the_cancel_of_a_command_whose_call_was_dropped() {
         ..Default::default()
     };
     let output = Output {
-        write: Box::new(move |_, _| {
+        write: Box::new(move |batch| {
+            assert!(batch.next().is_some());
             cancel.cancel();
             async { Ok(()) }.boxed()
         }),

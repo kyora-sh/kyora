@@ -533,10 +533,14 @@ fn only_a_cancel_stops_a_command() {
         let call = test.start("exec", command(), Given::Nothing);
         let (_, _, reply) = test.fetch();
         reply.answer(fetched(200, BODY));
-        let frames = "{\"type\":\"started\",\"id\":\"e\"}\n{\"type\":\"stdout\",\"data\":\"a\"}\n";
-        test.pull(BODY).1.answer(chunk(frames));
+        let output = "{\"type\":\"stdout\",\"data\":\"a\"}\n".repeat(2);
+        let frames = format!("{{\"type\":\"started\",\"id\":\"e\"}}\n{output}");
+        test.pull(BODY).1.answer(chunk(&frames));
         let (_, ask, reply) = test.asked();
-        assert!(matches!(ask, Ask::Output(Stdio::Stdout, data) if data == "a"));
+        let Ask::Output(batch) = ask else {
+            panic!("{}", asks(&ask))
+        };
+        assert_eq!(batch.next().unwrap(), (Stdio::Stdout, "a".into()));
         let mut kept = Some(reply);
         match way {
             "cancelled" => call.cancel(),
@@ -562,6 +566,7 @@ fn only_a_cancel_stops_a_command() {
                 _ => {}
             }
         };
+        assert!(batch.next().is_none());
         match way {
             "failed" => assert_eq!(problem.kind(), "failed"),
             _ => {

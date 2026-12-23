@@ -49,14 +49,29 @@ pub enum Message {
 pub enum Ask {
     /// answered with `Done`
     Report(Event),
-    /// answered with `Done`
-    Output(Stdio, Bytes),
+    /// answered with `Done` when the batch has nothing more
+    Output(Batch),
     /// the next chunk of a source, answered with `Chunk`
     Pull(u64),
     /// Comes once for each source, after its last `Pull` has ended. Answered with `Done`.
     Close(u64),
     /// a request for the caller's own HTTP client, answered with `Fetched` or `Lost`
     Fetch(Request),
+}
+
+/// The chunks of a command's output that came together. The host takes one after the other and is
+/// done with one when it asks for the next.
+pub struct Batch(Local<Arc<kyora::bindings::Batch>>);
+
+impl Batch {
+    pub(crate) fn new(batch: Arc<kyora::bindings::Batch>) -> Self {
+        Self(Local::new(batch))
+    }
+    /// Nothing at the end, and nothing any more once the call was cancelled or has ended.
+    pub fn next(&self) -> Option<(Stdio, Bytes)> {
+        let (stdio, data) = self.0.get()?.next()?;
+        Some((stdio, data.into()))
+    }
 }
 
 pub enum Answer {
@@ -358,4 +373,4 @@ impl Drop for Closed {
     }
 }
 
-hidden!(Message, Ask, Answer, Reply, Request, Payload);
+hidden!(Message, Ask, Batch, Answer, Reply, Request, Payload);

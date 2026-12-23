@@ -6,7 +6,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::{Bytes, BytesMut};
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, TryStreamExt, stream::BoxStream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{pin::Pin, time::Duration};
@@ -128,10 +128,12 @@ impl Exec<'_> {
         }
         request.key.get_or_insert_with(fresh_key);
         request.resumable = Some(true);
-        self.drive(sandbox, Some(Start::Typed(request)), None, options, false)
+        let events = self.drive(sandbox, Some(Start::Typed(request)), None, options, false);
+        Box::pin(events.map_ok(|(event, _)| event))
     }
     pub fn attach_stream(&self, sandbox: &str, id: &str, options: ExecOptions) -> ExecStream {
-        self.drive(sandbox, None, Some(id.into()), options, false)
+        let events = self.drive(sandbox, None, Some(id.into()), options, false);
+        Box::pin(events.map_ok(|(event, _)| event))
     }
     pub async fn run(
         &self,
@@ -160,7 +162,9 @@ impl Exec<'_> {
             .await
     }
 
-    /// `untimed` takes an exit that does not say how long the command ran
+    /// With each event goes whether the next one is output that is there already: then nothing is waited
+    /// for, and only a cancel or the deadline comes before it. `untimed` takes an exit that does not say
+    /// how long the command ran.
     pub(crate) fn drive(
         &self,
         sandbox: &str,
@@ -168,7 +172,7 @@ impl Exec<'_> {
         exec_id: Option<String>,
         mut options: ExecOptions,
         untimed: bool,
-    ) -> ExecStream {
+    ) -> BoxStream<'static, Result<(ExecEvent, bool)>> {
         let client = self.0.clone();
         let sandbox = sandbox.to_owned();
         options.call = options.call.bounded(crate::STREAM_TIMEOUT);
@@ -239,10 +243,13 @@ impl Exec<'_> {
                         Err(e) => Err(state.failure(e).await)?,
                         Ok(None) => continue,
                         Ok(Some(ExecEvent::Finished(result))) => {
-                            yield ExecEvent::Finished(result);
+                            yield (ExecEvent::Finished(result), false);
                             return;
                         }
-                        Ok(Some(event)) => yield event,
+                        Ok(Some(event)) => {
+                            let more = cfg!(feature = "bindings") && frames.more();
+                            yield (event, more);
+                        }
                     }
                 }
             }
@@ -547,6 +554,7 @@ impl Lines {
 struct Frames {
     response: reqwest::Response,
     lines: Lines,
+    ahead: Option<Value>,
     armed: bool,
     machine: Instant,
     cloud: bool,
@@ -558,24 +566,42 @@ impl Frames {
         Self {
             response,
             lines: Lines::default(),
+            ahead: None,
             armed,
             machine: Instant::now(),
             cloud: false,
             eof: false,
         }
     }
+    /// the next frame that is there already
+    fn here(&mut self) -> Result<Option<Value>> {
+        if let Some(frame) = self.ahead.take() {
+            return Ok(Some(frame));
+        }
+        while let Some(line) = self.lines.next()? {
+            if let Ok(frame @ Value::Object(_)) = serde_json::from_slice(&line) {
+                return Ok(Some(frame));
+            }
+        }
+        Ok(None)
+    }
+
+    /// whether the next frame is there already and is sound output
+    fn more(&mut self) -> bool {
+        self.ahead = self.here().unwrap_or_default();
+        self.ahead.as_ref().is_some_and(|frame| {
+            let data = frame["b64"].as_str();
+            matches!(frame["type"].as_str(), Some("stdout" | "stderr"))
+                && data.is_none_or(|data| STANDARD.decode(data).is_ok())
+        })
+    }
+
     async fn next(&mut self, idle: Duration) -> Result<Result<Value, Break>> {
         loop {
-            let Ok(line) = self.lines.next() else {
+            let Ok(frame) = self.here() else {
                 return Ok(Err(Break::Garbled));
             };
-            if let Some(line) = line {
-                let Ok(v) = serde_json::from_slice::<Value>(&line) else {
-                    continue;
-                };
-                if !v.is_object() {
-                    continue;
-                }
+            if let Some(v) = frame {
                 let kind = v["type"].as_str().unwrap_or_default();
                 self.armed |= matches!(kind, "started" | "attached" | "ping");
                 if kind == "ping" && v["from"] == "cloud" {

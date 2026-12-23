@@ -45,7 +45,7 @@ mod problem;
 mod process;
 mod session;
 
-pub use host::{Answer, Ask, Host, Message, Payload, Reply, Request};
+pub use host::{Answer, Ask, Batch, Host, Message, Payload, Reply, Request};
 pub use kyora::{
     Entry,
     bindings::{Event, Seen, Stdio},

@@ -18,7 +18,10 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::{
+    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    task::AbortHandle,
+};
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -193,25 +196,43 @@ fn inbox() -> (Arc<Inbox>, UnboundedReceiver<Message>) {
 type Chunks = BoxStream<'static, Result<Bytes, reqwest::Error>>;
 
 /// a caller's own HTTP client, and the bodies it is reading
+fn client() -> reqwest::Client {
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never());
+    http.build().unwrap()
+}
+
+/// sends the requests of one call
 struct Sender {
     http: reqwest::Client,
     bodies: Arc<Mutex<HashMap<u64, Chunks>>>,
+    /// by the number of what was asked
+    running: Arc<Mutex<HashMap<u64, AbortHandle>>>,
 }
 
 impl Sender {
-    fn new() -> Self {
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never());
+    fn new(http: reqwest::Client) -> Self {
         Self {
-            http: http.build().unwrap(),
+            http,
             bodies: Default::default(),
+            running: Default::default(),
+        }
+    }
+    fn begin(&self, id: u64, answers: impl Future<Output = ()> + Send + 'static) {
+        let running = tokio::spawn(answers).abort_handle();
+        self.running.lock().unwrap().insert(id, running);
+    }
+    /// ends what nobody waits for any more, and drops its reply with it
+    fn withdraw(&self, id: u64) {
+        if let Some(running) = self.running.lock().unwrap().remove(&id) {
+            running.abort();
         }
     }
     fn send(&self, id: u64, request: Request, reply: Reply) {
         let (http, bodies) = (self.http.clone(), self.bodies.clone());
-        tokio::spawn(async move {
+        self.begin(id, async move {
             let method = request.method.parse::<reqwest::Method>().unwrap();
             let built = http.request(method, request.url).headers(request.headers);
             let built = match request.body {
@@ -235,13 +256,13 @@ impl Sender {
             });
         });
     }
-    fn pull(&self, id: u64, reply: Reply) {
+    fn pull(&self, id: u64, source: u64, reply: Reply) {
         let bodies = self.bodies.clone();
-        tokio::spawn(async move {
-            let body = bodies.lock().unwrap().remove(&id);
+        self.begin(id, async move {
+            let body = bodies.lock().unwrap().remove(&source);
             let Some(mut body) = body else { return };
             let chunk = body.next().await.transpose();
-            bodies.lock().unwrap().insert(id, body);
+            bodies.lock().unwrap().insert(source, body);
             reply.answer(match chunk {
                 Ok(chunk) => Answer::Chunk(chunk),
                 Err(error) => Answer::Lost(error.without_url().to_string()),
@@ -268,7 +289,8 @@ fn read(body: Reading) -> BoxStream<'static, Result<Bytes, io::Error>> {
 struct Turn<'a> {
     session: Session,
     region: Value,
-    sender: Option<Sender>,
+    /// the host's own client, for `--fetch`
+    http: Option<reqwest::Client>,
     options: &'a Map<String, Value>,
     deadline: Option<Instant>,
     cancel: Option<Instant>,
@@ -313,6 +335,7 @@ impl Turn<'_> {
         }
         let args = self.arguments(args).to_string();
         let (host, mut messages) = inbox();
+        let sender = self.http.clone().map(Sender::new);
         let call = self.session.start(method, args.into(), given, host)?;
         let mut source = source.into_iter();
         let mut asked = false;
@@ -331,62 +354,48 @@ impl Turn<'_> {
                         self.events.push(reported(event)?);
                         reply.answer(Answer::Done);
                     }
-                    Ask::Output(stdio, data) => {
-                        let kind = match stdio {
-                            Stdio::Stdout => "stdout",
-                            Stdio::Stderr => "stderr",
-                        };
-                        self.events
-                            .push(json!({"type": kind, "data": encode(data)}));
+                    Ask::Output(batch) => {
+                        while let Some((stdio, data)) = batch.next() {
+                            let kind = match stdio {
+                                Stdio::Stdout => "stdout",
+                                Stdio::Stderr => "stderr",
+                            };
+                            self.events
+                                .push(json!({"type": kind, "data": encode(data)}));
+                            if self.fail {
+                                break;
+                            }
+                        }
                         reply.answer(match self.fail {
                             true => Answer::Failed,
                             false => Answer::Done,
                         });
                     }
-                    Ask::Fetch(request) => {
-                        self.sender.as_ref().unwrap().send(id, request, reply);
-                    }
                     Ask::Pull(SOURCE) => reply.answer(Answer::Chunk(source.next())),
-                    Ask::Pull(id) => self.sender.as_ref().unwrap().pull(id, reply),
-                    Ask::Close(id) => {
-                        if let Some(sender) = &self.sender {
-                            sender.bodies.lock().unwrap().remove(&id);
-                        }
-                        reply.answer(Answer::Done);
-                    }
+                    ask => serve(sender.as_ref(), Message::Ask { id, ask, reply }),
                 },
-                Message::Withdrawn(_) | Message::Settled => {}
                 Message::Ended(Ok(output)) => {
                     // the bodies of streams and cleanups are still asked for
-                    let sender = self.sender.take();
-                    if let Some(sender) = sender {
-                        self.sender = Some(Sender {
-                            http: sender.http.clone(),
-                            bodies: sender.bodies.clone(),
-                        });
-                        tokio::spawn(serve(sender, messages));
-                    }
+                    tokio::spawn(async move {
+                        while let Some(message) = messages.recv().await {
+                            serve(sender.as_ref(), message);
+                        }
+                    });
                     return Ok((output, call));
                 }
                 Message::Ended(Err(problem)) => {
                     call.settled();
-                    let sender = self.sender.take();
-                    let mut left = messages;
-                    while let Some(message) = left.recv().await {
-                        match message {
-                            Message::Settled => break,
-                            Message::Ask { id, ask, reply } => {
-                                answer(sender.as_ref(), id, ask, reply);
-                            }
-                            _ => {}
-                        }
+                    while let Some(message) = messages.recv().await
+                        && !matches!(message, Message::Settled)
+                    {
+                        serve(sender.as_ref(), message);
                     }
-                    self.sender = sender;
                     return Err(match problem.kind() {
                         "failed" => error("callback_error", 0, None, "output callback failed"),
                         _ => problem,
                     });
                 }
+                message => serve(sender.as_ref(), message),
             }
         }
     }
@@ -676,7 +685,7 @@ impl Turn<'_> {
         let mut inner = Turn {
             session: std::mem::replace(&mut self.session, nobody()),
             region: Value::Null,
-            sender: self.sender.take(),
+            http: self.http.clone(),
             options: merged.as_object().unwrap(),
             deadline: self.deadline,
             cancel: self.cancel,
@@ -705,7 +714,6 @@ impl Turn<'_> {
         }
         .await;
         self.session = inner.session;
-        self.sender = inner.sender;
         result
     }
 
@@ -914,26 +922,22 @@ impl Turn<'_> {
 type Json = Result<Value, Problem>;
 type HeaderMap = http::HeaderMap;
 
-fn answer(sender: Option<&Sender>, id: u64, ask: Ask, reply: Reply) {
-    match (ask, sender) {
-        (Ask::Fetch(request), Some(sender)) => sender.send(id, request, reply),
-        (Ask::Pull(id), Some(sender)) => sender.pull(id, reply),
-        (Ask::Close(id), sender) => {
-            if let Some(sender) = sender {
-                sender.bodies.lock().unwrap().remove(&id);
+/// what comes for a call at any time, also after it has ended
+fn serve(sender: Option<&Sender>, message: Message) {
+    match (message, sender) {
+        (Message::Ask { id, ask, reply }, sender) => match (ask, sender) {
+            (Ask::Fetch(request), Some(sender)) => sender.send(id, request, reply),
+            (Ask::Pull(from), Some(sender)) => sender.pull(id, from, reply),
+            (Ask::Close(from), sender) => {
+                if let Some(sender) = sender {
+                    sender.bodies.lock().unwrap().remove(&from);
+                }
+                reply.answer(Answer::Done);
             }
-            reply.answer(Answer::Done);
-        }
+            _ => {}
+        },
+        (Message::Withdrawn(id), Some(sender)) => sender.withdraw(id),
         _ => {}
-    }
-}
-
-/// answers what still comes for a call that has ended
-async fn serve(sender: Sender, mut messages: UnboundedReceiver<Message>) {
-    while let Some(message) = messages.recv().await {
-        if let Message::Ask { id, ask, reply } = message {
-            answer(Some(&sender), id, ask, reply);
-        }
     }
 }
 
@@ -1104,7 +1108,7 @@ async fn respond(input: &Value, fetch: bool) -> Value {
             let mut request = Turn {
                 session,
                 region: input["client"]["region"].clone(),
-                sender: fetch.then(Sender::new),
+                http: fetch.then(client),
                 options: &options,
                 deadline: after("deadlineMs"),
                 cancel: after("cancelAfterMs"),
