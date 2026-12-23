@@ -89,12 +89,9 @@ async fn a_network_failure_says_where_it_broke() {
     assert_eq!(error.transport().unwrap().kind, TransportKind::Response);
     assert!(error.body().is_none() && !error.is_final());
 
-    // bound but not listening: a connection is refused, and no test beside this one gets the port
-    let port = tokio::net::TcpSocket::new_v4().unwrap();
-    port.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let url = format!("http://{}", port.local_addr().unwrap());
+    // no system hands out port 1, so no test beside this one can listen there
     let client = Client::new(ClientOptions {
-        base_url: url,
+        base_url: "http://127.0.0.1:1".into(),
         ..Default::default()
     });
     let error = client.unwrap().me(once()).await.unwrap_err();
