@@ -209,8 +209,9 @@ Hear = Callable[..., Awaitable[None]]
 
 class Call:
     """One native call. Its messages come on the loop that started it, in the context of its caller. With a
-    deadline a callback runs as a task, so that the call can end without it; without one it runs in the
-    caller's own task."""
+    deadline the caller's code runs in tasks of its own, so that the call can end without it: each report in
+    one, a source or on_output in one from its start to its end, which keeps what it sets in its context.
+    Without one it runs in the caller's own task."""
 
     def __init__(self, engine: Engine, until: float, hear: Hear | None, source: Source | None) -> None:
         self.engine = engine
@@ -237,6 +238,10 @@ class Call:
         self._own: tuple[Any, ...] | None = None
         """the question that the caller's own task answers"""
         self._settling: list[asyncio.Future[None]] = []
+        self._questions: asyncio.Queue[tuple[Any, ...] | None] = asyncio.Queue()
+        self._worker: asyncio.Task[None] | None = None
+        self._working: int | None = None
+        """the question that the worker answers"""
 
     def __call__(self, *message: Any) -> None:
         """on the native thread; what a closed loop can't take is dropped, and Rust cleans up after it"""
@@ -267,14 +272,19 @@ class Call:
             self._withdraw(message[1])
         elif kind == "fetch":
             self._ask(message, self.engine.fetch(self, message[2], message[3]))
-        elif kind == "close":
+        elif kind == "close" and message[3] != 0:
             self._ask(message, self._close(message[2], message[3]))
         elif kind == "pull" and message[3] != 0:
             self._ask(message, self.engine.pull(self, message[2], message[3]))
+        elif kind == "close":
+            self._queue(message)
         elif kind in ("report", "output", "pull") and (self.bounded or self.over):
             if not self.over:
                 self._callers.add(message[1])
-                self._ask(message, self._answer(message))
+                if kind == "report":
+                    self._ask(message, self._answer(message))
+                else:
+                    self._queue(message)
         else:
             if kind in ("ended", "failed"):
                 self._end()
@@ -294,15 +304,63 @@ class Call:
 
         task.add_done_callback(ended)
 
+    def _queue(self, message: tuple[Any, ...]) -> None:
+        self._asked[message[1]] = None
+        self._questions.put_nowait(message)
+        if self._worker is None:
+            self._worker = self.engine.background(self._work())
+            self._worker.add_done_callback(self._worked)
+
+    async def _work(self) -> None:
+        """answers what is asked of a source until its close, or of on_output until the call is over"""
+        while True:
+            try:
+                message = await self._questions.get()
+            except asyncio.CancelledError:
+                # the loop ends
+                if self.source is not None:
+                    await self.source.close()
+                raise
+            if message is None:
+                return
+            kind, number, reply = message[:3]
+            self._working = number
+            if number not in self._asked:
+                reply.failed()
+            elif kind == "close":
+                await self._close(reply, 0)
+            else:
+                await self._answer(message)
+            self._working = None
+            self._forget(number)
+            if kind == "close":
+                return
+
+    def _worked(self, _: asyncio.Task[None]) -> None:
+        self._worker = self._working = None
+        while not self._questions.empty():
+            message = self._questions.get_nowait()
+            if message is not None:
+                message[2].failed()
+
     def _forget(self, number: int) -> asyncio.Task[None] | None:
         self._callers.discard(number)
         return self._asked.pop(number, None)
 
     def _withdraw(self, number: int) -> None:
+        works = number in self._asked and number == self._working
         task = self._forget(number)
+        if works:
+            task = self._worker
         if task is not None:
-            task.cancel()
-            again = self.loop.call_later(CLEANUP_TIMEOUT, task.cancel)
+            stopped = task
+
+            def stop() -> None:
+                if stopped is not self._worker or self._working == number:
+                    stopped.cancel()
+
+            stop()
+            again = self.loop.call_later(CLEANUP_TIMEOUT, stop)
             task.add_done_callback(lambda _: again.cancel())
         elif self._own is not None and self._own[1] == number and self._own[0] != "pull":
             # the callback goes on in its caller's task, and closing the client doesn't wait for it
@@ -313,6 +371,8 @@ class Call:
         self.over = True
         for number in list(self._callers):
             self._withdraw(number)
+        if self.source is None:
+            self._questions.put_nowait(None)
 
     async def _close(self, reply: _native.Reply, source: int) -> None:
         try:
@@ -626,6 +686,9 @@ class Stream:
         self._context = context
 
     async def read(self) -> bytes | None:
+        if self._call.engine.client is not None and asyncio.get_running_loop() is not self._call.loop:
+            # the caller's own client reads there
+            raise RuntimeError(f"{self!r} is bound to a different event loop")
         self._asked()
         return await read(self._reading, self._call)
 

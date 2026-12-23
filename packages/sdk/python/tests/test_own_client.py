@@ -136,3 +136,15 @@ async def test_a_transport_has_a_context_also_while_the_reader_changes_it(in_mem
 async def test_an_answer_with_a_control_character_in_a_header(in_memory):
     kyora, _ = in_memory(lambda r, i: json(200, {"ok": True}, headers={"x-odd": "a\x01b", "x-fine": "yes"}))
     assert await kyora.call("getMe") == {"ok": True}
+
+
+@pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
+async def test_a_stream_of_ones_own_client_is_read_on_the_loop_that_opened_it(in_memory, bound):
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, content=b"x"))
+    stream = await kyora.storage.objects.get_stream("b", "k", **bound)
+
+    async def read():
+        with pytest.raises(RuntimeError, match="is bound to a different event loop"):
+            await stream.__anext__()
+
+    await asyncio.to_thread(asyncio.run, read())
