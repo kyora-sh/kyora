@@ -344,7 +344,7 @@ impl<'a> Sandboxes<'a> {
         seconds: Option<i64>,
         wait: &mut Wait<A>,
     ) -> Result<(A::Sandbox, bool)> {
-        let key = wait.call.key(wait.key.as_deref(), &Default::default())?;
+        let key = wait.call.key(wait.key.as_deref(), &body.headers)?;
         if let Some(key) = &key {
             wait.call
                 .headers
@@ -898,14 +898,19 @@ mod tests {
     async fn a_report_that_fails_names_a_sandbox_that_may_still_run() {
         for at in ["replayed", "sandbox"] {
             // somebody else's, or not deleted
-            for (key, deletes, named, requests) in [
-                (Some("k"), 200, Some("s"), 1),
-                (None, 403, Some("s"), 2),
-                (None, 200, None, 2),
+            for (key, header, deletes, named, requests) in [
+                (Some("k"), None, 200, Some("s"), 1),
+                (None, Some("k"), 200, Some("s"), 1),
+                (None, None, 403, Some("s"), 2),
+                (None, None, 200, None, 2),
             ] {
                 let (client, mut targets) = serve(201, sandbox(), deletes).await;
                 let snapshots = client.snapshots();
-                let restored = snapshots.restored(Input::default(), None, wait(at, key));
+                let mut body = Input::default();
+                if let Some(key) = header {
+                    body.headers.insert("Idempotency-Key".into(), key.into());
+                }
+                let restored = snapshots.restored(body, None, wait(at, key));
                 let error = restored.await.err().unwrap();
                 assert_eq!(error.message, "stop");
                 assert_eq!(error.sandbox_id.as_deref(), named, "{at} {deletes}");
