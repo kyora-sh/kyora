@@ -4,28 +4,37 @@
 use kyora_bindings::*;
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    sync::{
-        Arc, Mutex,
-        mpsc::{Receiver, Sender, channel},
-    },
+    sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
 const PROXY: &str = "http://127.0.0.1:1";
 const LONG: Duration = Duration::from_secs(10);
 
-struct Inbox(Sender<Message>);
+/// no channel: on macOS a thread that waited in one cannot do so again in a fork's child
+#[derive(Default)]
+struct Inbox {
+    messages: Mutex<VecDeque<Message>>,
+    came: Condvar,
+}
+
 impl Host for Inbox {
     fn post(&self, message: Message) {
-        let _ = self.0.send(message);
+        self.messages.lock().unwrap().push_back(message);
+        self.came.notify_one();
     }
 }
 
-fn inbox() -> (Arc<Inbox>, Receiver<Message>) {
-    let (sender, messages) = channel();
-    (Arc::new(Inbox(sender)), messages)
+impl Inbox {
+    fn next(&self) -> Message {
+        let messages = self.messages.lock().unwrap();
+        let empty = |messages: &mut VecDeque<_>| messages.is_empty();
+        let (mut messages, _) = self.came.wait_timeout_while(messages, LONG, empty).unwrap();
+        messages.pop_front().unwrap()
+    }
 }
 
 type Seen = Arc<Mutex<Vec<String>>>;
@@ -94,26 +103,26 @@ fn session(url: &str) -> Session {
     Session::new(config.to_string().as_bytes(), None).unwrap()
 }
 
-fn start(session: &Session, method: &str, args: Value) -> (Call, Receiver<Message>) {
-    let (host, messages) = inbox();
+fn start(session: &Session, method: &str, args: Value) -> (Call, Arc<Inbox>) {
+    let messages = Arc::new(Inbox::default());
     let args = args.to_string().into();
-    let call = session.start(method, args, Given::Nothing, host);
+    let call = session.start(method, args, Given::Nothing, messages.clone());
     (call.unwrap(), messages)
 }
 
-fn ended(messages: &Receiver<Message>) -> Result<Output, Problem> {
-    match messages.recv_timeout(LONG).unwrap() {
+fn ended(messages: &Inbox) -> Result<Output, Problem> {
+    match messages.next() {
         Message::Ended(ended) => ended,
         other => panic!("{other:?}"),
     }
 }
 
 /// a command that runs, and the question of its output, which nobody has answered
-fn command(session: &Session) -> (Call, Receiver<Message>, Reply) {
+fn command(session: &Session) -> (Call, Arc<Inbox>, Reply) {
     let run = json!({"key": "k", "body": {"cmd": ["true"], "key": "k", "resumable": true}});
     let args = json!({"sandbox": "s", "run": run, "output": "taken"});
     let (call, messages) = start(session, "exec", args);
-    match messages.recv_timeout(LONG).unwrap() {
+    match messages.next() {
         Message::Ask { reply, .. } => (call, messages, reply),
         other => panic!("{other:?}"),
     }
@@ -163,8 +172,8 @@ fn a_forks_child_leaves_what_it_inherits_alone() {
     let child = unsafe { libc::fork() };
     if child == 0 {
         let begun = Instant::now();
-        let (host, messages) = inbox();
-        body.next(host);
+        let messages = Arc::new(Inbox::default());
+        body.next(messages.clone());
         assert_eq!(ended(&messages).err().unwrap().kind(), "internal");
         body.close();
         running.cancel();
@@ -204,8 +213,8 @@ fn a_forks_child_leaves_what_it_inherits_alone() {
 
     // all of it still works here
     assert_eq!(placed.body().unwrap().len(), 29);
-    let (host, messages) = inbox();
-    body.next(host);
+    let messages = Arc::new(Inbox::default());
+    body.next(messages.clone());
     assert!(matches!(ended(&messages), Ok(Output::Chunk(Some(data))) if data == "part"));
     reply.answer(Answer::Failed);
     assert_eq!(ended(&output).err().unwrap().kind(), "failed");

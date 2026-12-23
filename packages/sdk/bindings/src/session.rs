@@ -199,8 +199,8 @@ impl Call {
             started.cancel.cancel();
         }
     }
-    /// Ends the call at once if it has not ended, as cancelled with the reason "released". It takes back what it owns, but only
-    /// `cancel` stops a command. A stream that it has opened goes on.
+    /// Ends the call at once if it has not ended, as cancelled with the reason "released". It takes
+    /// back what it owns, but only `cancel` stops a command. A stream that it has opened goes on.
     pub fn release(&self) {
         if let Some(started) = self.0.get() {
             started.release.cancel();
