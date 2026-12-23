@@ -26,7 +26,10 @@ public final class Snapshots {
         return create(sandbox, request, SnapshotOptions.DEFAULT);
     }
 
-    /** Takes a snapshot of a sandbox and, unless told not to wait, polls until it is ready. */
+    /**
+     * Takes a snapshot of a sandbox and, unless told not to wait, polls until it is ready. The polls use
+     * the client's retries, not the call's, and none of its headers.
+     */
     public Snapshot create(String sandbox, CreateSnapshotRequest request, SnapshotOptions options) {
         Bound until = Bound.of(options, Defaults.POLL_TIMEOUT);
         Snapshot snapshot = transport.json(Operation.CREATE_SNAPSHOT, Transport.Parts.path("id", sandbox).with(request), Transport.Call.of(options).within(Defaults.CREATE_TIMEOUT, until), Snapshot::fromMap);
@@ -99,8 +102,9 @@ public final class Snapshots {
     }
 
     /**
-     * A new sandbox from a snapshot, polled until it runs unless told not to wait. One that fails or
-     * runs out of time is destroyed. Under your own idempotency key the sandbox may be an earlier
+     * A new sandbox from a snapshot, polled until it runs unless told not to wait. The polls use the
+     * client's retries, not the call's, and none of its headers. A sandbox that fails or runs out of
+     * time is destroyed. Under your own idempotency key the sandbox may be an earlier
      * restore's, so it is destroyed only when kyora says this call made it; otherwise the error
      * carries its {@link KyoraException#sandboxId()}.
      */

@@ -414,19 +414,21 @@ class FailureTest {
     }
 
     @Test
-    void pollsWithTheRetriesOfTheCall() {
+    void theRetriesOfASnapshotCallHoldForItsCreateOnly() {
         Kyora kyora = client(TOKEN, RetryOptions.DEFAULT);
         Duration soon = Duration.ZERO;
         replies.add(json(201, "{\"id\":\"snap_a\",\"status\":\"creating\"}"));
         replies.add(json(503, "{}"));
-        assertThrows(KyoraException.class, () -> kyora.snapshots().create("sb_a", CreateSnapshotRequest.builder().build(), SnapshotOptions.builder().retry(RetryOptions.NONE).interval(soon).build()));
-        assertEquals(2, requests.size());
+        replies.add(json(200, "{\"id\":\"snap_a\",\"status\":\"ready\"}"));
+        assertEquals("ready", kyora.snapshots().create("sb_a", CreateSnapshotRequest.builder().build(), SnapshotOptions.builder().retry(RetryOptions.NONE).interval(soon).build()).status());
+        assertEquals(3, requests.size());
         requests.clear();
         replies.add(json(201, "{\"id\":\"sb_a\",\"status\":\"starting\"}"));
         replies.add(json(503, "{}"));
+        replies.add(json(200, "{\"id\":\"sb_a\",\"status\":\"running\"}"));
         RestoreOptions options = RestoreOptions.builder().idempotencyKey("mine").retry(RetryOptions.NONE).interval(soon).build();
-        assertThrows(KyoraException.class, () -> kyora.snapshots().restore("snap_a", CreateSandboxRequest.builder().build(), options));
-        assertEquals(2, requests.size());
+        assertEquals("running", kyora.snapshots().restore("snap_a", CreateSandboxRequest.builder().build(), options).status());
+        assertEquals(3, requests.size());
     }
 
     private static void assertMalformed(int status, String operation, KyoraException error) {
