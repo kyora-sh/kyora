@@ -24,7 +24,7 @@ export interface Reply {
 export interface Step {
   method: string
   path: string
-  headers?: Record<string, string>
+  headers?: Record<string, string | null>
   query?: Record<string, string | string[]>
   json?: unknown
   base64?: string

@@ -111,10 +111,11 @@ async function check(req: IncomingMessage, step: Step, keys: Map<string, string>
   const segments = (path: string) => path.split("/").map(decodeURIComponent)
   compare("path", segments(step.path), segments(url.pathname))
   checkQuery(method, step.query ?? {}, url.searchParams)
-  const headers = new Headers(step.headers)
+  const headers = new Map(Object.entries(step.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]))
   for (const [name, value] of headers) {
     const actual = req.headers[name]
-    if (value.startsWith("$key:")) bindKey(keys, value, actual, /^sdk-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)
+    if (value === null) compare(name, undefined, actual)
+    else if (value.startsWith("$key:")) bindKey(keys, value, actual, /^sdk-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)
     else compare(name, value, actual)
   }
   for (const name of ["authorization", "idempotency-key"]) {

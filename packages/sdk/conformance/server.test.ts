@@ -74,6 +74,20 @@ test("reply latency does not count towards backoff", async () => {
   }
 })
 
+test("a header given as null must be absent, whatever its casing", async () => {
+  const answered = async (headers: Record<string, string>) => {
+    const server = await fakeServer([{ method: "GET", path: "/", headers: { "X-Call": null }, reply: { status: 204 } }], new Map())
+    try {
+      await fetch(server.baseUrl, { headers })
+      server.verify()
+    } finally {
+      server.close()
+    }
+  }
+  await answered({})
+  await expect(answered({ "x-CALL": "1" })).rejects.toThrow("x-call")
+})
+
 test("closing the server releases a pending chunk delay", async () => {
   const script = `
     import { fakeServer } from "./server.ts"
