@@ -1,5 +1,6 @@
 use crate::{
     ByteStream, CallOptions, Client, Error, Input, Result, STREAM_TIMEOUT, Upload, UploadOptions,
+    error::Reason,
     http::{ResponseMode, read},
     transfer::Destination,
     wire::PushFilesResponse,
@@ -204,9 +205,9 @@ impl Files<'_> {
                 |r, _| async move {
                     let status = r.status().as_u16();
                     let bytes = read("pullFiles", r).await?;
-                    unpack(&bytes).map_err(|_| Error {
+                    unpack(&bytes).map_err(|e| Error {
                         retryable: true,
-                        ..Error::bad("pullFiles", status)
+                        ..Error::bad("pullFiles", status).because(Reason::Archive(e.kind()))
                     })
                 },
             )
