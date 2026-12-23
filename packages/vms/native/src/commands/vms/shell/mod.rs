@@ -306,7 +306,7 @@ pub async fn new(ctx: &Ctx) -> Result<i32> {
             "new needs a terminal; use new -- <cmd…> or create",
         ));
     }
-    let sandbox = {
+    let (sandbox, _held) = {
         let interrupt = Interrupt::new();
         note(format_args!(
             "starting {}…",
@@ -326,7 +326,7 @@ pub async fn new(ctx: &Ctx) -> Result<i32> {
             }
             return Ok(code);
         }
-        created?
+        (created?, Interrupt::hold())
     };
     match window {
         Some(window) if !interactive => run(&ctx.api, &sandbox, window).await,

@@ -8,7 +8,7 @@ setDefaultTimeout(30_000)
 const scenario = useScenarios()
 
 /** a create at the head of the line; its sandbox runs before `deliver` decides what of the answer gets through */
-async function queued(deliver: (answer: Response, port: number, cut: CutProxy) => Response | Promise<Response>) {
+async function queued(deliver: (answer: Response, port: number, cut: CutProxy) => Response | Promise<Response>, verb = "create", ...args: string[]) {
   const { server, env, spawn } = await scenario({ queueAhead: 0 })
   const proxy = await outageProxy(server.url, async (route, _, send, port) => {
     const answer = await send()
@@ -16,7 +16,7 @@ async function queued(deliver: (answer: Response, port: number, cut: CutProxy) =
   })
   const cut = startCutProxy(proxy.url)
   env.KYORA_VMS_URL = cut.url
-  const create = spawn("create", "--wait", "60")
+  const create = spawn(verb, "--wait", "60", ...args)
   const done = create.done.finally(() => {
     cut.stop()
     return proxy.stop()
@@ -75,20 +75,23 @@ test("Ctrl-C with the network gone: a warning says that the sandbox may run", as
   expect(server.sandboxes.size).toBe(1)
 })
 
-test("Ctrl-C as the answer ends: the sandbox is named and stays, or it is gone", async () => {
-  const held = Promise.withResolvers<() => void>()
-  const { server, done, interrupt } = await queued(async (answer, port, cut) => {
-    held.resolve(await cut.holdBody(port, 201, await answer.bytes()))
-    return new Response(null)
+for (const args of [["create"], ["create", "--json", "--open"], ["new", "--", "echo", "hi"]]) {
+  test(`${args.join(" ")}, Ctrl-C as the answer ends: the sandbox is named and stays, or it is gone`, async () => {
+    const held = Promise.withResolvers<() => void>()
+    const { server, done, interrupt } = await queued(async (answer, port, cut) => {
+      held.resolve(await cut.holdBody(port, 201, await answer.bytes()))
+      return new Response(null)
+    }, ...args)
+    void done.then(() => held.reject(new Error("the create ended before its answer")))
+    const finish = await held.promise
+    finish()
+    interrupt()
+    const result = await done
+    const [id] = server.sandboxes.keys()
+    expect(`${result.stdout}${result.stderr}`.match(/sb_\w+/)?.[0]).toBe(id)
+    expect(deletes(server)).toHaveLength(id ? 0 : 1)
   })
-  void done.then(() => held.reject(new Error("the create ended before its answer")))
-  const finish = await held.promise
-  finish()
-  interrupt()
-  const result = await done
-  expect([...server.sandboxes.keys()].join()).toBe(result.stdout.trim())
-  expect(deletes(server)).toHaveLength(result.stdout ? 0 : 1)
-})
+}
 
 type Deliver = Parameters<typeof queued>[0]
 
