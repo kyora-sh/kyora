@@ -261,6 +261,7 @@ impl CallOptions {
             d.saturating_duration_since(Instant::now())
         })
     }
+    /// a result that is ready is never dropped for a cancel or the deadline: what it names needs its cleanup
     pub(crate) async fn guard<T>(
         &self,
         op: &'static str,
@@ -281,9 +282,9 @@ impl CallOptions {
         };
         tokio::select! {
             biased;
+            result = f => result,
             _ = self.cancel.cancelled() => Err(Error::cancelled()),
             _ = timer => Err(Error::timeout(op)),
-            result = f => result,
         }
     }
     pub(crate) async fn pause(&self, op: &'static str, d: Duration) -> Result<()> {
