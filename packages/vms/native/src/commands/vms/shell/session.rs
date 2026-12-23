@@ -68,7 +68,7 @@ pub async fn open(api: &Api, id: &str, options: &Options) -> Result<i32> {
         eprint!(
             "{}",
             line(
-                "shell needs a terminal: stdin and stdout aren't one (for a command, use kyora vms exec)",
+                "shell needs a terminal: stdin and stdout aren't one (for a command, use kyora vm exec)",
             )
         );
         return Ok(FAILED);

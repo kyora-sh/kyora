@@ -38,7 +38,7 @@ describe("a shallow checkout as the source", () => {
   })
 })
 
-describe("kyora vms run --git", () => {
+describe("kyora vm run --git", () => {
   test("the sandbox's git sees what git sees here: status, staged changes, diff against HEAD", async () => {
     const repo = await makeHistoryRepo(root)
     const here = run(["sh", "-c", VIEW], repo)
@@ -257,7 +257,7 @@ describe("kyora vms run --git", () => {
   })
 })
 
-describe("kyora vms push --git", () => {
+describe("kyora vm push --git", () => {
   test("sets up .git where it pushed to, and a second push replaces it", async () => {
     const repo = await makeHistoryRepo(root)
     const id = (await cli(["create"], { cwd: root, env: env() })).stdout.trim()

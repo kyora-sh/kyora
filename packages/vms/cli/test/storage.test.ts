@@ -74,7 +74,7 @@ async function big() {
   await truncate(join(root, "big"), size)
 }
 
-describe("kyora vms storage", () => {
+describe("kyora vm storage", () => {
   test("put: one PUT for a small file, parts for one over the single-PUT size", async () => {
     await write(root, "small", "hello")
     expect(await storage("put", "assets", "dir/a b.txt", "small")).toMatchObject({ key: "dir/a b.txt", size: 5 })

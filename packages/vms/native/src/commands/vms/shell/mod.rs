@@ -48,7 +48,7 @@ pub async fn shell(ctx: &Ctx) -> Result<i32> {
         .map(|given| given.filter(|text| !text.is_empty()))
     else {
         return Err(usage(
-            "usage: kyora vms shell <id> [--name NAME] [--view] [-- cmd…], or shell <id> --list | --kill NAME",
+            "usage: kyora vm shell <id> [--name NAME] [--view] [-- cmd…], or shell <id> --list | --kill NAME",
         ));
     };
     let session = values.text("name").unwrap_or("main");
@@ -90,7 +90,7 @@ pub async fn shell(ctx: &Ctx) -> Result<i32> {
     }
     if ctx.tail.as_ref().is_some_and(Vec::is_empty) {
         return Err(usage(
-            "nothing after --; give the command to run, e.g. kyora vms shell <id> -- claude",
+            "nothing after --; give the command to run, e.g. kyora vm shell <id> -- claude",
         ));
     }
     let env = parse_env(values)?;
@@ -139,7 +139,7 @@ async fn list_sessions(api: &Api, id: &str, as_json: bool) -> Result<i32> {
     }
     if sessions.is_empty() {
         println(format_args!(
-            "no terminal sessions in {id}; kyora vms shell {id} starts one"
+            "no terminal sessions in {id}; kyora vm shell {id} starts one"
         ));
         return Ok(0);
     }
@@ -240,13 +240,13 @@ async fn pick(mut sandboxes: Vec<Value>, input: Option<&str>) -> Result<Value> {
     match sandboxes.len() {
         0 => {
             return Err(Error::failed(
-                "no sandboxes running; start one with kyora vms new",
+                "no sandboxes running; start one with kyora vm new",
             ));
         }
         1 => return Ok(sandboxes.remove(0)),
         _ if !terminal::is_terminal() => {
             return Err(Error::failed(
-                "several sandboxes running; give a name from kyora vms ls",
+                "several sandboxes running; give a name from kyora vm ls",
             ));
         }
         _ => {}
@@ -279,7 +279,7 @@ pub async fn new(ctx: &Ctx) -> Result<i32> {
     let values = &ctx.values;
     let [name, extra] = ctx.positionals();
     if extra.is_some() || (name.is_some() && values.has("name")) || ctx.json {
-        return Err(usage("usage: kyora vms new [name] [options] [-- cmd…]"));
+        return Err(usage("usage: kyora vm new [name] [options] [-- cmd…]"));
     }
     if ctx.tail.as_ref().is_some_and(Vec::is_empty) {
         return Err(usage("nothing after --; give a command"));

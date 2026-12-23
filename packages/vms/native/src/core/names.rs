@@ -113,7 +113,7 @@ pub fn resolve_listed<'a>(sandboxes: &'a [Value], input: &str) -> Result<&'a Val
         .collect();
     match candidates[..] {
         [] => Err(Error::failed(format!(
-            "no sandbox named {input}; run kyora vms ls"
+            "no sandbox named {input}; run kyora vm ls"
         ))),
         [only] => Ok(only),
         _ => {

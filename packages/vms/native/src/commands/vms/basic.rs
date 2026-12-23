@@ -25,12 +25,12 @@ fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value[name].as_str().filter(|text| !text.is_empty())
 }
 
-/// Prints only the id on stdout, so `id=$(kyora vms create)` works. A Ctrl-C while in line takes the create out of it, and a sandbox
+/// Prints only the id on stdout, so `id=$(kyora vm create)` works. A Ctrl-C while in line takes the create out of it, and a sandbox
 /// that arrives after one is destroyed rather than printed.
 pub async fn create(ctx: &Ctx) -> Result<i32> {
     let [name, extra] = ctx.positionals();
     if extra.is_some() || (name.is_some() && ctx.values.text("name").is_some()) {
-        return Err(usage("usage: kyora vms create [name] [options]"));
+        return Err(usage("usage: kyora vm create [name] [options]"));
     }
     let name = name.map(valid_name).transpose()?;
     let wait = wait_seconds(&ctx.values)?;
@@ -110,7 +110,7 @@ async fn open_desktop(api: &Api, mut sandbox: Value, as_json: bool) -> Result<i3
             } else {
                 None
             };
-            note(gone.unwrap_or_else(|| format!("{id} is running, its desktop is not open: try kyora vms desktop {id}, or end it with kyora vms rm {id}")));
+            note(gone.unwrap_or_else(|| format!("{id} is running, its desktop is not open: try kyora vm desktop {id}, or end it with kyora vm rm {id}")));
             interrupt.code().ok_or(error)
         }
     }
@@ -152,9 +152,9 @@ pub async fn ls(ctx: &Ctx) -> Result<i32> {
     list(&ctx.api, &sandboxes, ctx.json).await;
     if ctx.bare && !ctx.json {
         println(if sandboxes.is_empty() {
-            "start a fresh VM: kyora vms new [name] · detach with ~. after Enter"
+            "start a fresh VM: kyora vm new [name] · detach with ~. after Enter"
         } else {
-            "back in: kyora vms attach <name> · fresh VM: kyora vms new"
+            "back in: kyora vm attach <name> · fresh VM: kyora vm new"
         });
     }
     Ok(0)
@@ -240,9 +240,7 @@ async fn shells(api: &Api, id: &str) -> String {
 pub async fn rm(ctx: &Ctx) -> Result<i32> {
     let all = ctx.values.has("all");
     if all != ctx.positionals.is_empty() {
-        return Err(usage(
-            "usage: kyora vms rm <name|id>… or kyora vms rm --all",
-        ));
+        return Err(usage("usage: kyora vm rm <name|id>… or kyora vm rm --all"));
     }
     // what is removed, with the name it is reported under
     let mut targets: Vec<(String, String)> = Vec::new();
@@ -309,7 +307,7 @@ pub async fn rm(ctx: &Ctx) -> Result<i32> {
 
 pub async fn rename(ctx: &Ctx) -> Result<i32> {
     let [Some(input), Some(name), None] = ctx.positionals() else {
-        return Err(usage("usage: kyora vms rename <x> <name>"));
+        return Err(usage("usage: kyora vm rename <x> <name>"));
     };
     let change = json!({ "name": valid_name(name)? });
     let sandbox = ctx
@@ -330,7 +328,7 @@ pub async fn rename(ctx: &Ctx) -> Result<i32> {
 
 pub async fn ttl(ctx: &Ctx) -> Result<i32> {
     let [Some(input), Some(ttl), None] = ctx.positionals() else {
-        return Err(usage("usage: kyora vms ttl <x> <duration>"));
+        return Err(usage("usage: kyora vm ttl <x> <duration>"));
     };
     let change =
         json!({ "ttlSeconds": if ttl == "none" { 0 } else { parse_seconds(ttl, "duration")? } });
@@ -355,7 +353,7 @@ pub async fn ttl(ctx: &Ctx) -> Result<i32> {
 pub async fn resize(ctx: &Ctx) -> Result<i32> {
     let disk = ctx.values.text("disk").filter(|disk| !disk.is_empty());
     let ([Some(input), None], Some(disk)) = (ctx.positionals(), disk) else {
-        return Err(usage("usage: kyora vms resize <id> --disk <size>"));
+        return Err(usage("usage: kyora vm resize <id> --disk <size>"));
     };
     let sandbox = ctx.api.resize(input, disk_gb(disk)?).await?;
     if ctx.json {
@@ -438,7 +436,7 @@ pub async fn health(ctx: &Ctx) -> Result<i32> {
     let source = config.key_source.as_deref().unwrap_or_default();
     if config.key.is_none() {
         println(if cloud {
-            "token: not logged in (`kyora vms login`)"
+            "token: not logged in (`kyora vm login`)"
         } else {
             "key: not set (KYORA_VMS_KEY or ~/.config/kyora-vms/env)"
         });
@@ -486,7 +484,7 @@ pub async fn nodes(ctx: &Ctx) -> Result<i32> {
     }
     if ctx.api.kind().await? != Kind::Platform {
         return Err(Error::failed(format!(
-            "{} does not support nodes. Run `kyora vms health` to check capacity",
+            "{} does not support nodes. Run `kyora vm health` to check capacity",
             ctx.api.url
         )));
     }
@@ -506,7 +504,7 @@ pub async fn nodes(ctx: &Ctx) -> Result<i32> {
     }
     if machines.is_empty() {
         println(
-            "no machines listed: only admins see machines; `kyora vms regions` shows the room in each region",
+            "no machines listed: only admins see machines; `kyora vm regions` shows the room in each region",
         );
         return Ok(0);
     }
@@ -589,7 +587,7 @@ pub async fn regions(ctx: &Ctx) -> Result<i32> {
         }
         _ => {
             return Err(usage(
-                "usage: kyora vms regions, or kyora vms regions default <id>|global",
+                "usage: kyora vm regions, or kyora vm regions default <id>|global",
             ));
         }
     };
@@ -659,7 +657,7 @@ pub async fn regions(ctx: &Ctx) -> Result<i32> {
     if you["by"] == "your default" {
         let region = you["region"].as_str().unwrap_or_default();
         println(format_args!(
-            "creates go to {region} and only there: your default (`kyora vms regions default global` to undo; --region global for one create)."
+            "creates go to {region} and only there: your default (`kyora vm regions default global` to undo; --region global for one create)."
         ));
     } else {
         println("regions are selected automatically. --region <id> keeps a create in one region.");

@@ -398,7 +398,7 @@ test("create --open --json, Ctrl-C while the desktop is asked for: the sandbox i
   const result = await running.done
   expect(result.code).toBe(130)
   expect(JSON.parse(result.stdout)).toEqual(created)
-  expect(result.stderr).toContain(`kyora vms rm ${id}`)
+  expect(result.stderr).toContain(`kyora vm rm ${id}`)
   expect(calls.some((call) => call.method === "DELETE")).toBe(false)
 })
 
@@ -421,7 +421,7 @@ test("create --open on a sandbox without a desktop fails once, and names it by i
   expect(result.code).not.toBe(0)
   expect(result.stdout.trim()).toBe(id)
   expect(result.stderr).toContain("--image desktop")
-  expect(result.stderr).toContain(`try kyora vms desktop ${id}, or end it with kyora vms rm ${id}`)
+  expect(result.stderr).toContain(`try kyora vm desktop ${id}, or end it with kyora vm rm ${id}`)
   expect(result.stderr).not.toContain("rm --all")
   expect(desktopCalls()).toHaveLength(1)
   expect(calls.some((call) => call.method === "DELETE")).toBe(false)

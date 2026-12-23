@@ -99,7 +99,7 @@ impl Store {
             Ok(_) => Ok(Map::new()),
             Err(_) => {
                 note(format_args!(
-                    "ignoring {self}: it is not valid JSON (`kyora vms login` writes a fresh one)"
+                    "ignoring {self}: it is not valid JSON (`kyora vm login` writes a fresh one)"
                 ));
                 Ok(Map::new())
             }

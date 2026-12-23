@@ -132,7 +132,7 @@ fn arguments(name: &str, args: &[&str]) -> Result<Action> {
         ("scroll", _) => return Err(miscounted(name, "2 or 4 arguments", args)),
         ("type", []) => {
             return Err(usage(
-                "type needs the text to type, e.g. kyora vms computer <id> type \"hello world\"",
+                "type needs the text to type, e.g. kyora vm computer <id> type \"hello world\"",
             ));
         }
         ("key", []) => {
@@ -293,7 +293,7 @@ async fn act(ctx: &Ctx, label: String, id: &str, action: Action, png: bool) -> R
 pub async fn screenshot(ctx: &Ctx) -> Result<i32> {
     let [id, extra] = ctx.positionals().map(super::filled);
     let id = id.filter(|_| extra.is_none()).ok_or_else(|| {
-        usage("usage: kyora vms screenshot <id> [-o file.png] [--region x,y,w,h] [--scale F]")
+        usage("usage: kyora vm screenshot <id> [-o file.png] [--region x,y,w,h] [--scale F]")
     })?;
     let out = out(ctx, "screenshot")?;
     let id = resolve_target(&ctx.api, id).await?;
@@ -365,7 +365,7 @@ pub async fn computer(ctx: &Ctx) -> Result<i32> {
         .collect();
     let [Some(id), Some(name)] = ctx.positionals().map(super::filled) else {
         return Err(usage(
-            "usage: kyora vms computer <id> <action> [args…], e.g. computer <id> left_click 640 400",
+            "usage: kyora vm computer <id> <action> [args…], e.g. computer <id> left_click 640 400",
         ));
     };
     let out = out(ctx, "computer")?;

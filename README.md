@@ -11,7 +11,15 @@ The kyora CLI runs commands in disposable VMs and lets you reconnect to interact
 
 ## First sandbox
 
-On macOS or Linux:
+Install it with npm, Bun or pnpm:
+
+```sh
+npm i -g kyora
+bun add -g kyora
+pnpm add -g kyora
+```
+
+Or with a script, on macOS and Linux:
 
 ```sh
 curl -fsSL https://kyora.sh/install.sh | sh
@@ -23,37 +31,29 @@ In PowerShell on Windows (x64 or ARM64):
 irm https://kyora.sh/install.ps1 | iex
 ```
 
-Both check the download against the release's checksums and put `kyora` in `~/.local/bin`. Set `KYORA_VERSION` to install one version. `kyora update` installs the newest.
-
-npm has the same program:
-
-```sh
-npm install -g kyora  # or pnpm add -g kyora, bun add -g kyora
-```
-
-You can also run `npx kyora`, `bunx kyora` or `deno run -A --no-config npm:kyora`. On Windows, npm's `kyora` works in Git Bash only, and not at all when Bun installed it: use the script for PowerShell and cmd.
+On Windows, use `install.ps1`: npm's and pnpm's `kyora` need Git Bash, and Bun's does not start.
 
 Run this from a directory you want to upload. Approve the login code in your browser.
 
 ```sh
 kyora login
-kyora vms run -- pwd
+kyora vm run -- pwd
 ```
 
-`kyora vms run` uploads the current directory to a fresh VM, streams the command's output, then destroys the VM. Here, `pwd` prints `/work`.
+`kyora vm run` uploads the current directory to a fresh VM, streams the command's output, then destroys the VM. Here, `pwd` prints `/work`.
 
 ## Work in a named VM
 
 | Command | Action |
 | --- | --- |
-| `kyora vms new dev` | Start a VM named `dev` and enter its shell. Press Enter, then `~.` to detach. |
-| `kyora vms ls` | List your VMs. |
-| `kyora vms push dev` | Upload the current directory to `/work`. |
-| `kyora vms exec dev -- find .` | List the files and directories under `/work`. |
-| `kyora vms attach dev` | Reconnect to the same shell. |
-| `kyora vms rm dev` | Destroy the VM. |
+| `kyora vm new dev` | Start a VM named `dev` and enter its shell. Press Enter, then `~.` to detach. |
+| `kyora vm ls` | List your VMs. |
+| `kyora vm push dev` | Upload the current directory to `/work`. |
+| `kyora vm exec dev -- find .` | List the files and directories under `/work`. |
+| `kyora vm attach dev` | Reconnect to the same shell. |
+| `kyora vm rm dev` | Destroy the VM. |
 
-For the full command list, see `kyora --help`, `kyora vms --help` or the [docs](https://docs.kyora.sh).
+`kyora update` installs the newest version, or prints the command that does. For the full command list, see `kyora --help`, `kyora vm --help` or the [docs](https://docs.kyora.sh).
 
 ## Pages and MCP
 

@@ -165,7 +165,7 @@ async fn wait_for_approval(api: &Api, start: &Device) -> Result<Approved> {
     let expires = Instant::now() + Duration::from_secs_f64(start.expires_in);
     let expired = |why: &str| {
         Error::failed(format!(
-            "the code {} ran out before it was approved{why}; run `kyora vms login` again",
+            "the code {} ran out before it was approved{why}; run `kyora vm login` again",
             start.user_code
         ))
     };
@@ -208,7 +208,7 @@ pub async fn login(ctx: &Ctx) -> Result<i32> {
     let api = Api::with(&url, None);
     if api.kind().await? != Kind::Platform {
         return Err(Error::failed(format!(
-            "{url} requires an API key (KYORA_VMS_KEY). To sign in to kyora cloud: kyora vms login --url {DEFAULT_URL}"
+            "{url} requires an API key (KYORA_VMS_KEY). To sign in to kyora cloud: kyora vm login --url {DEFAULT_URL}"
         )));
     }
     let start = device_start(&api, org).await?;
@@ -344,7 +344,7 @@ pub async fn whoami(ctx: &Ctx) -> Result<i32> {
     let url = &ctx.config.url;
     if ctx.api.kind().await? != Kind::Platform {
         return Err(Error::failed(format!(
-            "{url} requires an API key. Run `kyora vms health` to check the key"
+            "{url} requires an API key. Run `kyora vm health` to check the key"
         )));
     }
     let mut me: Value = ctx
@@ -405,13 +405,13 @@ pub async fn org(ctx: &Ctx) -> Result<i32> {
         [Some("use"), Some(org), None] => {
             if !is_org(org) && !PERSONAL.contains(&org) {
                 return Err(usage(
-                    "org use takes an org's handle (kyora vms org ls), or personal",
+                    "org use takes an org's handle (kyora vm org ls), or personal",
                 ));
             }
             org_use(&ctx.config, org, ctx.json).await
         }
         _ => Err(usage(
-            "usage: kyora vms org ls, or kyora vms org use <org>|personal",
+            "usage: kyora vm org ls, or kyora vm org use <org>|personal",
         )),
     }
 }
@@ -519,7 +519,7 @@ async fn org_use(config: &Config, name: &str, as_json: bool) -> Result<i32> {
     if PERSONAL.contains(&name) {
         let Some(mut login) = stored.filter(|_| personal.is_some()) else {
             return Err(Error::failed(format!(
-                "there is no personal login for {url} here; run kyora vms login"
+                "there is no personal login for {url} here; run kyora vm login"
             )));
         };
         login.shift_remove("use");
@@ -543,7 +543,7 @@ async fn org_use(config: &Config, name: &str, as_json: bool) -> Result<i32> {
         None => {
             let Some(personal) = personal else {
                 return Err(Error::failed(format!(
-                    "no token for the org {handle} here; run kyora vms login --org {handle}"
+                    "no token for the org {handle} here; run kyora vm login --org {handle}"
                 )));
             };
             let entry = org_token(&Api::with(url, Some(&personal)), &handle).await?;
@@ -551,7 +551,7 @@ async fn org_use(config: &Config, name: &str, as_json: bool) -> Result<i32> {
             let latest = config.credentials.login(url)?;
             if latest.origin != found.origin || token(&latest.stored).as_ref() != Some(&personal) {
                 return Err(Error::failed(format!(
-                    "the login for {url} changed meanwhile; run kyora vms org use {handle} again"
+                    "the login for {url} changed meanwhile; run kyora vm org use {handle} again"
                 )));
             }
             stored = latest.stored;
@@ -598,8 +598,8 @@ async fn org_token(personal: &Api, handle: &str) -> Result<Login> {
         .body_json(json!({ "name": format!("kyora vms on {}", hostname()) }))
         .timeout(SHORT);
     let minted: Value = request.json().await.map_err(|error| match error.status() {
-        Some(404) => Error::failed(format!("you aren't in an org called {handle} (kyora vms org ls lists yours)")),
-        Some(401) => Error::failed(format!("the personal login for {} expired; run kyora vms login, or kyora vms login --org {handle}", personal.url)),
+        Some(404) => Error::failed(format!("you aren't in an org called {handle} (kyora vm org ls lists yours)")),
+        Some(401) => Error::failed(format!("the personal login for {} expired; run kyora vm login, or kyora vm login --org {handle}", personal.url)),
         _ => error,
     })?;
     let mut entry = Login::new();

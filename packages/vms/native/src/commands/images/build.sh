@@ -1,5 +1,5 @@
 #!/bin/bash
-# kyora vms image build, in the builder sandbox, as root
+# kyora vm image build, in the builder sandbox, as root
 set -euo pipefail
 B=@REMOTE_DIR@
 S=/mnt/scratch/kyora-image-build
