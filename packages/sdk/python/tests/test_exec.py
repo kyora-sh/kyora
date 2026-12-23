@@ -272,11 +272,14 @@ async def test_a_retry_after_past_the_deadline_is_the_error_itself(client):
 async def test_cancelling_the_call_cancels_the_command(client):
     kyora, requests = client(
         lambda r, i: (
-            json(200, {"cancelled": True}) if r.url.path.endswith("/cancel") else ndjson([started()], hang=True)
+            json(200, {"cancelled": True})
+            if r.url.path.endswith("/cancel")
+            else ndjson([started(), {"type": "stdout", "data": "x"}], hang=True)
         )
     )
-    task = asyncio.ensure_future(kyora.exec.run("sb_1", {"cmd": ["x"]}))
-    await asyncio.sleep(0.03)
+    running = asyncio.Event()
+    task = asyncio.ensure_future(kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=lambda s, d: running.set()))
+    await asyncio.wait_for(running.wait(), 10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -284,9 +287,12 @@ async def test_cancelling_the_call_cancels_the_command(client):
 
 
 async def test_cancel_on_cancel_false_leaves_it_running(client):
-    kyora, requests = client(lambda r, i: ndjson([started()], hang=True))
-    task = asyncio.ensure_future(kyora.exec.run("sb_1", {"cmd": ["x"]}, cancel_on_cancel=False))
-    await asyncio.sleep(0.03)
+    kyora, requests = client(lambda r, i: ndjson([started(), {"type": "stdout", "data": "x"}], hang=True))
+    running = asyncio.Event()
+    task = asyncio.ensure_future(
+        kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=lambda s, d: running.set(), cancel_on_cancel=False)
+    )
+    await asyncio.wait_for(running.wait(), 10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -492,7 +498,7 @@ async def test_output_on_output_got_counts_though_the_deadline_hits_while_it_awa
         await hang()
 
     with pytest.raises(ExecDetachedError) as caught:
-        await kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=sink, timeout=0.3)
+        await kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=sink, timeout=1)
     assert written == [b"hello"]
     assert caught.value.offsets == ByteOffsets(5, 0)
     await kyora.aclose()

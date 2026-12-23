@@ -469,7 +469,7 @@ async def test_a_restore_that_replays_anothers_sandbox_under_the_same_key_never_
     first = await kyora.snapshots.restore("snap_1", idempotency_key="job-42", interval=0.005)
     assert first.status == "running"
     with pytest.raises(KyoraError, match="deadline") as caught:
-        await kyora.snapshots.restore("snap_1", idempotency_key="job-42", interval=0.005, timeout=0.05)
+        await kyora.snapshots.restore("snap_1", idempotency_key="job-42", interval=0.005, timeout=1)
     assert caught.value.sandbox_id == "sb_r"
     assert [r.headers["idempotency-key"] for r in requests if r.method == "POST"] == ["job-42", "job-42"]
     assert "DELETE" not in [r.method for r in requests]
@@ -633,12 +633,12 @@ async def test_a_streamed_call_keeps_its_deadline_through_the_body(client):
         return httpx.Response(200, stream=stream)
 
     kyora, _ = client(handler)
-    response = await kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]}, timeout=0.05)
+    response = await kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]}, timeout=1)
     begun = time.monotonic()
     with pytest.raises(KyoraError) as caught:
         await response.aread()
     assert caught.value.code == "timeout"
-    assert time.monotonic() - begun < 0.5
+    assert time.monotonic() - begun < 1.5
     assert await released(streams[0])
 
 

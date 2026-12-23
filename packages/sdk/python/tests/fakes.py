@@ -194,7 +194,8 @@ class Fake(Answers):
         return await self.loop.create_server(lambda: Connection(self), sock=self.socket)
 
     async def stop(self) -> None:
-        (await self.serving if isinstance(self.serving, asyncio.Task) else self.serving.result()).close()
+        serving = self.serving if isinstance(self.serving, asyncio.Task) else asyncio.wrap_future(self.serving)
+        (await serving).close()
         for writer in self.connections.values():
             writer.transport.abort()
         if self.connections:

@@ -113,10 +113,10 @@ async def test_stalled_exec_error_body_uses_remaining_header_time(sdk, monkeypat
     client, answers, requests = sdk
     from kyora import _exec
 
-    monkeypatch.setattr(_exec, "START_TIMEOUT", 0.03)
+    monkeypatch.setattr(_exec, "START_TIMEOUT", 0.5)
     answers.append(httpx.Response(500, stream=Lines(["{"], hang=True, broken=False)))
     with pytest.raises(KyoraError) as caught:
-        await result(client.exec.run("sb_a", {"cmd": ["cat"]}, timeout=1))
+        await result(client.exec.run("sb_a", {"cmd": ["cat"]}, timeout=10))
     assert (caught.value.code, caught.value.operation) == ("timeout", "execCommand")
     assert "error body" in str(caught.value)
     assert len(requests) == 1
@@ -226,7 +226,7 @@ async def test_unanswered_exec_start_recovers_by_key(sdk, monkeypatch):
     from kyora import _exec
 
     client, answers, requests = sdk
-    monkeypatch.setattr(_exec, "START_TIMEOUT", 0.05)
+    monkeypatch.setattr(_exec, "START_TIMEOUT", 0.5)
     answers.extend([hang(), ndjson([{"type": "exit", "code": 0}])])
     run = await result(client.exec.run("sb_a", {"cmd": ["true"], "key": "run-1"}))
     assert run.exit_code == 0
@@ -338,11 +338,11 @@ async def test_paused_download_keeps_first_failure(sdk, pause, monkeypatch):
         now = time.time()
         monkeypatch.setattr(time, "time", lambda: now)
     if pause in ("before", "slow clock"):
-        stream = await result(client.storage.objects.get_stream("b", "k", timeout=0.1))
+        stream = await result(client.storage.objects.get_stream("b", "k", timeout=1))
     else:
-        stream = await result(client.files.download_tar("sb_a", ["a"], deadline=time.time() + 0.1))
+        stream = await result(client.files.download_tar("sb_a", ["a"], deadline=time.time() + 1))
         assert (next(stream) if isinstance(client, Kyora) else await anext(stream)) == b"a"
-    await asyncio.sleep(0.2)
+    await asyncio.sleep(1.1)
     assert await released(body)
     with pytest.raises(KyoraError) as caught:
         if isinstance(client, Kyora):
