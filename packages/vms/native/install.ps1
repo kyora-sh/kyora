@@ -63,11 +63,18 @@
     if ($LASTEXITCODE -ne 0) { throw "kyora: kyora $version does not run on this machine; nothing was installed" }
     # Windows renames a running program but does not overwrite or delete it: that one goes with a later install
     $old = Join-Path $dir ".kyora-update-old-$PID.exe"
-    if (Test-Path $program) { Move-Item $program $old }
-    try { Move-Item $fresh $program }
-    catch {
-      if (Test-Path $old) { Move-Item $old $program }
-      throw
+    # a virus scanner may hold a new program for a moment; the old one is back between two tries
+    for ($try = 1; ; $try++) {
+      try {
+        if (Test-Path $program) { Move-Item $program $old }
+        Move-Item $fresh $program
+        break
+      }
+      catch {
+        if ((Test-Path $old) -and -not (Test-Path $program)) { Move-Item $old $program }
+        if ($try -eq 50) { throw }
+        Start-Sleep -Milliseconds 100
+      }
     }
     Remove-Item (Join-Path $dir ".kyora-update-old*.exe") -ErrorAction SilentlyContinue
   }
