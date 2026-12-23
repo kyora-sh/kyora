@@ -22,6 +22,10 @@ use tokio_util::sync::CancellationToken;
 const ATTEMPTS: u32 = 3;
 /// a download that keeps failing says so this often
 const STILL_FAILING: Duration = Duration::from_secs(30);
+/// what is read after an archive's end at most: its padding, 10 KiB from most tars, up to the end of the body
+const PADDING_MAX: u64 = 1024 * 1024;
+/// and how long that may take: every file is there by then
+const PADDING_WAIT: Duration = Duration::from_secs(5);
 /// a download answered `do_reset` is asked again this often and for this long
 const RESET_TRIES: u32 = 4;
 const RESET_DEADLINE: Duration = Duration::from_secs(15);
@@ -141,7 +145,8 @@ struct Unpacked {
     result: Result<Extracted, Failure>,
 }
 
-/// Unpacks a body on a blocking thread. When `give_up` resolves, `stop` ends the body, and this waits for the thread, so that
+/// Unpacks a body on a blocking thread and reads it to its end, past the padding of its archive, so that all of it is counted
+/// and its connection can serve again. When `give_up` resolves, `stop` ends the body, and this waits for the thread, so that
 /// nothing is still being written afterwards.
 async fn unpack(
     body: ByteStream,
@@ -160,11 +165,21 @@ async fn unpack(
     let to = to.to_owned();
     let _dropped = EndOnDrop(stop.clone());
     let mut gave_up = false;
-    let ended = stop.clone();
+    let (ended, enough, broke) = (stop.clone(), stop.clone(), failure.clone());
     let mut work = tokio::task::spawn_blocking(move || {
         let archive =
             Decompressor::new(body).map_err(|error| Failure::Archive(TarError::Read(error)))?;
-        extract(Stoppable(archive, ended), &to, &mut rename, check.as_ref())
+        let mut archive = Stoppable(archive, ended);
+        let extracted = extract(&mut archive, &to, &mut rename, check.as_ref())?;
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(PADDING_WAIT).await;
+            enough.cancel();
+        });
+        // every file is there by now, so a body that breaks off in its padding is a whole one
+        let _ = io::copy(&mut archive.take(PADDING_MAX), &mut io::sink());
+        late.abort();
+        lock(&broke).take();
+        Ok(extracted)
     });
     let result = tokio::select! {
         biased;
@@ -563,6 +578,50 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_body_is_read_past_the_end_of_its_archive() {
+        let mut archive = Vec::new();
+        let header = tar::Header {
+            name: "a",
+            kind: tar::Kind::File,
+            link: "",
+            mode: 0o644,
+            size: 0,
+            mtime: 0,
+        };
+        tar::write_header(&mut archive, &header).unwrap();
+        tar::write_end(&mut archive).unwrap();
+        let whole = archive.len() as u64;
+        let padding = archive.split_off(archive.len() - 512);
+        let zeros = || Ok(vec![0; 4096].into());
+        let broken = || Err(kyora::Error::other("reset"));
+        let unpacked = async |rest: ByteStream| {
+            let first = futures::stream::iter([Ok(archive.clone().into())]);
+            let dir = tempfile::tempdir().unwrap();
+            let stop = kyora::CancellationToken::new();
+            let name = |name: &str| name.to_owned();
+            let never = std::future::pending();
+            let ended = stop.clone();
+            let body = first.chain(rest);
+            let body = Box::pin(body.take_until(async move { ended.cancelled().await }));
+            let done = unpack(body, dir.path(), name, None, &stop, never);
+            let done = done.await.unwrap();
+            assert_eq!(done.result.ok().unwrap().written, ["a"]);
+            assert!(done.failure.is_none());
+            done.received
+        };
+        let late = futures::stream::iter([Ok(padding.into())]);
+        assert_eq!(unpacked(Box::pin(late)).await, whole);
+        let cut = futures::stream::iter([broken()]);
+        assert_eq!(unpacked(Box::pin(cut)).await, whole - 512);
+        let endless = futures::stream::repeat_with(zeros);
+        let most = whole + PADDING_MAX + 256 * 1024;
+        assert!(unpacked(Box::pin(endless)).await <= most);
+        let silent = futures::stream::pending();
+        let done = tokio::time::timeout(PADDING_WAIT * 4, unpacked(Box::pin(silent)));
+        assert_eq!(done.await.unwrap(), whole - 512);
     }
 
     #[test]

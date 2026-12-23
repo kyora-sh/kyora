@@ -163,6 +163,64 @@ class FailureTest {
         assertEquals(2, requests.size());
     }
 
+    private static final String CLOUD_PING = "{\"type\":\"ping\",\"from\":\"cloud\"}\n";
+    private static final String HELD = "{\"type\":\"started\"}\n" + CLOUD_PING + "{\"type\":\"stdout\",\"data\":\"hi\"}\n";
+
+    /** an answer of `first`, and of `rest` once the caller is back */
+    private static Reply afterwards(String first, CountDownLatch back, String rest) {
+        return exchange -> {
+            open(200, first).to(exchange);
+            pause(back, 20_000);
+            pause(new CountDownLatch(1), 100);
+            exchange.getResponseBody().write(rest.getBytes(StandardCharsets.UTF_8));
+            exchange.getResponseBody().flush();
+        };
+    }
+
+    private static void pause(CountDownLatch until, long ms) {
+        try {
+            until.await(ms, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException stopped) {
+            throw new IllegalStateException(stopped);
+        }
+    }
+
+    /** holds each output for longer than the idle time */
+    private static ExecOptions slow(CountDownLatch back) {
+        return ExecOptions.builder().idle(Duration.ofSeconds(1)).onOutput(output -> {
+            pause(new CountDownLatch(1), 1_500);
+            back.countDown();
+        }).build();
+    }
+
+    @Test
+    void theTimeOnOutputTakesIsNotSilence() {
+        CountDownLatch back = new CountDownLatch(1);
+        replies.add(afterwards(HELD, back, "{\"type\":\"exit\",\"code\":0}\n"));
+        assertTrue(client().exec().run("sb_a", COMMAND, slow(back)).succeeded());
+    }
+
+    @Test
+    void aMachineThatIsSilentAfterASlowOnOutputStillEndsTheStream() {
+        CountDownLatch back = new CountDownLatch(1);
+        replies.add(afterwards(HELD, back, CLOUD_PING));
+        long began = System.nanoTime();
+        assertEquals("stream_lost", assertThrows(ExecDetachedException.class, () -> client().exec().run("sb_a", COMMAND, slow(back))).code());
+        assertTrue(System.nanoTime() - began > TimeUnit.MILLISECONDS.toNanos(1_500 + 500));
+    }
+
+    @Test
+    void aStreamThatIsReadLateWasNotSilentUntilThen() {
+        CountDownLatch back = new CountDownLatch(1);
+        replies.add(afterwards("", back, "{\"type\":\"exit\",\"code\":0}\n"));
+        try (ExecStream stream = client().exec().attachStream("sb_a", "ex_a", ByteOffsets.START, slow(back))) {
+            pause(new CountDownLatch(1), 1_500);
+            back.countDown();
+            assertTrue(stream.result().succeeded());
+        }
+        assertEquals(1, requests.size());
+    }
+
     /** an answer whose connection closes before its body is whole */
     private static Reply cut(int status) {
         return exchange -> {

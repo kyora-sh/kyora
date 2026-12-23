@@ -38,6 +38,7 @@ timeoutPolicy:
 protocol:
   envToken: "Optional case string supplied to the adapter process as KYORA_TOKEN."
   failOutput: "Optional call boolean. Record the first output event then raise a callback error."
+  outputDelayMs: "Optional call integer. Record each output event, then hold its callback this long."
   tar: "Expected file contents by path, as text or {text, mode} for an explicit file mode."
   stdoutBytes: "Case shorthand for stdout frames of x bytes, split every 32768 bytes."
 
@@ -193,7 +194,7 @@ rules:
   R22: A caller header alone never makes a non-keyed POST repeatable. Retry interrupted buffered reads like network failures.
   R23: Report replay once after a successful create. Parse true or false without regard to case, otherwise report null. Never report replay for errors.
   R24: Recover an untouched exec by key on ambiguous failures including repeated ambiguous answers, an unanswered start at its headers limit and HTTP 500/502/504. Retry exec_key_unknown during recovery. Explicit retryable false stops recovery.
-  R25: Treat EOF before exit, detached and armed idle expiry as breaks. Reset the recovery window on progress. During recovery by id or key, a cut or stalled HTTP error body costs one attempt. Retry within the window, then report stream_lost on exhaustion. Preserve Retry-After errors beyond it. Every final SDK error for a started command, and one that ends recovery (window, deadline or retry cap) while the start is still unclear, retains its usual catchable type and carries execId, key and offsets, using null for an unknown id or key.
+  R25: Treat EOF before exit, detached and armed idle expiry as breaks. Time the caller spends on output is not idle. Reset the recovery window on progress. During recovery by id or key, a cut or stalled HTTP error body costs one attempt. Retry within the window, then report stream_lost on exhaustion. Preserve Retry-After errors beyond it. Every final SDK error for a started command, and one that ends recovery (window, deadline or retry cap) while the start is still unclear, retains its usual catchable type and carries execId, key and offsets, using null for an unknown id or key.
   R26: Decode text output as UTF-8 and b64 as bytes. Capture at most 16 MiB per stream by default. Callback errors end the call.
   R27: Normalize file separators, strip leading slashes and dot segments, reject parent segments and empty names. Pack parent directories as 0755 and files as 0644 by default with uid and gid 1000.
   R28: Retry broken buffered archives. Read the first regular file or fail with not_found.

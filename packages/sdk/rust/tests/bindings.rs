@@ -64,6 +64,11 @@ fn scripted(answers: Vec<Answered>, limits: Limits) -> (Client, Sent) {
             }
         })
     });
+    (hosted(fetch, limits), sent)
+}
+
+/// a client that sends its requests through `fetch`
+fn hosted(fetch: Fetch, limits: Limits) -> Client {
     let config = ClientOptions {
         base_url: "http://example.test".into(),
         token: Some(TOKEN.into()),
@@ -77,7 +82,7 @@ fn scripted(answers: Vec<Answered>, limits: Limits) -> (Client, Sent) {
         },
         ..Default::default()
     };
-    (Client::with_setup(config, setup).unwrap(), sent)
+    Client::with_setup(config, setup).unwrap()
 }
 
 fn client(answers: Vec<Answered>) -> (Client, Sent) {
@@ -587,6 +592,58 @@ async fn a_body_that_is_always_ready_ends_at_a_cancel_and_at_the_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn many_uploads_that_start_as_they_are_cancelled_are_all_aborted() {
+    const UPLOADS: usize = 100;
+    let cancel = CancellationToken::new();
+    let deleted = Arc::new(Mutex::new(0));
+    let (answers, seen) = (cancel.clone(), deleted.clone());
+    let fetch: Fetch = Arc::new(move |request: reqwest::Request| {
+        let (answers, seen) = (answers.clone(), seen.clone());
+        Box::pin(async move {
+            if request.method() == "DELETE" {
+                *seen.lock().unwrap() += 1;
+                return json_answer(200, json!({}));
+            }
+            let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART,"maxParts":9});
+            let start = start.to_string().into_bytes();
+            let chunks: Vec<_> = start.chunks(20).map(|c| Ok(c.to_vec().into())).collect();
+            let body = async move { answers.cancelled().await }
+                .into_stream()
+                .flat_map(move |()| stream::iter(chunks.clone()));
+            Ok(Fetched {
+                status: 200,
+                headers: Default::default(),
+                body: body.boxed(),
+            })
+        })
+    });
+    let limits = Limits {
+        single_upload: PART,
+        ..Default::default()
+    };
+    let kyora = hosted(fetch, limits);
+    let files = kyora.files();
+    let uploads = (0..UPLOADS).map(|_| {
+        let options = UploadOptions {
+            call: CallOptions {
+                cancel: cancel.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        files.upload_tar("s", vec![0; PART + 1], options)
+    });
+    let (ended, ()) = tokio::join!(futures::future::join_all(uploads), async {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        cancel.cancel();
+    });
+    for upload in ended {
+        assert_eq!(upload.unwrap_err().code, "cancelled");
+    }
+    assert_eq!(*deleted.lock().unwrap(), UPLOADS);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_cancel_ends_a_call_whose_caller_never_answers() {
     let silent = Fetched {
         status: 200,
@@ -952,6 +1009,34 @@ async fn output_that_is_there_comes_in_one_batch_and_waits_for_nothing_else() {
     let expected = [&[&b"a"[..], b"b"][..], &[b"c", b"d"], &[b"e"], &[b"f"]];
     assert_eq!(*log.lock().unwrap(), expected);
     assert_eq!(result.unwrap().stdout, b"acdef");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_a_host_holds_a_batch_is_not_silence() {
+    let ping = b"{\"type\":\"ping\",\"from\":\"cloud\"}\n".to_vec();
+    let batch = [
+        started(),
+        ping,
+        output("stdout", "a"),
+        output("stdout", "b"),
+    ];
+    let frames = vec![Ok(batch.concat()), Ok(exited())];
+    let (kyora, sent) = client(vec![answer(200, frames)]);
+    let output = Output {
+        write: Box::new(|batch| {
+            Box::pin(async move {
+                while batch.next().is_some() {}
+                // far longer than an exec may be silent
+                tokio::time::sleep(Duration::from_secs(180)).await;
+                Ok(())
+            })
+        }),
+        queued: false,
+    };
+    let bindings = kyora.bindings();
+    let result = bindings.exec("s", run("{}"), Default::default(), Some(output));
+    assert_eq!(result.await.unwrap().stdout, b"ab");
+    assert_eq!(sent.lock().unwrap().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

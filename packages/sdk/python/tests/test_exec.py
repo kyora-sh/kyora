@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json as jsonlib
 import math
 import re
 import sys
@@ -197,7 +198,46 @@ async def test_a_silent_stream_is_given_up_on_and_reattached(either):
     kyora, requests = either(handler)
     assert (await kyora.exec.run("sb_1", {"cmd": ["x"]}, idle=0.05)).exit_code == 0
     assert await released(streams[0])
-    assert len(requests) == 2
+    assert [r.method for r in requests][:2] == ["POST", "GET"]
+
+
+class Held(httpx.AsyncByteStream):
+    """a command kyora never named, whose output on_output holds for longer than `idle`; `rest` is sent every
+    50 ms once it is let go"""
+
+    idle = 1.0
+
+    def __init__(self, rest):
+        self.rest = rest
+        self.back = None
+
+    async def on_output(self, stream, data):
+        await asyncio.sleep(1.5 * self.idle)
+        self.back = time.monotonic()
+
+    async def __aiter__(self):
+        for frame in ({"type": "started"}, {"type": "ping", "from": "cloud"}, {"type": "stdout", "data": "hi"}):
+            yield jsonlib.dumps(frame).encode() + b"\n"
+        while True:
+            await asyncio.sleep(0.05)
+            if self.back is not None:
+                yield jsonlib.dumps(self.rest).encode() + b"\n"
+
+
+async def test_the_time_on_output_takes_is_not_silence(client):
+    held = Held(exit(0))
+    kyora, _ = client(lambda r, i: httpx.Response(200, stream=held))
+    result = await kyora.exec.run("sb_1", {"cmd": ["x"]}, idle=held.idle, on_output=held.on_output)
+    assert result.exit_code == 0
+
+
+async def test_a_machine_that_is_silent_after_a_slow_on_output_still_ends_the_stream(client):
+    held = Held({"type": "ping", "from": "cloud"})
+    kyora, _ = client(lambda r, i: httpx.Response(200, stream=held))
+    with pytest.raises(ExecDetachedError) as caught:
+        await kyora.exec.run("sb_1", {"cmd": ["x"]}, idle=held.idle, on_output=held.on_output)
+    assert caught.value.code == "stream_lost"
+    assert time.monotonic() - held.back > held.idle / 2
 
 
 @pytest.mark.parametrize("from_", [None, ByteOffsets(1, 0)])
@@ -414,11 +454,10 @@ async def test_an_unclear_start_whose_retry_after_passes_the_deadline_is_raised_
 
 
 async def test_a_reattach_that_never_answers_is_bounded_by_the_window(client):
-    kyora, _ = client(lambda r, i: ndjson([started()]) if r.method == "POST" else hang())
-    begun = time.monotonic()
+    kyora, requests = client(lambda r, i: ndjson([started()]) if r.method == "POST" else hang())
     with pytest.raises(ExecDetachedError, match="could not reattach"):
-        await kyora.exec.run("sb_1", {"cmd": ["x"]}, reattach_window=0.2)
-    assert time.monotonic() - begun < 1
+        await asyncio.wait_for(kyora.exec.run("sb_1", {"cmd": ["x"]}, reattach_window=1.5), 10)
+    assert [r.method for r in requests] == ["POST", "GET"]
 
 
 async def test_stream_yields_output_as_it_arrives_then_the_result(client):

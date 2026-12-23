@@ -413,8 +413,8 @@ impl Drop for Counted {
 #[cfg(feature = "bindings")]
 redacted_debug!(Cleanups, Counted);
 
-/// What a call owes when it ends early. One that is dropped goes on in the runtime it was made in,
-/// wherever that happens.
+/// What a call owes when it ends early. One that is dropped outside of any runtime goes on in the one
+/// it was made in.
 pub(crate) struct Cleanup {
     action: Option<futures::future::BoxFuture<'static, Result<()>>>,
     runtime: Option<tokio::runtime::Handle>,
@@ -467,7 +467,8 @@ impl Cleanup {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        if let (Some(action), Some(runtime)) = (self.action.take(), &self.runtime) {
+        let here = tokio::runtime::Handle::try_current().ok();
+        if let (Some(action), Some(runtime)) = (self.action.take(), here.or(self.runtime.take())) {
             #[cfg(feature = "bindings")]
             let action = {
                 let counted = self.running.count();

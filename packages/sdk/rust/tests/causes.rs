@@ -89,11 +89,13 @@ async fn a_network_failure_says_where_it_broke() {
     assert_eq!(error.transport().unwrap().kind, TransportKind::Response);
     assert!(error.body().is_none() && !error.is_final());
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", port.local_addr().unwrap());
-    drop(port);
+    // the near end of a connection: nobody listens there, and nobody else gets the port
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = tokio::net::TcpSocket::new_v4().unwrap();
+    near.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let taken = near.connect(server.local_addr().unwrap()).await.unwrap();
     let client = Client::new(ClientOptions {
-        base_url: url,
+        base_url: format!("http://{}", taken.local_addr().unwrap()),
         ..Default::default()
     });
     let error = client.unwrap().me(once()).await.unwrap_err();

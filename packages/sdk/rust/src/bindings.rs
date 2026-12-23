@@ -15,7 +15,11 @@ use crate::{
     sandbox::{Audience, CREATE, Model, Place, Wait, look},
 };
 use bytes::Bytes;
-use futures::{Stream, StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream};
+use futures::{
+    Stream, StreamExt, TryStreamExt,
+    future::BoxFuture,
+    stream::{self, BoxStream},
+};
 use reqwest::{StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, error::Category, value::RawValue};
@@ -563,6 +567,11 @@ impl Error {
     }
 }
 
+/// how many chunks of a body are read before a pause, so that one that is always ready can't keep the call
+/// from its deadline and its cancel. it is no pause of tokio's budget, which all calls in a task share: when
+/// they are cancelled together, that would lose answers that are already there
+const READY_CHUNKS: u8 = 128;
+
 pub(crate) async fn fetch(
     client: &Client,
     fetch: &Fetch,
@@ -580,10 +589,13 @@ pub(crate) async fn fetch(
     };
     let status = StatusCode::from_u16(answer.status)
         .map_err(|_| Error::bad(op, answer.status).because(Reason::Unreadable))?;
-    // a body that is always ready must not keep the call from its deadline and its cancel
-    let body = answer.body.map_err(redacted).and_then(|chunk| async move {
-        tokio::task::consume_budget().await;
-        Ok(chunk)
+    let chunks = answer.body.map_err(redacted);
+    let body = stream::unfold((chunks, 0_u8), |(mut chunks, taken)| async move {
+        if taken == READY_CHUNKS {
+            tokio::task::yield_now().await;
+        }
+        let chunk = chunks.next().await?;
+        Some((chunk, (chunks, taken % READY_CHUNKS + 1)))
     });
     let body = reqwest::Body::wrap_stream(body);
     let mut response = http::Response::new(body);

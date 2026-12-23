@@ -557,6 +557,7 @@ struct Frames {
     ahead: Option<Value>,
     armed: bool,
     machine: Instant,
+    handed: Option<Instant>,
     cloud: bool,
     eof: bool,
 }
@@ -569,6 +570,7 @@ impl Frames {
             ahead: None,
             armed,
             machine: Instant::now(),
+            handed: None,
             cloud: false,
             eof: false,
         }
@@ -596,7 +598,11 @@ impl Frames {
         })
     }
 
+    /// the next frame, or how the stream broke; the time a caller holds a frame is not silence
     async fn next(&mut self, idle: Duration) -> Result<Result<Value, Break>> {
+        if let Some(handed) = self.handed.take() {
+            self.machine += handed.elapsed();
+        }
         loop {
             let Ok(frame) = self.here() else {
                 return Ok(Err(Break::Garbled));
@@ -609,6 +615,7 @@ impl Frames {
                 } else {
                     self.machine = Instant::now()
                 }
+                self.handed = Some(Instant::now());
                 return Ok(Ok(v));
             }
             if self.eof {

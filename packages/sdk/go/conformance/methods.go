@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	k "github.com/kyora-sh/kyora/packages/sdk/go"
 )
@@ -26,6 +27,7 @@ func (q request) methods(ctx context.Context, c *k.Client, emit func(object)) ma
 			if q.FailOutput {
 				return errOutput
 			}
+			time.Sleep(time.Duration(q.OutputDelayMs) * time.Millisecond)
 			return nil
 		},
 	}
