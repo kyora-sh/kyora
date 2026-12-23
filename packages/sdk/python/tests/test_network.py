@@ -164,6 +164,64 @@ async def test_a_server_is_trusted_by_the_certificates_of_the_environment(
         assert await get(kind, f"https://localhost:{port}") == "sb_1"
 
 
+@pytest.mark.parametrize("scheme", ["socks5", "SOCKS5", "socks5h"])
+async def test_a_socks_proxy_gets_names_in_any_spelling(environment, scheme):
+    from kyora._network import proxy_of
+
+    environment.setenv("ALL_PROXY", f"{scheme}://proxy.test:1080")
+    assert proxy_of("https://api.kyora.test") == "socks5h://proxy.test:1080"
+
+
+SERVERS = b"\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x01"
+MAIL = b"\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x04"
+
+
+def element(tag, content):
+    return bytes([tag, len(content)]) + content
+
+
+@pytest.mark.parametrize("variable", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
+@pytest.mark.parametrize(
+    "settings, trusted",
+    [
+        (b"", True),
+        (element(0x30, element(0x30, SERVERS)), True),
+        (element(0x30, element(0x30, MAIL + SERVERS) + element(0x0C, b"a name")), True),
+        (element(0x30, element(0x30, MAIL)), False),
+        (element(0x30, element(0xA0, SERVERS)), False),
+        (element(0x30, element(0xA0, MAIL)), True),
+        (element(0x30, element(0x30, SERVERS) + element(0xA0, SERVERS)), False),
+    ],
+    ids=["no settings", "servers", "mail and servers", "mail only", "not servers", "not mail", "both"],
+)
+async def test_a_certificate_is_trusted_for_what_openssl_trusts_it(
+    listen, environment, authority, tmp_path, variable, settings, trusted
+):
+    port = await listen(recorder([]), tls_of(authority, "localhost"))
+    der = ssl.PEM_cert_to_DER_cert(authority.cert_pem.bytes().decode()) + settings
+    pem = ssl.DER_cert_to_PEM_cert(der).replace(" CERTIFICATE-", " TRUSTED CERTIFICATE-")
+    (tmp_path / SUBJECT_HASH).write_text(pem)
+    environment.setenv(variable, str(tmp_path / SUBJECT_HASH if variable == "SSL_CERT_FILE" else tmp_path))
+
+    def openssl():
+        import socket
+
+        context = ssl.create_default_context(cafile=str(tmp_path / SUBJECT_HASH))
+        try:
+            with socket.create_connection(("127.0.0.1", port)) as plain:
+                context.wrap_socket(plain, server_hostname="localhost").close()
+        except ssl.SSLCertVerificationError:
+            return False
+        return True
+
+    assert await asyncio.to_thread(openssl) == trusted
+    if trusted:
+        assert await get(AsyncKyora, f"https://localhost:{port}") == "sb_1"
+    else:
+        with pytest.raises(KyoraError, match="can't reach https://localhost"):
+            await get(AsyncKyora, f"https://localhost:{port}")
+
+
 @pytest.mark.parametrize(
     "entry, base_url, direct",
     [
@@ -184,6 +242,10 @@ async def test_a_server_is_trusted_by_the_certificates_of_the_environment(
         ("127.0.0.1", "http://127.0.0.1:8080", True),
         ("127.0.0.0/8", "http://127.0.0.1:8080", False),
         ("::1", "http://[::1]:8080", True),
+        ("https://*", "https://api.kyora.test", True),
+        ("https://*", "http://api.kyora.test", False),
+        ("https://*:8443", "https://api.kyora.test:8443", True),
+        ("https://*:8443", "https://api.kyora.test", False),
         ("", "https://api.kyora.test", False),
     ],
 )
@@ -193,6 +255,15 @@ async def test_no_proxy(environment, entry, base_url, direct):
     environment.setenv("ALL_PROXY", "http://proxy.test:3128")
     environment.setenv("NO_PROXY", entry)
     assert proxy_of(base_url) == (None if direct else "http://proxy.test:3128")
+
+
+@pytest.mark.parametrize("entry", ["https://*", "all://*", "all://"])
+async def test_no_proxy_for_all_hosts_leaves_a_proxy_that_is_as_specific(environment, entry):
+    from kyora._network import proxy_of
+
+    environment.setenv("HTTPS_PROXY", "http://proxy.test:3128")
+    environment.setenv("NO_PROXY", entry)
+    assert proxy_of("https://api.kyora.test") == "http://proxy.test:3128"
 
 
 async def test_an_unknown_kind_of_proxy_is_refused(environment):
