@@ -73,7 +73,7 @@
   }
   finally {
     # Windows, or a virus scanner, may hold a program for a moment after it ran
-    for ($try = 0; $try -lt 50 -and (Test-Path $tmp, $fresh) -contains $true; $try++) {
+    for ($try = 0; $try -lt 50 -and (Test-Path $tmp, $fresh -ErrorAction SilentlyContinue) -contains $true; $try++) {
       if ($try) { Start-Sleep -Milliseconds 100 }
       Remove-Item -Recurse -Force $tmp, $fresh -ErrorAction SilentlyContinue
     }
