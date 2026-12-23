@@ -2,8 +2,9 @@
 //   npm-preflight    public workspace packages whose version is not on npm: build, pack, check, npm publish --dry-run
 //   npm-publish      the same packages: pack, publish with provenance for public sources, tag and create a GitHub release
 //   cli-preflight    npm's kyora and its platform packages, when one of them, the tag or the GitHub release is missing
-//   cli-publish      the same: npm publish the packed tarballs, platforms first, then tag cli-v<version> and create the
-//                    GitHub release with the archives, SHA256SUMS and the install scripts
+//   cli-publish      the same: npm publish the packed tarballs, the platforms first and kyora only once npm shows all of
+//                    them, then, once npm shows kyora, tag cli-v<version> and create the GitHub release with the
+//                    archives, SHA256SUMS and the install scripts
 //   crates-preflight publishable crates whose version is not on crates.io: cargo publish --dry-run
 //   crates-publish   the same crates: cargo publish, then tag
 //   go-preflight     the Go SDK when its module tag is missing: check the module path and major version, build and vet
@@ -87,14 +88,14 @@ async function retry<T>(what: string, fn: () => Promise<T>, attempts = 4): Promi
   }
 }
 
-/** "published", "free" (the package exists, this version doesn't) or "new" (no such package) */
-async function npmState(name: string, version: string) {
+/** "published", "free" (the package exists, this version doesn't) or "new" (no such package); env changes what npm is run with */
+async function npmState(name: string, version: string, env: Record<string, string> = {}) {
   return retry(`npm view ${name}`, async () => {
-    const view = await $`npm view ${`${name}@${version}`} version --prefer-online`.quiet().nothrow()
+    const view = await $`npm view ${`${name}@${version}`} version --prefer-online`.env({ ...Bun.env, ...env }).quiet().nothrow()
     if (view.exitCode === 0 && view.stdout.toString().trim()) return "published"
     if (view.exitCode !== 0 && !/E404/.test(view.stderr.toString())) throw new Error(view.stderr.toString().trim() || `npm view exited ${view.exitCode}`)
     // the version is missing (npm answers that with an empty result or E404): does the package exist?
-    const pkg = await $`npm view ${name} name --prefer-online`.quiet().nothrow()
+    const pkg = await $`npm view ${name} name --prefer-online`.env({ ...Bun.env, ...env }).quiet().nothrow()
     if (pkg.exitCode === 0 && pkg.stdout.toString().trim()) return "free"
     if (pkg.exitCode !== 0 && /E404/.test(pkg.stderr.toString())) return "new"
     throw new Error(pkg.stderr.toString().trim() || `npm view exited ${pkg.exitCode}`)
@@ -281,11 +282,13 @@ export const cliTag = (version: string) => `cli-v${version}`
 
 /**
  * The CLI's packages still to publish, in order: kyora last, so whoever gets it finds its platform's package. A kyora on
- * npm without all of them is a version from before the native CLI, with nothing left to do.
+ * npm with none of them is a version from before the native CLI, with nothing left to do. With some of them it is a
+ * release npm took and does not show in full: the rest is still to publish.
  */
 export function cliPending(published: Record<string, boolean>): string[] | undefined {
   const missing = [...platformPackages, CLI_NAME].filter((name) => !published[name])
-  return published[CLI_NAME] && missing.length ? undefined : missing
+  const native = platformPackages.some((name) => published[name])
+  return published[CLI_NAME] && missing.length && !native ? undefined : missing
 }
 
 async function cliState() {
@@ -312,6 +315,38 @@ async function cliPreflight() {
   await output("cli", pending ? "1" : "0")
 }
 
+const SHOWN_WAIT = (Number(Bun.env.KYORA_RELEASE_SHOWN_WAIT) || 600) * 1000
+
+/**
+ * npm can take a publish and hold the version back, staged for an approval. So whatever needs a version waits until npm
+ * shows it, asked without this run's credentials, as anyone would ask: kyora for its platform packages, whichever run
+ * published them, and the tag for kyora.
+ */
+async function shown(names: string[], version: string) {
+  const until = Date.now() + SHOWN_WAIT
+  for (let hidden = names; ; ) {
+    const last = Date.now() >= until
+    const states = await Promise.all(hidden.map((name) => npmState(name, version, { NODE_AUTH_TOKEN: "" }).catch(() => "unknown")))
+    for (const [at, name] of hidden.entries()) if (states[at] === "published") await summary(`- cli: ${name}@${version} is on npm`)
+    hidden = hidden.filter((_, at) => states[at] !== "published")
+    if (!hidden.length) return
+    if (last) {
+      const line = `npm took ${hidden.map((name) => `${name}@${version}`).join(", ")} and does not show ${hidden.length > 1 ? "them" : "it"} after ${SHOWN_WAIT / 1000} s: the release is not finished. If a version is staged on npmjs.com, approve it; then re-run this job`
+      await summary(`- cli: ${line}`)
+      throw new Error(line)
+    }
+    await Bun.sleep(Math.min(10_000, SHOWN_WAIT / 4))
+  }
+}
+
+/** one of the CLI's tarballs; npm refuses a version it already holds back, so a failure gets a line that says so */
+async function publishCli(pkg: string, version: string, file: string, policy: ReturnType<typeof releasePolicy>) {
+  await publishTarball(pkg, version, file, policy).catch(async (error) => {
+    await summary(`- cli: the publish of ${pkg}@${version} failed and npm does not show it. If the version is staged on npmjs.com, approve it; then re-run this job`)
+    throw error
+  })
+}
+
 async function cliPublish(archives: string, tarballs: string) {
   const policy = await repositoryPolicy()
   const { version, name, missing, isNew, pending, draft } = await cliState()
@@ -319,10 +354,10 @@ async function cliPublish(archives: string, tarballs: string) {
   if (isNew.length && !Bun.env.NODE_AUTH_TOKEN) throw new Error(`new packages need NPM_TOKEN for their first publish: ${isNew.join(", ")}`)
   const files = missing.map((pkg) => [pkg, join(tarballs, tarballName(pkg, version))] as const)
   for (const [, file] of files) await $`npm publish ${file} --dry-run --access public --tag ${distTag(version)}`
-  for (const [pkg, file] of files) {
-    await publishTarball(pkg, version, file, policy)
-    await summary(`- cli: published ${pkg}@${version}`)
-  }
+  for (const [pkg, file] of files.filter(([pkg]) => pkg !== CLI_NAME)) await publishCli(pkg, version, file, policy)
+  await shown(platformPackages, version)
+  for (const [pkg, file] of files.filter(([pkg]) => pkg === CLI_NAME)) await publishCli(pkg, version, file, policy)
+  await shown([CLI_NAME], version)
   const install = ["install.sh", "install.ps1"].map((script) => join(root, "packages/vms/native", script))
   const assets = (await readdir(archives)).filter((file) => file.startsWith("kyora-") || file === "SHA256SUMS").map((file) => join(archives, file))
   if (draft) await $`gh release delete ${name} --yes`
