@@ -211,7 +211,11 @@ impl std::fmt::Display for CallbackError {
 }
 impl std::error::Error for CallbackError {}
 
-async fn output(mut stream: ExecStream, events: &mut Vec<Value>, fail: bool) -> Reply<Value> {
+async fn output(
+    mut stream: ExecStream,
+    events: &mut Vec<Value>,
+    (fail, hold): (bool, Duration),
+) -> Reply<Value> {
     while let Some(event) = stream.next().await {
         match event? {
             ExecEvent::Stdout(data) => events.push(json!({"type":"stdout","data":encode(data)})),
@@ -226,6 +230,9 @@ async fn output(mut stream: ExecStream, events: &mut Vec<Value>, fail: bool) -> 
         }
         if fail {
             return Err(CallbackError.into());
+        }
+        if !hold.is_zero() {
+            tokio::time::sleep(hold).await;
         }
     }
     Err("exec ended without a result".into())
@@ -259,7 +266,7 @@ async fn raw(client: &Client, a: &Value, call: CallOptions) -> Reply<Value> {
 }
 
 macro_rules! routes {
-    (|$c:ident, $a:ident, $o:ident, $call:ident, $events:ident, $fail:ident| $($name:literal => $result:expr),+ $(,)?) => {
+    (|$c:ident, $a:ident, $o:ident, $call:ident, $events:ident, $taking:ident| $($name:literal => $result:expr),+ $(,)?) => {
         const METHODS: &[&str] = &[$($name),+];
 
         async fn dispatch(
@@ -269,7 +276,7 @@ macro_rules! routes {
             $o: &Value,
             $call: CallOptions,
             $events: &mut Vec<Value>,
-            $fail: bool,
+            $taking: (bool, Duration),
         ) -> Reply<Value> {
             match method {
                 $($name => Ok(serde_json::to_value($result)?),)+
@@ -279,7 +286,7 @@ macro_rules! routes {
     }
 }
 
-routes! { |c, a, o, call, events, fail|
+routes! { |c, a, o, call, events, taking|
     "health" => c.health(call).await?,
     "regions" => c.regions(call).await?,
     "me" => c.me(call).await?,
@@ -304,8 +311,8 @@ routes! { |c, a, o, call, events, fail|
     "snapshots.iterate" => c.snapshots().iterate(list(o, call)?).try_collect::<Vec<_>>().await?,
     "snapshots.delete" => c.snapshots().delete(text(a, "id")?, call).await?,
     "snapshots.restore" => c.snapshots().restore(text(a, "snapshot")?, field(a, "spec")?, wait(o, call, events)?).await?,
-    "exec.run" => output(c.exec().run_stream(text(a, "sandbox")?, parse(&a["request"])?, exec(o, call)?), events, fail).await?,
-    "exec.attach" => output(c.exec().attach_stream(text(a, "sandbox")?, text(a, "execId")?, exec(o, call)?), events, fail).await?,
+    "exec.run" => output(c.exec().run_stream(text(a, "sandbox")?, parse(&a["request"])?, exec(o, call)?), events, taking).await?,
+    "exec.attach" => output(c.exec().attach_stream(text(a, "sandbox")?, text(a, "execId")?, exec(o, call)?), events, taking).await?,
     "exec.cancel" => c.exec().cancel(text(a, "sandbox")?, text(a, "execId")?, call).await?,
     "files.upload" => c.files().upload(text(a, "sandbox")?, files(&a["files"])?, upload(o, call)?).await?,
     "files.uploadTar" => c.files().upload_tar(text(a, "sandbox")?, source(&a["archive"])?, upload(o, call)?).await?,
@@ -407,7 +414,10 @@ async fn invoke(input: &Value) -> Reply<Value> {
             o,
             call,
             &mut events,
-            input["failOutput"] == true,
+            (
+                input["failOutput"] == true,
+                ms(input, "outputDelayMs")?.unwrap_or_default(),
+            ),
         )
         .await;
         if let Some(timer) = timer {

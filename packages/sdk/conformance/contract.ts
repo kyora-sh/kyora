@@ -46,6 +46,7 @@ export interface Case {
     ignoreResponseFields?: string[]
     inspect?: boolean
     failOutput?: boolean
+    outputDelayMs?: number
     requests: Step[]
     expect: { result?: unknown; error?: Record<string, unknown> | Record<string, unknown>[]; events?: unknown[] }
   }[]

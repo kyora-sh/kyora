@@ -69,6 +69,7 @@
         "options": {"type": "object"},
         "ignoreResponseFields": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "failOutput": {"type": "boolean"},
+        "outputDelayMs": {"$ref": "#/definitions/ms"},
         "inspect": {"type": "boolean"},
         "requests": {"type": "array", "items": {"$ref": "#/definitions/step"}},
         "expect": {
