@@ -715,7 +715,7 @@ async function pypiBuild({ version, wheels, uploaded }: { version: string; wheel
   for (const wheel of expected.filter(file => file.endsWith(".whl"))) {
     const metadata = await $`unzip -p ${join(out, wheel)} ${`${PYPI_NAME}-${version}.dist-info/METADATA`}`.quiet().text()
     const problems = metadataProblems(metadata, version, commit)
-    if (problems.length) throw new Error(`${PYPI_NAME}: the metadata of ${wheel} is wrong: ${problems.join("; ")}`)
+    if (problems.length) throw new Error(`${PYPI_NAME}: the metadata of ${wheel} is wrong: ${problems.join("; ")}${wheels ? ". Re-run all jobs of the workflow to build the wheels again" : ""}`)
   }
   await $`uvx --from twine==7.0.0 twine check --strict ${files.map(file => join(out, file))}`
   for (const file of uploaded) await rm(join(out, file))

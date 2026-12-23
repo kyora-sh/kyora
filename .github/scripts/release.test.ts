@@ -105,8 +105,8 @@ test("the CLI's packages publish platforms first, a version from before the nati
   expect(cliTag("0.9.0")).toBe("cli-v0.9.0")
 })
 
-type Jobs = Record<string, { if?: string; needs?: string | string[]; steps?: Array<{ id?: string; if?: string; run?: string }> }>
-const workflow = async (name: string) => Bun.YAML.parse(await Bun.file(join(import.meta.dir, "../workflows", name)).text()) as { on: Record<string, unknown>; jobs: Jobs }
+type Jobs = Record<string, { if?: string; needs?: string | string[]; uses?: string; with?: Record<string, unknown>; steps?: Array<{ id?: string; if?: string; run?: string; with?: Record<string, unknown> }> }>
+const workflow = async (name: string) => Bun.YAML.parse(await Bun.file(join(import.meta.dir, "../workflows", name)).text()) as { on: Record<string, unknown> & { workflow_call?: { inputs: Record<string, unknown> } }; jobs: Jobs }
 
 test("the CLI publishes only with KYORA_PUBLISH_CLI, and only from the release pull request's merge", async () => {
   const { on, jobs } = await workflow("release.yml")
@@ -119,28 +119,29 @@ test("the CLI publishes only with KYORA_PUBLISH_CLI, and only from the release p
   expect(Object.keys((await workflow("cli-build.yml")).on)).toEqual(["workflow_call"])
 })
 
-const before = (jobs: Jobs, job: string): string[] => [jobs[job]!.needs ?? []].flat().flatMap((name) => [name, ...before(jobs, name)])
+const named = (jobs: Jobs, job: string): string[] => [jobs[job]!.needs ?? []].flat()
+const before = (jobs: Jobs, job: string): string[] => named(jobs, job).flatMap((name) => [name, ...before(jobs, name)])
 
-type Push = { outputs: Record<string, Record<string, string>>; failed?: string; cancelledAfter?: string }
+type Push = { outputs: Record<string, Record<string, string>>; off?: string; failed?: string; cancelledAfter?: string }
 
 /**
  * The jobs of a push to main that run, by GitHub's rules: a job whose if has no status function (success, cancelled and so on)
  * also needs every job before it in the chain, not only the ones it names, to have run and succeeded.
  */
-function jobsRun(jobs: Jobs, { outputs, failed, cancelledAfter }: Push): string[] {
-  const needs: Record<string, { result: string; outputs: Record<string, string> }> = {}
-  const vars = Object.fromEntries(["NPM", "CRATES", "PYPI", "MAVEN", "GO", "CLI"].map((name) => [`KYORA_PUBLISH_${name}`, "true"]))
+function jobsRun(jobs: Jobs, { outputs, off, failed, cancelledAfter }: Push): string[] {
+  const ended: Record<string, { result: string; outputs: Record<string, string> }> = {}
+  const vars = Object.fromEntries(["NPM", "CRATES", "PYPI", "MAVEN", "GO", "CLI"].map((name) => [`KYORA_PUBLISH_${name}`, String(name !== off)]))
   const github = { repository: "kyora-sh/kyora", ref: "refs/heads/main" }
   let cancelled = false
   for (const [job, { if: condition = "success()" }] of Object.entries(jobs)) {
-    const success = () => !cancelled && before(jobs, job).every((name) => needs[name]!.result === "success")
+    const success = () => !cancelled && before(jobs, job).every((name) => ended[name]!.result === "success")
     const expression = condition.replace(/\.([\w-]+)/g, '["$1"]')
     const holds = new Function("needs", "vars", "github", "success", "cancelled", `return ${/\b(success|cancelled|always|failure)\(\)/.test(condition) ? "" : "success() && "}(${expression})`)
-    const runs = holds(needs, vars, github, success, () => cancelled)
-    needs[job] = { result: runs ? (job === failed ? "failure" : "success") : "skipped", outputs: (runs && outputs[job]) || {} }
+    const runs = holds(Object.fromEntries(named(jobs, job).map((name) => [name, ended[name]])), vars, github, success, () => cancelled)
+    ended[job] = { result: runs ? (job === failed ? "failure" : "success") : "skipped", outputs: (runs && outputs[job]) || {} }
     if (job === cancelledAfter) cancelled = true
   }
-  return Object.keys(needs).filter((job) => needs[job]!.result !== "skipped")
+  return Object.keys(ended).filter((job) => ended[job]!.result !== "skipped")
 }
 
 const due = (names: string[]) => ({ version: { pending: "false" }, "pypi-plan": { commit: "" }, preflight: Object.fromEntries(["npm", "cli", "crates", "go", "pypi", "maven"].map((name) => [name, names.includes(name) ? "1" : "0"])) })
@@ -160,6 +161,8 @@ test("each kind of release runs its own jobs, and builds the Python wheels only 
     ["everything", { outputs: everything }, [...ready, "npm", "cli-build", "cli", ...sdks]],
     ["everything, with wheels", { outputs: withWheels }, ["version", "pypi-plan", "pypi-wheels", "preflight", "npm", "cli-build", "cli", ...sdks]],
     ["the rest after npm is out", { outputs: due(["crates", "maven"]) }, [...ready, "crates", "maven"]],
+    ["PyPI is off", { outputs: everything, off: "PYPI" }, ["version", "preflight", "npm", "cli-build", "cli", "crates", "go", "maven"]],
+    ["npm is off", { outputs: everything, off: "NPM" }, [...ready, "cli-build", "cli", ...sdks]],
     ["version fails", { outputs: everything, failed: "version" }, ["version"]],
     ["the plan fails", { outputs: { ...everything, "pypi-plan": {} }, failed: "pypi-plan" }, [...ready, "npm", "cli-build", "cli", ...sdks]],
     ["preflight fails", { outputs: withWheels, failed: "preflight" }, ["version", "pypi-plan", "pypi-wheels", "preflight"]],
@@ -182,6 +185,17 @@ test("every job behind the wheels runs when they are skipped, and only when pref
     expect(preflightFailed).not.toContain(job)
     expect(jobs[job]!.if).toStartWith("!cancelled() && needs.preflight.result == 'success' && ")
   }
+})
+
+test("a job names every job it reads from, a called workflow has the inputs it is given, and the wheels reach both jobs that check them", async () => {
+  const { jobs } = await workflow("release.yml")
+  for (const [name, job] of Object.entries(jobs)) {
+    const reads = [...JSON.stringify(job).matchAll(/\bneeds\.([\w-]+)/g)].map((match) => match[1]!)
+    expect(named(jobs, name)).toEqual(expect.arrayContaining(reads))
+    if (job.uses) expect(Object.keys((await workflow(job.uses.split("/").at(-1)!)).on.workflow_call!.inputs)).toEqual(expect.arrayContaining(Object.keys(job.with!)))
+  }
+  const download = expect.objectContaining({ if: "needs.pypi-plan.outputs.commit != ''", with: { pattern: "python-wheels-*", "merge-multiple": true, path: "dist/python-wheels" } })
+  for (const job of ["preflight", "pypi"]) expect(jobs[job]!.steps).toContainEqual(download)
 })
 
 const root = join(import.meta.dir, "../..")

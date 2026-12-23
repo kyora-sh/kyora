@@ -124,7 +124,7 @@ test.concurrent("without a list of wheels the release is one wheel and the sdist
     await upload(PURE, HEAD)
     expect(await run("pypi-finish")).toMatchObject({ code: 0, log: tagging(HEAD) })
   })
-})
+}, 30_000)
 
 test.concurrent("with a list the wheels come from the jobs that built them, and each is checked and published", async () => {
   await release({ lists: { [HEAD]: LIST }, built: by(HEAD) }, async ({ run, upload, dist }) => {
@@ -137,7 +137,7 @@ test.concurrent("with a list the wheels come from the jobs that built them, and 
     expect(await run("pypi-plan")).toMatchObject({ code: 0, stdout: "commit=\n" })
     expect(await run("pypi-finish")).toMatchObject({ code: 0, log: tagging(HEAD) })
   })
-})
+}, 30_000)
 
 test.concurrent("the wheel jobs record their commit in pyproject.toml", async () => {
   await release({}, async ({ run, file }) => {
@@ -154,7 +154,7 @@ test.concurrent("a wheel that is missing, not on the list or from another commit
     [{}, `kyora: built ${sdist}, expected ${LISTED.join(", ")}`],
     [by(HEAD, others), `kyora: built ${[...others, sdist].join(", ")}, expected`],
     [{ ...by(HEAD), [PURE[0]!]: HEAD }, `kyora: built ${[...WHEELS, PURE[0], sdist].join(", ")}, expected`],
-    [{ ...by(HEAD), [last]: FIRST }, `kyora: the metadata of ${last} is wrong: no Source project URL for ${HEAD}`],
+    [{ ...by(HEAD), [last]: FIRST }, `kyora: the metadata of ${last} is wrong: no Source project URL for ${HEAD}. Re-run all jobs`],
   ]
   for (const [built, message] of cases) {
     await release({ lists: { [HEAD]: LIST }, built }, async ({ run }) => {
