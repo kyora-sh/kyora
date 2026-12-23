@@ -304,6 +304,12 @@ impl CallOptions {
         .await?;
         self.guard(op, async { Ok(()) }).await
     }
+    /// for the polls after a create: the client's retry settings, none of the create's headers
+    pub(crate) fn polls(mut self) -> Self {
+        self.retry = None;
+        self.headers.clear();
+        self
+    }
     pub(crate) fn cleanup() -> Self {
         Self {
             timeout: Some(Duration::from_secs(5)),
