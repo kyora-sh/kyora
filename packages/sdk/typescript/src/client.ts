@@ -169,7 +169,7 @@ function bytesSource(bytes: Uint8Array): PartSource {
 function restOf(chunk: Uint8Array, size: number): Uint8Array[] {
   if (chunk.length <= size) return []
   const rest = chunk.subarray(size)
-  return [rest.length < size ? rest.slice() : rest]
+  return [rest.length < size ? new Uint8Array(rest) : rest]
 }
 
 /**
@@ -252,6 +252,8 @@ const ABORT_UPLOAD_TIMEOUT_MS = 5_000
 /** `promise`, or a timeout at `until`, or the signal's reason once it aborts */
 function bounded<T>(promise: Promise<T>, until: number, signal: AbortSignal | undefined, operation: string): Promise<T> {
   if (!Number.isFinite(until) && !signal) return promise
+  // after an abort nobody else waits for it
+  promise.catch(() => {})
   return new Promise<T>((resolve, reject) => {
     const stop = () => {
       clearTimeout(timer)

@@ -384,6 +384,22 @@ describe("uploads and waits under one deadline", () => {
     })
   }
 
+  test("past half a part a chunk is copied as it comes, not kept until the part is full", async () => {
+    const first = new Uint8Array(33 * MiB).fill(1)
+    const chunks = [first, new Uint8Array(MiB).fill(1)]
+    const { kyora, requests } = client(multipart(32 * MiB))
+    await kyora.files.uploadTar("sb_1", new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const chunk = chunks.shift()
+        if (!chunk) return controller.close()
+        if (chunk !== first) first.fill(2)
+        controller.enqueue(chunk)
+      },
+    }, { highWaterMark: 0 }))
+    expect(requests[0]!.body!.length).toBe(34 * MiB)
+    expect(requests[0]!.body!.every((byte) => byte === 1)).toBe(true)
+  })
+
   test("timeoutMs bounds the whole multipart upload, not each part", async () => {
     const { kyora, requests } = client(multipart(32 * MiB, 80))
     await expect(kyora.files.uploadTar("sb_1", new Uint8Array(65 * MiB), { timeoutMs: 200 })).rejects.toMatchObject({ code: "timeout" })
@@ -441,6 +457,21 @@ describe("uploads that stall or fail early", () => {
     setTimeout(() => controller.abort(new Error("stop")), 30)
     await expect(kyora.files.uploadTar("sb_1", source.stream, { signal: controller.signal })).rejects.toThrow("stop")
     expect(source.cancelled()).toBe(true)
+  })
+
+  test("a stream that fails after an abort leaves no rejection unhandled", async () => {
+    const unhandled: unknown[] = []
+    const record = (error: unknown) => void unhandled.push(error)
+    process.on("unhandledRejection", record)
+    try {
+      const { kyora } = client(() => json(200, {}))
+      const broken = new ReadableStream<Uint8Array>({ pull: async (controller) => controller.error(new Error("broken")) })
+      await expect(kyora.files.uploadTar("sb_1", broken, { signal: AbortSignal.abort(new Error("stop")) })).rejects.toThrow("stop")
+      await Bun.sleep(10)
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off("unhandledRejection", record)
+    }
   })
 
   test("a failed createUpload cancels the stream", async () => {

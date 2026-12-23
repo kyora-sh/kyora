@@ -67,6 +67,7 @@ describe("one client for all requests of a Worker", () => {
     if (pathname.endsWith("/key")) return new Response(new Uint8Array(3 * MiB + 5).fill(1))
     if (pathname.endsWith("/stall")) return new Response(new ReadableStream({ start: (controller) => controller.enqueue(new Uint8Array(10)) }))
     if (pathname.endsWith("/me")) return new Promise(() => {})
+    if (pathname.endsWith("/cancel")) return Response.json({ cancelled: true })
     let size = 0
     if (request.body) for await (const chunk of request.body) size += chunk.length
     if (pathname.endsWith("/uploads")) return Response.json({ uploadId: "up", partSize: 64 * MiB, maxPartBytes: 64 * MiB })
@@ -125,6 +126,17 @@ describe("one client for all requests of a Worker", () => {
     expect(log).toEqual(["POST /v1/sandboxes/sb_a/exec", "closed /v1/sandboxes/sb_a/exec"])
   })
 
+  test("a client that leaves cancels the command when the Worker passes request.signal and waits", async () => {
+    log.length = 0
+    const leave = new AbortController()
+    const left = fetch(`${worker.url}/run?cmd=wait-cancel&cancel`, { signal: leave.signal }).catch(() => "left")
+    await until(() => waiting.has("wait-cancel"))
+    leave.abort()
+    expect(await left).toBe("left")
+    await until(() => log.length === 3)
+    expect([...log].sort()).toEqual(["POST /v1/sandboxes/sb_a/exec", "POST /v1/sandboxes/sb_a/execs/id-wait-cancel/cancel", "closed /v1/sandboxes/sb_a/exec"])
+  })
+
   test("a request body of 200 MiB goes up without filling a Worker's 128 MB", async () => {
     const socket = new WebSocket(worker.inspector)
     await new Promise((resolve, reject) => {
@@ -152,10 +164,13 @@ describe("one client for all requests of a Worker", () => {
     const upload = fetch(`${worker.url}/upload`, { method: "POST", body }).then((response) => response.json()).finally(() => (busy = false))
     let peak = 0
     while (busy) {
+      const started = performance.now()
       // answered only while the worker has a request
       await Promise.race([send("HeapProfiler.collectGarbage"), upload])
       const { usedSize, embedderHeapUsedSize, backingStorageSize } = await send("Runtime.getHeapUsage")
       peak = Math.max(peak, usedSize! + embedderHeapUsedSize! + backingStorageSize!)
+      // the upload gets at least as much of the worker's time as the collections, however slow the machine is
+      await Bun.sleep(Math.max(5, performance.now() - started))
     }
     socket.close()
     expect(await upload).toHaveProperty("bytes")

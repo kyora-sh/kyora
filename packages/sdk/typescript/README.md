@@ -196,15 +196,22 @@ Private networks are enabled per account; until then these calls fail with `priv
 
 ## Cloudflare Workers
 
-In a Cloudflare Worker the SDK finds `KYORA_TOKEN` and `KYORA_VMS_URL` from compatibility date 2026-08-04, or from 2025-04-01 with the `nodejs_compat` flag. In any other Worker pass `token: env.KYORA_TOKEN`, or requests go out without a token.
+```ts
+import { env } from "cloudflare:workers"
+import { Kyora } from "@kyora-sh/sdk"
 
-One client can serve all requests: make it outside the handler. A Worker has 128 MB of memory for all requests it handles at once:
+const kyora = new Kyora({ token: env.KYORA_TOKEN }) // one client for all requests
+```
 
-- An upload from a stream holds less than 100 MiB, however long the stream is. One from bytes holds no second copy, `files.upload` holds one.
+The SDK finds `KYORA_TOKEN` and `KYORA_VMS_URL` by itself only with Node.js compatibility: on by default from compatibility date 2026-08-04, or from 2025-04-01 with the `nodejs_compat` flag. Otherwise pass `token`, or requests go out without one.
+
+A Worker has 128 MB of memory for all requests it handles at once:
+
+- An upload from a stream holds less than 100 MiB, however long the stream is. One from bytes holds no second copy. `files.upload` builds an archive of all its files in memory.
 - `files.download`, `files.read` and `storage.objects.get` hold everything they read. For large ones pass on the stream of `files.downloadTar` or `storage.objects.getStream`.
 - `exec.run` keeps up to 16 MiB of each output stream. Lower `maxOutputBytes` and read the output in `onOutput`.
 
-A command may run for as long as the client of the Worker stays connected. When it leaves, the Worker's request ends and the command keeps running: pass your own `key`, and the same request with the same key gets it back. To cancel the command instead, pass `signal: request.signal` and give the promise of `exec.run` to `ctx.waitUntil`.
+A command may run for as long as the client of the Worker stays connected. When it leaves, the Worker's request ends and the command keeps running: pass your own `key`, and the same request with the same key gets it back. To cancel the command instead, pass `signal: request.signal` and give the promise of `exec.run` to `ctx.waitUntil`. That signal needs compatibility date 2026-11-17 or the `enable_request_signal` flag.
 
 ## Everything else
 

@@ -3,15 +3,22 @@ import { Kyora, isKyoraError } from "@kyora-sh/sdk"
 // made at startup from the worker's variables, and shared by every request
 const kyora = new Kyora()
 
-const routes: Record<string, (request: Request, url: URL) => Promise<Response>> = {
-  async "/run"(_, url) {
+interface Context {
+  waitUntil(work: Promise<unknown>): void
+}
+
+const routes: Record<string, (request: Request, url: URL, context: Context) => Promise<Response>> = {
+  async "/run"(request, url, context) {
     const seen: string[] = []
-    const result = await kyora.exec.run("sb_a", { cmd: [url.searchParams.get("cmd")!], key: url.searchParams.get("cmd")! }, {
+    const run = kyora.exec.run("sb_a", { cmd: [url.searchParams.get("cmd")!], key: url.searchParams.get("cmd")! }, {
       onOutput: async (_, chunk) => {
         await new Promise((resolve) => setTimeout(resolve, 1))
         seen.push(new TextDecoder().decode(chunk))
       },
+      ...(url.searchParams.has("cancel") ? { signal: request.signal } : {}),
     })
+    if (url.searchParams.has("cancel")) context.waitUntil(run)
+    const result = await run
     return Response.json({ exitCode: result.exitCode, stdout: new TextDecoder().decode(result.stdout), seen })
   },
   async "/get"() {
@@ -49,10 +56,10 @@ const routes: Record<string, (request: Request, url: URL) => Promise<Response>> 
 }
 
 export default {
-  async fetch(request: Request): Promise<Response> {
+  async fetch(request: Request, _env: unknown, context: Context): Promise<Response> {
     const url = new URL(request.url)
     try {
-      return await routes[url.pathname]!(request, url)
+      return await routes[url.pathname]!(request, url, context)
     } catch (error) {
       return Response.json({ error: String(error), code: isKyoraError(error) ? error.code : null }, { status: 500 })
     }
