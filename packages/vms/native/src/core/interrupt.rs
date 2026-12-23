@@ -42,8 +42,8 @@ impl Interrupt {
         }
     }
 
-    /// As long as the result is kept, a signal that no `Interrupt` answers does nothing. It never does on Unix once there was one;
-    /// on Windows it would end the process.
+    /// While the result is kept, a Ctrl-C that no `Interrupt` answers is ignored, as it is on Unix anyway once there was one.
+    /// On Windows it would end the process.
     pub fn hold() -> impl Sized {
         Signals::listen()
     }
