@@ -11,6 +11,8 @@ cd packages/sdk/conformance
 bun run conformance --adapter "bun ../typescript/conformance/adapter.ts" --case exec-stream
 ```
 
+The TypeScript SDK also runs in workerd, the runtime of Cloudflare Workers. Build it first (`bun run build` in `packages/sdk/typescript`), then use the adapter `bun ../typescript/conformance/workerd-adapter.ts`. Its arguments are compatibility flags.
+
 Quote globs such as `'exec-*'`. Omit `--case` for all cases. Run `bun test` here to check coverage, case structure and driver failures.
 
 The suite leaves default and doubled poll intervals, the exact lost-poll limit, transport exception redaction, header limits on error reads and replay callback cleanup to SDK tests.
