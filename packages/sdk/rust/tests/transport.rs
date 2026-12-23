@@ -1306,6 +1306,68 @@ async fn default_idle_breaks_an_attached_stream() {
     assert!(start.elapsed().abs_diff(Duration::from_secs(60)) < Duration::from_millis(10));
 }
 
+const CLOUD_PING: &str = "{\"type\":\"ping\",\"from\":\"cloud\"}\n";
+
+/// a command's events after its first output, which came with a keepalive of kyora cloud
+async fn after_output(server: &Server, started: &str) -> (ExecStream, TcpStream) {
+    let options = ExecOptions {
+        reattach_window: Some(Duration::ZERO),
+        ..Default::default()
+    };
+    let exec = server.client.exec();
+    let mut events = exec.run_stream("s", ExecRequest::default(), options);
+    let output = format!("{started}{CLOUD_PING}{{\"type\":\"stdout\",\"data\":\"hi\"}}\n");
+    let (first, socket) = tokio::join!(events.next(), async {
+        server.request().await.send(200, &output, 1000).await
+    });
+    assert!(matches!(first, Some(Ok(ExecEvent::Stdout(_)))));
+    (events, socket)
+}
+
+/// far longer than an exec may be silent; the clock stands still after it
+async fn three_minutes() {
+    time::pause();
+    time::advance(Duration::from_secs(180)).await;
+}
+
+const UNNAMED: &str = "{\"type\":\"started\"}\n";
+const EXIT: &str = "{\"type\":\"exit\",\"code\":0,\"durationMs\":1}\n";
+
+fn assert_finished(last: Option<Result<ExecEvent>>) {
+    assert!(
+        matches!(last, Some(Ok(ExecEvent::Finished(_)))),
+        "unexpected {last:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_time_a_caller_holds_output_is_not_silence() {
+    let named = "{\"type\":\"started\",\"resumable\":true,\"id\":\"e\"}\n";
+    for started in [UNNAMED, named] {
+        let server = Server::new().await;
+        let (mut events, mut socket) = after_output(&server, started).await;
+        three_minutes().await;
+        time::resume();
+        let (last, sent) = tokio::join!(events.next(), socket.write_all(EXIT.as_bytes()));
+        sent.unwrap();
+        assert_finished(last);
+    }
+}
+
+#[tokio::test]
+async fn silence_after_held_output_still_ends_the_stream() {
+    let server = Server::new().await;
+    let (mut events, mut socket) = after_output(&server, UNNAMED).await;
+    three_minutes().await;
+    let back = Instant::now();
+    socket.write_all(CLOUD_PING.as_bytes()).await.unwrap();
+    let last = timeout(Duration::from_secs(61), events.next())
+        .await
+        .unwrap();
+    assert_eq!(last.unwrap().unwrap_err().code, "stream_lost");
+    assert!(back.elapsed().abs_diff(Duration::from_secs(60)) < Duration::from_secs(1));
+}
+
 #[tokio::test]
 async fn raw_call_preserves_input_stream_errors() {
     let server = Server::new().await;

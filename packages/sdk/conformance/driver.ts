@@ -166,7 +166,7 @@ async function runCase(name: string, data: Case, client: ReturnType<typeof adapt
       try {
         const reply = await client.send({
           op: "call", client: { ...data.client, baseUrl: server.baseUrl }, method: call.method,
-          args: call.args ?? {}, options: call.options ?? {}, inspect: call.inspect, failOutput: call.failOutput,
+          args: call.args ?? {}, options: call.options ?? {}, inspect: call.inspect, failOutput: call.failOutput, outputDelayMs: call.outputDelayMs,
         })
         if (index === data.calls.length - 1) await Bun.sleep(80)
         server.verify()
