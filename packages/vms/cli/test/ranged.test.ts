@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { existsSync } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
 import { block } from "./support/archive"
@@ -141,8 +142,8 @@ for (const mode of ["ordered", "retry", "200", "404"] as const) test("ordered ex
   const { total } = result
   expect(result.code).toBe(0)
   expect(result.whole).toBe(1)
-  expect(JSON.parse(result.stdout).downloads[0]).toMatchObject({ ranged: true, bytes: total })
   expect(sha(await result.output.arrayBuffer())).toBe(sha(await result.expected.arrayBuffer()))
+  expect(JSON.parse(result.stdout).downloads[0]).toMatchObject({ ranged: true, bytes: total })
   const { gets } = result
   expect(gets.length).toBeGreaterThan(0)
   if (mode === "404" || mode === "200") {
@@ -159,6 +160,31 @@ for (const mode of ["ordered", "retry", "200", "404"] as const) test("ordered ex
     expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(490)
     expect(times[2]! - times[1]!).toBeGreaterThanOrEqual(990)
   }
+})
+
+test("a download is counted to its last byte, however late the padding of its archive comes", async () => {
+  const env = platformEnv(cloud.url)
+  const created = await cli(["create"], { env, cwd: root })
+  expect(created.code).toBe(0)
+  const to = join(root, "pulled")
+  const out = Bun.file(join(to, "out"))
+  const archive = Buffer.concat([block({ name: "out", size: 512, mtime: 0, mode: 0o644, type: "file" }), Buffer.alloc(512, 97), Buffer.alloc(1024)])
+  cloud.options.respond = (_, url) => {
+    if (!url.pathname.endsWith("/files")) return null
+    let part = 0
+    return new Response(new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (part++ === 0) return controller.enqueue(archive.subarray(0, -512))
+        await waitFor(() => existsSync(join(to, "out")))
+        controller.enqueue(archive.subarray(-512))
+        controller.close()
+      },
+    }), { headers: { "content-type": "application/x-tar" } })
+  }
+  const result = await spawnCli(["pull", created.stdout.trim(), "out", "--to", to, "--json"], { env, cwd: root }).done
+  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" })
+  expect(await out.text()).toBe("a".repeat(512))
+  expect(JSON.parse(result.stdout).downloads[0]).toMatchObject({ bytes: archive.length })
 })
 
 for (const mode of ["500", "long"] as const) test("a bad range after takeover fails the download, " + mode, async () => {
