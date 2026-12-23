@@ -1255,6 +1255,34 @@ async fn stalled_error_bodies_respect_call_and_header_limits() {
 }
 
 #[tokio::test]
+async fn a_download_that_breaks_hands_out_what_came_before() {
+    for late in [false, true] {
+        let server = Server::new().await;
+        let options = CallOptions {
+            deadline: Some(Instant::now() + Duration::from_secs(60)),
+            ..Default::default()
+        };
+        let objects = server.client.storage().objects();
+        let (stream, _) = tokio::join!(objects.get_stream("b", "k", options), async {
+            let mut socket = server.request().await.send(200, "a", 2).await;
+            socket.shutdown().await.unwrap();
+            // the client closes its side once it has seen the break
+            let _ = socket.read_to_end(&mut Vec::new()).await;
+        });
+        let mut stream = stream.unwrap();
+        if late {
+            time::pause();
+            time::advance(Duration::from_secs(61)).await;
+            time::resume();
+        }
+        assert_eq!(stream.next().await.unwrap().unwrap(), "a");
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(error.code, "network_error");
+        assert!(stream.next().await.is_none());
+    }
+}
+
+#[tokio::test]
 async fn silent_start_recovers_by_key_and_attach_collects_output() {
     let server = Server::new().await;
     let exec = server.client.exec();

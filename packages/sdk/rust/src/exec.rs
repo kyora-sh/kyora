@@ -551,6 +551,39 @@ impl Lines {
     }
 }
 
+/// a line that is a JSON object, whatever its texts are made of
+fn frame(line: &[u8]) -> Option<Value> {
+    let value = serde_json::from_slice(line).or_else(|_| serde_json::from_slice(&repaired(line)));
+    value.ok().filter(Value::is_object)
+}
+
+/// the same JSON with U+FFFD for bytes that are no UTF-8 and for half a surrogate pair
+fn repaired(line: &[u8]) -> Vec<u8> {
+    let line = String::from_utf8_lossy(line);
+    let line = line.as_bytes();
+    let unit = |at: usize| {
+        let digits = line.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    };
+    let (mut whole, mut at) = (Vec::with_capacity(line.len()), 0);
+    while at < line.len() {
+        let length = match (unit(at), unit(at + 6)) {
+            (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF)) => 12,
+            (Some(0xD800..=0xDFFF), _) => {
+                whole.extend_from_slice(b"\\ufffd");
+                at += 6;
+                continue;
+            }
+            // an escaped backslash does not begin another escape
+            _ if line[at] == b'\\' => 2,
+            _ => 1,
+        };
+        whole.extend_from_slice(&line[at..line.len().min(at + length)]);
+        at += length;
+    }
+    whole
+}
+
 struct Frames {
     response: reqwest::Response,
     lines: Lines,
@@ -579,7 +612,7 @@ impl Frames {
             return Ok(Some(frame));
         }
         while let Some(line) = self.lines.next()? {
-            if let Ok(frame @ Value::Object(_)) = serde_json::from_slice(&line) {
+            if let Some(frame) = frame(&line) {
                 return Ok(Some(frame));
             }
         }
@@ -655,6 +688,26 @@ fn lost_words(error: &reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_keeps_what_its_text_can_show() {
+        let data = |line: &[u8]| Some(frame(line)?["data"].as_str()?.to_owned());
+        for (text, shown) in [
+            (r"a\ud83d\ude00\ud800", "a\u{1f600}\u{fffd}"),
+            (r"\ud83d", "\u{fffd}"),
+            (r"\ude00b", "\u{fffd}b"),
+            (r"\ud83d\ud83d\ude00", "\u{fffd}\u{1f600}"),
+            (r"\uD800\u0041\n", "\u{fffd}A\n"),
+            (r"\\ud800\ud800", "\\ud800\u{fffd}"),
+        ] {
+            let line = format!(r#"{{"data":"{text}"}}"#);
+            assert_eq!(data(line.as_bytes()).as_deref(), Some(shown), "{text}");
+        }
+        assert_eq!(data(b"{\"data\":\"a\xff\"}").as_deref(), Some("a\u{fffd}"));
+        for line in ["", "null", "[1]", "{", r#"{"data":"\ud8"#, r#"{"data":"\"#] {
+            assert!(frame(line.as_bytes()).is_none(), "{line}");
+        }
+    }
 
     #[test]
     fn bounded_lines_split_chunks_and_reject_overflow() {
