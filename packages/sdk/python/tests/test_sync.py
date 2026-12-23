@@ -190,6 +190,28 @@ def test_an_interrupt_as_a_call_is_handed_over_ends_it(when, monkeypatch):
         portal.close()
 
 
+def test_a_signal_handler_can_close_the_client_and_exit():
+    from kyora._sync import Portal
+
+    portal = Portal()
+
+    def leave(*_):
+        portal.close()
+        raise SystemExit(0)
+
+    async def call():
+        interrupt_soon()
+        await asyncio.wait_for(asyncio.Event().wait(), 0.5)
+
+    before = signal.signal(signal.SIGINT, leave)
+    try:
+        with pytest.raises(SystemExit):
+            portal.run(call())
+    finally:
+        signal.signal(signal.SIGINT, before)
+        portal.close()
+
+
 @pytest.mark.parametrize("ends", ["at the limit", "at a second interrupt"])
 def test_an_interrupt_does_not_wait_for_a_cleanup_that_takes_too_long(ends, monkeypatch):
     import time
@@ -265,7 +287,7 @@ def test_an_interrupt_waits_until_an_answer_that_comes_late_is_closed(monkeypatc
         with pytest.raises(KeyboardInterrupt):
             kyora.sandboxes.get("sb_1")
         assert body.closed
-        assert time.monotonic() - begun < _sync.SETTLE / 2
+        assert time.monotonic() - begun < 4
 
 
 def test_a_timeout_does_not_wait_for_the_abort_it_leaves_running(sync, monkeypatch):

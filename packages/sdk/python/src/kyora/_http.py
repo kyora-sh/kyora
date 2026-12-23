@@ -285,7 +285,7 @@ class Transport:
 
     def abandon(self, task: asyncio.Future[T], on_discard: Callable[[T], Awaitable[Any]] | None = None) -> None:
         """cancels `task` without waiting for it; it finishes as a cleanup, its result (if it still has one)
-        handed to `on_discard` as part of it"""
+        handed to `on_discard` as part of it, with a time limit of its own should it come after this one's"""
         task.cancel()
         if on_discard is None:
             self.cleanup(task)

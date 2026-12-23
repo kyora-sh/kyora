@@ -104,10 +104,10 @@ class Portal:
             tasks[0].add_done_callback(_discard)
 
         async def give_up() -> None:
-            # on the loop's thread, so the call can't finish in between: what it answers anyway is closed
+            # on the loop's thread, so the call can't finish in between: what it answers anyway is closed;
+            # one that was never handed over starts only to be cancelled
             if not tasks:
-                coroutine.close()
-                return
+                start()
             discard()
             if tasks[0].cancel():
                 await asyncio.wait(tasks)
@@ -120,9 +120,11 @@ class Portal:
         except BaseException:
             # an interrupt (Ctrl-C) cancels the call as cancelling its task would, and lets its cleanup run;
             # an error of the call itself is raised at once
+            if self.loop.is_closed():
+                raise
             if answer.done():
                 self.loop.call_soon_threadsafe(discard)
-            elif not self.loop.is_closed():
+            else:
                 concurrent.futures.wait([asyncio.run_coroutine_threadsafe(give_up(), self.loop)], timeout=SETTLE)
             raise
 
