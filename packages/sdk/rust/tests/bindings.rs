@@ -1,5 +1,6 @@
 #![cfg(feature = "bindings")]
 
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use futures::{StreamExt, TryStreamExt, stream};
 use kyora::{bindings::*, wire::ExecRequest, *};
 use serde_json::{Value, json};
@@ -121,10 +122,14 @@ async fn a_lost_connection_is_tried_again_and_keeps_the_callers_words() {
     assert_eq!(sent.lock().unwrap().len(), 3);
 
     let (kyora, _) = client(broken());
-    for _ in 0..2 {
+    for reason in [
+        Reason::Unreachable("reset by [token]".into()),
+        Reason::BrokeOff("reset by [token]".into()),
+    ] {
         let reply = kyora.bindings().reply("getMe", Input::default(), once());
         let error = reply.await.err().unwrap();
         assert_eq!((error.code.as_str(), error.status), ("network_error", 0));
+        assert_eq!(error.reason(), Some(&reason));
         assert!(!format!("{error:?}").contains(TOKEN));
     }
 }
@@ -161,7 +166,7 @@ async fn a_failure_of_the_caller_ends_the_call_wherever_it_happens() {
                 .err(),
         }
         .unwrap();
-        assert_eq!(error.code, "callback_failed", "{place}");
+        assert_eq!(error.reason(), Some(&Reason::Failed), "{place}");
         assert!(!error.retryable);
         assert_eq!(sent.lock().unwrap().len(), 1, "{place}");
     }
@@ -201,6 +206,27 @@ async fn bodies_go_out_and_come_back_byte_for_byte() {
 }
 
 #[tokio::test]
+async fn a_refusals_body_stays_as_it_came_unless_it_shows_the_token() {
+    let plain = r#"{"error":"nope","n":123456789012345678901234567890,"a":1.10}"#;
+    let shown = r#"{"error":"nope","n":123456789012345678901234567890,"t":"kyora_test"}"#;
+    let encoded = json!({"error":"nope","t":STANDARD_NO_PAD.encode(TOKEN)}).to_string();
+    for (body, expected) in [
+        (plain, plain.to_owned()),
+        (shown, shown.replace(TOKEN, "[token]")),
+        (encoded.as_str(), "[token]".to_owned()),
+    ] {
+        let (kyora, _) = client(vec![answer(400, vec![Ok(body.into())])]);
+        let reply = kyora
+            .bindings()
+            .reply("getMe", Input::default(), once())
+            .await;
+        let error = reply.err().unwrap();
+        assert_eq!((error.code.as_str(), error.status), ("nope", 400));
+        assert_eq!(error.reason(), Some(&Reason::Refused(expected.into())));
+    }
+}
+
+#[tokio::test]
 async fn a_refusal_whose_body_is_lost_keeps_its_status() {
     let (kyora, _) = client(vec![answer(409, vec![Err(lost("reset"))])]);
     let reply = kyora
@@ -209,6 +235,7 @@ async fn a_refusal_whose_body_is_lost_keeps_its_status() {
         .await;
     let error = reply.err().unwrap();
     assert_eq!((error.code.as_str(), error.status), ("http_409", 409));
+    assert_eq!(error.reason(), Some(&Reason::Refused(Default::default())));
 }
 
 #[tokio::test]
@@ -241,6 +268,25 @@ async fn a_builder_that_follows_redirects_does_not_make_the_client_follow_them()
     );
     let error = reply.err().unwrap();
     assert_eq!((error.code.as_str(), error.status), ("bad_response", 302));
+    assert_eq!(error.reason(), Some(&Reason::Redirect));
+}
+
+#[tokio::test]
+async fn a_path_parameter_that_cannot_be_sent_is_named() {
+    let (kyora, sent) = client(vec![]);
+    for (id, reason) in [
+        ("", Reason::Missing("id".into())),
+        ("..", Reason::Dots("id".into())),
+    ] {
+        let input = Input::default().path("id", id);
+        let reply = kyora
+            .bindings()
+            .reply("getSandbox", input, Default::default());
+        let error = reply.await.err().unwrap();
+        assert_eq!(error.code, "invalid_request");
+        assert_eq!(error.reason(), Some(&reason));
+    }
+    assert!(sent.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -275,6 +321,7 @@ async fn the_limits_of_the_caller_hold() {
     let error = kyora.bindings().reply("pullFiles", input, once()).await;
     let error = error.err().unwrap();
     assert_eq!(error.code, "timeout");
+    assert_eq!(error.reason(), Some(&Reason::RefusalTimeout));
     assert!(took(begun, limit));
 
     let (kyora, sent) = scripted(vec![json_answer(200, json!({"uploadId":"u"}))], limits);
@@ -284,4 +331,70 @@ async fn the_limits_of_the_caller_hold() {
     assert!(upload.await.is_err());
     assert_eq!(targets(&sent).len(), 2);
     assert!(took(begun, limit));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_says_what_was_wrong_with_an_answer() {
+    let part = PART as i64;
+    let start = |size: i64, parts: i64| json!({"uploadId":"u","partSize":size,"maxPartBytes":size,"maxParts":parts});
+    let receipt = |n: i64| json!({"n":n,"partNumber":n,"etag":"e"});
+    let too_many = Reason::TooManyParts { max: 1, size: part };
+    let cases = [
+        (false, vec![json!({"uploadId":" "})], Reason::NoUploadId),
+        (false, vec![start(1, 1)], Reason::PartSize(1)),
+        (false, vec![start(part, 1), receipt(2)], Reason::Receipt),
+        (true, vec![json!({})], Reason::NoUploadId),
+        (true, vec![start(1, 9)], Reason::PartSize(1)),
+        (true, vec![start(part, 0)], Reason::PartCount),
+        (true, vec![start(part, 1), receipt(1)], too_many),
+    ];
+    for (object, bodies, reason) in cases {
+        let mut answers: Vec<_> = bodies.into_iter().map(|b| json_answer(200, b)).collect();
+        let aborts = reason != Reason::NoUploadId;
+        if aborts {
+            answers.push(json_answer(200, json!({})));
+        }
+        let limits = Limits {
+            single_upload: PART,
+            ..Default::default()
+        };
+        let (kyora, sent) = scripted(answers, limits);
+        let data = vec![0; 2 * PART];
+        let error = if object {
+            let objects = kyora.storage().objects();
+            objects.put("b", "k", data, Default::default()).await.err()
+        } else {
+            let files = kyora.files();
+            files.upload_tar("s", data, Default::default()).await.err()
+        };
+        assert_eq!(error.unwrap().reason(), Some(&reason), "object: {object}");
+        let aborted = targets(&sent).last().unwrap().starts_with("DELETE ");
+        assert_eq!(aborted, aborts, "{reason:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_tells_a_slow_source_from_a_broken_one() {
+    let options = || UploadOptions {
+        call: CallOptions {
+            timeout: Some(Duration::from_secs(1)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (kyora, sent) = client(vec![]);
+    let files = kyora.files();
+    let slow = Upload::stream(stream::pending::<Result<bytes::Bytes, Broken>>());
+    let error = files.upload_tar("s", slow, options()).await.err().unwrap();
+    assert_eq!(error.code, "timeout");
+    assert_eq!(error.reason(), Some(&Reason::Source));
+    let broken = Upload::stream(stream::iter([Err::<bytes::Bytes, _>(Failed)]));
+    let error = files
+        .upload_tar("s", broken, options())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "caller_error");
+    assert_eq!(error.reason(), Some(&Reason::Input));
+    assert!(sent.lock().unwrap().is_empty());
 }

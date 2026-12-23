@@ -1,4 +1,4 @@
-use crate::{Error, Result, wire::*};
+use crate::{Error, Result, error::Reason, wire::*};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
@@ -87,7 +87,7 @@ pub enum Body {
 }
 
 fn input_error() -> Error {
-    Error::caller("failed to read input stream")
+    Error::caller("failed to read input stream").because(Reason::Input)
 }
 
 pub(crate) fn byte_stream<E>(
@@ -434,17 +434,18 @@ const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
 
 fn url(base: &str, op: &Operation, input: &Input) -> Result<Url> {
     let invalid = || Error::invalid(op.id, "invalid path parameter");
+    let missing = |name: &str| invalid().because(Reason::Missing(name.into()));
     let mut path = op.path.to_owned();
     for tail in op.path.split('{').skip(1) {
         let (name, _) = tail.split_once('}').ok_or_else(invalid)?;
         let value = match input.path.get(name) {
             Some(Value::String(s)) if !s.is_empty() => s.clone(),
             Some(Value::Number(n)) => n.to_string(),
-            _ => return Err(invalid()),
+            _ => return Err(missing(name)),
         };
         let encode = |s: &str| {
             if matches!(s, "." | "..") {
-                return Err(invalid());
+                return Err(invalid().because(Reason::Dots(name.into())));
             }
             Ok(utf8_percent_encode(s, SEGMENT).to_string())
         };
@@ -485,7 +486,7 @@ pub(crate) fn decode<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> Result<T> {
     serde_json::from_slice(if bytes.is_empty() { b"null" } else { bytes })
-        .map_err(|_| Error::bad(op, status))
+        .map_err(|_| Error::bad(op, status).because(Reason::Unreadable))
 }
 
 pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> {
@@ -624,6 +625,17 @@ impl Client {
             None => value.into(),
         }
     }
+    /// a body without the token stays byte for byte what came
+    #[cfg(feature = "bindings")]
+    pub(crate) fn redacted_body(&self, body: &[u8]) -> Bytes {
+        let text = String::from_utf8_lossy(body);
+        let clean = self.redact(&text);
+        if clean == text {
+            Bytes::copy_from_slice(body)
+        } else {
+            clean.into()
+        }
+    }
     pub(crate) fn retry_after_cap(&self, call: &CallOptions) -> Duration {
         call.retry
             .unwrap_or_default()
@@ -759,7 +771,7 @@ impl Client {
                         return reader(response, attempt).await;
                     }
                     if status.is_redirection() {
-                        let error = Error::bad(id, status.as_u16());
+                        let error = Error::bad(id, status.as_u16()).because(Reason::Redirect);
                         #[cfg(feature = "cli")]
                         let error = error.redirected(self, response.headers());
                         return Err(error);
@@ -780,7 +792,7 @@ impl Client {
                         .await
                         .map_err(|_| Error {
                             incomplete_body: true,
-                            ..Error::timeout(id)
+                            ..Error::timeout(id).because(Reason::RefusalTimeout)
                         })?;
                     #[cfg(feature = "bindings")]
                     if body.as_ref().is_err_and(crate::bindings::failed) {
@@ -801,8 +813,12 @@ impl Client {
                 Ok(v) => return Ok(v),
                 Err(e) => e,
             };
-            if matches!(mode, ResponseMode::Standard) && err.code == "timeout" {
-                err.incomplete_body |= refused.into_inner();
+            if matches!(mode, ResponseMode::Standard)
+                && err.code == "timeout"
+                && refused.into_inner()
+            {
+                err.incomplete_body = true;
+                err = err.because(Reason::RefusalTimeout);
             }
             let Some(replay) = next else { return Err(err) };
             let wait = err

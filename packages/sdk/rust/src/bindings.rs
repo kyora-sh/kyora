@@ -1,7 +1,7 @@
 //! What the Python and Node packages call beyond the published API. Behind the `bindings` feature;
 //! it may change in any release.
 
-pub use crate::http::Limits;
+pub use crate::{error::Reason, http::Limits};
 
 use crate::{
     CallOptions, Client, ClientOptions, Error, Input, Result, STREAM_TIMEOUT,
@@ -108,6 +108,13 @@ impl Bindings<'_> {
     }
 }
 
+impl Error {
+    /// what the message is made of, for callers that word it themselves
+    pub fn reason(&self) -> Option<&Reason> {
+        self.notes.as_ref()?.reason.as_ref()
+    }
+}
+
 pub(crate) async fn fetch(
     client: &Client,
     fetch: &Fetch,
@@ -121,7 +128,7 @@ pub(crate) async fn fetch(
     };
     let answer = match fetch(request).await {
         Ok(answer) => answer,
-        Err(broken) => return Err(Error::broken(op, &broken)),
+        Err(broken) => return Err(Error::broken(op, redacted(broken), false)),
     };
     let status = StatusCode::from_u16(answer.status).map_err(|_| Error::bad(op, answer.status))?;
     let body = reqwest::Body::wrap_stream(answer.body.map_err(redacted));

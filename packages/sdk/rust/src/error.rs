@@ -54,6 +54,52 @@ fn classify(code: &str, status: u16) -> (Class, bool) {
     }
 }
 
+/// what a message is made of
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "bindings"), allow(dead_code))]
+pub enum Reason {
+    /// the caller's own code failed
+    Failed,
+    /// the caller's input stream failed
+    Input,
+    /// the body the server refused with: as it came, unless it shows the token
+    Refused(bytes::Bytes),
+    /// no answer came
+    Unreachable(String),
+    /// the answer broke off
+    BrokeOff(String),
+    /// the body of a refusal took too long
+    RefusalTimeout,
+    Redirect,
+    /// a path parameter that is missing or empty
+    Missing(String),
+    /// a path parameter with a "." or ".." segment
+    Dots(String),
+    /// not JSON, or not what was asked for
+    Unreadable,
+    /// the call ended while an upload waited for its source
+    Source,
+    NoUploadId,
+    PartCount,
+    PartSize(i64),
+    TooManyParts {
+        max: i64,
+        size: i64,
+    },
+    /// a part's receipt has no etag, or names another part
+    Receipt,
+}
+
+/// what an error keeps for one feature only, boxed so that every error stays small
+#[cfg(any(feature = "bindings", feature = "cli"))]
+#[derive(Debug, Default)]
+pub(crate) struct Notes {
+    #[cfg(feature = "bindings")]
+    pub(crate) reason: Option<Reason>,
+    #[cfg(feature = "cli")]
+    pub(crate) cause: Option<crate::cause::Cause>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -82,9 +128,9 @@ pub struct Error {
     pub(crate) refused: bool,
     #[serde(skip)]
     pub(crate) incomplete_body: bool,
-    #[cfg(feature = "cli")]
+    #[cfg(any(feature = "bindings", feature = "cli"))]
     #[serde(skip)]
-    pub(crate) cause: Option<Box<crate::cause::Cause>>,
+    pub(crate) notes: Option<Box<Notes>>,
 }
 
 impl fmt::Display for Error {
@@ -114,9 +160,22 @@ impl Error {
             retry_after_ms: None,
             refused: false,
             incomplete_body: false,
-            #[cfg(feature = "cli")]
-            cause: None,
+            #[cfg(any(feature = "bindings", feature = "cli"))]
+            notes: None,
         }
+    }
+
+    #[cfg(any(feature = "bindings", feature = "cli"))]
+    pub(crate) fn notes(&mut self) -> &mut Notes {
+        self.notes.get_or_insert_default()
+    }
+
+    /// keeps the first reason
+    #[cfg_attr(not(feature = "bindings"), allow(unused_mut, unused_variables))]
+    pub(crate) fn because(mut self, reason: Reason) -> Self {
+        #[cfg(feature = "bindings")]
+        self.notes().reason.get_or_insert(reason);
+        self
     }
 
     /// the message without the operation in front of it
@@ -177,12 +236,15 @@ impl Error {
             retryable: false,
             ..Self::new("", "callback_failed", 0, "a callback failed")
         }
+        .because(Reason::Failed)
     }
     #[cfg(feature = "bindings")]
-    pub(crate) fn broken(op: &'static str, what: &crate::bindings::Broken) -> Self {
+    pub(crate) fn broken(op: &'static str, what: crate::bindings::Broken, answered: bool) -> Self {
+        use crate::bindings::Broken;
         match what {
-            crate::bindings::Broken::Failed(_) => Self::failed(),
-            crate::bindings::Broken::Lost(_) => Self::network(op),
+            Broken::Failed(_) => Self::failed(),
+            Broken::Lost(detail) if answered => Self::network(op).because(Reason::BrokeOff(detail)),
+            Broken::Lost(detail) => Self::network(op).because(Reason::Unreachable(detail)),
         }
     }
     pub(crate) fn network(op: &'static str) -> Self {
@@ -191,14 +253,11 @@ impl Error {
     /// a `network_error` that keeps what broke, when that is asked for
     pub(crate) fn interrupted(op: &'static str, error: &reqwest::Error, answered: bool) -> Self {
         #[cfg(feature = "bindings")]
-        let err = Self::broken(op, &crate::bindings::broken(error));
+        let err = Self::broken(op, crate::bindings::broken(error), answered);
         #[cfg(not(feature = "bindings"))]
         let err = Self::network(op);
         #[cfg(feature = "cli")]
-        let err = Self {
-            cause: Some(Box::new(crate::cause::Cause::transport(error, answered))),
-            ..err
-        };
+        let err = err.caused(crate::cause::Cause::transport(error, answered));
         let _ = (error, answered);
         err
     }
@@ -243,9 +302,13 @@ impl Error {
             .filter(|n| *n >= 0.0)
             .map(|ms| ms.round() as u64)
             .or_else(|| retry_after(header?.trim()));
+        #[cfg(feature = "bindings")]
+        {
+            err = err.because(Reason::Refused(client.redacted_body(bytes)));
+        }
         #[cfg(feature = "cli")]
         if !fields.is_null() {
-            err.cause = Some(Box::new(crate::cause::Cause::body(client, fields)));
+            err = err.caused(crate::cause::Cause::body(client, fields));
         }
         err
     }
