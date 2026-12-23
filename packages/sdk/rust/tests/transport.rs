@@ -410,7 +410,8 @@ async fn an_upload_that_only_gets_empty_chunks_ends_at_a_cancel_and_at_its_deadl
                     return Poll::Pending;
                 }
                 if cancelled && reads == 2 {
-                    stop.cancel();
+                    let stop = stop.clone();
+                    tokio::spawn(async move { stop.cancel() });
                 }
                 Poll::Ready(Some(Ok::<_, std::io::Error>(bytes::Bytes::new())))
             });
