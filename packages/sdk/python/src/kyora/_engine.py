@@ -40,6 +40,10 @@ _pumps: dict[int, _native.Pump] = {}
 """one for each process, by its number of forks: a child may neither use nor drop its parent's"""
 _ending: int | None = None
 """the thread that ends the program, once no call gets an answer any more"""
+_last: list[_Last] = []
+"""the exit handler of a fork's child that has made no call yet"""
+_waited: list[threading.Thread] = []
+"""the threads that Python has waited for at the end, some of them only until a Ctrl-C"""
 
 
 def over() -> bool:
@@ -72,6 +76,7 @@ def on_pump() -> bool:
 def _after_fork() -> None:
     global forks
     forks += 1
+    _last[:] = [_Last()]
 
 
 def _clean_up() -> None:
@@ -89,17 +94,32 @@ def _clean_up() -> None:
 
 def _begin() -> None:
     """sees to the end of a process whose parent's exit handlers don't count for it"""
-    if forks:
-        atexit.register(_Last())
+    if _last:
+        atexit.register(_last.pop())
     if sys.version_info < (3, 13) and in_child():
         # it may run no exit handlers there, but it waits for its threads
-        threading.Thread(target=_end_child, name="kyora-end", daemon=False).start()
+        end = threading.Thread(target=_end_child, name="kyora-end", daemon=False)
+        if not _before_waiting(end.start):
+            end.start()
 
 
 def in_child() -> bool:
     """whether multiprocessing started this process. A pool ends its processes as soon as their work is done"""
     process = sys.modules.get("multiprocessing.process")
     return process is not None and process.parent_process() is not None
+
+
+def _before_waiting(work: Callable[[], None]) -> bool:
+    """does this as the main thread is done and Python begins to wait for the others; false if it does already"""
+    try:
+        threading._register_atexit(work)  # type: ignore[attr-defined]
+    except RuntimeError:
+        return False
+    return True
+
+
+def _wait() -> None:
+    _waited[:] = _threads()
 
 
 def _end_child() -> None:
@@ -121,13 +141,16 @@ class _Last:
     order. So until then each of them can make calls, and what they leave to clean up is waited for once.
     Afterwards the pump may not be in the interpreter any more: a thread that is there when the interpreter
     ends can crash the process. It is no argument of a handler, since Python 3.14.0 to 3.14.3 never lets go
-    of those. Each process has its own: a fork's child may only drop its parent's."""
+    of those. Each process has its own: a fork's child may only drop its parent's. Without the GIL only the
+    thread that made it lets go of it at once, so the main thread makes it."""
 
     def __init__(self) -> None:
-        self.process = forks
+        self.process: int | None = forks
 
     def __call__(self) -> None:
-        pass
+        if self.process == forks:
+            self.process = None
+            atexit.register(_Last())
 
     def __del__(self) -> None:
         global _ending
@@ -136,8 +159,10 @@ class _Last:
         try:
             _clean_up()
         finally:
-            if sys.version_info >= (3, 14) and _threads():
-                # Python 3.15 waits for them now, and then for the handlers once more
+            new = [thread for thread in _threads() if thread not in _waited]
+            if sys.version_info >= (3, 15) and new:
+                # Python waits for them now, and then runs the handlers once more
+                _waited.extend(new)
                 atexit.register(_Last())
             else:
                 _ending = threading.get_ident()
@@ -148,6 +173,7 @@ class _Last:
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork)
 atexit.register(_Last())
+_before_waiting(_wait)
 
 
 class Source(Protocol):

@@ -370,6 +370,22 @@ def test_the_end_waits_for_it_when_an_exit_handler_was_the_first_to_import_the_p
     assert deletes(requests) == ["/v1/sandboxes/sb_1"] and gone == [True]
 
 
+def test_the_end_waits_for_it_when_a_thread_that_is_still_there_imported_the_package(program):
+    gone = []
+    script = f"""
+        def work():
+            exec("from kyora import Kyora, KyoraError\\n" + {RESTORE!r}, globals())
+            over.set()
+            time.sleep(60)
+        over = threading.Event()
+        threading.Thread(target=work, daemon=True).start()
+        over.wait()
+        """
+    out, requests = program(slowly(gone), script, start="import sys, threading, time\nurl = sys.argv[1]\n")
+    assert out == ["timeout"]
+    assert deletes(requests) == ["/v1/sandboxes/sb_1"] and gone == [True]
+
+
 @forks
 @pytest.mark.parametrize("where", ["the program", "an exit handler"])
 def test_the_end_of_a_forks_child_waits_for_it_too(program, where):
@@ -408,6 +424,27 @@ def test_the_end_of_a_process_of_multiprocessing_waits_for_it_too(program, threa
 
 
 @forks
+def test_a_process_of_multiprocessing_can_wait_for_all_its_threads(program):
+    out, _ = program(
+        account,
+        """
+        import multiprocessing
+        def work():
+            with Kyora(base_url=url) as kyora:
+                print(kyora.sandboxes.get("sb_1").id, flush=True)
+            for thread in threading.enumerate():
+                if thread is not threading.main_thread():
+                    thread.join()
+        process = multiprocessing.get_context("fork").Process(target=work, daemon=True)
+        process.start()
+        process.join(20)
+        assert process.exitcode == 0, process.exitcode
+        """,
+    )
+    assert out == ["sb_1"]
+
+
+@forks
 def test_a_pool_that_ends_its_processes_loses_no_delete(program):
     gone = []
     script = f"""
@@ -440,6 +477,38 @@ def test_an_interrupt_ends_the_wait_at_the_end_of_a_program(program):
 
     program(restoring(hang), RESTORE, interrupt)
     assert time.monotonic() - ended[0] < 5
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a console's Ctrl-C reaches the tests too")
+@pytest.mark.parametrize("starts", ["the program", "an exit handler"])
+def test_one_interrupt_ends_a_program_that_waits_for_a_thread(serve, starts):
+    script = f"""
+        def work():
+            while threading.main_thread().is_alive():
+                time.sleep(0.01)
+            time.sleep(0.5)
+            print("waiting", flush=True)
+            time.sleep(60)
+        start = threading.Thread(target=work).start
+        start() if {starts == "the program"} else atexit.register(start)
+        """
+    process = subprocess.Popen(
+        [sys.executable, "-c", START + textwrap.dedent(script), serve(account).url],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    try:
+        # only from Python 3.15 on does a program wait for what an exit handler started
+        if process.stdout.readline() == "waiting\n":
+            process.send_signal(signal.SIGINT)
+        else:
+            assert starts == "an exit handler" and sys.version_info < (3, 15)
+        process.wait(10)
+    finally:
+        process.kill()
+        process.communicate()
 
 
 LATE = {
@@ -611,26 +680,28 @@ def test_a_call_on_the_native_thread_is_refused_and_not_a_deadlock(program, call
     assert out == ["refused", "sb_1"]
 
 
-@pytest.mark.parametrize("call", ['self.kyora.sandboxes.get("sb_2")', 'asyncio.run(self.aio.sandboxes.get("sb_2"))'])
-def test_a_call_after_the_last_exit_handler_is_refused(program, call):
-    """from the __del__ of an object that only an exit handler still held"""
+@pytest.mark.parametrize("call", ['self.kyora.sandboxes.get("sb_1")', 'asyncio.run(self.aio.sandboxes.get("sb_1"))'])
+@pytest.mark.parametrize("registers", ["the program", "the last exit handler"])
+def test_an_object_that_an_exit_handler_holds_can_call_until_the_last_one_has_run(program, registers, call):
     out, _ = program(
         account,
         f"""
         class Held:
             kyora, aio = Kyora(base_url=url), AsyncKyora(base_url=url)
             def close(self):
-                print(self.kyora.sandboxes.get("sb_1").id)
+                pass
             def __del__(self):
                 try:
-                    {call}
+                    print({call}.id, flush=True)
                 except RuntimeError:
                     print("refused", flush=True)
                 self.kyora.close()
-        atexit.register(Held().close)
+        def register():
+            atexit.register(Held().close)
+        register() if {registers == "the program"} else at_last.append(register)
         """,
     )
-    assert out == ["sb_1", "refused"]
+    assert out == ["sb_1" if registers == "the program" else "refused"]
 
 
 @pytest.mark.parametrize("client", ["blocking", "async"])
