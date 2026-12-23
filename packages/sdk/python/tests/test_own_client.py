@@ -79,13 +79,14 @@ async def test_a_stream_raises_what_the_transport_raises(in_memory):
         await response.aread()
 
 
-async def test_a_transport_is_read_and_closed_in_the_context_of_the_reader(in_memory):
-    """all but the first chunk, which is there as the stream opens"""
+@pytest.mark.parametrize("pause", [None, 0.05])
+async def test_a_transport_is_read_and_closed_in_the_context_of_the_reader(in_memory, pause):
+    """what is read ahead of a reader has the context of the last one, or of who opened the stream"""
     who, seen = contextvars.ContextVar("who"), []
 
     class Notes(httpx.AsyncByteStream):
         async def __aiter__(self):
-            for _ in range(2):
+            for _ in range(8):
                 seen.append(who.get())
                 yield b"x"
 
@@ -96,9 +97,14 @@ async def test_a_transport_is_read_and_closed_in_the_context_of_the_reader(in_me
     who.set("opens")
     stream = await kyora.storage.objects.get_stream("b", "k")
     who.set("reads")
-    assert [chunk async for chunk in stream] == [b"x", b"x"]
+    for _ in range(8):
+        if pause is not None:
+            await asyncio.sleep(pause)
+        assert await stream.__anext__() == b"x"
+    who.set("closes")
     await stream.aclose()
-    assert seen == ["opens", "reads", "reads"]
+    assert set(seen[:4]) <= {"opens", "reads"}
+    assert set(seen[4:8]) == {"reads"} and seen[8] in ("reads", "closes")
 
 
 async def test_an_answer_with_a_control_character_in_a_header(in_memory):

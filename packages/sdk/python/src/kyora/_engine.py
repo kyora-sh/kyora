@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-import contextlib
 import contextvars
 import itertools
 import json
@@ -13,8 +12,9 @@ import os
 import sys
 import threading
 import time
+import weakref
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -205,7 +205,9 @@ class Call:
     def __init__(self, engine: Engine, until: float, hear: Hear | None, source: Source | None) -> None:
         self.engine = engine
         self.loop = asyncio.get_running_loop()
-        self.context = contextvars.copy_context()
+        self.context: contextvars.Context | None = contextvars.copy_context()
+        self.streams = weakref.ref(self.context)
+        """the context once the call is an open stream, which keeps it"""
         self.until = until
         self.bounded = until != INF
         self.hear = hear
@@ -228,8 +230,11 @@ class Call:
 
     def __call__(self, *message: Any) -> None:
         """on the native thread; what a closed loop can't take is dropped, and Rust cleans up after it"""
+        context = self.context
+        if context is None:
+            context = self.streams() or contextvars.Context()
         try:
-            self.loop.call_soon_threadsafe(self._take, message, context=self.context)
+            self.loop.call_soon_threadsafe(self._take, message, context=context)
         except RuntimeError:
             pass
 
@@ -588,36 +593,34 @@ class Engine:
 class Stream:
     """An open answer. The native side keeps its call for as long, where Python's collector can't see it. So
     that call holds nothing that may lead back here: what a read raised only until it is raised, and the
-    context of its caller only while a read or a close runs, whose caller's it then is."""
+    context, that of whoever opened, read or closed last, not at all."""
 
     def __init__(self, reading: _native.Reading, call: Call) -> None:
         self._reading = reading
         self._call = call
-        call.context = contextvars.Context()
+        assert call.context is not None
+        self._context = call.context
+        call.context = None
 
-    @contextlib.contextmanager
-    def _asking(self) -> Iterator[None]:
-        self._call.context = contextvars.copy_context()
-        try:
-            yield
-        finally:
-            self._call.context = contextvars.Context()
+    def _asked(self) -> None:
+        self._context = contextvars.copy_context()
+        self._call.streams = weakref.ref(self._context)
 
     async def read(self) -> bytes | None:
-        with self._asking():
-            return await read(self._reading, self._call)
+        self._asked()
+        return await read(self._reading, self._call)
 
     def close(self) -> None:
         self._reading.close()
 
     async def aclose(self, until: float = INF) -> None:
         """lets go of it and waits until its connection is free, up to `until`"""
-        with self._asking():
-            self._reading.close()
-            done = Once()
-            self._reading.settled(done, pump())
-            # past the deadline a moment is left for the way to the native side and back
-            await asyncio.wait({done.answer}, timeout=max(0.1, min(CLEANUP_TIMEOUT, until - time.time())))
+        self._asked()
+        self._reading.close()
+        done = Once()
+        self._reading.settled(done, pump())
+        # past the deadline a moment is left for the way to the native side and back
+        await asyncio.wait({done.answer}, timeout=max(0.1, min(CLEANUP_TIMEOUT, until - time.time())))
 
 
 async def read(reading: _native.Reading, call: Call | None = None) -> bytes | None:
