@@ -40,9 +40,8 @@ _pumps: dict[int, _native.Pump] = {}
 """one for each process, by its number of forks: a child may neither use nor drop its parent's"""
 _ending: int | None = None
 """the thread that ends the program, once no call gets an answer any more"""
-_alone = False
-"""whether no other thread was left as the exit handlers began. Python waits for them all, so one that is still
-there means that a Ctrl-C ended the wait"""
+_left: list[threading.Thread] = []
+"""the threads that were there as the exit handlers began. Python waits for them all, so a Ctrl-C ended that wait"""
 
 
 def over() -> bool:
@@ -123,8 +122,7 @@ def _wait() -> None:
 
 
 def _see() -> None:
-    global _alone
-    _alone = not _threads()
+    _left[:] = _threads()
 
 
 def _end_child() -> None:
@@ -164,7 +162,7 @@ class _Last:
         try:
             _clean_up()
         finally:
-            if sys.version_info >= (3, 15) and _alone and _threads():
+            if sys.version_info >= (3, 15) and any(thread not in _left for thread in _threads()):
                 # an exit handler started them: Python waits for them now, and then runs the handlers once more
                 atexit.register(_Last())
                 atexit.register(_see)
@@ -177,7 +175,8 @@ class _Last:
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork)
 atexit.register(_Last())
-if not _before_waiting(_wait):
+if not _before_waiting(_wait) and threading.current_thread() is not threading.main_thread():
+    # Python waits already. On the main thread an exit handler imports this, and what it has started is new
     _wait()
 
 

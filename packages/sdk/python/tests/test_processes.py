@@ -568,16 +568,17 @@ def test_an_interrupt_ends_the_wait_at_the_end_of_a_program(program):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a console's Ctrl-C reaches the tests too")
-@pytest.mark.parametrize("starts", ["the program", "an exit handler", "another thread", "the one before"])
+@pytest.mark.parametrize("starts", ["the program", "an exit handler", "another thread", "the one before", "both"])
 def test_one_interrupt_ends_a_program_that_waits_for_a_thread(serve, starts):
-    """sent while Python waits: one that comes as a thread ends is lost, without this package too"""
+    """Sent while Python waits: one that comes as a thread ends is lost, without this package too. Once an exit
+    handler starts another thread, Python 3.15 waits for all of them again."""
     script = f"""
         def work():
             while threading.main_thread().is_alive():
                 time.sleep(0.01)
             time.sleep(0.5)
             print("waiting", flush=True)
-            time.sleep(60)
+            time.sleep({3 if starts == "both" else 60})
         def first():
             time.sleep(0.5)
             start()
@@ -593,13 +594,17 @@ def test_one_interrupt_ends_a_program_that_waits_for_a_thread(serve, starts):
             threading.Timer(0.5, again).start()
         else:
             start()
+        def call():
+            print(Kyora(base_url=url).sandboxes.get("sb_1").id, flush=True)
+        if {starts == "both"}:
+            atexit.register(threading.Thread(target=call).start)
         """
     process = subprocess.Popen(
         [sys.executable, "-c", START + textwrap.dedent(script), serve(account).url],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
-        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        env={**os.environ, "KYORA_TOKEN": "kyora_test", "PYTHONPATH": os.pathsep.join(sys.path)},
     )
     try:
         # only from Python 3.15 on does a program wait for what an exit handler started
@@ -609,6 +614,7 @@ def test_one_interrupt_ends_a_program_that_waits_for_a_thread(serve, starts):
         else:
             assert starts == "an exit handler" and sys.version_info < (3, 15)
         process.wait(10)
+        assert starts != "both" or sys.version_info < (3, 15) or process.stdout.read() == "sb_1\n"
     finally:
         process.kill()
         process.communicate()
@@ -696,7 +702,8 @@ def test_a_process_that_an_exit_handler_starts_can_call(program):
     assert out == ["sb_1", "sb_2"]
 
 
-def test_a_thread_that_an_exit_handler_starts_does_not_hold_up_the_end(program):
+@pytest.mark.parametrize("imports", ["the program", "an exit handler"])
+def test_a_thread_that_an_exit_handler_starts_does_not_hold_up_the_end(program, imports):
     """Python 3.15 waits for that thread, so its call needs an answer"""
     import asyncio
 
@@ -707,13 +714,16 @@ def test_a_thread_that_an_exit_handler_starts_does_not_hold_up_the_end(program):
     out, _ = program(
         handler,
         """
-        kyora = Kyora(base_url=url)
         def last():
-            threading.Thread(target=lambda: print(kyora.sandboxes.get("sb_1").id, flush=True)).start()
+            from kyora import Kyora
+            kyora = Kyora(base_url=url)
+            print(kyora.sandboxes.get("sb_1").id, flush=True)
+            threading.Thread(target=lambda: print(kyora.sandboxes.get("sb_2").id, flush=True)).start()
         atexit.register(last)
         """,
+        start=START if imports == "the program" else "import atexit, sys, threading\nurl = sys.argv[1]\n",
     )
-    assert out == ["sb_1"] or sys.version_info < (3, 15)
+    assert out == ["sb_1", "sb_2"] or sys.version_info < (3, 15)
 
 
 @pytest.mark.parametrize("call", ['kyora.sandboxes.get("sb_1")', 'asyncio.run(aio.sandboxes.get("sb_1"))'])
