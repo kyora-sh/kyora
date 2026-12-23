@@ -221,7 +221,7 @@ test("a queued create that cannot be cancelled when stdin ends: the server's std
     proc.stdin.end()
     expect(JSON.parse(await new Response(proc.stdout).text())).toMatchObject({ id: 1, result: { isError: true } })
     expect(await proc.exited).toBe(0)
-    expect((await errors).match(/WARNING: .*/g)).toEqual([expect.stringMatching(/could not be taken out of the queue \(.*unavailable.*\).*`kyora vm ls`/)])
+    expect((await errors).match(/WARNING: .*/g)).toEqual([expect.stringMatching(/taking the create out of the queue failed \(.*unavailable.*\).*`kyora vm ls`/)])
   } finally {
     await slow.stop()
   }

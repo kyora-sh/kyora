@@ -70,7 +70,7 @@ test("Ctrl-C with the network gone: a warning says that the sandbox may run", as
   interrupt()
   const result = await done.finally(rest.resolve)
   expect(result.code).toBe(130)
-  expect(result.stderr.match(/WARNING: .*/g)).toEqual([expect.stringMatching(/could not be taken out of the queue \(.*can't reach .*\).*`kyora vm ls`/)])
+  expect(result.stderr.match(/WARNING: .*/g)).toEqual([expect.stringMatching(/taking the create out of the queue failed \(.*can't reach .*\).*`kyora vm ls`/)])
   expect(deletes(server)).toEqual([])
   expect(server.sandboxes.size).toBe(1)
 })

@@ -390,7 +390,7 @@ impl Api {
         };
         if !matches!(error.status(), Some(404 | 410)) {
             note(format_args!(
-                "WARNING: the create could not be taken out of the queue ({error}). Its sandbox may run or still start: check `kyora vm ls` and stop it with `kyora vm rm`"
+                "WARNING: taking the create out of the queue failed ({error}). Its sandbox may be running or still start: check `kyora vm ls` and stop it with `kyora vm rm`"
             ));
         }
     }
