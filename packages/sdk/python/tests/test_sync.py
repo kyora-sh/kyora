@@ -343,6 +343,55 @@ def test_close_and_context_manager():
     assert not kyora._portal.thread.is_alive()
 
 
+def test_a_client_closes_at_once_when_its_thread_starts_late(monkeypatch):
+    import threading
+    import time
+
+    run = threading.Thread.run
+    died = []
+
+    def late_start(thread):
+        time.sleep(0.01)
+        run(thread)
+
+    monkeypatch.setattr(threading.Thread, "run", late_start)
+    monkeypatch.setattr(threading, "excepthook", died.append)
+    kyora = Kyora(token="kyora_test", base_url="http://127.0.0.1:9")
+    kyora.close()
+    kyora.close()
+    kyora._portal.thread.join(5)
+    assert not kyora._portal.thread.is_alive()
+    assert died == []
+
+
+def test_a_second_close_does_not_wait_while_the_thread_of_the_first_ends(monkeypatch):
+    import threading
+    import time
+
+    run = threading.Thread.run
+    stopped, released = threading.Event(), threading.Event()
+
+    def late_end(thread):
+        run(thread)
+        if thread.name == "kyora":
+            stopped.set()
+            released.wait(30)
+
+    monkeypatch.setattr(threading.Thread, "run", late_end)
+    kyora = Kyora(token="kyora_test", base_url="http://127.0.0.1:9")
+    first = threading.Thread(target=kyora.close)
+    first.start()
+    try:
+        assert stopped.wait(5)
+        begun = time.monotonic()
+        kyora.close()
+        assert time.monotonic() - begun < 5
+    finally:
+        released.set()
+        first.join(20)
+    assert not first.is_alive() and not kyora._portal.thread.is_alive()
+
+
 def test_a_streamed_call_keeps_its_deadline_through_the_body(sync):
     import time
 

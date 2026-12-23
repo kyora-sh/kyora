@@ -79,7 +79,10 @@ class Portal:
         self.drain = drain
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, name="kyora", daemon=True)
+        running = threading.Event()
+        self.loop.call_soon(running.set)
         self.thread.start()
+        running.wait()
 
     def run(self, coroutine: Coroutine[Any, Any, T]) -> T:
         if threading.current_thread() is self.thread:
