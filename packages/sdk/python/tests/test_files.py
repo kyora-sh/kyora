@@ -1,6 +1,8 @@
 import asyncio
 import time
+from pathlib import PurePosixPath
 
+import httpx
 import pytest
 from fakes import domain, error, hang, json, page, released, sandbox
 
@@ -870,3 +872,10 @@ async def test_a_replayed_restore_cancelled_before_it_returns_never_destroys_the
         await calls[0]
     await kyora.aclose()
     assert [r.method for r in requests] == ["POST", "POST"]
+
+
+async def test_paths_of_pathlib(client):
+    archive = pack_files([FileInput("a.txt", b"a")])
+    kyora, requests = client(lambda r, i: httpx.Response(200, content=archive))
+    assert await kyora.files.read("sb_1", PurePosixPath("/work/a.txt")) == b"a"
+    assert requests[0].url.params["path"] == "/work/a.txt"

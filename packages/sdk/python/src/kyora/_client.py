@@ -533,6 +533,7 @@ class PartSource:
 
     def __init__(self, archive: Archive) -> None:
         self._joined = JOINED_BYTES
+        self._done = False
         if isinstance(archive, AsyncIterable):
             self._chunks = archive.__aiter__()
         elif hasattr(archive, "read"):
@@ -544,10 +545,11 @@ class PartSource:
     async def chunk(self) -> bytes | None:
         joined: list[bytes] = []
         size = 0
-        while size < self._joined:
+        while size < self._joined and not self._done:
             try:
                 chunk = bytes(await self._chunks.__anext__())
             except StopAsyncIteration:
+                self._done = True
                 break
             joined.append(chunk)
             size += len(chunk)

@@ -2,7 +2,7 @@ import asyncio
 
 import httpx
 import pytest
-from fakes import error, json
+from fakes import error, hang, json
 
 from kyora import Kyora, KyoraError, ObjectInfo, Retry
 
@@ -333,3 +333,26 @@ def test_the_blocking_client_reaches_storage_too(serve):
         with kyora.storage.objects.get_stream("site", "a") as stream:
             assert b"".join(stream) == b"hi"
         assert kyora.storage.objects.head("site", "a").size == 2
+
+
+async def test_a_source_is_not_asked_again_after_its_end(client):
+    class Queue:
+        """like one that reads a queue up to a sentinel, and would wait for ever after it"""
+
+        def __init__(self):
+            self.left = [b"one", b"two", None]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self.left:
+                await hang()
+            chunk = self.left.pop(0)
+            if chunk is None:
+                raise StopAsyncIteration
+            return chunk
+
+    kyora, requests = client(lambda r, i: json(200, {"key": "k", "etag": "e", "size": 6}))
+    await asyncio.wait_for(kyora.storage.objects.put("b", "k", Queue()), 5)
+    assert [r.body for r in requests] == [b"onetwo"]

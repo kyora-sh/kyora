@@ -1,6 +1,8 @@
 import asyncio
 import base64
+import math
 import re
+import sys
 import time
 
 import httpx
@@ -503,3 +505,34 @@ async def test_output_on_output_got_counts_though_the_deadline_hits_while_it_awa
     assert written == [b"hello"]
     assert caught.value.offsets == ByteOffsets(5, 0)
     await kyora.aclose()
+
+
+async def test_limits_without_an_end(client):
+    frames = [{"type": "started", "id": ID}, {"type": "stdout", "data": "hi"}, {"type": "exit", "code": 0}]
+    kyora, _ = client(lambda r, i: ndjson(frames))
+    result = await kyora.exec.run("sb_1", {"cmd": ["x"]}, idle=math.inf, reattach_window=math.inf)
+    assert result.stdout == b"hi"
+    result = await kyora.exec.run("sb_1", {"cmd": ["x"]}, max_output_bytes=-1)
+    assert (result.stdout, result.truncated.stdout) == (b"", True)
+
+
+async def test_an_empty_frame_before_the_start_starts_nothing(client):
+    empty = [{"type": "stdout", "data": ""}]
+    frames = [{"type": "started", "id": ID}, {"type": "exit", "code": 0}]
+    kyora, requests = client(lambda r, i: ndjson(empty, broken=True) if i == 0 else ndjson(frames))
+    assert (await kyora.exec.run("sb_1", {"cmd": ["x"]})).exit_code == 0
+    assert [r.url.path for r in requests] == ["/v1/sandboxes/sb_1/exec"] * 2
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="asyncio has no eager tasks here")
+async def test_a_callbacks_exception_with_eager_tasks(client):
+    def sink(stream, data):
+        raise ZeroDivisionError
+
+    kyora, _ = client(lambda r, i: ndjson([{"type": "started", "id": ID}, {"type": "stdout", "data": "x"}], hang=True))
+    asyncio.get_running_loop().set_task_factory(asyncio.eager_task_factory)
+    try:
+        with pytest.raises(ZeroDivisionError):
+            await kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=sink, timeout=5)
+    finally:
+        asyncio.get_running_loop().set_task_factory(None)

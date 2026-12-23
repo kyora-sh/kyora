@@ -1,0 +1,83 @@
+"""What a client does over an `http_client` of the caller's own, which may end with the caller's loop."""
+
+import asyncio
+
+import httpx
+import pytest
+from fakes import hang, json, sandbox
+
+from kyora import KyoraError, _engine
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.mark.parametrize("fails", ["callback", "deadline"])
+@pytest.mark.parametrize("call", ["create", "restore"])
+async def test_a_sandbox_nobody_gets_is_deleted_before_the_call_raises(in_memory, call, fails):
+    deleted = []
+
+    async def handler(r, i):
+        if r.method == "DELETE":
+            await asyncio.sleep(0.1)
+            deleted.append(r.url.path)
+            return json(204)
+        return json(201, sandbox("sb_1", status="starting"))
+
+    async def told(_):
+        if fails == "callback":
+            raise ZeroDivisionError
+        await hang()
+
+    kyora, _ = in_memory(handler)
+    with pytest.raises(ZeroDivisionError if fails == "callback" else KyoraError):
+        if call == "create":
+            await kyora.sandboxes.create({}, on_replayed=told, timeout=0.3)
+        else:
+            await kyora.snapshots.restore("snap_1", on_progress=told, timeout=0.3)
+    assert deleted == ["/v1/sandboxes/sb_1"]
+
+
+async def test_a_create_cancelled_as_it_returns_is_deleted_by_the_close(in_memory, monkeypatch):
+    closed = _engine.Call._closed
+    calls = []
+
+    async def cancelled(self, limit):
+        asyncio.get_running_loop().call_soon(calls[0].cancel)
+        await closed(self, limit)
+
+    def handler(r, i):
+        return json(204) if r.method == "DELETE" else json(201, sandbox("sb_1"))
+
+    kyora, requests = in_memory(handler)
+    monkeypatch.setattr(_engine.Call, "_closed", cancelled)
+    calls.append(asyncio.ensure_future(kyora.sandboxes.create({})))
+    with pytest.raises(asyncio.CancelledError) as kept:
+        await calls[0]
+    monkeypatch.undo()
+    await kyora.aclose()
+    assert kept.value.__traceback__ is not None
+    assert [r.method for r in requests] == ["POST", "DELETE"]
+
+
+async def test_a_stream_raises_what_the_transport_raises(in_memory):
+    class Mine(Exception):
+        pass
+
+    class Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"one"
+            raise Mine
+
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=Breaks()))
+    async with await kyora.storage.objects.get_stream("b", "k") as stream:
+        with pytest.raises(Mine):
+            async for _ in stream:
+                pass
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+    with pytest.raises(Mine):
+        await response.aread()
+
+
+async def test_an_answer_with_a_control_character_in_a_header(in_memory):
+    kyora, _ = in_memory(lambda r, i: json(200, {"ok": True}, headers={"x-odd": "a\x01b", "x-fine": "yes"}))
+    assert await kyora.call("getMe") == {"ok": True}

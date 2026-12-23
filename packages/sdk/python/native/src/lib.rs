@@ -8,7 +8,7 @@ use kyora_bindings::{
     Reply, Session, Stdio,
 };
 use pyo3::{
-    exceptions::{PyRuntimeError, PyValueError},
+    exceptions::PyRuntimeError,
     prelude::*,
     pybacked::PyBackedBytes,
     types::{PyBytes, PyList},
@@ -259,26 +259,21 @@ impl Replying {
     fn chunk(&self, chunk: Option<PyBackedBytes>) {
         self.answer(Answer::Chunk(chunk.map(Bytes::from_owner)));
     }
-    fn fetched(
-        &self,
-        status: u16,
-        headers: Vec<(PyBackedBytes, PyBackedBytes)>,
-        source: u64,
-    ) -> PyResult<()> {
+    fn fetched(&self, status: u16, headers: Vec<(PyBackedBytes, PyBackedBytes)>, source: u64) {
         let mut map = HeaderMap::new();
         for (name, value) in &headers {
-            let name = HeaderName::from_bytes(name);
-            let name = name.map_err(|_| PyValueError::new_err("invalid header name"))?;
-            let value = HeaderValue::from_bytes(value);
-            let value = value.map_err(|_| PyValueError::new_err("invalid header value"))?;
-            map.append(name, value);
+            // one that no `HeaderMap` holds, such as a control character, is left out
+            if let (Ok(name), Ok(value)) =
+                (HeaderName::from_bytes(name), HeaderValue::from_bytes(value))
+            {
+                map.append(name, value);
+            }
         }
         self.answer(Answer::Fetched {
             status,
             headers: map,
             source,
         });
-        Ok(())
     }
 }
 
@@ -319,7 +314,7 @@ impl Owed {
 }
 
 /// a stream that is read chunk by chunk, each one an `ended`
-#[pyclass(frozen, module = "kyora._native", name = "Reading")]
+#[pyclass(frozen, dict, module = "kyora._native", name = "Reading")]
 struct Body(Reading);
 
 #[pymethods]

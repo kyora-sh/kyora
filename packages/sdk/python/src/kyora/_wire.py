@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import weakref
 from collections.abc import AsyncIterator, Mapping
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -186,14 +188,17 @@ class Wire:
         """`open`, or a HEAD's answer, as the httpx.Response that `call` hands out"""
         spec = OPERATIONS[operation]
         request = httpx.Request(spec["method"], url_of(self.base_url, operation, parts))
+        begun = time.perf_counter()
         if spec["method"] == "HEAD":
             status, headers, content = await self._request("request", operation, parts, options)
-            return httpx.Response(status, headers=headers, request=request, content=content)
+            response = httpx.Response(status, headers=headers, request=request, content=content)
+            response.elapsed = timedelta(seconds=time.perf_counter() - begun)
+            return response
         until = end_of(options)  # type: ignore[arg-type]
         status, headers, reading = await self._request("open", operation, parts, options)
-        body = Body(reading, operation, self.base_url, until)
+        body = Body(reading, operation, self.base_url, until, begun)
         response = httpx.Response(status, headers=headers, request=request, stream=body)
-        body.close_in_time(self.engine, response)
+        body.belongs_to(response, self.engine)
         return response
 
     async def deleted(self, operation: str, path: Mapping[str, str], options: Mapping[str, Any]) -> bool:
@@ -223,15 +228,19 @@ class Body(httpx.AsyncByteStream):
     """The body of an open answer. One that breaks off is an error of httpx, as with a client of its own. At
     the deadline its response is closed, whether or not anyone reads it."""
 
-    def __init__(self, reading: _native.Reading, operation: str, base_url: str, until: float) -> None:
+    def __init__(self, reading: _native.Reading, operation: str, base_url: str, until: float, begun: float) -> None:
         self.reading = reading
         self.operation = operation
         self.base_url = base_url
         self.until = until
+        self.begun = begun
         self.expired = False
+        self._response: weakref.ref[httpx.Response] | None = None
         self._timer: asyncio.TimerHandle | None = None
 
-    def close_in_time(self, engine: Engine, response: httpx.Response) -> None:
+    def belongs_to(self, response: httpx.Response, engine: Engine) -> None:
+        self._response = weakref.ref(response)
+
         def expire() -> None:
             self.expired = True
             engine.background(response.aclose())
@@ -256,6 +265,9 @@ class Body(httpx.AsyncByteStream):
         if self._timer is not None:
             self._timer.cancel()
         await close(self.reading, self.until)
+        if self._response is not None and (response := self._response()) is not None:
+            response.elapsed = timedelta(seconds=time.perf_counter() - self.begun)
+            self._response = None
 
 
 async def close(reading: _native.Reading, until: float = INF) -> None:

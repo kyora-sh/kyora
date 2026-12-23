@@ -23,6 +23,8 @@ from ._http import INF, CallOptions, Retry, WaitOptions, end_of
 
 CLEANUP_TIMEOUT = 5.0
 """seconds a call that has ended waits for the caller's own source and connections to be closed"""
+OWED = {"create": CLEANUP_TIMEOUT, "restore": 30.0}
+"""seconds a failed call over the caller's own client waits for the delete of what it made"""
 CLOSED = "Cannot send a request, as the client has been closed."
 CLOSE_TIMEOUT = 30.0
 """seconds a client's close and the end of the program wait for cleanups"""
@@ -155,11 +157,13 @@ class Call:
         """its host is this call, a cycle that Python's collector can't see: None once the call is over"""
         self.settling: asyncio.Task[None] | None = None
         """for the blocking client, whose interrupted call waits for what a cancelled one cleans up"""
+        self.ending: asyncio.Task[None] | None = None
+        """takes the end of a cancelled call, also when its caller is cancelled once more"""
         self.raised: BaseException | None = None
         self.over = False
         self._messages: deque[tuple[Any, ...]] = deque()
         self._waiter: asyncio.Future[None] | None = None
-        self._asked: dict[int, asyncio.Task[None]] = {}
+        self._asked: dict[int, asyncio.Task[None] | None] = {}
         self._callers: set[int] = set()
         self._own: tuple[Any, ...] | None = None
         """the question that the caller's own task answers"""
@@ -199,8 +203,9 @@ class Call:
                 self._waiter.set_result(None)
 
     def _ask(self, message: tuple[Any, ...], work: Coroutine[Any, Any, None]) -> None:
-        task = self.engine.background(work)
-        self._asked[message[1]] = task
+        # known before it begins: with asyncio's eager tasks it may even end here
+        self._asked[message[1]] = None
+        task = self._asked[message[1]] = self.engine.background(work)
 
         def ended(_: asyncio.Task[None]) -> None:
             self._forget(message[1])
@@ -279,20 +284,34 @@ class Call:
         if self.native is not None:
             self.native.cancel()
 
-    async def run(self, takes_back: bool) -> Any:
-        """The call's output, what a callback raised, or Failed. `takes_back`: after a callback that raised,
-        what the call made goes in the background."""
+    async def run(self, owes: float | None) -> Any:
+        """The call's output, what a callback raised, or Failed. A call that makes a sandbox owes its delete
+        if it fails. That goes in the background, where the end of the program waits for it. It can't over the
+        caller's own client, so then the call waits, `owes` seconds and past its deadline."""
         try:
             message = await self._outcome()
         except asyncio.CancelledError:
             self._end()
             self.cancel()
-            discard(await self._receive_end())
+            self.ending = self.engine.ends(self._leave())
+            await asyncio.shield(self.ending)
             raise
         output = message[1]
         streams = message[0] == "ended" and isinstance(output, tuple) and isinstance(output[-1], _native.Reading)
-        if not streams and not (takes_back and self.raised is not None):
-            await self._closed()
+        if streams:
+            # its reader finds here what the caller's own client raises
+            output[-1].call = self
+        else:
+            limit = min(CLEANUP_TIMEOUT, self.until - time.time())
+            if owes is not None and message[0] == "failed" and self.engine.client is not None:
+                limit = owes
+            elif owes is not None and self.raised is not None:
+                limit = 0
+            try:
+                await self._closed(limit)
+            except asyncio.CancelledError:
+                discard(message)
+                raise
         if message[0] == "ended":
             return output
         failed = Failed(json.loads(output), message[2])
@@ -302,9 +321,8 @@ class Call:
             self.raised.sandbox_id = failed.data["sandboxId"]
         raise self.raised
 
-    async def _closed(self) -> None:
-        """waits for the close of the caller's own source and connections, up to the deadline"""
-        limit = min(CLEANUP_TIMEOUT, self.until - time.time())
+    async def _closed(self, limit: float) -> None:
+        """waits for the close of the caller's own source and connections"""
         if limit > 0 and (self.source is not None or self.engine.client is not None):
             await asyncio.wait({asyncio.ensure_future(self.settled())}, timeout=limit)
 
@@ -313,6 +331,9 @@ class Call:
             message = await self._receive()
             if message[0] in ("ended", "failed"):
                 return message
+
+    async def _leave(self) -> None:
+        discard(await self._receive_end())
 
     async def settled(self) -> None:
         """waits until nothing runs in the background for this call; ask once it has ended"""
@@ -325,6 +346,8 @@ class Call:
 
     async def settle(self) -> None:
         try:
+            if self.ending is not None:
+                await asyncio.wait({self.ending})
             await self.settled()
         finally:
             self.native = None
@@ -366,6 +389,7 @@ class Engine:
         self.config = config
         self._session: _native.Session | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._ending: set[asyncio.Task[Any]] = set()
         self._answers: dict[int, tuple[httpx.Response, AsyncIterator[bytes]]] = {}
         self._numbers = itertools.count(1)
         self.closed = False
@@ -376,7 +400,12 @@ class Engine:
             config = dict(self.config())
             roots = config.pop("roots", None)
             config["fetch"] = self.client is not None
-            self._session = _native.Session(json.dumps(config).encode(), roots)
+            try:
+                self._session = _native.Session(json.dumps(config).encode(), roots)
+            except RuntimeError as error:
+                reason = {"kind": "unreachable", "detail": str(error)}
+                fields = {"code": "network_error", "class": "transient", "status": 0, "retryable": True}
+                raise Failed({**fields, "message": str(error), "reason": reason}, None) from None
         return self._session
 
     def background(self, work: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
@@ -389,6 +418,13 @@ class Engine:
 
         self._tasks.add(task)
         task.add_done_callback(finished)
+        return task
+
+    def ends(self, end: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        """waits for a cancelled call's end in the background; closing the client waits for it too"""
+        task = self.background(end)
+        self._ending.add(task)
+        task.add_done_callback(self._ending.discard)
         return task
 
     async def run(
@@ -404,10 +440,10 @@ class Engine:
         source = None if data is None or isinstance(data, bytes) else data
         call = Call(self, end_of(options), hear, source)
         given = 0 if source is not None else data
-        sent = json.dumps({**args, **native_options(options)}, separators=(",", ":")).encode()
         try:
             if self.closed:
                 raise RuntimeError(CLOSED)
+            sent = json.dumps({**args, **native_options(options)}, separators=(",", ":"), default=os.fspath).encode()
             call.native = self.session().start(method, sent, given, call, pump())  # type: ignore[arg-type]
         except BaseException:
             if source is not None:
@@ -417,7 +453,7 @@ class Engine:
         if calls is not None:
             calls.append(call)
         try:
-            return await call.run(takes_back=method in ("create", "restore"))
+            return await call.run(owes=OWED.get(method))
         except asyncio.CancelledError:
             if calls is not None:
                 call.settling = self.background(call.settle())
@@ -473,16 +509,19 @@ class Engine:
         self.closed = self.client is None
         if self._session is None:
             return
+        loop = asyncio.get_running_loop()
         done = Once()
         if not self.closed:
+            until = loop.time() + CLOSE_TIMEOUT
+            if ending := {task for task in self._ending if task.get_loop() is loop}:
+                await asyncio.wait(ending, timeout=CLOSE_TIMEOUT)
             self._session.settled(done, pump())
-            await asyncio.wait({done.answer}, timeout=CLOSE_TIMEOUT)
+            await asyncio.wait({done.answer}, timeout=max(0.0, until - loop.time()))
             return
         self._session.close(done, pump())
         await asyncio.wait({done.answer}, timeout=CLOSE_TIMEOUT)
         # the connections go with it
         self._session = None
-        loop = asyncio.get_running_loop()
         if tasks := {task for task in self._tasks if task.get_loop() is loop}:
             await asyncio.wait(tasks, timeout=CLEANUP_TIMEOUT)
 
@@ -493,6 +532,9 @@ async def read(reading: _native.Reading) -> bytes | None:
     reading.next(once, pump())
     message = await once.answer
     if message[0] == "failed":
+        call = getattr(reading, "call", None)
+        if call is not None and call.raised is not None:
+            raise call.raised
         raise Failed(json.loads(message[1]), message[2])
     return message[1]
 
@@ -525,13 +567,17 @@ def millis(seconds: float | None) -> float | None:
     return None if seconds is None or seconds == INF else seconds * 1000
 
 
+def endless(seconds: float) -> float:
+    """where null would be the default: no limit is a number too large for any clock"""
+    return min(seconds * 1000, 1e300)
+
+
 def native_retry(retry: Retry | Literal[False]) -> dict[str, Any] | Literal[False]:
     if retry is False:
         return False
     return {
         "maxAttempts": int(max(0, min(retry.max_attempts, 2**32 - 1))),
-        # null would be the default, so no limit is a number too large for any clock
-        "baseDelayMs": min(retry.base_delay * 1000, 1e300),
-        "maxDelayMs": min(retry.max_delay * 1000, 1e300),
+        "baseDelayMs": endless(retry.base_delay),
+        "maxDelayMs": endless(retry.max_delay),
         "maxRetryAfterMs": min(retry.max_retry_after * 1000, 1e300),
     }

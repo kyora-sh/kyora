@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from typing_extensions import Unpack
 
+from ._engine import endless
 from ._errors import CLASSES, KyoraError
 from ._http import CallOptions, RequestParts, WaitOptions, random_key
 from ._models import ExecCancelResponse, ExecRequest
@@ -222,9 +223,9 @@ class Exec:
         args: dict[str, Any] = {
             "sandbox": sandbox,
             **command,
-            "maxOutputBytes": options.get("max_output_bytes", DEFAULT_MAX_OUTPUT),
-            "reattachWindowMs": options.get("reattach_window", DEFAULT_WINDOW) * 1000,
-            "idleMs": options.get("idle", DEFAULT_IDLE) * 1000,
+            "maxOutputBytes": max(0, min(options.get("max_output_bytes", DEFAULT_MAX_OUTPUT), 2**63 - 1)),
+            "reattachWindowMs": endless(options.get("reattach_window", DEFAULT_WINDOW)),
+            "idleMs": endless(options.get("idle", DEFAULT_IDLE)),
             "cancelOnAbort": bool(options.get("cancel_on_cancel", True)),
         }
         if on_output is not None:
