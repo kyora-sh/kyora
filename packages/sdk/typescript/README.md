@@ -207,7 +207,7 @@ The SDK finds `KYORA_TOKEN` and `KYORA_VMS_URL` by itself only with Node.js comp
 
 A Worker has 128 MB of memory for all requests it handles at once:
 
-- An upload from a stream holds less than 100 MiB, however long the stream is. One from bytes holds no second copy. `files.upload` builds an archive of all its files in memory.
+- An upload from a stream holds less than 100 MiB, however long the stream is. Two large ones at once do not fit, so run them one after the other. One from bytes holds no second copy. `files.upload` builds an archive of all its files in memory.
 - `files.download`, `files.read` and `storage.objects.get` hold everything they read. For large ones pass on the stream of `files.downloadTar` or `storage.objects.getStream`.
 - `exec.run` keeps up to 16 MiB of each output stream. Lower `maxOutputBytes` and read the output in `onOutput`.
 
