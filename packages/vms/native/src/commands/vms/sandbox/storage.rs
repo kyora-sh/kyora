@@ -235,13 +235,13 @@ impl Storage {
     ) -> Result<Value> {
         let path = Self::object(bucket, key)?;
         let kind = kind.filter(|kind| !kind.is_empty());
-        if data.size() <= SINGLE_PUT {
-            let put = self.put_part(&path, data, (0, data.size()), kind);
-            return until_cancelled(cancel, put).await;
-        }
         let cancelled = || cancel.is_some_and(CancellationToken::is_cancelled);
         if cancelled() {
             return Err(Error::Interrupted);
+        }
+        if data.size() <= SINGLE_PUT {
+            let put = self.put_part(&path, data, (0, data.size()), kind);
+            return until_cancelled(cancel, put).await;
         }
         let start = self.request(Method::POST, &format!("{path}?uploads"));
         let start = async { read(self.send(typed(start, kind)).await?).await };
