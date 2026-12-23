@@ -312,23 +312,26 @@ async fn an_upload_that_opens_as_the_call_ends_is_aborted() {
 
 #[tokio::test]
 async fn a_command_that_is_named_as_its_call_is_cancelled_is_cancelled_too() {
-    let server = Server::new().await;
-    let (call, cancel, _) = stoppable(true);
-    let exec = server.client.exec();
-    let mut run = Box::pin(exec.run(
-        "s",
-        ExecRequest::default(),
-        ExecOptions {
-            call,
-            ..Default::default()
-        },
-    ));
     let started = "{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n";
-    let _open =
-        stop_as_the_answer_ends(&server, &mut run, (200, started, 1000), Some(&cancel)).await;
-    let (ran, target) = tokio::join!(run, server.reply(200, json!({"cancelled":true})));
-    assert_eq!(ran.unwrap_err().code, "cancelled");
-    assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
+    let failed = format!("{started}{{\"type\":\"error\",\"message\":\"failed\"}}\n");
+    for (answer, code) in [(started, "cancelled"), (&failed, "exec_error")] {
+        let server = Server::new().await;
+        let (call, cancel, _) = stoppable(true);
+        let exec = server.client.exec();
+        let mut run = Box::pin(exec.run(
+            "s",
+            ExecRequest::default(),
+            ExecOptions {
+                call,
+                ..Default::default()
+            },
+        ));
+        let answer = (200, answer, 1000);
+        let _open = stop_as_the_answer_ends(&server, &mut run, answer, Some(&cancel)).await;
+        let (ran, target) = tokio::join!(run, server.reply(200, json!({"cancelled":true})));
+        assert_eq!(ran.unwrap_err().code, code);
+        assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
+    }
 }
 
 #[tokio::test]

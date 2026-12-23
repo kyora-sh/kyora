@@ -255,9 +255,9 @@ impl Command {
         }));
         e
     }
+    /// a cancelled call stops its command, whatever error came with the cancel
     async fn failure(&self, err: Error) -> Error {
-        if err.operation.is_none()
-            && err.code == "cancelled"
+        if self.options.call.cancel.is_cancelled()
             && self.options.cancel_on_abort != Some(false)
             && let Some(id) = &self.result.exec_id
         {
