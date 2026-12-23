@@ -389,6 +389,13 @@ jobs:
             adapter: ../../../target/debug/examples/sdk-conformance
           - sdk: typescript
             adapter: bun ../typescript/conformance/adapter.ts
+          - sdk: typescript-workerd
+            adapter: bun ../typescript/conformance/workerd-adapter.ts
+          # without Node compatibility a Worker has no process.env, so the two cases that read KYORA_TOKEN from it are
+          # left out; conformance/workerd.test.ts of the TypeScript SDK checks what happens instead
+          - sdk: typescript-workerd-no-node
+            adapter: bun ../typescript/conformance/workerd-adapter.ts no_nodejs_compat no_nodejs_compat_v2
+            cases: "!environment-{invalid,token}*"
           - sdk: python
             adapter: uv run --directory ../python --locked conformance/adapter.py
           - sdk: python-sync
@@ -426,7 +433,10 @@ jobs:
         working-directory: packages/sdk/java
       - if: matrix.sdk == 'go'
         run: mkdir -p target && go -C packages/sdk/go/conformance build -o "$PWD/target/go-conformance" .
-      - run: bun run conformance --adapter "${{ matrix.adapter }}"
+      - if: startsWith(matrix.sdk, 'typescript-workerd')
+        run: bun run build
+        working-directory: packages/sdk/typescript
+      - run: bun run conformance --adapter "${{ matrix.adapter }}" --case '${{ matrix.cases || '*' }}'
         working-directory: packages/sdk/conformance
 
   lint:
