@@ -112,8 +112,7 @@ SINGLE_UPLOAD_BYTES = 64 * 1024 * 1024
 TRANSFER_TIMEOUT = 600.0
 """one request per part of a large upload may take this long"""
 JOINED_BYTES = 1024 * 1024
-"""small chunks of a stream are joined up to this size on their way up. A part is read whole before it is sent, so
-that holds nothing up"""
+"""small chunks of a stream are joined up to this size on their way up, and a pause of it holds up no more than that"""
 
 Archive = bytes | bytearray | memoryview | IO[bytes] | Iterable[bytes] | AsyncIterable[bytes]
 

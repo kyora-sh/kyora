@@ -17,10 +17,11 @@ KiB = 1024
 
 @pytest.fixture
 def small(monkeypatch):
-    """archives past 256 KiB go up in parts, so a multipart upload needs no large copies"""
+    """archives past 256 KiB go up in parts, so a multipart upload needs no large copies; joined chunks as small"""
     from kyora import _client
 
     monkeypatch.setattr(_client, "SINGLE_UPLOAD_BYTES", 256 * KiB)
+    monkeypatch.setattr(_client, "JOINED_BYTES", 64 * KiB)
 
 
 def test_domain_request_is_constructible_with_exactly_one_target():
