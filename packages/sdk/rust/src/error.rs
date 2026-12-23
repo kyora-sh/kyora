@@ -75,7 +75,7 @@ pub enum Reason {
     Missing(String),
     /// a path parameter with a "." or ".." segment
     Dots(String),
-    /// not JSON, or not what was asked for
+    /// an answer that is not JSON, or not what was asked for
     Unreadable,
     /// the call ended while an upload waited for its source
     Source,

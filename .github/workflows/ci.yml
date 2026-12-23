@@ -322,6 +322,7 @@ jobs:
       - run: cargo clippy -p kyora --all-targets --all-features --locked -- -D warnings
       - run: cargo build -p kyora --locked
       - run: cargo test -p kyora --locked
+      - run: cargo test -p kyora --features bindings --locked --test bindings
       - run: cargo test -p kyora --all-features --locked
       - run: cargo test -p kyora --locked --example sdk-conformance
       - run: cargo doc -p kyora --all-features --locked --no-deps

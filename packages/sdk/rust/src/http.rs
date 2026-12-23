@@ -375,15 +375,15 @@ impl Drop for Cleanup {
 pub struct Limits {
     /// the largest upload that goes up in one request
     pub single_upload: usize,
-    /// how long the first line of an exec may take
+    /// how long the answer to an exec may take to begin
     pub exec_start: Duration,
-    /// how long the first line of a reattach may take
+    /// how long the answer to a reattach may take to begin
     pub exec_attach: Duration,
     /// the first pause before a reattach
     pub exec_delay: Duration,
     /// how long a refusal's body may take when the call has no deadline
     pub error_body: Duration,
-    /// how long cancelling a ticket, an upload or a command may take
+    /// how long cancelling an upload or a command may take
     pub cleanup: Duration,
     /// what an error shows instead of the token
     pub redacted: &'static str,
@@ -625,12 +625,19 @@ impl Client {
             None => value.into(),
         }
     }
-    /// a body without the token stays byte for byte what came
+    /// A body without the token stays byte for byte what came. One that has it as it is keeps the
+    /// rest, one that has it encoded is not shown.
     #[cfg(feature = "bindings")]
     pub(crate) fn redacted_body(&self, body: &[u8]) -> Bytes {
+        let Some(token) = &self.config.token else {
+            return Bytes::copy_from_slice(body);
+        };
+        let word = self.limits.redacted;
         let text = String::from_utf8_lossy(body);
-        let clean = self.redact(&text);
-        if clean == text {
+        let clean = text.replace(token, word);
+        if contains_encoded_token(&clean, token) {
+            word.into()
+        } else if clean == text {
             Bytes::copy_from_slice(body)
         } else {
             clean.into()

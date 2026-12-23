@@ -130,8 +130,14 @@ pub(crate) async fn fetch(
         Ok(answer) => answer,
         Err(broken) => return Err(Error::broken(op, redacted(broken), false)),
     };
-    let status = StatusCode::from_u16(answer.status).map_err(|_| Error::bad(op, answer.status))?;
-    let body = reqwest::Body::wrap_stream(answer.body.map_err(redacted));
+    let status = StatusCode::from_u16(answer.status)
+        .map_err(|_| Error::bad(op, answer.status).because(Reason::Unreadable))?;
+    // a body that is always ready must not keep the call from its deadline and its cancel
+    let body = answer.body.map_err(redacted).and_then(|chunk| async move {
+        tokio::task::consume_budget().await;
+        Ok(chunk)
+    });
+    let body = reqwest::Body::wrap_stream(body);
     let mut response = http::Response::new(body);
     *response.status_mut() = status;
     *response.headers_mut() = answer.headers;

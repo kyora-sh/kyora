@@ -145,7 +145,7 @@ impl Destination<'_> {
         };
         let content_type = options.content_type.as_deref().unwrap_or(default_type);
         let single = client.limits.single_upload;
-        let first = call.guard(put, source.part(single + 1)).await;
+        let first = call.guard(put, source.part(single.saturating_add(1))).await;
         let first = first.map_err(|e| e.because(Reason::Source))?;
         call.timeout = Some(TRANSFER_TIMEOUT);
         if first.len() <= single {
