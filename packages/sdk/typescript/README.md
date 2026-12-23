@@ -20,7 +20,7 @@ const kyora = new Kyora({ token: process.env.KYORA_TOKEN, region: "eu" })
 
 `token` defaults to `KYORA_TOKEN`. `baseUrl` defaults to `KYORA_VMS_URL` when set, then `https://api.kyora.sh`. `region` is where creates and restores go when they name none; without it kyora picks. A scoped token (see `tokens.create`) is the usual choice for a service: it can be limited to labels, regions, sizes and a number of sandboxes.
 
-In a Cloudflare Worker the SDK finds these variables only with Node.js compatibility: on by default from compatibility date 2026-08-04, or from 2025-04-01 with the `nodejs_compat` flag. Without it pass `token: env.KYORA_TOKEN`, or requests go out without a token.
+In a Cloudflare Worker the SDK finds these variables only with Node.js compatibility: on by default from compatibility date 2026-08-04, or from 2025-04-01 with the `nodejs_compat` flag. Otherwise pass `token: env.KYORA_TOKEN`, or requests go out without a token.
 
 ## Example: a document agent sandbox
 
