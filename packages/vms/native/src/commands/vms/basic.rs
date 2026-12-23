@@ -39,7 +39,7 @@ pub async fn create(ctx: &Ctx) -> Result<i32> {
         spec.insert("name".into(), name.into());
     }
     let open = ctx.values.has("open");
-    let (sandbox, held) = {
+    let (sandbox, _held) = {
         let interrupt = Interrupt::new();
         let on_queued = queue_notes(wait);
         let created = ctx
@@ -75,7 +75,6 @@ pub async fn create(ctx: &Ctx) -> Result<i32> {
     } else if !open {
         print_json(&sandbox);
     }
-    drop(held);
     if open {
         open_desktop(&ctx.api, sandbox, ctx.json).await
     } else {

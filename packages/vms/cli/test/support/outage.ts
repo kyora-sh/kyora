@@ -27,7 +27,7 @@ export async function outageProxy(target: string, handle: RouteHandler) {
           const body = request.method === "GET" || request.method === "HEAD" || !request.body ? undefined : await request.arrayBuffer()
           return fetch(target + pathname + search, { method: request.method, headers, body, redirect: "manual" })
         }
-        const reply = await handle(`${request.method} ${pathname}`, request, send, server.requestIP(request)!.port)
+        const reply = await handle(`${request.method} ${pathname}`, request, send, server.requestIP(request)?.port ?? 0)
         const headers = new Headers(reply.headers)
         headers.delete("transfer-encoding")
         headers.set("connection", "close")
