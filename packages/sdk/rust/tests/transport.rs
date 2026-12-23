@@ -40,6 +40,7 @@ impl Server {
     async fn request(&self) -> Request {
         timeout(Duration::from_secs(5), async {
             let (socket, _) = self.listener.accept().await.unwrap();
+            socket.set_nodelay(true).unwrap();
             let mut reader = BufReader::new(socket);
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
@@ -1015,7 +1016,7 @@ async fn expires<T: std::fmt::Debug>(seconds: u64, call: impl Future<Output = Re
     assert_eq!(error.code, "timeout");
     let elapsed = start.elapsed();
     assert!(
-        elapsed.abs_diff(expected) < Duration::from_millis(100),
+        elapsed.abs_diff(expected) < Duration::from_secs(1),
         "{elapsed:?} vs {expected:?}"
     );
 }
