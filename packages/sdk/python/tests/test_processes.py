@@ -476,25 +476,48 @@ def test_a_program_ends_only_when_the_native_thread_has_left_the_interpreter(pro
     assert time.monotonic() - begun < 15
 
 
-def test_a_call_on_the_native_thread_is_refused_and_not_a_deadlock(program):
+@pytest.mark.parametrize("call", ['kyora.sandboxes.delete("sb_2")', 'asyncio.run(aio.sandboxes.delete("sb_2"))'])
+def test_a_call_on_the_native_thread_is_refused_and_not_a_deadlock(program, call):
     """the collector can run a __del__ on any thread, also on the one that hands over the answers"""
     out, _ = program(
         account,
-        """
-        kyora = Kyora(base_url=url)
+        f"""
+        kyora, aio = Kyora(base_url=url), AsyncKyora(base_url=url)
         take = _engine.Call.__call__
         def deletes(call, *message):
             _engine.Call.__call__ = take
             try:
-                kyora.sandboxes.delete("sb_2")
-            except RuntimeError as refused:
-                print("AsyncKyora" in str(refused))
+                {call}
+            except RuntimeError:
+                print("refused")
             take(call, *message)
         _engine.Call.__call__ = deletes
         print(kyora.sandboxes.get("sb_1").id)
         """,
     )
-    assert out == ["True", "sb_1"]
+    assert out == ["refused", "sb_1"]
+
+
+@pytest.mark.parametrize("call", ['self.kyora.sandboxes.get("sb_2")', 'asyncio.run(self.aio.sandboxes.get("sb_2"))'])
+def test_a_call_after_the_last_exit_handler_is_refused(program, call):
+    """from the __del__ of an object that only an exit handler still held"""
+    out, _ = program(
+        account,
+        f"""
+        class Held:
+            kyora, aio = Kyora(base_url=url), AsyncKyora(base_url=url)
+            def close(self):
+                print(self.kyora.sandboxes.get("sb_1").id)
+            def __del__(self):
+                try:
+                    {call}
+                except RuntimeError:
+                    print("refused", flush=True)
+                self.kyora.close()
+        atexit.register(Held().close)
+        """,
+    )
+    assert out == ["sb_1", "refused"]
 
 
 @pytest.mark.parametrize("client", ["blocking", "async"])

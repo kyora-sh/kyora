@@ -34,9 +34,17 @@ forks = 0
 """how many forks this process is away from the one that imported the package"""
 _pumps: dict[int, _native.Pump] = {}
 """one for each process, by its number of forks: a child may neither use nor drop its parent's"""
+_ended = False
+
+
+def over() -> bool:
+    """whether the program has ended so far that no call gets an answer any more"""
+    return _ended or sys.is_finalizing()
 
 
 def pump() -> _native.Pump:
+    if over():
+        raise RuntimeError(CLOSED)
     pump = _pumps.get(forks)
     if pump is None:
         pump = _pumps.setdefault(forks, _native.Pump())
@@ -46,6 +54,9 @@ def pump() -> _native.Pump:
             # a process that multiprocessing has forked ends without its exit handlers
             if parent_process() is not None:
                 util.Finalize(None, _clean_up, exitpriority=0)
+    if pump.here():
+        # the collector can run a __del__ on any thread
+        raise RuntimeError("a call on the thread that hands over the answers of all calls would wait for itself")
     return pump
 
 
@@ -74,20 +85,33 @@ def _clean_up() -> None:
 
 
 class _Last:
-    """An argument of an exit handler. Python lets go of it once all handlers have run, whatever their order,
-    so until then each of them can make calls, and what they leave to clean up is waited for once. Afterwards
-    the pump may not be in the interpreter any more: a thread that is there when the interpreter ends can
-    crash the process."""
+    """An exit handler that does its work when Python lets go of it: once all handlers have run, whatever their
+    order. So until then each of them can make calls, and what they leave to clean up is waited for once.
+    Afterwards the pump may not be in the interpreter any more: a thread that is there when the interpreter
+    ends can crash the process. It is no argument of a handler, since Python 3.14.0 to 3.14.3 never lets go
+    of those."""
+
+    called = False
+
+    def __call__(self) -> None:
+        self.called = True
 
     def __del__(self) -> None:
-        _clean_up()
-        if (pump := _pumps.get(forks)) is not None:
-            pump.pause(1.0)
+        global _ended
+        if not self.called:
+            # a process that multiprocessing has forked empties the list of handlers as it begins
+            return
+        try:
+            _clean_up()
+        finally:
+            _ended = True
+            if (pump := _pumps.get(forks)) is not None:
+                pump.pause(1.0)
 
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork)
-atexit.register(lambda last: None, _Last())
+atexit.register(_Last())
 
 
 class Source(Protocol):

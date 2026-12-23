@@ -252,7 +252,7 @@ class Portal:
             del run
 
     def _here(self) -> Side:
-        if sys.is_finalizing():
+        if _engine.over():
             # an iterator or a __del__ that is left at the very end: no other thread runs any more
             raise RuntimeError(CLOSED)
         side = self.side
@@ -275,7 +275,7 @@ class Portal:
 
     def release(self, closer: Callable[[], Awaitable[Any]], side: Side) -> None:
         """runs what closes a stream; a client that closes does that itself, and a fork's child has none"""
-        if self._closed or sys.is_finalizing() or self._sides.get(_engine.forks) is not side:
+        if self._closed or _engine.over() or self._sides.get(_engine.forks) is not side:
             return
         try:
             self.run(_await(closer()))
@@ -297,7 +297,7 @@ class Portal:
                 self.release(closer, side)
 
     def close(self) -> None:
-        if sys.is_finalizing():
+        if _engine.over():
             return
         if _engine.forks not in self._sides:
             # a fork's child that has not used the client has nothing to close
