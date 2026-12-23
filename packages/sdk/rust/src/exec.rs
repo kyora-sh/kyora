@@ -12,6 +12,8 @@ use std::{pin::Pin, time::Duration};
 use tokio::time::{Instant, timeout};
 
 const EXEC: &str = "execCommand";
+/// how long what has already arrived is still read once the machine was silent for too long
+const LATE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 pub struct Offsets {
@@ -483,6 +485,7 @@ struct Frames {
     lines: Lines,
     armed: bool,
     machine: Instant,
+    late: Option<Instant>,
     handed: Option<Instant>,
     cloud: bool,
     eof: bool,
@@ -495,6 +498,7 @@ impl Frames {
             lines: Lines::default(),
             armed,
             machine: Instant::now(),
+            late: None,
             handed: None,
             cloud: false,
             eof: false,
@@ -521,7 +525,8 @@ impl Frames {
                 if kind == "ping" && v["from"] == "cloud" {
                     self.cloud = true
                 } else {
-                    self.machine = Instant::now()
+                    self.machine = Instant::now();
+                    self.late = None;
                 }
                 self.handed = Some(Instant::now());
                 return Ok(Some(v));
@@ -535,6 +540,9 @@ impl Frames {
                 } else {
                     idle
                 };
+                if left.is_zero() && self.late.get_or_insert_with(Instant::now).elapsed() > LATE {
+                    return Ok(None);
+                }
                 timeout(left, self.response.chunk()).await.ok()
             } else {
                 Some(self.response.chunk().await)

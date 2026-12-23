@@ -1279,6 +1279,24 @@ async fn a_read_left_alone_for_long_still_gets_what_came_meanwhile() {
 }
 
 #[tokio::test]
+async fn keepalives_of_the_cloud_do_not_keep_a_rarely_read_stream_open() {
+    let server = Server::new().await;
+    let (mut events, mut socket) = after_output(&server, UNNAMED).await;
+    for _ in 0..20 {
+        if let Poll::Ready(last) = futures::poll!(events.next()) {
+            assert_eq!(last.unwrap().unwrap_err().code, "stream_lost");
+            return;
+        }
+        socket.write_all(CLOUD_PING.as_bytes()).await.unwrap();
+        time::sleep(SETTLE).await;
+        time::pause();
+        time::advance(Duration::from_secs(30)).await;
+        time::resume();
+    }
+    panic!("open for ten minutes without a word from the machine");
+}
+
+#[tokio::test]
 async fn raw_call_preserves_input_stream_errors() {
     let server = Server::new().await;
     let source = futures::stream::iter([
