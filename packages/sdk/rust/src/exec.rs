@@ -474,14 +474,15 @@ impl Command {
             }
             "gap" => {
                 let to = v["to"].as_u64().unwrap_or_default();
-                self.started = true;
                 self.episode = None;
                 match v["stream"].as_str() {
                     Some("stdout") if to > self.offsets.stdout => {
+                        self.started = true;
                         self.offsets.stdout = to;
                         result.truncated.stdout = true;
                     }
                     Some("stderr") if to > self.offsets.stderr => {
+                        self.started = true;
                         self.offsets.stderr = to;
                         result.truncated.stderr = true;
                     }
