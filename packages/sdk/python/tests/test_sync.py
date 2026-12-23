@@ -1,20 +1,19 @@
+import asyncio
+
 import pytest
-from fakes import BASE, ID, domain, error, json, ndjson, page, sandbox
+from fakes import ID, domain, error, json, ndjson, page, released, sandbox
 
 from kyora import Kyora, KyoraError, Retry
 
 
 @pytest.fixture
-def sync(respx_mock):
+def sync(serve):
     made = []
 
     def make(handler, **options):
-        from fakes import Fake
-
-        fake = Fake(handler)
-        respx_mock.route(url__startswith=BASE).mock(side_effect=fake)
+        fake = serve(handler)
         options.setdefault("retry", Retry(base_delay=0.001, max_delay=0.005))
-        kyora = Kyora(token="kyora_test", base_url=BASE, **options)
+        kyora = Kyora(token="kyora_test", base_url=fake.url, **options)
         made.append(kyora)
         return kyora, fake.requests
 
@@ -110,7 +109,7 @@ def test_a_download_closed_before_reading_frees_its_connection(sync):
     kyora.files.download_tar("sb_1", ["/work"]).close()
     with kyora.files.download_tar("sb_1", ["/work"]) as download:
         assert next(download) == b"tar bytes"
-    assert [stream.closed for stream in streams] == [True, True]
+    assert len(streams) == 2 and asyncio.run(released(*streams))
 
 
 def test_a_token_that_is_refused_leaves_no_thread_behind():
@@ -123,7 +122,6 @@ def test_a_token_that_is_refused_leaves_no_thread_behind():
 
 
 def test_an_interrupted_call_lets_its_cleanup_run_before_raising():
-    import asyncio
     import os
     import signal
     import threading
@@ -153,7 +151,6 @@ def test_an_interrupted_call_lets_its_cleanup_run_before_raising():
 
 
 def test_close_lets_pending_cleanups_finish():
-    import asyncio
 
     from kyora._sync import Portal
 
@@ -190,7 +187,6 @@ def test_a_streamed_call_keeps_its_deadline_through_the_body(sync):
 
 
 def test_close_waits_for_an_upload_abort_still_running(sync, monkeypatch):
-    import asyncio
 
     from test_files import KiB, multipart
 
@@ -267,8 +263,6 @@ def test_raw_download_break_is_a_network_error(sync):
 
 
 def test_raw_download_expired_before_read_is_a_timeout(sync, monkeypatch):
-    import asyncio
-
     import httpx
     from fakes import Lines
 
@@ -279,7 +273,7 @@ def test_raw_download_expired_before_read_is_a_timeout(sync, monkeypatch):
     async def delayed(*args, **kwargs):
         response = await call(*args, **kwargs)
         await asyncio.sleep(0.1)
-        assert response.is_closed and body.closed
+        assert response.is_closed and await released(body)
         return response
 
     monkeypatch.setattr(kyora.aio, "call", delayed)

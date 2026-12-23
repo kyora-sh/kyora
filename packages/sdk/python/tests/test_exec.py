@@ -5,7 +5,7 @@ import time
 
 import httpx
 import pytest
-from fakes import ID, error, hang, json, ndjson
+from fakes import ID, error, hang, json, ndjson, released
 
 from kyora import ByteOffsets, ExecDetachedError, KyoraError, Retry
 
@@ -186,7 +186,7 @@ async def test_a_silent_stream_is_given_up_on_and_reattached(client):
 
     kyora, requests = client(handler)
     assert (await kyora.exec.run("sb_1", {"cmd": ["x"]}, idle=0.05)).exit_code == 0
-    assert streams[0].closed
+    assert await released(streams[0])
     assert len(requests) == 2
 
 

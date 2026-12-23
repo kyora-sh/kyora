@@ -3,18 +3,20 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json as jsonlib
-from collections.abc import AsyncIterator, Callable
+import socket
+import threading
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 import pytest
-import respx
 
 from kyora import AsyncKyora, Retry
 
-BASE = "https://kyora.test"
 ID = "0123456789abcdef0123456789abcdef"
+T = TypeVar("T")
 
 
 @pytest.fixture
@@ -34,25 +36,179 @@ class Recorded:
 Handler = Callable[[Recorded, int], Any]
 
 
-class Fake:
-    """answers every request from `handler` and records it"""
+class Answers:
+    """answers requests from `handler` and records them"""
 
     def __init__(self, handler: Handler) -> None:
         self.handler = handler
         self.requests: list[Recorded] = []
+        self.failures: list[Exception] = []
 
-    async def __call__(self, request: httpx.Request) -> httpx.Response:
-        body = await request.aread()
+    async def answer(self, method: str, url: httpx.URL, headers: httpx.Headers, body: bytes) -> httpx.Response:
         try:
             parsed = jsonlib.loads(body) if body else None
         except ValueError:
             parsed = None
-        recorded = Recorded(request.method, request.url, request.headers, body, parsed)
-        self.requests.append(recorded)
-        answer = self.handler(recorded, len(self.requests) - 1)
-        if inspect.isawaitable(answer):
-            answer = await answer
-        return answer
+        request = Recorded(method, url, headers, body, parsed)
+        self.requests.append(request)
+        try:
+            answer = self.handler(request, len(self.requests) - 1)
+            return await answer if inspect.isawaitable(answer) else answer
+        except httpx.TransportError:
+            raise
+        except Exception as failure:
+            self.failures.append(failure)
+            raise httpx.TransportError("the handler failed") from failure
+
+    def check(self) -> None:
+        """a handler that failed fails its test"""
+        if self.failures:
+            raise self.failures[0]
+
+
+class InMemory(Answers, httpx.AsyncBaseTransport):
+    """the transport of an `http_client` of the caller's own, for what no server can bring about: an error
+    text, a close that takes its time, a cancellation at the last byte read"""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self.answer(request.method, request.url, request.headers, await request.aread())
+
+
+class Gone(Exception):
+    """the client let go of the connection"""
+
+
+class Connection(asyncio.StreamReaderProtocol):
+    """one HTTP/1.1 connection: its requests, and whether the client is still there"""
+
+    def __init__(self, fake: Fake) -> None:
+        super().__init__(asyncio.StreamReader(), self.opened)
+        self.fake = fake
+        self.gone = asyncio.Event()
+
+    def eof_received(self) -> bool:
+        super().eof_received()
+        return False
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self.gone.set()
+        super().connection_lost(exc)
+
+    async def opened(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        self.fake.connections[task] = writer
+        try:
+            while await self.exchange(reader, writer):
+                pass
+        except (Gone, ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            del self.fake.connections[task]
+            writer.close()
+
+    async def while_there(self, awaitable: Awaitable[T]) -> T:
+        """`awaitable`, cancelled once the client is gone"""
+        work, gone = asyncio.ensure_future(awaitable), asyncio.ensure_future(self.gone.wait())
+        try:
+            await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if work.done():
+                return work.result()
+            raise Gone
+        finally:
+            gone.cancel()
+            if not work.done():
+                work.cancel()
+                await asyncio.wait({work})
+
+    async def exchange(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bool:
+        """one request and its answer; False when the connection ends with it"""
+        lines = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")[:-2]
+        method, target, _ = lines[0].decode("ascii").split(" ")
+        headers = httpx.Headers([tuple(part.strip() for part in line.split(b":", 1)) for line in lines[1:]])
+        url, body = httpx.URL(self.fake.url + target), await read_body(reader, headers)
+        try:
+            response = await self.while_there(self.fake.answer(method, url, headers, body))
+        except httpx.TransportError:
+            return False
+        try:
+            return await self.respond(writer, method, response)
+        finally:
+            await response.stream.aclose()
+
+    async def respond(self, writer: asyncio.StreamWriter, method: str, response: httpx.Response) -> bool:
+        bodiless = method == "HEAD" or response.status_code in (204, 304)
+        chunked = not bodiless and "content-length" not in response.headers
+        head = [b"HTTP/1.1 %d %s" % (response.status_code, response.reason_phrase.encode())]
+        head += [name + b": " + value for name, value in response.headers.raw]
+        head += [b"transfer-encoding: chunked"] if chunked else []
+        writer.write(b"\r\n".join(head) + b"\r\n\r\n")
+        if bodiless:
+            return True
+        chunks = response.stream.__aiter__()
+        while True:
+            try:
+                chunk = await self.while_there(chunks.__anext__())
+            except StopAsyncIteration:
+                break
+            except httpx.TransportError:
+                writer.close()
+                return False
+            if chunk:
+                writer.write(b"%x\r\n%s\r\n" % (len(chunk), chunk) if chunked else chunk)
+                await writer.drain()
+        writer.write(b"0\r\n\r\n" if chunked else b"")
+        return True
+
+
+async def read_body(reader: asyncio.StreamReader, headers: httpx.Headers) -> bytes:
+    if headers.get("transfer-encoding") != "chunked":
+        return await reader.readexactly(int(headers.get("content-length", 0)))
+    chunks = []
+    while size := int(await reader.readuntil(b"\r\n"), 16):
+        chunks.append(await reader.readexactly(size))
+        await reader.readexactly(2)
+    await reader.readexactly(2)
+    return b"".join(chunks)
+
+
+class Fake(Answers):
+    """kyora on a local port. It runs on `loop`, or
+    without one on a thread of its own, for a blocking client. A handler or a body that raises an
+    httpx.TransportError breaks the connection off."""
+
+    def __init__(self, handler: Handler, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        super().__init__(handler)
+        self.connections: dict[asyncio.Task[Any] | None, asyncio.StreamWriter] = {}
+        self.socket = socket.create_server(("127.0.0.1", 0), backlog=128)
+        self.url = f"http://127.0.0.1:{self.socket.getsockname()[1]}"
+        self.thread: threading.Thread | None = None
+        if loop is None:
+            loop = asyncio.new_event_loop()
+            self.thread = threading.Thread(target=loop.run_forever, name="fake kyora", daemon=True)
+            self.thread.start()
+        self.loop = loop
+        self.serving = (
+            asyncio.run_coroutine_threadsafe(self.serve(), loop) if self.thread else loop.create_task(self.serve())
+        )
+
+    async def serve(self) -> asyncio.Server:
+        return await self.loop.create_server(lambda: Connection(self), sock=self.socket)
+
+    async def stop(self) -> None:
+        (await self.serving if isinstance(self.serving, asyncio.Task) else self.serving.result()).close()
+        for writer in self.connections.values():
+            writer.transport.abort()
+        if self.connections:
+            await asyncio.wait(set(self.connections), timeout=5)
+
+    def close(self) -> None:
+        """for a fake on a thread of its own"""
+        assert self.thread is not None
+        asyncio.run_coroutine_threadsafe(self.stop(), self.loop).result(10)
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join()
+        self.loop.close()
+        self.check()
 
 
 def json(status: int, body: Any = None, headers: dict[str, str] | None = None) -> httpx.Response:
@@ -149,16 +305,61 @@ def domain(hostname: str, **target: str) -> dict[str, Any]:
     }
 
 
+async def released(*streams: Lines, within: float = 5.0) -> bool:
+    """whether the client let go of these bodies, or read them to their end"""
+    until = time.monotonic() + within
+    while not all(stream.closed for stream in streams) and time.monotonic() < until:
+        await asyncio.sleep(0.001)
+    return all(stream.closed for stream in streams)
+
+
 @pytest.fixture
-def client(respx_mock: respx.MockRouter):
-    made: list[AsyncKyora] = []
+async def client(anyio_backend: str):
+    made: list[tuple[Fake, AsyncKyora]] = []
 
     def make(handler: Handler, **options: Any) -> tuple[AsyncKyora, list[Recorded]]:
-        fake = Fake(handler)
-        respx_mock.route(url__startswith=BASE).mock(side_effect=fake)
+        fake = Fake(handler, asyncio.get_running_loop())
         options.setdefault("retry", Retry(base_delay=0.001, max_delay=0.005))
-        kyora = AsyncKyora(token="kyora_test", base_url=BASE, **options)
-        made.append(kyora)
+        kyora = AsyncKyora(token="kyora_test", base_url=fake.url, **options)
+        made.append((fake, kyora))
         return kyora, fake.requests
 
-    return make
+    yield make
+    for fake, kyora in made:
+        await kyora.aclose()
+        await fake.stop()
+        fake.check()
+
+
+@pytest.fixture
+async def in_memory(anyio_backend: str):
+    """`client`, over an `http_client` of the caller's own that never leaves the process"""
+    made: list[tuple[InMemory, AsyncKyora, httpx.AsyncClient]] = []
+
+    def make(handler: Handler, **options: Any) -> tuple[AsyncKyora, list[Recorded]]:
+        transport = InMemory(handler)
+        http = httpx.AsyncClient(transport=transport)
+        options.setdefault("retry", Retry(base_delay=0.001, max_delay=0.005))
+        kyora = AsyncKyora(token="kyora_test", base_url="https://kyora.test", http_client=http, **options)
+        made.append((transport, kyora, http))
+        return kyora, transport.requests
+
+    yield make
+    for transport, kyora, http in made:
+        await kyora.aclose()
+        await http.aclose()
+        transport.check()
+
+
+@pytest.fixture
+def serve():
+    """a fake on a thread of its own, for a blocking client"""
+    made: list[Fake] = []
+
+    def make(handler: Handler) -> Fake:
+        made.append(Fake(handler))
+        return made[-1]
+
+    yield make
+    for fake in made:
+        fake.close()

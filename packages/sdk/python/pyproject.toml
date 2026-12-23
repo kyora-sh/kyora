@@ -19,7 +19,6 @@ Repository = "https://github.com/kyora-sh/kyora"
 dev = [
   "datamodel-code-generator==0.83.0",
   "pytest>=8",
-  "respx>=0.22",
   "ruff>=0.14",
   "pyyaml>=6",
 ]

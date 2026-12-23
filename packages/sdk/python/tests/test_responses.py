@@ -3,11 +3,11 @@ import inspect
 import io
 import tarfile
 import time
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import httpx
 import pytest
-from fakes import BASE, ID, Fake, Lines, error, json, ndjson, sandbox
+from fakes import ID, InMemory, Lines, error, json, ndjson, released, sandbox
 
 from kyora import (
     DEFAULT_TIMEOUTS,
@@ -25,18 +25,33 @@ from kyora._http import Transport
 pytestmark = pytest.mark.anyio
 
 
-@pytest.fixture(params=[AsyncKyora, Kyora])
-async def sdk(request):
-    answers = []
-    fake = Fake(lambda r, i: answers.pop(0))
+@asynccontextmanager
+async def connected(kind, base_url, **options):
     async with AsyncExitStack() as stack:
-        http = await stack.enter_async_context(httpx.AsyncClient(transport=httpx.MockTransport(fake)))
-        client = request.param(token="kyora_test", base_url=BASE, http_client=http, retry=Retry(max_attempts=1))
+        client = kind(token="kyora_test", base_url=base_url, retry=Retry(max_attempts=1), **options)
         if isinstance(client, Kyora):
             stack.enter_context(client)
         else:
             await stack.enter_async_context(client)
+        yield client
+
+
+@pytest.fixture(params=[AsyncKyora, Kyora])
+async def sdk(request, serve):
+    answers = []
+    fake = serve(lambda r, i: answers.pop(0))
+    async with connected(request.param, fake.url) as client:
         yield client, answers, fake.requests
+
+
+@pytest.fixture(params=[AsyncKyora, Kyora])
+async def sdk_in_memory(request):
+    answers = []
+    transport = InMemory(lambda r, i: answers.pop(0))
+    async with httpx.AsyncClient(transport=transport) as http:
+        async with connected(request.param, "https://kyora.test", http_client=http) as client:
+            yield client, answers, transport.requests
+    transport.check()
 
 
 async def result(value):
@@ -134,7 +149,7 @@ async def test_redirect_closes_unread_body_and_omits_location(sdk):
         await result(client.me())
     assert (caught.value.code, caught.value.status) == ("bad_response", 307)
     assert "/private" not in str(caught.value)
-    assert body.closed and len(requests) == 1
+    assert await released(body) and len(requests) == 1
 
 
 async def test_url_with_an_empty_path_keeps_the_slash(sdk):
@@ -156,8 +171,8 @@ async def test_exec_text_and_offsets_replace_unpaired_surrogates(sdk):
     assert not run.truncated.stdout
 
 
-async def test_stream_lost_redacts_token(sdk):
-    client, answers, _ = sdk
+async def test_stream_lost_redacts_token(sdk_in_memory):
+    client, answers, _ = sdk_in_memory
 
     class Broken(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -328,7 +343,7 @@ async def test_paused_download_keeps_first_failure(sdk, pause, monkeypatch):
         stream = await result(client.files.download_tar("sb_a", ["a"], deadline=time.time() + 0.1))
         assert (next(stream) if isinstance(client, Kyora) else await anext(stream)) == b"a"
     await asyncio.sleep(0.2)
-    assert body.closed
+    assert await released(body)
     with pytest.raises(KyoraError) as caught:
         if isinstance(client, Kyora):
             next(stream)
@@ -355,16 +370,16 @@ async def test_cancelling_a_paused_reader_closes_the_download(client):
     reader.cancel()
     with pytest.raises(asyncio.CancelledError):
         await reader
-    assert body.closed
+    assert await released(body)
 
 
-async def test_slow_close_does_not_replace_an_earlier_disconnect(sdk):
+async def test_slow_close_does_not_replace_an_earlier_disconnect(sdk_in_memory):
     class SlowClose(Lines):
         async def aclose(self):
             await asyncio.sleep(0.2)
             await super().aclose()
 
-    client, answers, _ = sdk
+    client, answers, _ = sdk_in_memory
     answers.append(httpx.Response(200, stream=SlowClose([], hang=False, broken=True)))
     stream = await result(client.storage.objects.get_stream("b", "k", timeout=0.1))
     with pytest.raises(KyoraError) as caught:
@@ -404,7 +419,7 @@ async def test_stalled_rejoin_reuses_generated_key(sdk, monkeypatch):
     run = await result(client.exec.run("sb_a", {"cmd": ["true"]}, reattach_window=1))
     assert run.exit_code == 0 and run.key.startswith("sdk-")
     assert [r.json["key"] for r in requests] == [run.key] * 3
-    assert body.closed
+    assert await released(body)
 
 
 async def test_stalled_rejoin_window_expiry_keeps_generated_key(sdk, monkeypatch):
@@ -440,7 +455,7 @@ async def test_damaged_reattach_error_resumes_at_same_offsets(sdk, monkeypatch, 
     assert run.key == requests[0].json["key"]
     assert [r.method for r in requests] == ["POST", "GET", "GET"]
     assert [r.url.params["from"] for r in requests[1:]] == ["2,1", "2,1"]
-    assert body.closed
+    assert await released(body)
 
 
 @pytest.mark.parametrize("bound, code", [("reattach_window", "stream_lost"), ("timeout", "timeout")])
