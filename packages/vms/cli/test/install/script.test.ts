@@ -205,8 +205,8 @@ describe.skipIf(!WINDOWS || !archives)("install.ps1", () => {
     test(`in ${shell}, the older kyora is back when the new one cannot take its place`, async () => {
       await mkdir(dir(), { recursive: true })
       await copyFile(process.execPath, join(dir(), program))
-      // open elsewhere at that moment, as a virus scanner has a new program
-      const script = await lastMove((move) => `$open = [IO.File]::Open($fresh, "Open", "Read", "Read"); try { ${move} } finally { $open.Dispose() }`)
+      // open elsewhere at that moment and for a second after it, as a virus scanner has a new program
+      const script = await lastMove((move) => `$open = [IO.File]::Open($fresh, "Open", "Read", "Read"); try { ${move} } catch { $later = New-Object Threading.CancellationTokenSource 1000; [void]$later.Token.Register([Delegate]::CreateDelegate([Action], $open, "Dispose")); throw }`)
       const { code, stdout, stderr } = await install({}, shell, script)
       expect({ code, stdout }).toEqual({ code: 1, stdout: "downloading kyora 2.10.0\n" })
       expect(stderr.replace(/[\s|]+/g, " ")).toContain("being used by another process")

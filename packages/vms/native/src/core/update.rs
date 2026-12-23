@@ -384,9 +384,21 @@ fn replace(program: &Path, binary: &[u8]) -> std::io::Result<()> {
     let fresh = program.with_file_name(format!(".kyora-update-{}", std::process::id()));
     let swapped = write_program(&fresh, binary).and_then(|()| swap(&fresh, program));
     if swapped.is_err() {
-        let _ = fs::remove_file(&fresh);
+        remove_fresh(&fresh);
     }
     swapped
+}
+
+/// tries for up to 5 seconds on windows, where a virus scanner may hold a new program for a moment
+fn remove_fresh(fresh: &Path) {
+    for _ in 0..50 {
+        match fs::remove_file(fresh) {
+            Err(error) if cfg!(windows) && error.kind() != ErrorKind::NotFound => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => return,
+        }
+    }
 }
 
 /// windows renames a running program but does not overwrite or delete it: that one goes with a later update
@@ -683,6 +695,28 @@ mod tests {
         assert_eq!(error.raw_os_error(), Some(32), "{error}");
         assert_eq!(fs::read_to_string(&program).unwrap(), "old");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_swap_that_fails_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("kyora-held-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // open elsewhere for a second, as a virus scanner has a new program: it can be written, not removed
+        let fresh = dir.join(format!(".kyora-update-{}", std::process::id()));
+        let mut open = fs::OpenOptions::new();
+        std::os::windows::fs::OpenOptionsExt::share_mode(open.write(true).create(true), 3);
+        let open = open.open(&fresh).unwrap();
+        let scanner = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            drop(open);
+        });
+        // there is no program whose place it could take
+        let error = replace(&dir.join(PROGRAM), b"new").unwrap_err();
+        scanner.join().unwrap();
+        assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 
