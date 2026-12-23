@@ -208,8 +208,8 @@ print(json.dumps({"before": before, "raw": raw, "after": after, "code": os.waits
     await asked.promise
     term.type("\x03")
     expect(await term.done).toBe(130)
-    const [id] = vmd.sandboxes.keys()
-    expect(term.output).toContain(`back in: kyora vm attach ${id} · gone: kyora vm rm ${id}`)
+    const [sandbox] = vmd.sandboxes.values()
+    expect(term.output).toContain(`back in: kyora vm attach ${sandbox!.name} · gone: kyora vm rm ${sandbox!.name}`)
     expect(vmd.requests.filter((request) => request.startsWith("DELETE "))).toEqual([])
   })
 
