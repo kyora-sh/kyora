@@ -1,6 +1,10 @@
 //! The host in these tests sends the requests itself, so each answer comes exactly when a test says.
 
 use bytes::Bytes;
+use flate2::{
+    Compression,
+    write::{GzEncoder, ZlibEncoder},
+};
 use kyora_bindings::*;
 use serde_json::{Value, json};
 use std::{
@@ -743,6 +747,129 @@ fn served(listener: TcpListener, answer: &'static str) -> Receiver<(Vec<String>,
         let _ = sender.send((head, socket));
     });
     served
+}
+
+/// a session with the crate's own client, and the server of its one request
+fn direct() -> (Test, Receiver<(Vec<String>, TcpStream)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let test = Test::new(json!({"baseUrl": url, "fetch": false}));
+    (test, served(listener, ""))
+}
+
+fn encoded(encoding: &str, data: &[u8]) -> Vec<u8> {
+    match encoding {
+        "gzip" => {
+            let mut to = GzEncoder::new(Vec::new(), Compression::none());
+            to.write_all(data).unwrap();
+            to.finish().unwrap()
+        }
+        "deflate" => {
+            let mut to = ZlibEncoder::new(Vec::new(), Compression::none());
+            to.write_all(data).unwrap();
+            to.finish().unwrap()
+        }
+        _ => data.into(),
+    }
+}
+
+fn answer_head(encoding: &str) -> String {
+    format!("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-encoding: {encoding}\r\n\r\n")
+}
+
+#[test]
+fn a_compressed_command_comes_line_by_line() {
+    let (test, served) = direct();
+    let _call = test.start("exec", command(), Given::Nothing);
+    let (head, mut socket) = served.recv().unwrap();
+    let both = "accept-encoding: gzip,deflate";
+    assert!(
+        head.iter().any(|line| line.to_lowercase() == both),
+        "{head:?}"
+    );
+    socket.write_all(answer_head("gzip").as_bytes()).unwrap();
+    let mut lines = GzEncoder::new(socket, Compression::default());
+    lines
+        .write_all(b"{\"type\":\"started\",\"id\":\"e\"}\n")
+        .unwrap();
+    // each line is sent only when the one before has come
+    for data in ["a", "b", "c"] {
+        writeln!(lines, "{}", json!({"type": "stdout", "data": data})).unwrap();
+        lines.flush().unwrap();
+        let (_, ask, reply) = test.asked();
+        let Ask::Output(batch) = ask else {
+            panic!("{}", asks(&ask))
+        };
+        assert_eq!(batch.next().unwrap(), (Stdio::Stdout, data.into()));
+        reply.answer(Answer::Done);
+    }
+    writeln!(
+        lines,
+        "{}",
+        json!({"type": "exit", "code": 0, "durationMs": 1})
+    )
+    .unwrap();
+    drop(lines.finish().unwrap());
+    assert!(matches!(test.ended(), Ok(Output::Exited { .. })));
+}
+
+#[test]
+fn a_compressed_answer_comes_decoded_and_never_short() {
+    let data: Vec<u8> = (0..200_000_u32).map(|n| ((n * 7919) >> 5) as u8).collect();
+    for (encoding, cut) in [
+        ("gzip", false),
+        ("gzip", true),
+        ("deflate", false),
+        ("deflate", true),
+        // nobody has asked for it
+        ("br", false),
+    ] {
+        let sent = encoded(encoding, &data);
+        let sent = &sent[..if cut { sent.len() / 2 } else { sent.len() }];
+        let object = json!({"operation": "getObject", "path": {"name": "b", "objectKey": "k"}});
+        for method in ["request", "open"] {
+            let (test, served) = direct();
+            let _call = test.start(method, object.clone(), Given::Nothing);
+            let (_, mut socket) = served.recv().unwrap();
+            socket.write_all(answer_head(encoding).as_bytes()).unwrap();
+            let _ = socket.write_all(sent);
+            drop(socket);
+            let (mut read, mut names) = (Vec::new(), None);
+            let ended = match test.ended() {
+                Ok(Output::Answer { headers, body, .. }) => {
+                    names = Some(headers);
+                    read.extend_from_slice(&body);
+                    Ok(())
+                }
+                Ok(Output::Stream { headers, body, .. }) => {
+                    names = Some(headers);
+                    loop {
+                        body.next(test.host.clone());
+                        match test.ended() {
+                            Ok(Output::Chunk(Some(chunk))) => read.extend_from_slice(&chunk),
+                            Ok(_) => break Ok(()),
+                            Err(problem) => break Err(problem),
+                        }
+                    }
+                }
+                Ok(_) => panic!("{method}"),
+                Err(problem) => Err(problem),
+            };
+            if cut {
+                assert_eq!(
+                    ended.unwrap_err().data["code"],
+                    "network_error",
+                    "{encoding} {method}"
+                );
+                assert!(data.starts_with(&read));
+            } else {
+                ended.unwrap();
+                assert!(read == data, "{encoding} {method}");
+                let kept = names.unwrap().contains_key("content-encoding");
+                assert_eq!(kept, encoding == "br");
+            }
+        }
+    }
 }
 
 #[test]
