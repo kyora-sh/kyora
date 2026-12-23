@@ -1,0 +1,745 @@
+#![cfg(feature = "bindings")]
+
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
+use kyora::{bindings::*, wire::ExecRequest, *};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    task::Poll,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    time::Instant,
+};
+
+const TOKEN: &str = "kyora_test";
+const PART: usize = 65536;
+
+type Answered = Result<Fetched, Broken>;
+type Sent = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+fn lost(detail: &str) -> Broken {
+    Broken::Lost(detail.into())
+}
+
+fn answer(status: u16, body: Vec<Result<Vec<u8>, Broken>>) -> Answered {
+    Ok(Fetched {
+        status,
+        headers: Default::default(),
+        body: stream::iter(body).map_ok(Into::into).boxed(),
+    })
+}
+
+fn json_answer(status: u16, body: Value) -> Answered {
+    answer(status, vec![Ok(body.to_string().into())])
+}
+
+/// a client that gets these answers in turn and then none at all, and what it sent
+fn scripted(answers: Vec<Answered>, limits: Limits) -> (Client, Sent) {
+    let answers = Mutex::new(VecDeque::from(answers));
+    let sent = Sent::default();
+    let seen = sent.clone();
+    let fetch: Fetch = Arc::new(move |request: reqwest::Request| {
+        let target = format!("{} {}", request.method(), request.url().path());
+        let body = request.body().and_then(|body| body.as_bytes());
+        let body = body.unwrap_or_default().to_vec();
+        seen.lock().unwrap().push((target, body));
+        let next = answers.lock().unwrap().pop_front();
+        Box::pin(async move {
+            match next {
+                Some(answer) => answer,
+                None => std::future::pending().await,
+            }
+        })
+    });
+    (hosted(fetch, limits), sent)
+}
+
+/// a client that sends its requests through `fetch`
+fn hosted(fetch: Fetch, limits: Limits) -> Client {
+    let config = ClientOptions {
+        base_url: "http://example.test".into(),
+        token: Some(TOKEN.into()),
+        ..Default::default()
+    };
+    let setup = Setup {
+        fetch: Some(fetch),
+        limits: Limits {
+            redacted: "[token]",
+            ..limits
+        },
+        ..Default::default()
+    };
+    Client::with_setup(config, setup).unwrap()
+}
+
+fn client(answers: Vec<Answered>) -> (Client, Sent) {
+    scripted(answers, Limits::default())
+}
+
+fn once() -> CallOptions {
+    CallOptions {
+        retry: Some(RetryOptions::DISABLED),
+        ..Default::default()
+    }
+}
+
+fn targets(sent: &Sent) -> Vec<String> {
+    let sent = sent.lock().unwrap();
+    sent.iter().map(|(target, _)| target.clone()).collect()
+}
+
+/// timers count whole milliseconds
+fn took(begun: Instant, limit: Duration) -> bool {
+    (limit..limit + Duration::from_millis(5)).contains(&begun.elapsed())
+}
+
+fn command() -> ExecRequest {
+    ExecRequest {
+        cmd: vec!["true".into()],
+        ..Default::default()
+    }
+}
+
+fn started() -> Vec<u8> {
+    b"{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n".to_vec()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_connection_is_tried_again_and_keeps_the_callers_words() {
+    let words = "reset by kyora_test";
+    let broken = || {
+        vec![
+            Err(lost(words)),
+            answer(200, vec![Ok(b"{\"a\":".to_vec()), Err(lost(words))]),
+        ]
+    };
+    let mut answers = broken();
+    answers.push(json_answer(200, json!({})));
+    let (kyora, sent) = client(answers);
+    let reply = kyora
+        .bindings()
+        .reply("getMe", Input::default(), Default::default());
+    assert_eq!(reply.await.unwrap().body, "{}");
+    assert_eq!(sent.lock().unwrap().len(), 3);
+
+    let (kyora, _) = client(broken());
+    for reason in [
+        Reason::Unreachable("reset by [token]".into()),
+        Reason::BrokeOff("reset by [token]".into()),
+    ] {
+        let reply = kyora.bindings().reply("getMe", Input::default(), once());
+        let error = reply.await.err().unwrap();
+        assert_eq!((error.code.as_str(), error.status), ("network_error", 0));
+        assert_eq!(error.reason(), Some(&reason));
+        assert!(!format!("{error:?}").contains(TOKEN));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_of_the_caller_ends_the_call_wherever_it_happens() {
+    let failed = || Broken::Failed(Failed);
+    let cases = [
+        ("getMe", Err(failed())),
+        ("getMe", answer(200, vec![Ok(b"{".to_vec()), Err(failed())])),
+        ("getMe", answer(503, vec![Ok(b"{".to_vec()), Err(failed())])),
+        ("pullFiles", answer(200, vec![Err(failed())])),
+        ("exec", answer(200, vec![Ok(started()), Err(failed())])),
+        ("exec at once", Err(failed())),
+        ("exec at once", answer(503, vec![Err(failed())])),
+    ];
+    for (place, first) in cases {
+        let (kyora, sent) = client(vec![first, json_answer(200, json!({}))]);
+        let input = Input::default().path("id", "s");
+        let error = match place {
+            "exec" => {
+                let exec = kyora.exec();
+                let error = exec.run("s", command(), Default::default()).await.err();
+                let detached = error.as_ref().unwrap().detached.as_ref().unwrap();
+                assert_eq!(detached.exec_id.as_deref(), Some("e"));
+                error
+            }
+            "exec at once" => {
+                let exec = kyora.exec();
+                exec.run("s", command(), Default::default()).await.err()
+            }
+            "pullFiles" => match kyora.call(place, input, Default::default()).await {
+                Ok(Answer::Stream { body, .. }) => body.try_collect::<Vec<_>>().await.err(),
+                _ => panic!("expected a stream"),
+            },
+            _ => kyora
+                .bindings()
+                .reply(place, input, Default::default())
+                .await
+                .err(),
+        }
+        .unwrap();
+        assert_eq!(error.reason(), Some(&Reason::Failed), "{place}");
+        assert!(!error.retryable);
+        assert_eq!(sent.lock().unwrap().len(), 1, "{place}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_exec_whose_connection_is_lost_is_attached_again() {
+    let exit =
+        "{\"type\":\"attached\",\"id\":\"e\"}\n{\"type\":\"exit\",\"code\":3,\"durationMs\":1}\n";
+    let (kyora, sent) = client(vec![
+        answer(200, vec![Ok(started()), Err(lost("reset"))]),
+        answer(200, vec![Ok(exit.into())]),
+    ]);
+    let exec = kyora.exec();
+    let result = exec.run("s", command(), Default::default()).await.unwrap();
+    assert_eq!(result.exit_code, Some(3));
+    assert_eq!(
+        targets(&sent),
+        [
+            "POST /v1/sandboxes/s/exec",
+            "GET /v1/sandboxes/s/execs/e/stream"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn bodies_go_out_and_come_back_byte_for_byte() {
+    let body = r#"{"z":1,"a":123456789012345678901234567890,"f":1.10}"#;
+    let (kyora, sent) = client(vec![answer(201, vec![Ok(body.into())])]);
+    let input = Input::default().bytes(body.into(), "application/json");
+    let reply = kyora
+        .bindings()
+        .reply("createSandbox", input, Default::default());
+    let reply = reply.await.unwrap();
+    assert_eq!((reply.status, &reply.body[..]), (201, body.as_bytes()));
+    assert_eq!(sent.lock().unwrap()[0].1, body.as_bytes());
+}
+
+#[tokio::test]
+async fn a_refusals_body_stays_as_it_came_unless_it_shows_the_token() {
+    let plain = r#"{"error":"nope","n":123456789012345678901234567890,"a":1.10}"#;
+    let shown = r#"{"error":"nope","n":123456789012345678901234567890,"t":"kyora_test"}"#;
+    let escaped = r#"{"error":"nope","message":"key \"kyora_test\" at a%20b"}"#;
+    let encoded = json!({"error":"nope","t":STANDARD_NO_PAD.encode(TOKEN)}).to_string();
+    let no_text = b"\xff\xfe not text".to_vec();
+    for (body, code, expected) in [
+        (plain.into(), "nope", plain.into()),
+        (shown.into(), "nope", shown.replace(TOKEN, "[token]").into()),
+        (
+            escaped.into(),
+            "nope",
+            escaped.replace(TOKEN, "[token]").into(),
+        ),
+        (encoded.into(), "nope", b"[token]".to_vec()),
+        (no_text.clone(), "http_400", no_text),
+    ] {
+        let (kyora, _) = client(vec![answer(400, vec![Ok(body)])]);
+        let reply = kyora.bindings().reply("getMe", Input::default(), once());
+        let error = reply.await.err().unwrap();
+        assert_eq!((error.code.as_str(), error.status), (code, 400));
+        assert_eq!(error.reason(), Some(&Reason::Refused(expected.into())));
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_whose_body_is_lost_keeps_its_status() {
+    let (kyora, _) = client(vec![answer(409, vec![Err(lost("reset"))])]);
+    let reply = kyora
+        .bindings()
+        .reply("getMe", Input::default(), once())
+        .await;
+    let error = reply.err().unwrap();
+    assert_eq!((error.code.as_str(), error.status), ("http_409", 409));
+    assert_eq!(error.reason(), Some(&Reason::Refused(Default::default())));
+}
+
+#[tokio::test]
+async fn the_callers_builder_is_used_but_never_follows_redirects() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = ClientOptions {
+        base_url: format!("http://example.test:{}", address.port()),
+        ..Default::default()
+    };
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("example.test", address)
+        .redirect(reqwest::redirect::Policy::limited(5));
+    let setup = Setup {
+        http,
+        ..Default::default()
+    };
+    let kyora = Client::with_setup(config, setup).unwrap();
+    let _served = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+        let head = "HTTP/1.1 302 Found\r\nlocation: /elsewhere\r\ncontent-length: 0\r\n\r\n";
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket
+    });
+    let call = CallOptions {
+        timeout: Some(Duration::from_secs(10)),
+        ..once()
+    };
+    let reply = kyora
+        .bindings()
+        .reply("getMe", Input::default(), call)
+        .await;
+    let error = reply.err().unwrap();
+    assert_eq!((error.code.as_str(), error.status), ("bad_response", 302));
+    assert_eq!(error.reason(), Some(&Reason::Redirect));
+}
+
+#[tokio::test]
+async fn a_path_parameter_that_cannot_be_sent_is_named() {
+    let (kyora, sent) = client(vec![]);
+    for (id, reason) in [
+        ("", Reason::Missing("id".into())),
+        ("..", Reason::Dots("id".into())),
+    ] {
+        let input = Input::default().path("id", id);
+        let reply = kyora
+            .bindings()
+            .reply("getSandbox", input, Default::default());
+        let error = reply.await.err().unwrap();
+        assert_eq!(error.code, "invalid_request");
+        assert_eq!(error.reason(), Some(&reason));
+    }
+    assert!(sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_limits_of_the_caller_hold() {
+    let limit = Duration::from_millis(700);
+    let limits = Limits {
+        single_upload: PART,
+        exec_start: limit,
+        error_body: limit,
+        cleanup: limit,
+        ..Default::default()
+    };
+
+    let (kyora, _) = scripted(vec![], limits);
+    let begun = Instant::now();
+    let options = ExecOptions {
+        reattach_window: Some(Duration::ZERO),
+        ..Default::default()
+    };
+    let result = kyora.exec().run("s", command(), options).await;
+    assert_eq!(result.err().unwrap().code, "stream_lost");
+    assert!(took(begun, limit));
+
+    let silent = Ok(Fetched {
+        status: 500,
+        headers: Default::default(),
+        body: stream::pending().boxed(),
+    });
+    let (kyora, _) = scripted(vec![silent], limits);
+    let begun = Instant::now();
+    let input = Input::default().path("id", "s");
+    let error = kyora.bindings().reply("pullFiles", input, once()).await;
+    let error = error.err().unwrap();
+    assert_eq!(error.code, "timeout");
+    assert_eq!(error.reason(), Some(&Reason::RefusalTimeout));
+    assert!(took(begun, limit));
+
+    let (kyora, sent) = scripted(vec![json_answer(200, json!({"uploadId":"u"}))], limits);
+    let begun = Instant::now();
+    let files = kyora.files();
+    let upload = files.upload_tar("s", vec![0; PART + 1], Default::default());
+    assert!(upload.await.is_err());
+    assert_eq!(targets(&sent).len(), 2);
+    assert!(took(begun, limit));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_says_what_was_wrong_with_an_answer() {
+    let part = PART as i64;
+    let start = |size: i64, parts: i64| json!({"uploadId":"u","partSize":size,"maxPartBytes":size,"maxParts":parts});
+    let receipt = |n: i64| json!({"n":n,"partNumber":n,"etag":"e"});
+    let too_many = Reason::TooManyParts { max: 1, size: part };
+    let cases = [
+        (false, vec![json!({"uploadId":" "})], Reason::NoUploadId),
+        (false, vec![start(1, 1)], Reason::PartSize(1)),
+        (false, vec![start(part, 1), receipt(2)], Reason::Receipt),
+        (true, vec![json!({})], Reason::NoUploadId),
+        (true, vec![start(1, 9)], Reason::PartSize(1)),
+        (true, vec![start(part, 0)], Reason::PartCount),
+        (true, vec![start(part, 1), receipt(1)], too_many),
+    ];
+    for (object, bodies, reason) in cases {
+        let mut answers: Vec<_> = bodies.into_iter().map(|b| json_answer(200, b)).collect();
+        let aborts = reason != Reason::NoUploadId;
+        if aborts {
+            answers.push(json_answer(200, json!({})));
+        }
+        let limits = Limits {
+            single_upload: PART,
+            ..Default::default()
+        };
+        let requests = answers.len();
+        let (kyora, sent) = scripted(answers, limits);
+        let data = vec![0; 2 * PART];
+        let error = if object {
+            let objects = kyora.storage().objects();
+            objects.put("b", "k", data, Default::default()).await.err()
+        } else {
+            let files = kyora.files();
+            files.upload_tar("s", data, Default::default()).await.err()
+        };
+        assert_eq!(error.unwrap().reason(), Some(&reason), "object: {object}");
+        let sent = targets(&sent);
+        assert_eq!(sent.len(), requests, "{sent:?}");
+        let aborted = sent.last().unwrap().starts_with("DELETE ");
+        assert_eq!(aborted, aborts, "{reason:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_uploads_part_is_sent_again_when_lost_and_given_up_when_the_caller_fails() {
+    let limits = Limits {
+        single_upload: PART,
+        ..Default::default()
+    };
+    let start = || json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART,"maxParts":9});
+    let receipt = |n: i64| json!({"n":n,"partNumber":n,"etag":"e"});
+    let cut = |broken| answer(200, vec![Ok(b"{".to_vec()), Err(broken)]);
+    let failed = || Broken::Failed(Failed);
+    let data = [vec![1; PART], vec![2]].concat();
+
+    let (kyora, sent) = scripted(
+        vec![
+            json_answer(200, start()),
+            Err(lost("reset")),
+            json_answer(200, receipt(1)),
+            cut(lost("reset")),
+            json_answer(200, receipt(2)),
+            json_answer(200, json!({"bytes":1,"entries":1,"durationMs":1})),
+        ],
+        limits,
+    );
+    let files = kyora.files();
+    let upload = files.upload_tar("s", data.clone(), Default::default());
+    upload.await.unwrap();
+    let parts: Vec<_> = {
+        let sent = sent.lock().unwrap();
+        let puts = sent.iter().filter(|(target, _)| target.starts_with("PUT "));
+        puts.map(|(_, body)| body.clone()).collect()
+    };
+    let (first, last) = (vec![1; PART], vec![2]);
+    assert_eq!(parts, [first.clone(), first, last.clone(), last]);
+
+    for first in [Err(failed()), cut(failed())] {
+        let answers = vec![
+            json_answer(200, start()),
+            first,
+            json_answer(200, json!({})),
+        ];
+        let (kyora, sent) = scripted(answers, limits);
+        let files = kyora.files();
+        let upload = files.upload_tar("s", data.clone(), Default::default());
+        assert_eq!(upload.await.unwrap_err().reason(), Some(&Reason::Failed));
+        let sent = targets(&sent);
+        let methods: Vec<_> = sent.iter().filter_map(|t| t.split(' ').next()).collect();
+        assert_eq!(methods, ["POST", "PUT", "DELETE"]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_tells_a_slow_source_from_a_broken_one() {
+    let options = || UploadOptions {
+        call: CallOptions {
+            timeout: Some(Duration::from_secs(1)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (kyora, sent) = client(vec![]);
+    let files = kyora.files();
+    let slow = Upload::stream(stream::pending::<Result<bytes::Bytes, Broken>>());
+    let error = files.upload_tar("s", slow, options()).await.err().unwrap();
+    assert_eq!(error.code, "timeout");
+    assert_eq!(error.reason(), Some(&Reason::Source));
+    let broken = Upload::stream(stream::iter([Err::<bytes::Bytes, _>(Failed)]));
+    let error = files
+        .upload_tar("s", broken, options())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "caller_error");
+    assert_eq!(error.reason(), Some(&Reason::Input));
+    assert!(sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_on_a_reattach_ends_an_exec_too() {
+    let (kyora, sent) = client(vec![
+        answer(200, vec![Ok(started())]),
+        Err(Broken::Failed(Failed)),
+    ]);
+    let exec = kyora.exec();
+    let result = exec.run("s", command(), Default::default()).await;
+    assert_eq!(result.err().unwrap().reason(), Some(&Reason::Failed));
+    assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_in_a_wait_still_takes_back_what_the_call_owns() {
+    let ticket = json!({
+        "ticket":"t","status":"queued","position":1,"ahead":1,"depth":1,
+        "enqueuedAt":"","waitUntil":"","poll":"",
+    });
+    let mut sandbox = wire::Sandbox::default();
+    sandbox.id = "s".into();
+    sandbox.status = "starting".into();
+    for (status, made, cleanup) in [
+        (202, ticket, "DELETE /v1/queue/t"),
+        (201, json!(sandbox), "DELETE /v1/sandboxes/s"),
+    ] {
+        let (kyora, sent) = client(vec![
+            json_answer(status, made),
+            Err(Broken::Failed(Failed)),
+            json_answer(200, json!({})),
+        ]);
+        let snapshots = kyora.snapshots();
+        let restored = snapshots.restore("p", Default::default(), Default::default());
+        assert_eq!(restored.await.unwrap_err().reason(), Some(&Reason::Failed));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let sent = targets(&sent);
+        assert_eq!((sent.len(), sent[2].as_str()), (3, cleanup));
+    }
+}
+
+#[tokio::test]
+async fn a_body_that_is_always_ready_ends_at_a_cancel_and_at_the_deadline() {
+    let limit = Duration::from_secs(10);
+    for place in ["answer", "refusal", "exec"] {
+        for cancelled in [true, false] {
+            let cancel = CancellationToken::new();
+            let (begun, stop, mut reads) = (std::time::Instant::now(), cancel.clone(), 0_u64);
+            let body = stream::poll_fn(move |_| {
+                reads += 1;
+                assert!(begun.elapsed() < limit, "the call reads on");
+                if cancelled && reads == 2 {
+                    stop.cancel();
+                }
+                Poll::Ready(Some(Ok(bytes::Bytes::new())))
+            });
+            let (kyora, _) = client(vec![Ok(Fetched {
+                status: if place == "refusal" { 400 } else { 200 },
+                headers: Default::default(),
+                body: body.boxed(),
+            })]);
+            let call = CallOptions {
+                timeout: (!cancelled).then_some(Duration::from_millis(100)),
+                cancel,
+                ..Default::default()
+            };
+            let error = if place == "exec" {
+                let options = ExecOptions {
+                    call,
+                    ..Default::default()
+                };
+                kyora.exec().run("s", command(), options).await.err()
+            } else {
+                let bindings = kyora.bindings();
+                bindings.reply("getMe", Input::default(), call).await.err()
+            };
+            let code = if cancelled { "cancelled" } else { "timeout" };
+            assert_eq!(error.unwrap().code, code, "{place}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn many_uploads_that_start_as_they_are_cancelled_are_all_aborted() {
+    const UPLOADS: usize = 100;
+    let cancel = CancellationToken::new();
+    let deleted = Arc::new(Mutex::new(0));
+    let (answers, seen) = (cancel.clone(), deleted.clone());
+    let fetch: Fetch = Arc::new(move |request: reqwest::Request| {
+        let (answers, seen) = (answers.clone(), seen.clone());
+        Box::pin(async move {
+            if request.method() == "DELETE" {
+                *seen.lock().unwrap() += 1;
+                return json_answer(200, json!({}));
+            }
+            let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART,"maxParts":9});
+            let start = start.to_string().into_bytes();
+            let chunks: Vec<_> = start.chunks(20).map(|c| Ok(c.to_vec().into())).collect();
+            let body = async move { answers.cancelled().await }
+                .into_stream()
+                .flat_map(move |()| stream::iter(chunks.clone()));
+            Ok(Fetched {
+                status: 200,
+                headers: Default::default(),
+                body: body.boxed(),
+            })
+        })
+    });
+    let limits = Limits {
+        single_upload: PART,
+        ..Default::default()
+    };
+    let kyora = hosted(fetch, limits);
+    let files = kyora.files();
+    let uploads = (0..UPLOADS).map(|_| {
+        let options = UploadOptions {
+            call: CallOptions {
+                cancel: cancel.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        files.upload_tar("s", vec![0; PART + 1], options)
+    });
+    let (ended, ()) = tokio::join!(futures::future::join_all(uploads), async {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        cancel.cancel();
+    });
+    for upload in ended {
+        assert_eq!(upload.unwrap_err().code, "cancelled");
+    }
+    assert_eq!(*deleted.lock().unwrap(), UPLOADS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_ends_a_call_whose_caller_never_answers() {
+    let silent = Fetched {
+        status: 200,
+        headers: Default::default(),
+        body: stream::pending().boxed(),
+    };
+    for answers in [vec![], vec![Ok(silent)]] {
+        let (kyora, sent) = client(answers);
+        let cancel = CancellationToken::new();
+        let call = CallOptions {
+            cancel: cancel.clone(),
+            ..Default::default()
+        };
+        let pause = Duration::from_secs(1);
+        let stop = async {
+            tokio::time::sleep(pause).await;
+            cancel.cancel();
+        };
+        let begun = Instant::now();
+        let reply = kyora.bindings().reply("getMe", Input::default(), call);
+        let (reply, ()) = tokio::join!(reply, stop);
+        assert_eq!(reply.err().unwrap().code, "cancelled");
+        assert!(took(begun, pause));
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn headers_come_through_and_a_wait_they_ask_for_is_kept() {
+    let mut refused = json_answer(503, json!({})).ok().unwrap();
+    let wait = Duration::from_secs(7);
+    refused.headers.insert("retry-after", 7.into());
+    let mut answered = json_answer(200, json!({})).ok().unwrap();
+    answered.headers.insert("etag", "e".parse().unwrap());
+    let (kyora, _) = client(vec![Ok(refused), Ok(answered)]);
+    let begun = Instant::now();
+    let bindings = kyora.bindings();
+    let reply = bindings.reply("getMe", Input::default(), Default::default());
+    assert_eq!(reply.await.unwrap().headers["etag"], "e");
+    assert!(took(begun, wait));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reattach_keeps_the_limits_of_the_caller() {
+    let limits = Limits {
+        exec_attach: Duration::from_millis(300),
+        exec_delay: Duration::from_millis(900),
+        ..Default::default()
+    };
+    let (kyora, _) = scripted(vec![], limits);
+    let begun = Instant::now();
+    let attached = kyora.exec().attach("s", "e", Default::default()).await;
+    assert_eq!(attached.err().unwrap().code, "timeout");
+    assert!(took(begun, limits.exec_attach));
+
+    let exit = b"{\"type\":\"exit\",\"code\":0,\"durationMs\":1}\n";
+    let frames = vec![Ok(exit.to_vec())];
+    let first = answer(200, vec![Ok(started())]);
+    let (kyora, _) = scripted(vec![first, answer(200, frames)], limits);
+    let begun = Instant::now();
+    let result = kyora.exec().run("s", command(), Default::default()).await;
+    assert_eq!(result.unwrap().exit_code, Some(0));
+    assert!(took(begun, limits.exec_delay));
+}
+
+#[tokio::test]
+async fn a_stream_that_is_lost_while_it_is_read_says_so() {
+    let (kyora, _) = client(vec![answer(200, vec![Ok(vec![1]), Err(lost("reset"))])]);
+    let input = Input::default().path("id", "s");
+    let answer = kyora.call("pullFiles", input, Default::default()).await;
+    let Ok(Answer::Stream { body, .. }) = answer else {
+        panic!("expected a stream")
+    };
+    let error = body.try_collect::<Vec<_>>().await.err().unwrap();
+    assert_eq!(error.reason(), Some(&Reason::BrokeOff("reset".into())));
+}
+
+#[tokio::test]
+async fn the_words_of_a_failed_connection_do_not_name_the_url() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let config = ClientOptions {
+        base_url: base_url.clone(),
+        ..Default::default()
+    };
+    let setup = Setup {
+        http: reqwest::Client::builder().no_proxy(),
+        ..Default::default()
+    };
+    let kyora = Client::with_setup(config, setup).unwrap();
+    let reply = kyora
+        .bindings()
+        .reply("getMe", Input::default(), once())
+        .await;
+    let error = reply.err().unwrap();
+    let Some(Reason::Unreachable(words)) = error.reason() else {
+        panic!("{error:?}")
+    };
+    assert!(!words.is_empty() && !words.contains(&base_url), "{words}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_cannot_be_read_says_so_and_a_delete_knows_what_was_there() {
+    for first in [
+        answer(200, vec![Ok(b"{".to_vec())]),
+        json_answer(7, json!({})),
+    ] {
+        let (kyora, _) = client(vec![first]);
+        let error = kyora.me(once()).await.err().unwrap();
+        assert_eq!(error.code, "bad_response");
+        assert_eq!(error.reason(), Some(&Reason::Unreadable));
+    }
+    for (status, there) in [(200, true), (404, false)] {
+        let (kyora, _) = client(vec![json_answer(status, json!({}))]);
+        let input = Input::default().path("id", "s");
+        let deleted = kyora
+            .bindings()
+            .deleted("deleteSandbox", input, once())
+            .await;
+        assert_eq!(deleted.unwrap(), there);
+    }
+}
+
+#[tokio::test]
+async fn a_limit_as_large_as_it_gets_sends_an_upload_whole() {
+    let limits = Limits {
+        single_upload: usize::MAX,
+        ..Default::default()
+    };
+    let done = json!({"bytes":1,"entries":1,"durationMs":1});
+    let (kyora, sent) = scripted(vec![json_answer(200, done)], limits);
+    let files = kyora.files();
+    let upload = files.upload_tar("s", "tar", Default::default());
+    upload.await.unwrap();
+    assert_eq!(sent.lock().unwrap()[0].1, b"tar");
+}

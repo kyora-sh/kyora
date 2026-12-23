@@ -1,5 +1,6 @@
 use crate::{
     ByteStream, CallOptions, Client, Error, Input, Result, STREAM_TIMEOUT, TRANSFER_TIMEOUT,
+    error::Reason,
     http::{Cleanup, byte_stream},
     storage::object,
     wire::CreateUploadRequest,
@@ -9,7 +10,6 @@ use futures::{Stream, StreamExt};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-const SINGLE: usize = 64 * 1024 * 1024;
 const BINARY: &str = "application/octet-stream";
 
 #[derive(Debug, Default)]
@@ -144,9 +144,11 @@ impl Destination<'_> {
             Self::Object(..) => ("putObject", "multipartObject", BINARY),
         };
         let content_type = options.content_type.as_deref().unwrap_or(default_type);
-        let first = call.guard(put, source.part(SINGLE + 1)).await?;
+        let single = client.limits.single_upload;
+        let first = call.guard(put, source.part(single.saturating_add(1))).await;
+        let first = first.map_err(|e| e.because(Reason::Source))?;
         call.timeout = Some(TRANSFER_TIMEOUT);
-        if first.len() <= SINGLE {
+        if first.len() <= single {
             let mut input = self.input().bytes(first, content_type);
             if matches!(self, Self::Files(_)) {
                 input = input.query("dest", options.dest);
@@ -173,7 +175,7 @@ impl Destination<'_> {
         let id = answer["uploadId"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| Error::bad(start, status))?;
+            .ok_or_else(|| Error::bad(start, status).because(Reason::NoUploadId))?;
         let part_size = answer["maxPartBytes"].as_i64().unwrap_or_default();
         let (size, max) = match self {
             Self::Files(_) => (
@@ -184,7 +186,7 @@ impl Destination<'_> {
                 i64::MAX,
             ),
             Self::Object(..) => (
-                part_size.min(SINGLE as i64),
+                part_size.min(single as i64),
                 answer["maxParts"].as_i64().unwrap_or_default(),
             ),
         };
@@ -194,8 +196,11 @@ impl Destination<'_> {
             max,
             status,
         };
-        let mut cleanup = CallOptions::cleanup();
-        cleanup.retry = Some(crate::RetryOptions::DISABLED);
+        let mut cleanup = CallOptions {
+            timeout: Some(client.limits.cleanup),
+            retry: Some(crate::RetryOptions::DISABLED),
+            ..Default::default()
+        };
         let abort = match self {
             Self::Files(_) => "abortUpload",
             Self::Object(..) => {
@@ -227,17 +232,27 @@ impl Destination<'_> {
                 "multipartObject",
             ),
         };
-        if !(65536..=268435456).contains(&session.size) || session.max < 1 {
-            return Err(Error::bad(open, session.status));
+        let refuse = |reason| Err(Error::bad(open, session.status).because(reason));
+        if session.max < 1 {
+            return refuse(Reason::PartCount);
+        }
+        if !(65536..=268435456).contains(&session.size) {
+            return refuse(Reason::PartSize(session.size));
         }
         let mut parts: Vec<Value> = Vec::new();
         for n in 1_i64.. {
-            let part = call.guard(put, source.part(session.size as usize)).await?;
+            let part = call.guard(put, source.part(session.size as usize)).await;
+            let part = part.map_err(|e| e.because(Reason::Source))?;
             if part.is_empty() {
                 break;
             }
             if n > session.max {
-                return Err(Error::invalid(put, "too many parts"));
+                return Err(
+                    Error::invalid(put, "too many parts").because(Reason::TooManyParts {
+                        max: session.max,
+                        size: session.size,
+                    }),
+                );
             }
             let input = self.session(&session.id).bytes(part, BINARY);
             let input = match self {
@@ -245,12 +260,13 @@ impl Destination<'_> {
                 Self::Object(..) => input.query(number, n),
             };
             let (status, receipt) = client.json_status(put, input, call.clone()).await?;
+            let invalid = || Error::bad(put, status).because(Reason::Receipt);
             let etag = receipt["etag"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| Error::bad(put, status))?;
+                .ok_or_else(invalid)?;
             if receipt[number] != n {
-                return Err(Error::bad(put, status));
+                return Err(invalid());
             }
             parts.push(json!({(number):n,"etag":etag}));
         }
