@@ -717,8 +717,11 @@ impl Client {
         Ok(operation(id)?.input == BodyKind::Binary)
     }
 
+    /// answers come as they were sent, also in an app that has reqwest's decoders on for something else
     pub fn new(config: ClientOptions) -> Result<Self> {
-        Self::build(config, reqwest::Client::builder())
+        let http = reqwest::Client::builder();
+        let http = http.no_gzip().no_deflate().no_brotli().no_zstd();
+        Self::build(config, http)
     }
     pub(crate) fn build(mut config: ClientOptions, http: reqwest::ClientBuilder) -> Result<Self> {
         if config

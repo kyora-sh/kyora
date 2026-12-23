@@ -48,4 +48,5 @@ name = "sdk-conformance"
 path = "conformance/main.rs"
 
 [dev-dependencies]
+reqwest = { workspace = true, features = ["gzip"] }
 tokio = { workspace = true, features = ["net", "test-util"] }
