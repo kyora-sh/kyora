@@ -5,7 +5,7 @@ use kyora_bindings::*;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
@@ -715,24 +715,79 @@ fn a_panic_ends_the_call_without_its_words() {
     assert!(!format!("{problem:?}").contains(TOKEN));
 }
 
+/// a server for one request: what it was sent, up to the end of the headers, and its connection
+fn served(listener: TcpListener, answer: &'static str) -> Receiver<(Vec<String>, TcpStream)> {
+    let (sender, served) = channel();
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let lines = BufReader::new(socket.try_clone().unwrap()).lines();
+        let head = lines
+            .map_while(Result::ok)
+            .take_while(|line| !line.is_empty());
+        let head = head.collect();
+        socket.write_all(answer.as_bytes()).unwrap();
+        let _ = sender.send((head, socket));
+    });
+    served
+}
+
 #[test]
 fn a_proxy_that_was_given_is_used() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy = format!("http://u:p@{}", listener.local_addr().unwrap());
+    let served = served(listener, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}");
     let test = Test::new(json!({"proxy": proxy, "fetch": false}));
     let _call = test.start("request", me(), Given::Nothing);
-    let (mut socket, _) = listener.accept().unwrap();
-    let lines = BufReader::new(socket.try_clone().unwrap()).lines();
-    let head: Vec<_> = lines
-        .map(Result::unwrap)
-        .take_while(|line| !line.is_empty())
-        .collect();
+    let ended = test.ended();
+    assert!(matches!(ended, Ok(Output::Answer { status: 200, body, .. }) if body == "{}"));
+    let (head, _) = served.recv().unwrap();
     assert_eq!(head[0], "GET http://kyora.test/v1/me HTTP/1.1");
-    assert!(
-        head.iter()
-            .any(|line| line.to_lowercase() == "proxy-authorization: basic dtpw")
-    );
-    let answer = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
-    socket.write_all(answer.as_bytes()).unwrap();
-    assert!(matches!(test.ended(), Ok(Output::Answer { status: 200, body, .. }) if body == "{}"));
+    let login = "proxy-authorization: basic dtpw";
+    assert!(head.iter().any(|line| line.to_lowercase() == login));
+}
+
+#[test]
+fn a_source_that_the_connection_reads_is_closed_before_settled() {
+    for _ in 0..20 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let served = served(listener, "");
+        let test = Test::new(json!({"baseUrl": url, "fetch": false}));
+        let path = json!({"name": "b", "objectKey": "k"});
+        let args = json!({"operation": "putObject", "path": path});
+        let call = test.start("request", args, Given::Source(DATA));
+        test.pull(DATA).1.answer(chunk("a"));
+        let (_, reply) = test.pull(DATA);
+        let _connection = served.recv().unwrap();
+        call.cancel();
+        let mut names = Vec::new();
+        while names.last().is_none_or(|last| last != "cancelled") {
+            names.push(name(&test.next()));
+        }
+        call.settled();
+        drop(reply);
+        names.extend(test.until("settled"));
+        let close = format!("close {DATA}");
+        assert_eq!(
+            names.iter().filter(|name| **name == close).count(),
+            1,
+            "{names:?}"
+        );
+    }
+}
+
+#[test]
+fn a_close_waits_for_the_end_of_every_call() {
+    for _ in 0..20 {
+        let test = Test::new(json!({}));
+        let calls = [(); 20].map(|()| test.start("request", me(), Given::Nothing));
+        let asked = calls.each_ref().map(|_| test.fetch());
+        drop(asked);
+        let calls = [(); 20].map(|()| test.start("request", me(), Given::Nothing));
+        test.session.close(test.host.clone());
+        let mut names = test.until("settled");
+        let ends = ["callback_failed", "cancelled", "ended"];
+        names.retain(|name| ends.contains(&name.as_str()));
+        assert_eq!(names.len(), 2 * calls.len());
+    }
 }
