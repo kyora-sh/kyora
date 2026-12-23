@@ -1318,8 +1318,9 @@ async fn a_report_that_fails_ends_the_call_at_once_and_takes_back_what_it_owns()
             let error = made.err().unwrap();
             assert_eq!(error.reason(), Some(&Reason::Failed));
             assert_eq!(names(&events).len(), fails_at);
-            let named = key && cleanup == gone;
-            assert_eq!(error.sandbox_id.as_deref(), named.then_some("s"));
+            // nobody knows yet how its delete ends
+            let named = (cleanup == gone).then_some("s");
+            assert_eq!(error.sandbox_id.as_deref(), named);
             if cleanup == gone {
                 assert!(begun.elapsed() < Duration::from_millis(100));
             }
@@ -1333,7 +1334,7 @@ async fn a_report_that_fails_ends_the_call_at_once_and_takes_back_what_it_owns()
             settled(&kyora).await;
             assert!(took(begun, left));
             let sent = targets(&sent).split_off(statuses.len());
-            assert_eq!(sent.first().map(String::as_str), (!key).then_some(cleanup));
+            assert_eq!(sent, Vec::from_iter((!key).then_some(cleanup)));
         }
     }
 }
@@ -1399,8 +1400,7 @@ async fn a_cancel_or_the_deadline_ends_every_report_that_waits() {
             }
             settled(&kyora).await;
             let sent = targets(&sent).split_off(requests);
-            assert_eq!(sent.first().map(String::as_str), cleanup, "{sent:?}");
-            assert!(sent.iter().all(|target| Some(target.as_str()) == cleanup));
+            assert_eq!(sent, Vec::from_iter(cleanup));
         }
     }
 }
@@ -1637,7 +1637,9 @@ async fn an_answer_that_ends_with_the_cancel_finishes_its_upload_or_aborts_it() 
         ..Default::default()
     };
     let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART});
-    for (size, body) in [(PART, json!({"entries":1})), (PART + 1, start)] {
+    let uploads = [(PART, json!({"entries":1})), (PART + 1, start)];
+    // which of the two is looked at first must not be up to chance
+    for (size, body) in std::iter::repeat_n(uploads, 20).flatten() {
         let (end, ended) = tokio::sync::oneshot::channel::<()>();
         let end_of_body = ended.into_stream().filter_map(|_| async { None });
         let body = stream::iter([Ok(body.to_string().into())]).chain(end_of_body);
@@ -1703,10 +1705,12 @@ async fn a_call_dropped_outside_of_the_runtime_takes_back_what_it_owns() {
         };
         let pause = tokio::time::timeout(Duration::from_secs(1), &mut call);
         assert!(pause.await.is_err());
-        assert_ne!(targets(&sent).last().unwrap(), last);
+        let mut expected = targets(&sent);
+        assert!(!expected.iter().any(|target| target == last));
+        expected.push(last.into());
         std::thread::scope(|threads| drop(threads.spawn(|| drop(call))));
         settled(&kyora).await;
-        assert_eq!(targets(&sent).last().unwrap(), last);
+        assert_eq!(targets(&sent), expected);
     }
 }
 

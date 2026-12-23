@@ -332,9 +332,9 @@ impl<'a> Sandboxes<'a> {
         deadline: Option<Instant>,
     ) -> Error {
         let deleted = match cleanup {
-            // the caller's own failure comes out at once, the delete goes on without it
+            // the caller's own failure comes out at once, before anybody knows how the delete ends
             #[cfg(feature = "bindings")]
-            Some(_) if error.reason() == Some(&Reason::Failed) => true,
+            Some(_) if error.reason() == Some(&Reason::Failed) => false,
             Some(cleanup) => cleanup.finish(true, deadline).await,
             None => false,
         };
