@@ -321,7 +321,7 @@ impl Api {
             if left.is_zero() {
                 let waited = format_duration(Duration::from_secs(wait));
                 let message = format!(
-                    "create sandbox: still in line for room well past --wait ({waited}), with no answer from kyora cloud; kyora took the create out of line"
+                    "create sandbox: still in line for room well past --wait ({waited}), with no answer from kyora cloud"
                 );
                 return Err(ApiError::new(message, 503, Some("queue_timeout")).into());
             }
