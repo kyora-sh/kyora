@@ -16,6 +16,8 @@ macro_rules! redacted_debug {
 #[cfg(any(feature = "cli", feature = "terminal"))]
 #[macro_use]
 mod answers;
+#[cfg(feature = "bindings")]
+pub mod bindings;
 #[cfg(feature = "cli")]
 mod cause;
 #[cfg(feature = "cli")]
@@ -38,15 +40,15 @@ pub mod wire;
 #[cfg(feature = "zstd")]
 pub mod zstd;
 
+pub use self::http::{
+    Answer, Body, ByteStream, CallOptions, CancellationToken, Client, ClientOptions, Headers,
+    Input, Retry, RetryOptions, UsageOptions,
+};
 #[cfg(feature = "cli")]
 pub use cause::{Transport, TransportKind};
 pub use error::{Class, Detached, Error};
 pub use exec::{Exec, ExecEvent, ExecOptions, ExecResult, ExecStream, Offsets, Truncated};
 pub use files::{Entry, File, Files};
-pub use http::{
-    Answer, Body, ByteStream, CallOptions, CancellationToken, Client, ClientOptions, Headers,
-    Input, Retry, RetryOptions, UsageOptions,
-};
 pub use resources::{Domains, Networks, Pages, Ports, Scope, Secrets, Tokens};
 pub use sandbox::{
     ListOptions, ListPage, Placement, Progress, ProgressCallback, SandboxRef, Sandboxes, Snapshots,

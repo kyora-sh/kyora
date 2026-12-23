@@ -1,4 +1,4 @@
-use crate::{Error, Result, wire::*};
+use crate::{Error, Result, error::Reason, wire::*};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
@@ -67,7 +67,7 @@ pub(crate) struct Operation {
     pub output: BodyKind,
 }
 
-fn operation(id: &str) -> Result<&'static Operation> {
+pub(crate) fn operation(id: &str) -> Result<&'static Operation> {
     let all = OPERATIONS.iter();
     #[cfg(feature = "cli")]
     let all = all.chain(crate::cli::OPERATIONS);
@@ -87,7 +87,7 @@ pub enum Body {
 }
 
 fn input_error() -> Error {
-    Error::caller("failed to read input stream")
+    Error::caller("failed to read input stream").because(Reason::Input)
 }
 
 pub(crate) fn byte_stream<E>(
@@ -376,10 +376,45 @@ impl Drop for Cleanup {
     }
 }
 
+/// what only the bindings set
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// the largest upload that goes up in one request
+    pub single_upload: usize,
+    /// how long the answer to an exec may take to begin
+    pub exec_start: Duration,
+    /// how long the answer to a reattach may take to begin
+    pub exec_attach: Duration,
+    /// the first pause before a reattach
+    pub exec_delay: Duration,
+    /// how long a refusal's body may take when the call has no deadline
+    pub error_body: Duration,
+    /// how long cancelling an upload or a command may take
+    pub cleanup: Duration,
+    /// what an error shows instead of the token
+    pub redacted: &'static str,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            single_upload: 64 * 1024 * 1024,
+            exec_start: crate::EXEC_START_TIMEOUT,
+            exec_attach: crate::EXEC_ATTACH_TIMEOUT,
+            exec_delay: Duration::from_millis(250),
+            error_body: Duration::from_secs(30),
+            cleanup: Duration::from_secs(5),
+            redacted: "[redacted]",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     pub(crate) config: ClientOptions,
+    pub(crate) limits: Limits,
+    #[cfg(feature = "bindings")]
+    pub(crate) fetch: Option<crate::bindings::Fetch>,
 }
 
 impl fmt::Debug for Client {
@@ -405,17 +440,18 @@ const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
 
 fn url(base: &str, op: &Operation, input: &Input) -> Result<Url> {
     let invalid = || Error::invalid(op.id, "invalid path parameter");
+    let missing = |name: &str| invalid().because(Reason::Missing(name.into()));
     let mut path = op.path.to_owned();
     for tail in op.path.split('{').skip(1) {
         let (name, _) = tail.split_once('}').ok_or_else(invalid)?;
         let value = match input.path.get(name) {
             Some(Value::String(s)) if !s.is_empty() => s.clone(),
             Some(Value::Number(n)) => n.to_string(),
-            _ => return Err(invalid()),
+            _ => return Err(missing(name)),
         };
         let encode = |s: &str| {
             if matches!(s, "." | "..") {
-                return Err(invalid());
+                return Err(invalid().because(Reason::Dots(name.into())));
             }
             Ok(utf8_percent_encode(s, SEGMENT).to_string())
         };
@@ -456,7 +492,7 @@ pub(crate) fn decode<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> Result<T> {
     serde_json::from_slice(if bytes.is_empty() { b"null" } else { bytes })
-        .map_err(|_| Error::bad(op, status))
+        .map_err(|_| Error::bad(op, status).because(Reason::Unreadable))
 }
 
 pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> {
@@ -552,7 +588,11 @@ impl Client {
         Ok(operation(id)?.input == BodyKind::Binary)
     }
 
-    pub fn new(mut config: ClientOptions) -> Result<Self> {
+    pub fn new(config: ClientOptions) -> Result<Self> {
+        Self::build(config, reqwest::Client::builder())
+    }
+    /// the client's own settings for redirects and retries come last, so no builder changes them
+    pub(crate) fn build(mut config: ClientOptions, http: reqwest::ClientBuilder) -> Result<Self> {
         if config
             .token
             .as_ref()
@@ -570,18 +610,43 @@ impl Client {
         {
             return Err(Error::caller("invalid base URL"));
         }
-        let http = reqwest::Client::builder()
+        let http = http
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .build()
             .map_err(|_| Error::caller("cannot initialize HTTP client"))?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            limits: Limits::default(),
+            #[cfg(feature = "bindings")]
+            fetch: None,
+        })
     }
     pub(crate) fn redact(&self, value: &str) -> String {
+        let word = self.limits.redacted;
         match &self.config.token {
-            Some(t) if contains_encoded_token(value, t) => "[redacted]".into(),
-            Some(t) => value.replace(t, "[redacted]"),
+            Some(t) if contains_encoded_token(value, t) => word.into(),
+            Some(t) => value.replace(t, word),
             None => value.into(),
+        }
+    }
+    /// A body without the token stays byte for byte what came. One that has it as it is keeps the
+    /// rest, one that has it encoded is not shown.
+    #[cfg(feature = "bindings")]
+    pub(crate) fn redacted_body(&self, body: &[u8]) -> Bytes {
+        let Some(token) = &self.config.token else {
+            return Bytes::copy_from_slice(body);
+        };
+        let word = self.limits.redacted;
+        let text = String::from_utf8_lossy(body);
+        let clean = text.replace(token, word);
+        if contains_encoded_token(&clean, token) {
+            word.into()
+        } else if clean == text {
+            Bytes::copy_from_slice(body)
+        } else {
+            clean.into()
         }
     }
     pub(crate) fn retry_after_cap(&self, call: &CallOptions) -> Duration {
@@ -589,6 +654,15 @@ impl Client {
             .unwrap_or_default()
             .apply(self.config.retry.unwrap_or_default())
             .max_retry_after
+    }
+    /// the one place that sends
+    async fn execute(&self, op: &'static str, request: reqwest::Request) -> Result<Response> {
+        #[cfg(feature = "bindings")]
+        if let Some(fetch) = &self.fetch {
+            return crate::bindings::fetch(self, fetch, op, request).await;
+        }
+        let answer = self.http.execute(request).await;
+        answer.map_err(|e| Error::interrupted(op, &e, false))
     }
     pub(crate) async fn request<T, F, Fut>(
         &self,
@@ -682,7 +756,7 @@ impl Client {
             let refused = AtomicBool::new(false);
             let result = options
                 .guard(id, async {
-                    let send = self.http.execute(request);
+                    let send = self.execute(id, request);
                     let response = match mode {
                         ResponseMode::Exec { until, recover } => {
                             tokio::time::timeout_at(until, send).await.map_err(|_| {
@@ -702,7 +776,7 @@ impl Client {
                         {
                             input_error()
                         } else {
-                            Error::interrupted(id, &e, false)
+                            e
                         }
                     })?;
                     let status = response.status();
@@ -710,7 +784,7 @@ impl Client {
                         return reader(response, attempt).await;
                     }
                     if status.is_redirection() {
-                        let error = Error::bad(id, status.as_u16());
+                        let error = Error::bad(id, status.as_u16()).because(Reason::Redirect);
                         #[cfg(feature = "cli")]
                         let error = error.redirected(self, response.headers());
                         return Err(error);
@@ -723,7 +797,7 @@ impl Client {
                         .map(str::to_owned);
                     let mut end = options
                         .deadline
-                        .unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
+                        .unwrap_or_else(|| Instant::now() + self.limits.error_body);
                     if let ResponseMode::Exec { until, .. } = mode {
                         end = end.min(until);
                     }
@@ -731,8 +805,12 @@ impl Client {
                         .await
                         .map_err(|_| Error {
                             incomplete_body: true,
-                            ..Error::timeout(id)
+                            ..Error::timeout(id).because(Reason::RefusalTimeout)
                         })?;
+                    #[cfg(feature = "bindings")]
+                    if body.as_ref().is_err_and(crate::bindings::failed) {
+                        return Err(Error::failed());
+                    }
                     let mut error = Error::response(
                         self,
                         id,
@@ -748,8 +826,12 @@ impl Client {
                 Ok(v) => return Ok(v),
                 Err(e) => e,
             };
-            if matches!(mode, ResponseMode::Standard) && err.code == "timeout" {
-                err.incomplete_body |= refused.into_inner();
+            if matches!(mode, ResponseMode::Standard)
+                && err.code == "timeout"
+                && refused.into_inner()
+            {
+                err.incomplete_body = true;
+                err = err.because(Reason::RefusalTimeout);
             }
             let Some(replay) = next else { return Err(err) };
             let wait = err
