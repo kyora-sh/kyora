@@ -20,7 +20,9 @@ def run(*command: str) -> str:
 
 
 def python(version: str, target: str) -> str:
-    """uv's name for the Python of this version that runs on `target`"""
+    """uv's name for the Python of this version that runs on `target`, or of the oldest there is for it"""
+    listed = next(each for each in LISTED["platforms"] if each["target"] == target)
+    version = max(version, listed.get("oldest", version), key=lambda each: int(each.rstrip("t").split(".")[1]))
     machine, _, system, *libc = target.split("-")
     system = {"darwin": "macos"}.get(system, system)
     variant = "+freethreaded" if version.endswith("t") else ""
