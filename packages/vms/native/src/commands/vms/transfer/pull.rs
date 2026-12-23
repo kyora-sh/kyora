@@ -24,6 +24,8 @@ const ATTEMPTS: u32 = 3;
 const STILL_FAILING: Duration = Duration::from_secs(30);
 /// what is read after an archive's end at most: its padding, 10 KiB from most tars, up to the end of the body
 const PADDING_MAX: u64 = 1024 * 1024;
+/// and how long that may take: every file is there by then
+const PADDING_WAIT: Duration = Duration::from_secs(5);
 /// a download answered `do_reset` is asked again this often and for this long
 const RESET_TRIES: u32 = 4;
 const RESET_DEADLINE: Duration = Duration::from_secs(15);
@@ -163,14 +165,19 @@ async fn unpack(
     let to = to.to_owned();
     let _dropped = EndOnDrop(stop.clone());
     let mut gave_up = false;
-    let (ended, broke) = (stop.clone(), failure.clone());
+    let (ended, enough, broke) = (stop.clone(), stop.clone(), failure.clone());
     let mut work = tokio::task::spawn_blocking(move || {
         let archive =
             Decompressor::new(body).map_err(|error| Failure::Archive(TarError::Read(error)))?;
         let mut archive = Stoppable(archive, ended);
         let extracted = extract(&mut archive, &to, &mut rename, check.as_ref())?;
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(PADDING_WAIT).await;
+            enough.cancel();
+        });
         // every file is there by now, so a body that breaks off in its padding is a whole one
         let _ = io::copy(&mut archive.take(PADDING_MAX), &mut io::sink());
+        late.abort();
         lock(&broke).take();
         Ok(extracted)
     });
@@ -596,10 +603,12 @@ mod tests {
             let stop = kyora::CancellationToken::new();
             let name = |name: &str| name.to_owned();
             let never = std::future::pending();
-            let body = Box::pin(first.chain(rest));
+            let ended = stop.clone();
+            let body = first.chain(rest);
+            let body = Box::pin(body.take_until(async move { ended.cancelled().await }));
             let done = unpack(body, dir.path(), name, None, &stop, never);
             let done = done.await.unwrap();
-            assert_eq!(done.result.unwrap().written, ["a"]);
+            assert_eq!(done.result.ok().unwrap().written, ["a"]);
             assert!(done.failure.is_none());
             done.received
         };
@@ -610,6 +619,9 @@ mod tests {
         let endless = futures::stream::repeat_with(zeros);
         let most = whole + PADDING_MAX + 256 * 1024;
         assert!(unpacked(Box::pin(endless)).await <= most);
+        let silent = futures::stream::pending();
+        let done = tokio::time::timeout(PADDING_WAIT * 4, unpacked(Box::pin(silent)));
+        assert_eq!(done.await.unwrap(), whole - 512);
     }
 
     #[test]
