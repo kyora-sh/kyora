@@ -18,6 +18,18 @@ test("baseUrl takes precedence over KYORA_VMS_URL and the default API host", () 
   }
 })
 
+test("fetch is called on its own, not as a method of the client's config", async () => {
+  const receivers: unknown[] = []
+  const { fetch: answer, requests } = fakeFetch(() => json(200, { ok: true }))
+  const own = function (this: unknown, ...args: Parameters<typeof fetch>) {
+    receivers.push(this)
+    return answer(...args)
+  }
+  await new Kyora({ baseUrl: "https://kyora.test", fetch: own as typeof fetch }).health()
+  expect(receivers).toEqual([undefined])
+  expect(requests.map(({ method, url }) => `${method} ${url}`)).toEqual(["GET https://kyora.test/v1/health"])
+})
+
 describe("path parameters", () => {
   test("dot segments are refused before anything is sent, so a URL never resolves them away", async () => {
     const { kyora, requests } = client(() => json(204, null))

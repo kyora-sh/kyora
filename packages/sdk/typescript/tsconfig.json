@@ -2,7 +2,8 @@
   "extends": "@repo/typescript-config/base.json",
   "compilerOptions": {
     "noEmit": true,
-    "types": ["bun"]
+    "types": ["bun"],
+    "paths": { "@kyora-sh/sdk": ["./src/index.ts"] }
   },
   "include": ["src/**/*.ts", "scripts/**/*.ts", "conformance/**/*.ts"],
   "exclude": ["node_modules", "dist"]
