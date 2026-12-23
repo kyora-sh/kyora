@@ -167,8 +167,9 @@ pub(crate) fn process() -> Result<&'static Process, Problem> {
 }
 
 /// For the end of the process: waits for the cleanups that ended calls of all sessions have left
-/// behind, at most this long. A session that has some is waited for until it has none. Calls that
-/// still run just end with the process, and nothing is sent for them. Blocks, so a host that answers
+/// behind, and for calls that were cancelled, released or closed, at most this long. A session that
+/// has some is waited for until it has none. Calls that nobody stopped just end with the process, and
+/// nothing is sent for them. Blocks, so a host that answers
 /// on this thread waits for [`crate::Session::settled`] first.
 pub fn exit(limit: Duration) {
     let Some(process) = PROCESS.get() else { return };

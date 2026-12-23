@@ -12,6 +12,7 @@ use kyora::{
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
 /// What a call ends with. One that is not taken has only to be dropped.
@@ -44,24 +45,34 @@ pub enum Output {
 
 /// A sandbox that the caller has not taken yet. When it is dropped or released and this call made
 /// it, it is deleted.
-pub struct Placed(Local<Owed>);
+pub struct Placed(Local<(Owed, Handle)>);
 
 impl Placed {
-    pub(crate) fn new(owed: Owed) -> Self {
-        Self(Local::new(owed))
+    pub(crate) fn new(owed: Owed, handle: Handle) -> Self {
+        Self(Local::new((owed, handle)))
     }
     /// the sandbox as the server sent it, nothing once it is kept or released
     pub fn body(&self) -> Option<&Bytes> {
-        Some(&self.0.get()?.sandbox().body)
+        Some(&self.0.get()?.0.sandbox().body)
     }
     /// the caller has it now
     pub fn keep(&mut self) {
-        if let Some(owed) = self.0.take() {
+        if let Some((owed, _)) = self.0.take() {
             owed.keep();
         }
     }
+    /// the delete runs on this crate's threads, also when the caller has a runtime of its own
     pub fn release(&mut self) {
-        drop(self.0.take());
+        if let Some((owed, handle)) = self.0.take() {
+            let _runtime = handle.enter();
+            drop(owed);
+        }
+    }
+}
+
+impl Drop for Placed {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 

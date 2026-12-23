@@ -95,7 +95,8 @@ impl Session {
     ) -> Result<Call, Problem> {
         let Connected { client, scope } = self.connected()?;
         // before the look at `closed`: a `close` either waits for this call or keeps it from starting
-        let counted = scope.running.count();
+        let running = scope.running.under();
+        let counted = running.count();
         if scope.closed.is_cancelled() {
             return Err(Problem::internal("the session is closed"));
         }
@@ -133,12 +134,13 @@ impl Session {
         Ok(Call(Local::new(Started {
             cancel,
             release,
+            running,
             line,
         })))
     }
 
-    /// Posts `Settled` once the cleanups that ended calls have left behind by now are through. Each
-    /// has a limit of its own.
+    /// Posts `Settled` once the calls that were cancelled or released by now have ended and the
+    /// cleanups that ended calls have left behind are through. Each has a limit of its own.
     pub fn settled(&self, host: Arc<dyn Host>) {
         let Some(Connected { scope, .. }) = self.connected.get() else {
             return host.post(Message::Settled);
@@ -154,11 +156,13 @@ impl Session {
     /// No call starts any more. Posts `Settled` once they have ended and their cleanups are through.
     pub fn close(&self, host: Arc<dyn Host>) {
         if let Some(Connected { scope, .. }) = self.connected.get() {
+            let ending = scope.cleanups.count();
             scope.closed.cancel();
             let running = scope.running.clone();
             let (cleanups, handle) = (scope.cleanups.clone(), &scope.handle);
             handle.spawn(async move {
                 running.idle().await;
+                drop(ending);
                 cleanups.settled().await;
                 host.post(Message::Settled);
             });
@@ -187,7 +191,20 @@ impl Settings {
 struct Started {
     cancel: CancellationToken,
     release: tokio_util::sync::CancellationToken,
+    /// until the call's `Ended`
+    running: Cleanups,
     line: Line,
+}
+
+impl Started {
+    /// a call that is stopped may take something back before it ends, so it counts as a cleanup
+    fn stopped(&self) {
+        let (ending, running) = (self.line.cleanups().count(), self.running.clone());
+        self.line.scope().handle.spawn(async move {
+            running.idle().await;
+            drop(ending);
+        });
+    }
 }
 
 /// A handle on a call. Dropping it changes nothing: the call goes on and ends through `Ended`.
@@ -198,13 +215,16 @@ impl Call {
     /// stream that the call has opened too.
     pub fn cancel(&self) {
         if let Some(started) = self.0.get() {
+            started.stopped();
             started.cancel.cancel();
         }
     }
     /// Ends the call at once if it has not ended, as cancelled with the reason "released". It takes
-    /// back what it owns, but only `cancel` stops a command. A stream that it has opened goes on.
+    /// back what it owns, but only `cancel` stops a command. A stream that it has opened goes on. The
+    /// error doesn't name a sandbox or a command.
     pub fn release(&self) {
         if let Some(started) = self.0.get() {
+            started.stopped();
             started.release.cancel();
         }
     }
@@ -343,12 +363,12 @@ impl Work {
         let (body, seconds) = (self.json(create.body), create.seconds);
         let waiting = self.waiting()?;
         Ok(Box::pin(async move {
-            let kyora = self.client.bindings();
+            let (kyora, handle) = (self.client.bindings(), self.line.scope().handle.clone());
             let owed = match restore {
                 true => kyora.restore(body, seconds, waiting).await?,
                 false => kyora.create(body, seconds, waiting).await?,
             };
-            Ok(Output::Sandbox(Placed::new(owed)))
+            Ok(Output::Sandbox(Placed::new(owed, handle)))
         }))
     }
 

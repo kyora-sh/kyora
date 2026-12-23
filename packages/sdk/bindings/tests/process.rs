@@ -66,8 +66,10 @@ fn serve(mut socket: TcpStream, seen: &Seen) {
         format!("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n{body}")
     };
     let answer = match target.as_str() {
-        "POST /v1/sandboxes" if creates == 1 => answer(r#"{"id":"s","status":"running"}"#, 29),
-        "POST /v1/sandboxes" => String::new(),
+        "POST /v1/sandboxes" if creates > 1 => String::new(),
+        "POST /v1/sandboxes" | "GET /v1/sandboxes/s" => {
+            answer(r#"{"id":"s","status":"starting"}"#, 30)
+        }
         "POST /v1/sandboxes/s/exec" => {
             let started = r#"{"type":"started","id":"e","resumable":true}"#;
             answer(
@@ -139,11 +141,40 @@ fn an_exit_sends_nothing_for_calls_that_run() {
 
     // what an ended call has left behind is waited for
     let (_call, messages) = start(&session, "create", json!({"body": {}}));
-    drop(ended(&messages).unwrap());
-    exit(LONG);
+    let sandbox = ended(&messages).unwrap();
+    // also when it is dropped in a runtime of the package, which stands still meanwhile
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    runtime.unwrap().block_on(async {
+        drop(sandbox);
+        exit(LONG);
+    });
     let last = "DELETE /v1/sandboxes/s";
     assert_eq!(seen.lock().unwrap().last().unwrap(), last);
     drop(running);
+}
+
+fn an_exit_waits_for_a_call_that_was_stopped() {
+    let stops: [fn(&Session, &Call); 3] = [
+        |_, call| call.cancel(),
+        |_, call| call.release(),
+        |session, _| session.close(Arc::new(Inbox::default())),
+    ];
+    for stop in stops {
+        let (url, seen) = server();
+        let session = session(&url);
+        let args = json!({"body": {}, "intervalMs": 5});
+        let (call, messages) = start(&session, "restore", args);
+        let begun = Instant::now();
+        while seen.lock().unwrap().len() < 2 {
+            assert!(begun.elapsed() < LONG);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop(&session, &call);
+        exit(LONG);
+        let delete = "DELETE /v1/sandboxes/s".to_string();
+        assert!(seen.lock().unwrap().contains(&delete));
+        assert_eq!(messages.messages.lock().unwrap().len(), 1);
+    }
 }
 
 /// holds up the thread that posts, until it is opened
@@ -264,7 +295,7 @@ fn a_forks_child_leaves_what_it_inherits_alone() {
     assert_eq!(targets, expected);
 
     // all of it still works here
-    assert_eq!(placed.body().unwrap().len(), 29);
+    assert_eq!(placed.body().unwrap().len(), 30);
     let messages = Arc::new(Inbox::default());
     body.next(messages.clone());
     assert!(matches!(ended(&messages), Ok(Output::Chunk(Some(data))) if data == "part"));
@@ -286,8 +317,9 @@ fn main() {
         std::process::exit(status.unwrap().code().unwrap_or(1));
     }
     an_exit_sends_nothing_for_calls_that_run();
+    an_exit_waits_for_a_call_that_was_stopped();
     an_exit_keeps_its_limit_whatever_the_host_does();
     #[cfg(unix)]
     a_forks_child_leaves_what_it_inherits_alone();
-    println!("3 passed");
+    println!("{} passed", if cfg!(unix) { 4 } else { 3 });
 }
