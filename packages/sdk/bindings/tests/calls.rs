@@ -345,7 +345,8 @@ fn a_report_that_fails_ends_the_call_and_the_sandbox_is_deleted_behind_it() {
             }
         };
         assert_eq!(problem.kind(), "failed");
-        assert!(problem.data["sandboxId"].is_null());
+        // the delete has only begun
+        assert_eq!(problem.data["sandboxId"], "s");
         for reply in left {
             reply.answer(fetched(204, BODY + 1));
         }
