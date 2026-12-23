@@ -92,7 +92,7 @@ pub fn note(message: impl Display) {
     write_stderr(&format!("{} {}\n", note_prefix(), lossy(&message)));
 }
 
-/// a closed pipe (`kyora vms run … | head`) is not an error: what it did not take is dropped
+/// a closed pipe (`kyora vm run … | head`) is not an error: what it did not take is dropped
 pub fn print(text: impl Display) {
     let text = text.to_string();
     if is_stdout_reserved() {

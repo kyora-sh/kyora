@@ -16,7 +16,7 @@ afterEach(async () => {
   vmd = null
 })
 
-describe("kyora vms shell (the command)", () => {
+describe("kyora vm shell (the command)", () => {
   test("--list and --kill; the flags it takes and refuses", async () => {
     vmd = await startFakeVmd()
     const root = await realpath(await tempDir("shell"))
@@ -189,7 +189,7 @@ print(json.dumps({"before": before, "raw": raw, "after": after, "code": os.waits
       // raw as ssh makes it: no echo, no line editing, no signals from keys, and no output processing (a newline from tmux moves down, never to the first column)
       expect(report.raw).toEqual({ echo: false, icanon: false, isig: false, opost: false, icrnl: false })
       expect(report.after).toEqual(report.before)
-      expect(report.seen).toContain("back in: kyora vms attach")
+      expect(report.seen).toContain("back in: kyora vm attach")
       expect(vmd.tty.messages.filter((message) => message.kind === 0).map((message) => message.text).join("")).toBe("hello\r")
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -303,7 +303,7 @@ for (const kind of ["vmd", "platform"] as const) {
       expect(vmd.tty.attaches).toHaveLength(1)
       io.type("~.")
       expect(await io.done).toBe(0)
-      expect(io.output).toContain("back in: kyora vms attach brisk-otter · gone: kyora vms rm brisk-otter")
+      expect(io.output).toContain("back in: kyora vm attach brisk-otter · gone: kyora vm rm brisk-otter")
     })
 
     test("raw mode, its size first, keys and output, acks, resizes; ~. detaches and puts the terminal back", async () => {
@@ -445,8 +445,8 @@ for (const kind of ["vmd", "platform"] as const) {
       vmd.tty.cut()
       expect(await io.done).toBe(125)
       expect(Date.now() - cut).toBeLessThan(1500)
-      expect(io.output).toMatch(/gave up reattaching after 400ms .*; the session keeps running: kyora vms shell /)
-      expect(io.output).toContain("kyora vms shell " + id)
+      expect(io.output).toMatch(/gave up reattaching after 400ms .*; the session keeps running: kyora vm shell /)
+      expect(io.output).toContain("kyora vm shell " + id)
       expect(io.raw).toBe(true)
     })
 

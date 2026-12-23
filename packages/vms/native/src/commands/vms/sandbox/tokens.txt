@@ -1,7 +1,7 @@
 usage:
-  kyora vms tokens create <name> --scope CAPABILITY... [options]
-  kyora vms tokens ls [--org ORG] [--json]
-  kyora vms tokens revoke <id> [--org ORG] [--json]
+  kyora vm tokens create <name> --scope CAPABILITY... [options]
+  kyora vm tokens ls [--org ORG] [--json]
+  kyora vm tokens revoke <id> [--org ORG] [--json]
 
 Capabilities: vms:read, vms:write, vms:exec, vms:share, public-urls, images, images:build, storage, storage:presign, projects:read, deploys
 

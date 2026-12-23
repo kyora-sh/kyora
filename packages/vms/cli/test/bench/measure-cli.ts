@@ -95,7 +95,7 @@ const treeBytes = await buildTree(tree)
 console.log(`tree ${(treeBytes / MiB).toFixed(0)} MiB, fake platform at ${cloud.url}, n=${N}`)
 
 const create = async (cmd: string[]) => {
-  const proc = Bun.spawn({ cmd: [...cmd, "vms", "create"], env, stdout: "pipe", stderr: "pipe" })
+  const proc = Bun.spawn({ cmd: [...cmd, "vm", "create"], env, stdout: "pipe", stderr: "pipe" })
   const id = (await new Response(proc.stdout).text()).trim().split("\n").pop()!
   await proc.exited
   return id
@@ -114,13 +114,13 @@ for (const rt of values.runtimes!.split(",")) {
     row(name, rt, samples, bytes)
   }
   await each("--version", ["--version"])
-  await each("vms ls", ["vms", "ls"])
-  await each("exec 256 MiB base64 output", ["vms", "exec", id, "--", "sh", "-c", "head -c 201326592 /dev/urandom | base64 -w 0"], 256 * MiB)
-  await each("exec 10M short lines (seq)", ["vms", "exec", id, "--", "seq", "1", "10000000"], 78888897)
-  await each("exec 64 MiB stdin echo (cat)", ["vms", "exec", id, "--", "cat"], 64 * MiB, randomBytes(64 * MiB))
-  await each(`push ${(treeBytes / MiB).toFixed(0)} MiB tree`, ["vms", "push", id, tree, "--no-git", "--dest", "/work/tree"], treeBytes)
+  await each("vm ls", ["vm", "ls"])
+  await each("exec 256 MiB base64 output", ["vm", "exec", id, "--", "sh", "-c", "head -c 201326592 /dev/urandom | base64 -w 0"], 256 * MiB)
+  await each("exec 10M short lines (seq)", ["vm", "exec", id, "--", "seq", "1", "10000000"], 78888897)
+  await each("exec 64 MiB stdin echo (cat)", ["vm", "exec", id, "--", "cat"], 64 * MiB, randomBytes(64 * MiB))
+  await each(`push ${(treeBytes / MiB).toFixed(0)} MiB tree`, ["vm", "push", id, tree, "--no-git", "--dest", "/work/tree"], treeBytes)
   const pulled = join(work, "pulled")
-  await each(`pull ${(treeBytes / MiB).toFixed(0)} MiB tree`, ["vms", "pull", id, "/work/tree", "--to", pulled], treeBytes, undefined, () => rm(pulled, { recursive: true, force: true }))
+  await each(`pull ${(treeBytes / MiB).toFixed(0)} MiB tree`, ["vm", "pull", id, "/work/tree", "--to", pulled], treeBytes, undefined, () => rm(pulled, { recursive: true, force: true }))
 }
 console.log("\n" + rows.join("\n"))
 await cloud.stop()

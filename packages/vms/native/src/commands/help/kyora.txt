@@ -1,7 +1,7 @@
 kyora: the kyora CLI
 
 usage:
-  kyora vms …         disposable VMs: run, new, ls, shell, exec, push, pull… (kyora vms --help)
+  kyora vm …          disposable VMs: run, new, ls, shell, exec, push, pull… (kyora vm --help)
   kyora detach        this repo's coding-agent conversation into a kyora VM; it carries on there
   kyora back          its commits and conversation back here, and the VM ends
   kyora session …     the same, with finer control (kyora session --help)
@@ -24,7 +24,8 @@ usage:
   kyora image push <file.ext4> --name N [--region R]   store an ext4 you built yourself
 
   kyora login [--url URL] [--org ORG] | logout | whoami | org ls | org use <org>|personal
-                                                       your kyora cloud account (the same as kyora vms login…)
+                                                       your kyora cloud account (the same as kyora vm login…)
   kyora update [--check]                               install the newest version, or only say whether there is one
 
-kyora-vms is deprecated: kyora-vms <args> is kyora vms <args>.
+kyora vms is the deprecated spelling of kyora vm.
+kyora-vms is deprecated: kyora-vms <args> is kyora vm <args>.

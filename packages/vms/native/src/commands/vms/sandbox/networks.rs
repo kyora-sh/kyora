@@ -9,10 +9,10 @@ use reqwest::Method;
 use serde_json::{Map, Value, json};
 
 const USAGE: &str = "usage:
-  kyora vms networks create <name> --cidr <cidr> [--json]   create a private IPv4 subnet
-  kyora vms networks ls [--json]                  your private networks
-  kyora vms networks show <id|name> [--json]      network details and members
-  kyora vms networks rm <id|name> [--json]        remove an empty network";
+  kyora vm networks create <name> --cidr <cidr> [--json]    create a private IPv4 subnet
+  kyora vm networks ls [--json]                   your private networks
+  kyora vm networks show <id|name> [--json]       network details and members
+  kyora vm networks rm <id|name> [--json]         remove an empty network";
 
 /// what a running sandbox may reach
 pub async fn network(ctx: &Ctx) -> Result<i32> {
@@ -26,7 +26,7 @@ pub async fn network(ctx: &Ctx) -> Result<i32> {
     };
     let Some(id) = id.filter(|_| extra.is_none() && changes) else {
         return Err(usage(
-            "usage: kyora vms network <id> --allow HOST... [--no-registries], or --none",
+            "usage: kyora vm network <id> --allow HOST... [--no-registries], or --none",
         ));
     };
     let mut policy = Map::new();
@@ -121,7 +121,7 @@ pub async fn networks(ctx: &Ctx) -> Result<i32> {
         if ctx.json {
             print_line(&json!({ "networks": networks }));
         } else if networks.is_empty() {
-            println("no private networks yet: kyora vms networks create <name> --cidr <cidr>");
+            println("no private networks yet: kyora vm networks create <name> --cidr <cidr>");
         } else {
             print_networks(&networks);
         }

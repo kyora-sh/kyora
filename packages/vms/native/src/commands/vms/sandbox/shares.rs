@@ -72,7 +72,7 @@ async fn control_link(api: &Api, id: &str, ttl: u64) -> Result<ControlLink> {
     let error = match desktop::open(api, id, asked).await {
         Ok(answer) => {
             return durable(&answer).ok_or_else(|| {
-                Error::failed(format!("the server answered with an incomplete control link. If it made one, kyora vms share {id} --list shows it"))
+                Error::failed(format!("the server answered with an incomplete control link. If it made one, kyora vm share {id} --list shows it"))
             });
         }
         Err(error) => error,
@@ -86,7 +86,7 @@ async fn control_link(api: &Api, id: &str, ttl: u64) -> Result<ControlLink> {
         status == 400 && message.contains("{share: true} to share control")
     }) {
         return Err(Error::failed(
-            "This kyora server is too old for durable control links. Update it, or sign in yourself with kyora vms desktop.",
+            "This kyora server is too old for durable control links. Update it, or sign in yourself with kyora vm desktop.",
         ));
     }
     if !error
@@ -119,7 +119,7 @@ async fn control(ctx: &Ctx) -> Result<i32> {
         .any(|name| !matches!(name, "control" | "json" | "ttl"));
     if target.is_empty() || others {
         return Err(usage(
-            "usage: kyora vms share <sandbox> screen --control [--ttl 2h] [--json]",
+            "usage: kyora vm share <sandbox> screen --control [--ttl 2h] [--json]",
         ));
     }
     let ttl = lifetime(ctx)?;
@@ -127,7 +127,7 @@ async fn control(ctx: &Ctx) -> Result<i32> {
     let link = control_link(&ctx.api, &id, ttl.unwrap_or(CONTROL_TTL_SECONDS)).await?;
     match &link.durable {
         None => note(format_args!(
-            "Durable control links aren't enabled for this account, so this link must be opened within 60 s{}. Anyone who opens it in time gets full control. End all desktop sessions with kyora vms desktop {id} --stop",
+            "Durable control links aren't enabled for this account, so this link must be opened within 60 s{}. Anyone who opens it in time gets full control. End all desktop sessions with kyora vm desktop {id} --stop",
             if ttl.is_some() {
                 " and --ttl did not apply"
             } else {
@@ -135,7 +135,7 @@ async fn control(ctx: &Ctx) -> Result<i32> {
             }
         )),
         Some((share, end)) if !ctx.json => note(format_args!(
-            "Anyone with this link has full control until {end}. End it with kyora vms share {id} --revoke {share}"
+            "Anyone with this link has full control until {end}. End it with kyora vm share {id} --revoke {share}"
         )),
         Some(_) => {}
     }
@@ -273,7 +273,7 @@ fn recording(record: Option<&str>, segment: Option<&str>) -> Result<Option<Value
     let (bucket, prefix) = record.split_once('/').unwrap_or((record, ""));
     if !is_bucket(bucket) {
         return Err(usage(
-            "--record takes a bucket of yours (kyora vms storage ls), and a prefix in it: BUCKET or BUCKET/PREFIX",
+            "--record takes a bucket of yours (kyora vm storage ls), and a prefix in it: BUCKET or BUCKET/PREFIX",
         ));
     }
     let mut recording = json!({ "bucket": bucket });
@@ -338,7 +338,7 @@ pub async fn share(ctx: &Ctx) -> Result<i32> {
         || (manages && (stream.is_some() || values.text("ttl").is_some()));
     let Some(target) = target.filter(|_| extra.is_none() && !clash) else {
         return Err(usage(
-            "usage: kyora vms share <sandbox> screen|tty:<session> [--ttl 2h], or --list, or --revoke <id>",
+            "usage: kyora vm share <sandbox> screen|tty:<session> [--ttl 2h], or --list, or --revoke <id>",
         ));
     };
     let session = stream.and_then(|stream| stream.strip_prefix("tty:"));

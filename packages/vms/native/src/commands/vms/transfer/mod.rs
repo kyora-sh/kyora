@@ -127,11 +127,11 @@ pub fn local(path: &str) -> Result<PathBuf> {
     Ok(fs::resolve(&path, ""))
 }
 
-/// `kyora vms push <id> [dir]`
+/// `kyora vm push <id> [dir]`
 pub async fn push_verb(ctx: &Ctx) -> Result<i32> {
     let [target, dir, extra] = ctx.positionals();
     let Some(target) = target.filter(|target| !target.is_empty() && extra.is_none()) else {
-        return Err(usage("usage: kyora vms push <id> [dir] [--dest /work]"));
+        return Err(usage("usage: kyora vm push <id> [dir] [--dest /work]"));
     };
     let dir = local(dir.unwrap_or("."))?;
     let dest = remote_path(ctx.values.text("dest").unwrap_or(WORK))?;
@@ -206,18 +206,14 @@ pub async fn push_verb(ctx: &Ctx) -> Result<i32> {
     Ok(0)
 }
 
-/// `kyora vms pull <id> <path>...`
+/// `kyora vm pull <id> <path>...`
 pub async fn pull_verb(ctx: &Ctx) -> Result<i32> {
     let (Some(target), paths) = (ctx.positionals.first(), ctx.positionals.get(1..)) else {
-        return Err(usage(
-            "usage: kyora vms pull <id> <path>\u{2026} [--to dir]",
-        ));
+        return Err(usage("usage: kyora vm pull <id> <path>\u{2026} [--to dir]"));
     };
     let paths = paths.unwrap_or_default();
     if target.is_empty() || paths.is_empty() {
-        return Err(usage(
-            "usage: kyora vms pull <id> <path>\u{2026} [--to dir]",
-        ));
+        return Err(usage("usage: kyora vm pull <id> <path>\u{2026} [--to dir]"));
     }
     let api = &ctx.api;
     let id = resolve_target(api, target).await?;

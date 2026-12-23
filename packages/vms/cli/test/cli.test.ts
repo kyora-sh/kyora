@@ -57,7 +57,7 @@ test.if(WINDOWS)("Ctrl-C in a command that does not listen for it ends it with W
   }
 })
 
-describe("kyora vms run", () => {
+describe("kyora vm run", () => {
   test("uploads the git worktree as git sees it, with exec bits and symlinks, and destroys the sandbox", async () => {
     const repo = await makeRepo(root)
     const listing = "find . \\( -type f -o -type l \\) -print | LC_ALL=C sort; ./build.sh; readlink link.rs"
@@ -549,7 +549,7 @@ test("resize accepts --disk, resolves a name, and prints the new size", async ()
   expect((await cli(["resize", "grow-box", "--disk", "5G"], { cwd: root, env: env() })).code).not.toBe(0)
 })
 
-describe("kyora vms run", () => {
+describe("kyora vm run", () => {
   test("refuses every entry of a hostile download that would land outside --to", async () => {
     const repo = await makeRepo(root)
     const outside = join(root, "outside")
