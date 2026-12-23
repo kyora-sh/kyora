@@ -40,7 +40,6 @@ impl Server {
     async fn request(&self) -> Request {
         timeout(Duration::from_secs(5), async {
             let (socket, _) = self.listener.accept().await.unwrap();
-            socket.set_nodelay(true).unwrap();
             let mut reader = BufReader::new(socket);
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
