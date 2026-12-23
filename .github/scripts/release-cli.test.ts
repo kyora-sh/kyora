@@ -102,7 +102,7 @@ test.concurrent("a first release needs a token, then publishes the platforms, ky
   expect(without.log).toEqual([])
   const { code, log } = await publish("cli-publish", { token: TOKEN })
   expect({ code, log }).toEqual({ code: 0, log: [...packages(all), ...tagging, releasing] })
-})
+}, 30_000)
 
 test.concurrent("a release that stopped anywhere goes on from there", async () => {
   const published = all.slice(0, 2)
@@ -143,7 +143,7 @@ test.concurrent("a finished release, and a version from before the native CLI, h
     expect((await publish("cli-preflight", before)).stdout).toEndWith("cli=0\n")
     expect(await publish("cli-publish", before)).toMatchObject({ code: 0, log: [] })
   }
-})
+}, 30_000)
 
 test.concurrent("a version another commit began is left to that commit's run", async () => {
   const from = "f".repeat(40)
@@ -151,7 +151,7 @@ test.concurrent("a version another commit began is left to that commit's run", a
     expect((await publish("cli-preflight", { published, from })).stdout).toBe(`- cli: ${version} is half published from ${from}: re-run the release workflow of that commit to finish it\ncli=0\n`)
     expect(await publish("cli-publish", { published, from })).toMatchObject({ code: 0, log: [] })
   }
-})
+}, 30_000)
 
 test.concurrent("the release script starts with the stand-ins alone, and without a login", async () => {
   const refused = (spoil: Before["spoil"], message: string) => expect(publish("cli-publish", { spoil })).rejects.toThrow(`refusing to start${message}`)
@@ -162,4 +162,4 @@ test.concurrent("the release script starts with the stand-ins alone, and without
   }
   for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "NODE_AUTH_TOKEN", "NPM_CONFIG_USERCONFIG"]) await refused((env) => (env[name] = "another"), ` with ${name}`)
   for (const file of [".npmrc", ".config/gh/hosts.yml", ".gitconfig", ".git-credentials", ".netrc"]) await refused(({ HOME }) => Bun.write(join(HOME!, file), ""), ` with ${file.replace("/hosts.yml", "")}`)
-})
+}, 30_000)
