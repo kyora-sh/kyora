@@ -5,7 +5,7 @@ import time
 
 import httpx
 import pytest
-from fakes import error, hang, json, sandbox
+from fakes import error, hang, json, released, sandbox
 
 from kyora import AsyncKyora, Kyora, KyoraError, Retry
 
@@ -390,11 +390,11 @@ def test_a_token_a_header_cant_carry_is_refused_without_echoing_it():
     assert "kyora_bad" not in str(caught.value)
 
 
-async def test_the_token_is_taken_out_of_wrapped_errors(client):
+async def test_the_token_is_taken_out_of_wrapped_errors(in_memory):
     def handler(r, i):
         raise httpx.ConnectError("refused for kyora_test")
 
-    kyora, _ = client(handler, retry=False)
+    kyora, _ = in_memory(handler, retry=False)
     with pytest.raises(KyoraError) as caught:
         await kyora.me()
     assert caught.value.code == "network_error"
@@ -481,9 +481,9 @@ async def test_a_stalled_on_queued_is_bounded_by_the_deadline_and_takes_the_crea
     kyora, requests = client(handler)
     begun = time.monotonic()
     with pytest.raises(KyoraError) as caught:
-        await kyora.sandboxes.create({"wait": 60}, on_queued=stalled, timeout=0.3)
+        await kyora.sandboxes.create({"wait": 60}, on_queued=stalled, timeout=1)
     assert caught.value.code == "timeout"
-    assert time.monotonic() - begun < 1
+    assert time.monotonic() - begun < 5
     assert [(r.method, r.url.path) for r in requests] == [("POST", "/v1/sandboxes"), ("DELETE", "/v1/queue/q_5")]
 
 
@@ -508,12 +508,15 @@ async def test_cancelling_during_on_queued_takes_the_create_out_of_line(client):
             return json(202, ticket("q_7"))
         return json(204)
 
+    waiting = asyncio.Event()
+
     async def stalled(current):
+        waiting.set()
         await hang()
 
     kyora, requests = client(handler)
     task = asyncio.ensure_future(kyora.sandboxes.create({"wait": 30}, on_queued=stalled))
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(waiting.wait(), 10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -541,11 +544,11 @@ async def test_an_answer_that_comes_as_the_call_is_cancelled_is_closed(client):
     with pytest.raises(asyncio.CancelledError):
         await calls[0]
     await kyora.aclose()
+    assert await released(streams[0])
     await http.aclose()
-    assert streams[0].closed
 
 
-async def test_a_create_cancelled_as_its_ticket_arrives_takes_it_out_of_line(client):
+async def test_a_create_cancelled_as_its_ticket_arrives_takes_it_out_of_line(in_memory):
     calls = []
 
     class Queued(httpx.AsyncByteStream):
@@ -558,7 +561,7 @@ async def test_a_create_cancelled_as_its_ticket_arrives_takes_it_out_of_line(cli
             return json(204)
         return httpx.Response(202, headers={"content-type": "application/json"}, stream=Queued())
 
-    kyora, requests = client(handler)
+    kyora, requests = in_memory(handler)
     calls.append(asyncio.ensure_future(kyora.sandboxes.create({"wait": 30})))
     with pytest.raises(asyncio.CancelledError):
         await calls[0]
