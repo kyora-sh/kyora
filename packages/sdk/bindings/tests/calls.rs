@@ -919,6 +919,7 @@ fn a_host_with_a_fallback_hears_of_an_encoding_before_the_first_byte() {
             ("open", object.clone()),
             ("download", json!({"sandbox": "s", "paths": ["a"]})),
             ("request", bucket.clone()),
+            ("exec", command()),
         ] {
             if encoding == "gzip" && args["operation"] != "getObject" {
                 continue;

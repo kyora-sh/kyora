@@ -129,7 +129,7 @@ class Transport extends PureTransport {
       const { given, ...args } = request(operation, parts)
       const [, status, body] = await engine.call("request", { ...args, ...bounds(options) }, { signal: options.signal, given, text })
       return answer(status as number, body)
-    }, other, { limitMs: this.config.timeoutMs })
+    }, other, OPERATIONS[operation].response === "binary" ? {} : { limitMs: this.config.timeoutMs })
   }
 
   override json<T>(operation: OperationId, parts: RequestParts = {}, options: CallOptions = {}): Promise<T> {
@@ -390,9 +390,10 @@ export class Files extends pure.Files {
   override uploadTar(sandbox: string, archive: Uint8Array | ReadableStream<Uint8Array>, options: pure.UploadOptions & { contentType?: "application/x-tar" | "application/zstd" } = {}): Promise<PushFilesResponse> {
     const transport = transportOf(this)
     const engine = engineOf(transport, options)
-    if (!engine) return super.uploadTar(sandbox, archive, options)
     const { dest, contentType = "application/x-tar" } = options
-    return upload(transport, engine, "uploadTar", { sandbox, dest: dest === undefined ? dest : String(dest) }, contentType, archive, options, (archive, options) => super.uploadTar(sandbox, archive, options))
+    // the TypeScript code writes null and "" down in the one way or the other, by the archive's size
+    if (!engine || (dest !== undefined && (typeof dest !== "string" || !dest))) return super.uploadTar(sandbox, archive, options)
+    return upload(transport, engine, "uploadTar", { sandbox, dest }, contentType, archive, options, (archive, options) => super.uploadTar(sandbox, archive, options))
   }
 
   override download(sandbox: string, paths: readonly string[], options: CallOptions = {}): Promise<TarEntry[]> {

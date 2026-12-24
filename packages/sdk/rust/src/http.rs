@@ -813,9 +813,10 @@ impl Client {
             .max_retry_after
     }
     /// Refuses an answer that is still encoded, for a caller that has another way to ask for it: the
-    /// bytes would pass for the data. What was decoded here has lost the header.
+    /// bytes would pass for the data, and a refusal would lose its code. What was decoded here has lost
+    /// the header.
     #[cfg(feature = "bindings")]
-    pub(crate) fn decoded(&self, op: &'static str, response: &Response) -> Result<()> {
+    fn decoded(&self, op: &'static str, response: &Response) -> Result<()> {
         // a HEAD has no body either
         let empty = response.content_length() == Some(0);
         if self.sent.is_none() || empty {
@@ -970,6 +971,10 @@ impl Client {
                         failure.map_or(e, |failure| failure())
                     })?;
                     let status = response.status();
+                    #[cfg(feature = "bindings")]
+                    if !status.is_redirection() {
+                        self.decoded(id, &response)?;
+                    }
                     if mode.accepts(status) {
                         return reader(response, attempt).await;
                     }
@@ -1129,8 +1134,6 @@ impl Client {
                 |r, _| async move { Ok(r) },
             )
             .await?;
-        #[cfg(feature = "bindings")]
-        self.decoded(id, &response)?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         Ok((status, headers, response_stream(id, response, call)))

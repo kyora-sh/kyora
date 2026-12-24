@@ -7,6 +7,7 @@ const text = (status, body, headers = {}) => ({ status, headers, body })
 const zlib = process.getBuiltinModule("node:zlib")
 const encoded = (name, how, words = "hello ".repeat(50)) => ({ status: 200, headers: { "content-type": "application/json", "content-encoding": name }, steps: [zlib[`${how}Sync`](words)] })
 const lines = (...frames) => ({ status: 200, steps: frames.map((frame) => (typeof frame === "string" ? frame : `${JSON.stringify(frame)}\n`)) })
+const refusal = (name, how, status) => ({ ...encoded(name, how, '{"error":"x","message":"no","retryable":false}'), status })
 const joined = { status: 200, headers: { "content-encoding": "gzip" }, steps: [Buffer.concat(["one", "two"].map((one) => zlib.gzipSync(one)))] }
 const refuse = { status: 0, refuse: true }
 const hang = { status: 200, wait: Infinity }
@@ -105,6 +106,11 @@ export const cases = {
   "a client without any time": [[json(200, {})], (k) => k.me(), "", { timeoutMs: 0 }],
   "JSON in br": [[encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.me(), "twice"],
   "JSON in gzip": [[encoded("gzip", "gzip", '{"id":"x"}')], (k) => k.me()],
+  "a refusal in br": [[refusal("br", "brotliCompress", 404)], (k) => k.me(), "twice"],
+  "a write that is refused in br": [[refusal("br", "brotliCompress", 503)], (k) => k.sandboxes.create({}), "unread"],
+  "a command that is answered in br": [[encoded("br", "brotliCompress")], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { reattachWindowMs: 1000 }), "unread"],
+  "a command that is refused in br": [[refusal("br", "brotliCompress", 503)], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { reattachWindowMs: 1000 }), "unread"],
+  "attach, answered in br": [[encoded("br", "brotliCompress")], (k) => k.exec.attach("sb_1", "ex_1", { reattachWindowMs: 1000 }), "unread"],
   "a write that is answered in br": [[encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.tokens.create({ name: "a", scopes: [] }), "unread"],
   "dots": [[json(200, {})], (k) => k.sandboxes.get("..")],
   "an empty id": [[json(200, {})], (k) => k.sandboxes.get("")],
@@ -186,6 +192,8 @@ export const cases = {
   "attach, 401": [[json(401, { error: "unauthorized" })], (k) => k.exec.attach("sb_1", "e1")],
 
   "upload": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array([1, 2]), { dest: "/a b" })],
+  "upload in parts to null": [[json(400, { error: "bad" })], (k) => k.files.uploadTar("sb_1", big, { dest: null })],
+  "upload in parts to nothing": [[json(400, { error: "bad" })], (k) => k.files.uploadTar("sb_1", big, { dest: "" })],
   "upload to null": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array(2), { dest: null })],
   "upload a stream": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", words("one", "two"), { contentType: "application/zstd" })],
   "upload nothing": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array())],
@@ -227,6 +235,8 @@ export const cases = {
   "get, stored with deflate": [[encoded("deflate", "deflate")], (k) => k.storage.objects.get("b", "k"), "twice"],
   "get, stored with a raw deflate": [[encoded("deflate", "deflateRaw")], (k) => k.storage.objects.get("b", "k"), "twice"],
   "get, stored with an encoding nobody knows": [[encoded("own", "gzip")], (k) => k.storage.objects.get("b", "k"), "twice"],
+  "get, refused in gzip": [[refusal("gzip", "gzip", 404)], (k) => k.storage.objects.get("b", "k"), "twice"],
+  "get, stored with gzip and slower than the client's time": [[{ ...encoded("gzip", "gzip"), steps: [...zlib.gzipSync("hello")].flatMap((byte) => [Uint8Array.of(byte), { wait: 30 }]) }], (k) => k.storage.objects.get("b", "k"), "twice", { timeoutMs: 300 }],
   "get, stored with br, again and as a stream": [[encoded("br", "brotliCompress")], async (k) => [await k.storage.objects.get("b", "k"), await read(await k.storage.objects.getStream("b", "k")), await k.storage.objects.get("b", "k")], "twice"],
   "a small call after objects stored with br": [[encoded("br", "brotliCompress"), encoded("br", "brotliCompress"), json(200, { id: "x" })], async (k) => { for (const key of ["a", "b"]) await k.storage.objects.get("b", key); return k.me() }, "back"],
   "get a stream, stored with br": [[encoded("br", "brotliCompress")], async (k) => read(await k.storage.objects.getStream("b", "k")), "twice"],
