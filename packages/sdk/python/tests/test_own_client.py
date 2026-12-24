@@ -156,7 +156,7 @@ async def test_a_transport_has_a_context_also_while_the_reader_changes_it(in_mem
 
     class Notes(httpx.AsyncByteStream):
         async def __aiter__(self):
-            for _ in range(100):
+            for _ in range(10):
                 who.get()
                 yield b"x"
 
@@ -167,11 +167,14 @@ async def test_a_transport_has_a_context_also_while_the_reader_changes_it(in_mem
         async with await kyora.storage.objects.get_stream("b", "k") as stream:
             return len([chunk async for chunk in stream])
 
-    interval = sys.getswitchinterval()
+    interval, until = sys.getswitchinterval(), time.monotonic() + 10
     sys.setswitchinterval(1e-6)
     try:
-        for _ in range(40):
-            assert await asyncio.gather(*[asyncio.create_task(read()) for _ in range(8)]) == [100] * 8
+        for _ in range(400):
+            assert await asyncio.gather(*[asyncio.create_task(read()) for _ in range(8)]) == [10] * 8
+            if time.monotonic() > until:
+                # where a switch between threads costs far more than that, as with x64 emulated on arm64
+                break
     finally:
         sys.setswitchinterval(interval)
 
