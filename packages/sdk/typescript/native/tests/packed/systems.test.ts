@@ -46,7 +46,7 @@ describe.skipIf(!packages)(`the package for ${suffix}`, () => {
   describe.skipIf(!suffix.startsWith("linux-"))("in a container", () => {
     for (const [name, image, options, node] of containers) {
       test(name, async () => {
-        await $`docker pull -q ${image}`.quiet()
+        await $`docker image inspect ${image} || docker pull -q ${image}`.quiet()
         await smoke(["docker", "run", "--rm", "--network", "none", "--read-only", "-v", `${folder}:/app:ro`, "-w", "/app", ...options, image, node, "smoke.mjs"])
       }, 180_000)
     }
