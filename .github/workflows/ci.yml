@@ -498,6 +498,11 @@ jobs:
         run: |
           npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/deno" deno@2.9.10
           echo "$RUNNER_TEMP/deno/node_modules/.bin" >> "$GITHUB_PATH"
+      # on a slow disk Deno's first start takes longer than the driver waits for an answer, so the same program starts once before
+      - if: matrix.sdk == 'typescript-native-deno'
+        run: |
+          printf '{"op":"describe"}\n{"op":"shutdown"}\n' | ${{ matrix.adapter }}
+        working-directory: packages/sdk/conformance
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: matrix.sdk == 'java'
         with:
