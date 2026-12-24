@@ -61,6 +61,7 @@ export interface RunOptions {
 
 interface Running {
   callbacks: Callbacks
+  signal?: AbortSignal
   raised?: { error: unknown }
   /** the caller's callback that runs */
   busy?: Promise<void>
@@ -136,6 +137,8 @@ class Bridge {
       running.raised ??= { error }
       this.native.failed(id, ask)
     }
+    /** an abort inside the caller's callback comes before what it was called for, so a sandbox made meanwhile is not handed out */
+    const done = () => (kind === 4 && running.signal?.aborted ? this.native.failed(id, ask) : this.native.done(id, ask))
     try {
       let waiting: unknown
       if (kind === 4) waiting = report?.(JSON.parse(what as string))
@@ -151,8 +154,8 @@ class Bridge {
         return void read.catch(failed)
       }
       else if (kind === 7) source!.cancel().catch(() => {})
-      if (!thenable(waiting)) return this.native.done(id, ask)
-      const busy = Promise.resolve(waiting).then(() => this.native.done(id, ask), failed)
+      if (!thenable(waiting)) return done()
+      const busy = Promise.resolve(waiting).then(done, failed)
       running.busy = busy.then(() => void (running.busy = undefined))
     } catch (error) {
       failed(error)
@@ -207,7 +210,7 @@ export class Engine {
     const { bridge } = this
     const { signal, callbacks = NONE } = options
     if (signal?.aborted) throw signal.reason
-    const running: Running = { callbacks, end: () => {} }
+    const running: Running = { callbacks, signal, end: () => {} }
     const ended = new Promise<Output>((resolve) => (running.end = resolve))
     const id = bridge.add(running)
     const last = PLAIN.has(method) && !callbacks.source

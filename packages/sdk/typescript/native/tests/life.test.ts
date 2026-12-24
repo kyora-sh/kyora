@@ -18,7 +18,7 @@ const program = (runtime: string, name: string, ms: number) => run(runtime, fold
 const fine = { alive: false, code: 0, signal: null, stdout: "done\n", stderr: "" }
 
 describe.each(runtimes)("%s", (runtime) => {
-  test.each(["terminate", "collected", "copies", "exit", "clients"])("%s", async (name) => {
+  test.each(["terminate", "collected", "copies", "exit", "clients", "dropped"])("%s", async (name) => {
     expect(await program(runtime, name, 60_000)).toEqual(fine)
   }, 70_000)
 
@@ -34,9 +34,20 @@ describe.each(runtimes)("%s", (runtime) => {
     expect(await program(runtime, name, 3000)).toMatchObject({ alive: true, stdout: "done\n", stderr: "" })
   }, 40_000)
 
-  test("a program ends once its cleanups are through", async () => {
-    const before = server.deleted.length
-    expect(await program(runtime, "owed", 30_000)).toEqual(fine)
-    expect(server.deleted.slice(before)).toEqual(["/owed/v1/sandboxes/sb/uploads/u1"])
+  test.each([
+    ["owed", "DELETE /owed/v1/sandboxes/sb/uploads/u1"],
+    ["unwanted", "DELETE /unwanted/v1/sandboxes/sb"],
+    ["stopped", "POST /loud-stopped/v1/sandboxes/sb/execs/e1/cancel"],
+  ])("a program ends once its cleanups are through: %s", async (name, last) => {
+    const before = server.undone.length
+    expect(await program(runtime, name, 30_000)).toEqual(fine)
+    expect(server.undone.slice(before)).toEqual([last])
+  }, 40_000)
+
+  test("only a sandbox or a place in line that the call made itself is given up", async () => {
+    const before = server.undone.length
+    expect(await program(runtime, "given", 30_000)).toEqual(fine)
+    const made = ["made", "unsaid-fresh"].flatMap((way) => ["sandbox-abort", "sandbox-throw", "queue-abort", "queue-throw"].map((how) => `/given-${way}-${how}/v1/${how.startsWith("queue") ? "queue/q1" : "sandboxes/sb"}`))
+    expect(server.undone.slice(before).sort()).toEqual(made.map((path) => `DELETE ${path}`).sort())
   }, 40_000)
 })

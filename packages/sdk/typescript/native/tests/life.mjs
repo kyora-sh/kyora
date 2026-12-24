@@ -68,6 +68,12 @@ const alive = {
     await call.catch(() => {})
   },
   cancelled: async (made) => void (await (await client(made, "/loud").open()).cancel()),
+  /** the sandbox is there, and the caller's own code fails */
+  unwanted: async (made) => void client(made, "/unwanted").create({}, { onReplayed: () => { throw new Error("no") } }).catch(() => {}),
+  stopped: async (made) => {
+    const abort = new AbortController()
+    client(made, "/loud-stopped").exec({ cmd: ["x"] }, { signal: abort.signal, onOutput: () => abort.abort("enough") }).catch(() => {})
+  },
 }
 
 const cases = {
@@ -90,6 +96,26 @@ const cases = {
     }
     const [answer, exit, size] = await Promise.all(calls)
     if (answer.status !== 200 || exit.exitCode !== 0 || size === 0) throw new Error("a call was lost")
+  },
+  /** a stream that nobody holds any more lets go of its connection */
+  async dropped(engine, made) {
+    const over = async () => (await (await fetch(`${base}/over`)).json()).filter((name) => name.endsWith(`dropped${process.pid}`)).length
+    for (const way of ["/stall", "/loud"]) await (async () => void (await client(made, `${way}-dropped${process.pid}`).open()))()
+    for (let i = 0; i < 100 && (await over()) < 2; i++) {
+      collect()
+      await wait(20)
+    }
+    if ((await over()) !== 2) throw new Error(`${await over()} of 2 connections are closed`)
+  },
+  /** ends its creates in the moment they have their sandbox or their ticket. What goes is what this call made */
+  async given(engine, made) {
+    const ends = { abort: (abort) => abort.abort("enough"), throw: () => { throw "enough" } }
+    for (const [way, idempotencyKey] of [["made", "mine"], ["again", "mine"], ["unsaid", "mine"], ["unsaid-fresh"]]) for (const place of ["sandbox", "queue"]) for (const [how, end] of Object.entries(ends)) {
+      const abort = new AbortController()
+      const call = client(made, `/given-${way}-${place}-${how}`).create({}, { idempotencyKey, signal: abort.signal, onReplayed: () => end(abort) })
+      const reason = await call.then(() => "a sandbox", (error) => error)
+      if (reason !== "enough") throw new Error(`${way} ${place} ${how}: ${reason}`)
+    }
   },
   async clients(engine, made) {
     const round = async () => {

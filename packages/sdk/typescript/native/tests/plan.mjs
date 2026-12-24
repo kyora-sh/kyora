@@ -35,6 +35,10 @@ export function plan(seed) {
     code: below(3),
     size: pick(0, 10, 100_000, 400_000),
     early: next() < 0.1,
+    /** the part of a download after which the program acts */
+    part: next(),
+    /** the chunk of a source that is no Uint8Array */
+    words: next() < 0.05 ? below(4) : undefined,
   }
 }
 

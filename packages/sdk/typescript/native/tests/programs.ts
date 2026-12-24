@@ -32,10 +32,14 @@ export interface Ended {
   stderr: string
 }
 
+/** Only these collect: Node 22 now and then fails to start a worker when it was given --expose-gc. */
+const COLLECT = ["collected", "clients", "dropped"]
+
 /** runs a program to its end, or for `ms` */
 export async function run(runtime: string, folder: string, program: string[], env: Record<string, string>, ms: number): Promise<Ended> {
   const name = runtime.replace(/.*[\\/]/, "")
-  const flags = name.startsWith("node") ? ["--expose-gc"] : name.startsWith("deno") ? ["run", "-A", "--v8-flags=--expose-gc"] : ["run"]
+  const collects = program.some((word) => COLLECT.includes(word))
+  const flags = name.startsWith("node") ? (collects ? ["--expose-gc"] : []) : name.startsWith("deno") ? ["run", "-A", ...(collects ? ["--v8-flags=--expose-gc"] : [])] : ["run"]
   const child = Bun.spawn([runtime, ...flags, ...program], { cwd: folder, env: { ...process.env, KYORA_VMS_URL: "http://127.0.0.1:9", ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   let alive = false
   const timer = setTimeout(() => {
@@ -57,35 +61,51 @@ function* forever(first: Step, again: Step): Generator<Step> {
   for (;;) yield again
 }
 
-/** the first part of the path says how the server behaves */
-const handler = (deleted: string[]): Handler => ({
+/** says when the answer was sent or its connection is gone */
+function* watched(steps: Iterable<Step>, over: () => void): Generator<Step> {
+  try {
+    yield* steps
+  } finally {
+    over()
+  }
+}
+
+/** the first part of the path says how the server behaves, in words with a dash between them */
+const handler = (undone: string[], over: string[]): Handler => ({
   answer({ method, url }: Asked): Reply {
-    if (method === "DELETE") deleted.push(url.pathname)
-    const [, way = "", ...rest] = url.pathname.startsWith("/v1/") ? ["", "", ...url.pathname.split("/").slice(1)] : url.pathname.split("/")
+    if (url.pathname === "/over") return { status: 200, headers: json, body: JSON.stringify(over) }
+    if (method === "DELETE" || url.pathname.endsWith("/cancel")) undone.push(`${method} ${url.pathname}`)
+    const [, first = "", ...rest] = url.pathname.startsWith("/v1/") ? ["", "", ...url.pathname.split("/").slice(1)] : url.pathname.split("/")
     const path = rest.join("/")
+    const is = (word: string) => first.split("-").includes(word)
+    const stream = (steps: Iterable<Step>): Reply => ({ status: 200, steps: watched(steps, () => over.push(first)) })
     if (path === "v1/health") {
-      if (way === "hang") return { status: 200, wait: Infinity }
-      if (way === "later") return { status: 503, headers: { ...json, "retry-after": "20" }, body: "{}" }
+      if (is("hang")) return { status: 200, wait: Infinity }
+      if (is("later")) return { status: 503, headers: { ...json, "retry-after": "20" }, body: "{}" }
       return { status: 200, headers: json, body: '{"ok":true}' }
     }
-    if (path === "v1/sandboxes") return way === "line" || way === "queue" ? { status: 202, headers: json, body: '{"status":"queued","ticket":"q1","position":1}' } : { status: 201, headers: json, body: '{"id":"sb","status":"running"}' }
-    if (path === "v1/queue/q1") return way === "queue" ? { status: 200, wait: Infinity } : { status: 200, headers: json, body: '{"id":"sb","status":"running"}' }
-    if (path.endsWith("/cancel")) return { status: 200, headers: json, body: '{"cancelled":true,"running":false}' }
+    if (path === "v1/sandboxes") {
+      const headers: Record<string, string> = { ...json, ...(is("made") ? { "idempotent-replayed": "false" } : is("again") ? { "idempotent-replayed": "true" } : {}) }
+      return is("line") || is("queue") ? { status: 202, headers, body: '{"status":"queued","ticket":"q1","position":1}' } : { status: 201, headers, body: '{"id":"sb","status":"running"}' }
+    }
+    if (method === "DELETE" || path.endsWith("/cancel")) return { status: 200, headers: json, body: '{"cancelled":true,"running":false}', wait: 300 }
+    if (path === "v1/queue/q1") return is("queue") ? { status: 200, wait: Infinity } : { status: 200, headers: json, body: '{"id":"sb","status":"running"}' }
     if (path.endsWith("/exec")) {
-      if (way === "loud") return { status: 200, steps: forever(started, loud) }
-      if (way === "stall") return { status: 200, steps: [started, "stall"] }
-      return { status: 200, steps: [started, loud, line({ type: "exit", code: 0, signal: null, durationMs: 5 })] }
+      if (is("loud")) return stream(forever(started, loud))
+      if (is("stall")) return stream([started, "stall"])
+      return stream([started, loud, line({ type: "exit", code: 0, signal: null, durationMs: 5 })])
     }
     if (path.endsWith("/uploads")) return { status: 201, headers: json, body: '{"uploadId":"u1","partSize":8388608,"maxPartBytes":8388608}' }
-    if (method === "DELETE") return { status: 200, headers: json, body: "{}", wait: 300 }
-    if (way === "owed") return { status: 200, wait: Infinity }
+    if (is("owed")) return { status: 200, wait: Infinity }
     if (method === "PUT") return { status: 200, headers: json, body: '{"ok":true}' }
-    if (way === "loud") return { status: 200, steps: forever("x", new Uint8Array(1 << 16)) }
-    return { status: 200, steps: way === "stall" ? ["x", "stall"] : ["x", new Uint8Array(1 << 16)] }
+    if (is("loud")) return stream(forever("x", new Uint8Array(1 << 16)))
+    return stream(is("stall") ? ["x", "stall"] : ["x", new Uint8Array(1 << 16)])
   },
 })
 
+/** `undone` has every delete and cancel that came, `over` the first part of the path of every stream that is through */
 export async function local() {
-  const deleted: string[] = []
-  return { ...(await serve(handler(deleted))), deleted }
+  const undone: string[] = []
+  const over: string[] = []
+  return { ...(await serve(handler(undone, over))), undone, over }
 }

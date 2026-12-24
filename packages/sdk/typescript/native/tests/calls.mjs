@@ -2,7 +2,7 @@
 export function pure({ Kyora }, baseUrl, config = {}) {
   const kyora = new Kyora({ baseUrl, token: "a-token-for-tests", ...config })
   return {
-    request: (options) => kyora.transport.jsonWithStatus("getHealth", {}, options),
+    request: (options = {}) => kyora.transport.jsonWithStatus("getHealth", {}, options),
     create: (spec, options) => kyora.sandboxes.create(spec, options),
     exec: (request, options) => kyora.exec.run("sb", request, options),
     open: (options) => kyora.files.downloadTar("sb", ["a"], options),
@@ -32,7 +32,9 @@ export function native({ Engine, addon }, baseUrl, config = {}) {
       const key = request.key ?? `sdk-${crypto.randomUUID()}`
       const run = { body: { ...request, resumable: true, key }, key, stdin: 0 }
       const callbacks = onOutput && { output: (stderr, chunk) => onOutput(stderr ? "stderr" : "stdout", chunk) }
-      const args = { sandbox: "sb", run, output: onOutput && "handed", maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort, ...bounds(options) }
+      // as in the public class: only the client's own retries, and no headers
+      const { timeoutMs, endsInMs } = bounds(options)
+      const args = { sandbox: "sb", run, output: onOutput && "handed", maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort, timeoutMs, endsInMs }
       const [, exit, stdout, stderr] = await engine.call("exec", args, { signal, callbacks })
       const { exit: { code, signal: ended, timedOut, durationMs }, truncated, execId, key: ran } = JSON.parse(exit)
       return { exitCode: code, signal: ended, timedOut: timedOut === true, durationMs, stdout, stderr, truncated, execId, key: ran }
