@@ -34,9 +34,7 @@ class Server:
             return json(204)
         if path.endswith("/uploads"):
             expires = "2030-01-01T00:00:00Z"
-            return json(
-                201, {"uploadId": "up_1", "partSize": 64 * KiB, "maxPartBytes": 64 * KiB, "expiresAt": expires}
-            )
+            return json(201, {"uploadId": "up_1", "partSize": 64 * KiB, "maxPartBytes": 64 * KiB, "expiresAt": expires})
         if part := re.search(r"/parts/(\d+)$", path):
             self.parts[int(part[1])] = len(r.body)
             return json(200, {"n": int(part[1]), "etag": f"e{part[1]}"})

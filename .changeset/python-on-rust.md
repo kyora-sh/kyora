@@ -6,7 +6,7 @@ Python: the client now runs on the Rust SDK, with the same public API. What you 
 
 - It needs CPython on Linux, macOS or Windows, on x64 or arm64. Elsewhere, for example on PyPy, `kyora==0.4.1` is the last version that installs.
 - Patching `httpx` in your own tests no longer reaches the SDK. Pass a client of your own as `http_client=` instead.
-- Certificates are checked more strictly.
+- Certificates are checked more strictly, and a file or folder of certificates with OpenSSL's trust settings (`BEGIN TRUSTED CERTIFICATE`) is refused: name one with plain certificates.
 - `ByteStream` is made by the SDK; its constructor changed, its methods did not.
 - Where a server's error repeats your token, the message and `error.body` read `[token]` instead.
 - A slow `on_output` no longer counts as silence of the command.

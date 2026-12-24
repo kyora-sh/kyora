@@ -327,16 +327,16 @@ class Call:
             try:
                 message = await self._questions.get()
             except asyncio.CancelledError as error:
-                if self.source is not None:
-                    if not self._stopped:
-                        cancelled = error.args
-                        ends = self.over or self._waiter is not None and self._waiter.cancelled()
-                    self._stopped = False
-                    continue
-                if not self.over:
-                    self.raised = error
-                    self.cancel()
-                raise
+                stopped, self._stopped = self._stopped, False
+                if self.source is None:
+                    if not stopped and not self.over:
+                        self.raised = error
+                        self.cancel()
+                    raise
+                if not stopped:
+                    cancelled = error.args
+                    ends = self.over or self._waiter is not None and self._waiter.cancelled()
+                continue
             if message is None:
                 return
             kind, number, reply = message[:3]
