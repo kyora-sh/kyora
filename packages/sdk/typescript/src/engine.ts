@@ -131,7 +131,7 @@ class Bridge {
   private held = 0
   private timer: ReturnType<typeof setInterval> | undefined
   /** as it was when nothing stood in front of it */
-  readonly clock = { setInterval, clearInterval, setTimeout, clearTimeout, now: performance.now.bind(performance) }
+  readonly clock = { setInterval, clearInterval, setTimeout, clearTimeout }
 
   constructor(addon: Addon) {
     this.native = new addon.Bridge((messages) => this.receive(messages))
@@ -244,8 +244,8 @@ export class Engine {
   private readonly bridge: Bridge
   private readonly session: NativeSession
 
-  /** `sends` hears of each call that the crate takes, and again of one that it refuses without a request */
-  constructor(addon: Addon, config: object, roots?: Uint8Array, private readonly sends: (more: 1 | -1) => void = () => {}) {
+  /** `answered` hears of each call that the server has answered, also with a refusal */
+  constructor(addon: Addon, config: object, roots?: Uint8Array, private readonly answered: () => void = () => {}) {
     if (!hooks) throw new TypeError("no node:async_hooks, so callbacks would lose their context")
     let bridge = bridges.get(addon)
     if (!bridge) bridges.set(addon, (bridge = new Bridge(addon)))
@@ -264,10 +264,14 @@ export class Engine {
   /** a call that opens a stream */
   async open(args: object, options: Pick<RunOptions, "signal">, wrap: (problem: Problem) => unknown): Promise<ReadableStream<Uint8Array>> {
     const { operation = "", timeoutMs, endsInMs = Infinity } = args as { operation?: string; timeoutMs?: number | null; endsInMs?: number }
-    const { clock } = this.bridge
-    const until = clock.now() + Math.min(timeoutMs ?? Infinity, endsInMs)
-    const [id] = await this.run("open", args, options)
-    return this.stream(this.session.reading(id)!, options.signal, wrap, operation, until - clock.now())
+    const time = limited(this.bridge.clock, operation, Math.min(timeoutMs ?? Infinity, endsInMs))
+    try {
+      const [id] = await this.run("open", args, options)
+      return this.stream(this.session.reading(id)!, options.signal, wrap, time)
+    } catch (error) {
+      time.stop()
+      throw error
+    }
   }
 
   private async run(method: string, args: object, options: RequestOptions): Promise<[number, Output]> {
@@ -293,7 +297,6 @@ export class Engine {
       if (method === "exec") await this.stop(args, { execId: (args as { attach?: string }).attach })
       throw signal.reason
     }
-    this.sends(1)
     bridge.hold()
     const heard = signal && onAbort(signal, () => bridge.native.cancel(id))
     const output = await ended
@@ -314,8 +317,8 @@ export class Engine {
       bridge.native.settled(id)
       if (settled) await settled
     }
+    if (failed?.problem.status !== 0) this.answered()
     if (!failed) return [id, output]
-    if (failed.problem.class === "invalid" && failed.problem.status === 0) this.sends(-1)
     if (running.raised) {
       const { error } = running.raised
       if (error === NO_BYTES) throw new TypeError("a source has to give its bytes as Uint8Array")
@@ -335,15 +338,15 @@ export class Engine {
     await this.call("request", { operation: "cancelExec", path: { id: sandbox, execId }, query: {} }).catch(() => {})
   }
 
-  /** the bytes of a stream the crate opened, for `left` ms; holds the process while somebody waits for them */
-  private stream(reading: Reading, signal: AbortSignal | undefined, wrap: (problem: Problem) => unknown, operation: string, left: number): ReadableStream<Uint8Array> {
+  /** the bytes of a stream the crate opened, until its `time` is over; holds the process while somebody waits for them */
+  private stream(reading: Reading, signal: AbortSignal | undefined, wrap: (problem: Problem) => unknown, time: Limited): ReadableStream<Uint8Array> {
     let open = true
     let heard: (() => void) | undefined
     const close = () => {
       if (!open) return
       open = false
       heard?.()
-      over()
+      time.stop()
       reading.close()
     }
     let controller: ReadableByteStreamController
@@ -359,9 +362,8 @@ export class Engine {
         controller.error(wrap(problem))
       },
     }
-    const over = atEnd(this.bridge.clock, broke, operation, left)
     const ahead = new Ahead(this.bridge, broke)
-    return new ReadableStream({
+    const stream = new ReadableStream({
       type: "bytes",
       start: (made) => {
         controller = made
@@ -384,6 +386,8 @@ export class Engine {
       },
       cancel: close,
     })
+    time.ends(broke)
+    return stream
   }
 }
 
@@ -391,15 +395,34 @@ interface Broke {
   by(problem: Problem): void
 }
 
-/** ends a stream when its time is over, also while nobody asks for more. The timer keeps neither the stream nor the process, and what comes back stops it */
-function atEnd(clock: Bridge["clock"], broke: Broke, operation: string, left: number): () => void {
+interface Limited {
+  ends(stream: Broke): void
+  stop(): void
+}
+
+/**
+ * The time of a call that opens a stream, from its begin on: it ends the stream also while nobody asks
+ * for more. The timer holds the stream, because who waits for nothing but its end is held by nobody
+ * else, but not the process.
+ */
+function limited(clock: Bridge["clock"], operation: string, limit: number): Limited {
+  let stream: Broke | undefined
+  let over = false
+  const end = () => {
+    over = true
+    stream?.by({ code: "timeout", class: "transient", status: 0, retryable: true, retryAfterMs: null, operation, message: `${operation}: the deadline passed` })
+  }
   // more than a timer can wait
-  if (left >= 2 ** 31) return () => {}
-  const stream = new WeakRef(broke)
-  const timer = clock.setTimeout(() => stream.deref()?.by({ code: "timeout", class: "transient", status: 0, retryable: true, retryAfterMs: null, operation, message: `${operation}: the deadline passed` }), Math.max(0, left))
+  const timer = limit < 2 ** 31 ? clock.setTimeout(end, Math.max(0, limit)) : undefined
   if (typeof timer === "number") (globalThis as unknown as { Deno: { unrefTimer(id: number): void } }).Deno.unrefTimer(timer)
-  else timer.unref()
-  return () => clock.clearTimeout(timer)
+  else timer?.unref()
+  return {
+    ends(opened) {
+      stream = opened
+      if (over) end()
+    },
+    stop: () => clock.clearTimeout(timer),
+  }
 }
 
 /**

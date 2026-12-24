@@ -113,7 +113,8 @@ async function connection(socket: Socket, handler: Handler): Promise<void> {
     const early = handler.early?.(asked)
     if (early) {
       await reply(socket, early, method)
-      return void socket.destroySoon()
+      // the client closes: on Windows it loses the answer when it still sends to a socket that is gone
+      return void socket.end()
     }
     const parts: Buffer[] = []
     if (headers.get("transfer-encoding") === "chunked") {

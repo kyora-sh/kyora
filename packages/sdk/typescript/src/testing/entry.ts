@@ -5,21 +5,33 @@ import * as client from "../client.js"
 import type { Handler, Recorded } from "./fake.js"
 
 const addon = process.env.KYORA_TEST_NATIVE
-if (addon) await mock.module("../addon.js", () => ({ load: () => require(addon) }))
+if (addon) {
+  if (typeof require(addon).Bridge !== "function") throw new Error(`no addon in ${addon}`)
+  await mock.module("../addon.js", () => ({ load: () => require(addon) }))
+}
 
 /** the classes the tests run on: with KYORA_TEST_NATIVE, the path of the addon, those that use it */
 export const entry: { native: boolean; Kyora: typeof client.Kyora } = { native: Boolean(addon), Kyora: addon ? (await import("../native.js")).Kyora : client.Kyora }
 
 /** requests that came from the runtime's own `fetch` although the addon could have sent them */
 const strays: string[] = []
-if (addon) afterEach(() => expect(strays.splice(0)).toEqual([]))
+/** for every file, because this one is preloaded. A test that puts something in front of `fetch` would leave all later ones with it */
+if (addon) afterEach(() => {
+  delete (globalThis as { [key: symbol]: unknown })[Symbol.for("kyora.front")]
+  expect(strays.splice(0)).toEqual([])
+})
 
 /** a server that answers from `handler`; what it throws, or what breaks off its answer, breaks the connection */
 export function serve(handler: Handler, requests: Recorded[]): string {
   const answer = async (request: IncomingMessage, response: ServerResponse) => {
     const gone = new AbortController()
     const chunks: Buffer[] = []
-    for await (const chunk of request) chunks.push(chunk)
+    try {
+      for await (const chunk of request) chunks.push(chunk)
+    } catch {
+      // the client has gone away in the middle of its body
+      return
+    }
     const body = chunks.length > 0 ? new Uint8Array(Buffer.concat(chunks)) : null
     let json: unknown
     try {
@@ -51,6 +63,8 @@ export function serve(handler: Handler, requests: Recorded[]): string {
     }
   }
   const server = createServer((request, response) => void answer(request, response))
+  // Bun's server waits with the global setTimeout, which some tests replace
+  server.keepAliveTimeout = 0
   server.listen(0, "127.0.0.1").unref()
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 }

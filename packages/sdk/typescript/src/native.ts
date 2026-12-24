@@ -6,7 +6,7 @@ import { Exec as PureExec, type ByteOffsets, type ExecOptions, type ExecRequest,
 import { OPERATIONS, type OperationId } from "./generated/operations.js"
 import type { CreateSandboxRequest, PushFilesResponse, PutObjectResponse, Sandbox } from "./generated/schemas.js"
 import { callerKey, DEFAULT_RETRY, DEFAULT_TIMEOUTS, endOf, parseJson, randomKey, Transport as PureTransport, type CallOptions, type Reader, type RequestParts, type RetryOptions, type TransportConfig, type WaitOptions } from "./http.js"
-import { own, plain, sends } from "./plain.js"
+import { answer, own, plain } from "./plain.js"
 import { callError, execError } from "./problems.js"
 import type { TarEntry } from "./tar.js"
 
@@ -132,7 +132,7 @@ class Transport extends PureTransport {
     const addon = load()
     const { baseUrl, timeoutMs, retry, userAgent } = this.config
     try {
-      return addon ? new Engine(addon, { baseUrl, token: this.#token, userAgent, timeoutMs: timeoutMs === Infinity ? null : finite(timeoutMs), retry: tries(retry), builtInRoots: true, connectMs: CONNECT_MS, fallback: true, shared: true }, undefined, sends) : null
+      return addon ? new Engine(addon, { baseUrl, token: this.#token, userAgent, timeoutMs: timeoutMs === Infinity ? null : finite(timeoutMs), retry: tries(retry), builtInRoots: true, connectMs: CONNECT_MS, fallback: true, shared: true }, undefined, answer) : null
     } catch {
       return null
     }

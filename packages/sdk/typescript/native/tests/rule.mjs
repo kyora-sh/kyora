@@ -79,7 +79,7 @@ const outlived = (first) => async () => {
     return said.join()
   }
 }
-/** a proxy comes into the environment after a call, which `first` makes */
+/** a proxy comes into the environment after a call, which `first` makes and may leave running */
 const proxied = (first) => () => async (kyora) => {
   await first(kyora).catch(() => {})
   process.env.HTTP_PROXY = process.env.PROXY
@@ -98,7 +98,7 @@ const used = async () => void (await (await fetch(`${process.env.BASE}/over`)).t
 
 /**
  * name: [what is set up, how it is run]. `on`: the runtimes that have it; `addon`: in these orders the addon runs the
- * call, else the TypeScript code; `forget`: the program deletes the variables and flags it was started with; `project`: in a folder with the libraries as its dependencies; `secure`: over TLS, with a certificate of our own; `tries`: how often the addon meets it first
+ * call, else the TypeScript code; `forget`: the program deletes the variables and flags it was started with; `project`: in a folder with the libraries as its dependencies; `secure`: over TLS, with a certificate of our own; `otherwise`: what is known to answer the addon's side, where `fetch` alone goes to the server; `tries`: how often the addon meets it first
  */
 export const rows = {
   "nothing": [null, { addon: ["before"] }],
@@ -185,6 +185,9 @@ export const rows = {
   "ALL_PROXY on Deno": [null, { on: /deno/, env: { ALL_PROXY: "PROXY" } }],
   "HTTP_PROXY set in the program": [() => void (process.env.HTTP_PROXY = process.env.PROXY), { on: /deno/, orders: ["before", "new"] }],
   "HTTP_PROXY set after a call": [proxied((kyora) => kyora.health()), { on: /deno/, orders: ["before", "new"], addon: ["before", "new"] }],
+  "HTTP_PROXY set after a call that the server refuses": [proxied((kyora) => new kyora.constructor({ baseUrl: `${process.env.BASE}/refused`, token: "a-token-for-tests", retry: false }).regions()), { on: /deno/, orders: ["before", "new"], addon: ["before", "new"] }],
+  "HTTP_PROXY set while a call runs": [proxied(async (kyora) => { kyora.me().catch(() => {}); await new Promise((after) => setTimeout(after, 300)) }), { on: /deno/, orders: ["before", "new"], otherwise: "a proxy" }],
+  "HTTP_PROXY set after a call that was aborted on its way": [proxied((kyora) => kyora.me({ signal: AbortSignal.timeout(300) })), { on: /deno/, orders: ["before", "new"], otherwise: "a proxy" }],
   "HTTP_PROXY set after a call of a client with a fetch of its own": [proxied((kyora) => new kyora.constructor({ baseUrl: process.env.BASE, token: "a-token-for-tests", fetch: async () => double() }).health()), { on: /deno/, orders: ["before", "new"] }],
   "HTTP_PROXY set after a call that is refused": [proxied((kyora) => kyora.sandboxes.get("")), { on: /deno/, orders: ["before", "new"] }],
   "HTTP_PROXY set after a call that was aborted before": [proxied((kyora) => kyora.health({ signal: AbortSignal.abort() })), { on: /deno/, orders: ["before", "new"] }],
