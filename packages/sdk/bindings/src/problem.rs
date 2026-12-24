@@ -8,7 +8,8 @@ use std::{io::ErrorKind, time::Duration};
 
 /// An error as plain data. `data` has `code`, `class`, `status`, `retryable`, `retryAfterMs`,
 /// `operation` and `message`, `sandboxId` for a sandbox that may still run, `execId`, `key` and
-/// `offsets` for a command, and `reason`: its `kind` and what else the message is made of.
+/// `offsets` for a command, `stopped` when the call has cancelled it, and `reason`: its `kind` and what
+/// else the message is made of.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
     pub data: Value,
@@ -55,6 +56,9 @@ impl From<Error> for Problem {
         // an error is numbers and strings, which always turn into JSON
         let mut data = serde_json::to_value(&error).unwrap_or_default();
         data["reason"] = reason.unwrap_or_default();
+        if error.stopped() {
+            data["stopped"] = true.into();
+        }
         Self { data, body }
     }
 }

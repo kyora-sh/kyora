@@ -568,6 +568,10 @@ impl Bindings<'_> {
 }
 
 impl Error {
+    /// whether the call has cancelled its command
+    pub fn stopped(&self) -> bool {
+        self.notes.as_ref().is_some_and(|notes| notes.stopped)
+    }
     /// what the message is made of, for callers that word it themselves
     pub fn reason(&self) -> Option<&Reason> {
         self.notes.as_ref()?.reason.as_ref()

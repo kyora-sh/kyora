@@ -598,6 +598,7 @@ fn only_a_cancel_stops_a_command() {
             }
         };
         assert_eq!(stops, usize::from(way == "cancelled"), "{way}");
+        assert_eq!(problem.data["stopped"] == true, stops == 1, "{way}");
         assert!(batch.next().is_none());
         match way {
             "failed" => assert_eq!(problem.kind(), "failed"),

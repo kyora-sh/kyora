@@ -50,6 +50,20 @@ describe.each(runtimes)("%s", (runtime) => {
     expect(server.undone.slice(before)).toEqual(["waits", "blocks"].map((how) => `POST /few-overtime-${how}/v1/sandboxes/sb/execs/e1/cancel`))
   }, 40_000)
 
+  test.each(["native", "pure"])("only onOutput is waited for, with the %s engine", async (engine) => {
+    const before = server.undone.length
+    expect(await run(runtime, folder, ["life.mjs", engine, "callbacks"], { BASE: server.url }, 30_000)).toEqual(fine)
+    // the sandbox and the ticket of the callbacks that threw, and those of the calls that were aborted
+    expect(server.undone.slice(before).sort()).toEqual(["/line/v1/queue/q1", "/queue-made-onQueued/v1/queue/q1", "/queue-made-onReplayed/v1/queue/q1", "/v1/sandboxes/sb"].map((path) => `DELETE ${path}`))
+  }, 40_000)
+
+  test.each(["native", "pure"])("a call that fails has undone what it began, with the %s engine", async (engine) => {
+    const before = server.undone.length
+    expect(await run(runtime, folder, ["life.mjs", engine, "undoing"], { BASE: server.url }, 20_000)).toEqual(fine)
+    const left = ["DELETE /line/v1/queue/q1", "DELETE /queue-left/v1/queue/q1", "DELETE /queue/v1/queue/q1", "DELETE /v1/sandboxes/sb", "POST /stall/v1/sandboxes/sb/execs/e1/cancel"]
+    expect(server.undone.slice(before).sort()).toEqual(left)
+  }, 30_000)
+
   test.each(["native", "pure"])("nothing is sent after an abort out of the body, with the %s engine", async (engine) => {
     const before = server.asked.length
     expect(await run(runtime, folder, ["life.mjs", engine, "serialized"], { BASE: server.url }, 30_000)).toEqual(fine)

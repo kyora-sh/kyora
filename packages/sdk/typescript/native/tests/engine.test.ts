@@ -28,7 +28,9 @@ class Fake {
     return this.waiting.splice(0)
   }
   cancel() {}
-  settled() {}
+  settled(call: number) {
+    queueMicrotask(() => this.post([call, 2, undefined, undefined, undefined]))
+  }
   failed() {}
 }
 
@@ -92,6 +94,27 @@ test.each([
   expect(cancelled).toBe(1)
   addon.post([1, 4, 1, "{}", undefined])
   expect([reports, addon.holds]).toEqual([0, []])
+})
+
+test.each([[true, 1], [false, 2]])("a command is cancelled once, whoever does it: the crate has done it %p", async (stopped, starts) => {
+  const { engine, addon } = await load()
+  const abort = new AbortController()
+  const call = engine.call("exec", { sandbox: "sb" }, { signal: abort.signal }).catch((error: unknown) => error)
+  abort.abort("enough")
+  addon.post([addon.starts[0], 1, JSON.stringify({ code: "timeout", execId: "e1", stopped }), undefined, undefined])
+  await Bun.sleep(1)
+  expect(addon.starts.length).toBe(starts)
+  if (!stopped) addon.post([addon.starts[1], 11, 200, "{}", undefined])
+  expect(await call).toBe("enough")
+})
+
+test("a call that never starts fails for its own reason, whatever its source does then", async () => {
+  const { engine, addon } = await load()
+  addon.wrong = () => '{"code":"no"}'
+  const abort = new AbortController()
+  const source = new ReadableStream({ cancel: () => abort.abort("enough") }).getReader()
+  const error = await engine.call("upload", {}, { signal: abort.signal, callbacks: { source } }).catch((error: unknown) => error)
+  expect(error).toMatchObject({ problem: { code: "no" } })
 })
 
 test("there is no engine where callbacks would lose their context", async () => {
