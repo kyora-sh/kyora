@@ -297,15 +297,15 @@ export class Sandboxes extends pure.Sandboxes {
     const engine = engineOf(transport, options)
     if (!engine) return super.create(spec, options)
     return through(transport, engine, "createSandbox", options, async () => {
-      const { signal, onQueued, onReplayed } = options
+      const { signal } = options
       const idempotencyKey = callerKey("createSandbox", options.idempotencyKey, options.headers)
       const body = region !== undefined && spec.region === undefined ? { ...spec, region } : spec
       // what they return is not waited for
       const report = (event: { type: string; body?: string; replayed?: boolean | null }) => {
-        if (event.type === "replayed") onReplayed?.(event.replayed ?? null)
-        else if (event.type === "queued") onQueued?.(JSON.parse(event.body!))
+        if (event.type === "replayed") options.onReplayed?.(event.replayed ?? null)
+        else if (event.type === "queued") options.onQueued?.(JSON.parse(event.body!))
       }
-      const told = onQueued || onReplayed ? { report } : undefined
+      const told = options.onQueued || options.onReplayed ? { report } : undefined
       const [, made] = await engine.call("create", { body, seconds: spec.wait || undefined, idempotencyKey, report: told !== undefined, ...bounds(options) }, { signal, callbacks: told, text: true })
       return JSON.parse(made as string) as Sandbox
     }, (options) => super.create(spec, options), { limitMs: spec?.wait ? spec.wait * 1000 + DEFAULT_TIMEOUTS.queueGraceMs : DEFAULT_TIMEOUTS.createMs })
