@@ -39,6 +39,8 @@ export function plan(seed) {
     part: next(),
     /** how long the server takes for a delete or a cancel */
     undo: pick(0, 40, 80),
+    /** how often it is too busy for one */
+    busy: pick(0, 0, 1, 2),
     /** the chunk of a source that is no Uint8Array */
     words: next() < 0.05 ? below(4) : undefined,
     /** four tries fit into the long one */
@@ -50,6 +52,8 @@ export function plan(seed) {
   // the abort and the deadline come at once
   if (kind === "exec" && own < 0.3) return { ...made, act: "abort", ms: (made.timeoutMs = 20 + below(120)) }
   if (kind === "create" && own < 0.3) return { ...made, gives: pick("never", "rejection") }
+  // no time to wait in line, and the abort comes while the ticket is given up
+  if (kind === "create" && own < 0.45) return { ...made, act: "abort", ms: below(100), queue: pick(1, 3), timeoutMs: 20 + below(120), undo: 80 }
   if ((kind === "exec" || kind === "create") && own > 0.95) return { ...made, act: "body", ms: undefined }
   return made
 }

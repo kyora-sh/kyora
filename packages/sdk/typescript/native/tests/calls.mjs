@@ -5,6 +5,7 @@ export function calls({ Kyora }, baseUrl, config = {}) {
     request: (options = {}) => kyora.transport.jsonWithStatus("getHealth", {}, options),
     create: (spec, options) => kyora.sandboxes.create(spec, options),
     exec: (request, options) => kyora.exec.run("sb", request, options),
+    attach: (id, options) => kyora.exec.attach("sb", id, options),
     open: (options) => kyora.files.downloadTar("sb", ["a"], options),
     upload: (archive, options) => kyora.files.uploadTar("sb", archive, options),
     head: (options) => kyora.storage.objects.head("b", "k", options),

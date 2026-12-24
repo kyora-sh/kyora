@@ -28,8 +28,9 @@ class Fake {
     return this.waiting.splice(0)
   }
   cancel() {}
+  settles = true
   settled(call: number) {
-    queueMicrotask(() => this.post([call, 2, undefined, undefined, undefined]))
+    if (this.settles) queueMicrotask(() => this.post([call, 2, undefined, undefined, undefined]))
   }
   failed() {}
 }
@@ -75,7 +76,7 @@ test.each([["abort", "enough"], ["error", "broken"]])("of an abort and a source 
   source.error("broken")
   await Bun.sleep(1)
   abort.abort("enough")
-  addon.post([id, 1, "{}", undefined, undefined])
+  addon.post([id, 1, '{"code":"callback_failed","status":0,"reason":{"kind":"failed"}}', undefined, undefined])
   expect(await call).toBe(reason)
 })
 
@@ -110,13 +111,24 @@ test.each([[true, 1], [false, 2]])("a command is cancelled once, whoever does it
   expect(await call).toBe("enough")
 })
 
+test.each(["upload", "request", "download"])("a call that undoes nothing it is waited for ends at once: %s", async (method) => {
+  const { engine, addon } = await load()
+  addon.settles = false
+  let given = 0
+  const source = new ReadableStream({ cancel: () => void given++ }).getReader()
+  const call = engine.call(method, {}, { callbacks: { source } }).catch((error: unknown) => error)
+  addon.post([addon.starts[0], 1, '{"code":"too_large","status":413}', undefined, undefined])
+  expect(await Promise.race([call, Bun.sleep(100)])).toMatchObject({ problem: { status: 413 } })
+  expect(given).toBe(1)
+})
+
 test("a call that never starts fails for its own reason, whatever its source does then", async () => {
   const { engine, addon } = await load()
   addon.wrong = () => '{"code":"no"}'
   const abort = new AbortController()
   const source = new ReadableStream({ cancel: () => abort.abort("enough") }).getReader()
   const error = await engine.call("upload", {}, { signal: abort.signal, callbacks: { source } }).catch((error: unknown) => error)
-  expect(error).toMatchObject({ problem: { code: "no" } })
+  expect(error).toMatchObject({ why: { problem: { code: "no" } } })
 })
 
 test("there is no engine where callbacks would lose their context", async () => {

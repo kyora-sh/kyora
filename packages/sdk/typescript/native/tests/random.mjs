@@ -35,6 +35,11 @@ async function once(p, engine, turn) {
   const abort = new AbortController()
   const own = { reason: { why: "enough" }, thrown: new Error("thrown"), broken: new Error("the source broke") }
   const events = []
+  let abortedAt
+  const stop = () => {
+    abortedAt ??= Date.now()
+    abort.abort(own.reason)
+  }
   let over = false
   let late = 0
   let unhandled = 0
@@ -47,17 +52,18 @@ async function once(p, engine, turn) {
     if (over) late++
     events.push(what)
     const now = happened++ === p.at
-    if (now && p.act === "abort" && p.ms === undefined) abort.abort(own.reason)
-    if (now && p.act === "overtime") return wait(p.timeoutMs + 30).then(() => abort.abort(own.reason))
+    if (now && p.act === "abort" && p.ms === undefined) stop()
+    if (now && p.act === "overtime") return wait(p.timeoutMs + 30).then(() => stop())
     if (now && p.act === "throw") throw own.thrown
     if (now && p.act === "reject") return Promise.reject(own.thrown)
     if (p.gives === "never") return new Promise(() => {})
     if (p.gives === "rejection") return Promise.reject(own.thrown)
     if (p.lag !== undefined) return p.lag ? wait(p.lag) : Promise.resolve()
   }
-  if (p.act === "abort" && p.ms !== undefined) setTimeout(() => abort.abort(own.reason), p.ms)
+  const begun = performance.now()
+  if (p.act === "abort" && p.ms !== undefined) setTimeout(() => stop(), p.ms)
   const options = { signal: abort.signal, timeoutMs: p.timeoutMs }
-  const body = p.act === "body" ? { env: { toJSON: () => abort.abort(own.reason) } } : {}
+  const body = p.act === "body" ? { env: { toJSON: () => stop() } } : {}
   const run = {
     request: () => calls.request(options),
     create: () => calls.create(body, { ...options, idempotencyKey: p.key, onReplayed: (replayed) => event(`replayed ${replayed}`), onQueued: ({ position }) => event(`queued ${position}`) }),
@@ -72,7 +78,7 @@ async function once(p, engine, turn) {
       for (;;) {
         const now = size >= p.size * p.part
         if (p.act === "stop" && now) return void (await reader.cancel())
-        if (p.act === "abort" && p.ms === undefined && now) abort.abort(own.reason)
+        if (p.act === "abort" && p.ms === undefined && now) stop()
         const { done, value } = await reader.read()
         if (done) return { size }
         if (value.some((byte, i) => byte !== all[size + i])) other = true
@@ -86,7 +92,7 @@ async function once(p, engine, turn) {
       return calls.upload(new ReadableStream({
         async pull(controller) {
           if (lag) await wait(lag)
-          if (p.act === "abort" && p.ms === undefined && at === p.at) abort.abort(own.reason)
+          if (p.act === "abort" && p.ms === undefined && at === p.at) stop()
           if (at === p.words) controller.enqueue("words")
           else if (at < chunks) controller.enqueue(fill(size * at++, size))
           else if (end === "stall") await new Promise(() => {})
@@ -105,7 +111,6 @@ async function once(p, engine, turn) {
     },
   }
   let ended
-  const begun = performance.now()
   const call = run[p.kind]().then((value) => `ok ${JSON.stringify(value)}`, (error) => told(error, own))
   ended = await Promise.race([call, wait(20_000).then(() => "HANGS")])
   const took = performance.now() - begun
@@ -119,8 +124,8 @@ async function once(p, engine, turn) {
     await wait(25)
     now = await state().catch(state)
   }
-  const { asked, left, line, cancelled, tickets, put, deleted, exited, fetched } = now
-  return { ended, events, late, gaveUp, whole, other, took, unhandled, tickets, undoing, deleted, exited, fetched, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
+  const { asked, left, line, cancelled, tickets, put, deleted, exited, fetched, undoneAt } = now
+  return { ended, events, late, gaveUp, whole, other, took, unhandled, tickets, undoing, undoneAt, abortedAt, deleted, exited, fetched, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
 }
 
 /** what has to be the same; how far a call came when time ended it is not */
@@ -171,6 +176,7 @@ function wrong(p, one, { events, sent, result }) {
   if (one.late > 0) return "a callback after the end"
   if (one.cancelled > 1 || one.tickets > 1) return "given up more than once"
   if (one.undoing > 0) return "it ended before what it undoes"
+  if (p.kind === "create" && ended === "reason" && one.undoneAt < one.abortedAt - 5) return "an abort that came too late"
   // what onReplayed and onQueued give is the caller's own, and nobody handles it
   const acted = one.events.length > p.at
   const own = p.kind !== "create" ? 0 : p.gives === "rejection" ? one.events.length - (p.act === "throw" && acted ? 1 : 0) : p.act === "reject" && acted ? 1 : 0

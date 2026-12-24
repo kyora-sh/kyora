@@ -304,18 +304,32 @@ const cases = {
       setTimeout(() => abort.abort("enough"), 1900)
       return call(abort.signal)
     }
+    /** aborts once the server was asked to undo the call, which it takes its time for */
+    const tooLate = async (name, options) => {
+      const way = `${name}-${process.pid}`
+      const abort = new AbortController()
+      const deletes = async () => (await (await fetch(`${base}/asked`)).json()).filter((one) => one === `DELETE ${way}/v1/queue/q1`).length
+      const before = await deletes()
+      const watch = async () => ((await deletes()) > before ? abort.abort("enough") : wait(10).then(watch))
+      watch()
+      return client(made, way).create({}, { ...options, signal: abort.signal }).catch((error) => Promise.reject((error?.problem ?? error)?.code ?? error))
+    }
     const calls = {
       sandbox: [300, () => client(made).create({}, { onReplayed: throws })],
       queued: [300, () => client(made, "/line").create({}, { onQueued: throws })],
       line: [2300, () => client(made, "/queue").create({}, { timeoutMs: 2000 })],
       left: [2200, () => aborted((signal) => client(made, "/queue-left").create({}, { signal, timeoutMs: 2000 }))],
       command: [2200, () => aborted((signal) => client(made, "/stall").exec({ cmd: ["x"] }, { signal, timeoutMs: 2000 }))],
+      busy: [2200, () => aborted((signal) => client(made, "/stall-busy").exec({ cmd: ["x"] }, { signal }))],
+      attached: [300, () => client(made, "/stall-attached").attach("e1", { signal: AbortSignal.abort("enough") })],
+      late: [3500, () => tooLate("/queue-slow", { timeoutMs: 2000 }), "timeout"],
+      refused: [1500, () => tooLate("/queue-lost-slow"), "not_found"],
     }
-    const seen = await Promise.all(Object.entries(calls).map(async ([name, [least, call]]) => {
+    const seen = await Promise.all(Object.entries(calls).map(async ([name, [least, call, end = "enough"]]) => {
       const begun = performance.now()
       const error = await call().catch((error) => error)
       const took = performance.now() - begun
-      return error !== (name === "line" ? error : "enough") || took < least - 20 || took > least + 2000 ? `${name}: ${error} after ${took} ms` : ""
+      return (name !== "line" && error !== end) || took < least - 20 || took > least + 2000 ? `${name}: ${error} after ${took} ms` : ""
     }))
     console.log(seen.filter(Boolean).join("\n") || "done")
     process.exit(0)

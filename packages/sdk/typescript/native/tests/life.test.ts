@@ -65,8 +65,10 @@ describe.each(runtimes)("%s", (runtime) => {
   test.each(["native", "pure"])("a call that fails has undone what it began, with the %s engine", async (engine) => {
     const before = server.undone.length
     expect(await program(runtime, "undoing", 20_000, engine)).toEqual(fine)
-    const left = ["DELETE /line/v1/queue/q1", "DELETE /queue-left/v1/queue/q1", "DELETE /queue/v1/queue/q1", "DELETE /v1/sandboxes/sb", "POST /stall/v1/sandboxes/sb/execs/e1/cancel"]
-    expect(server.undone.slice(before).sort()).toEqual(left)
+    const tickets = ["line", "queue", "queue-left", "queue-lost-slow", "queue-slow"].map((way) => `DELETE /${way}/v1/queue/q1`)
+    const commands = ["stall", "stall-attached", "stall-busy"].map((way) => `POST /${way}/v1/sandboxes/sb/execs/e1/cancel`)
+    const undone = server.undone.slice(before).map((one) => one.replace(/-\d+\//, "/"))
+    expect(undone.sort()).toEqual([...tickets, "DELETE /v1/sandboxes/sb", ...commands].sort())
   }, 30_000)
 
   test.each(["native", "pure"])("nothing is sent after an abort out of the body, with the %s engine", async (engine) => {
