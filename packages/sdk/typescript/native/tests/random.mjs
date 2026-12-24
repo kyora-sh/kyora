@@ -205,7 +205,8 @@ const rows = {
     if (p.kind === "open") return (one.ended === "ok undefined" || one.ended === "reason") && pure.every(({ ended }) => /"code":"(network_error|timeout)"/.test(ended))
     if (p.kind !== "exec") return false
     const own = one.events.length > p.at && one.ended === { throw: "thrown", reject: "thrown", abort: "reason" }[p.act]
-    const how = ({ ended }) => ended.replace(offsets, "")
+    // without the id it runs the command again, where the addon attaches to it
+    const how = ({ ended }) => ended.replace(offsets, "").replace('"attachExec"', '"execCommand"')
     const named = ({ ended }) => ended.includes(id)
     const sound = own || one.ended.startsWith("ok") || pure.some((other) => how(other) === how(one) || how(other) === how(one).replace(id, ""))
     return sound && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked || (named(one) && !named(other)) || (one.ended.startsWith("ok") && !other.ended.startsWith("ok")))
