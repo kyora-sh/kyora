@@ -38,6 +38,12 @@ def too_late(operation: str) -> Failed:
     return Failed({"code": "timeout", "class": "transient", "status": 0, "retryable": True, "message": message}, None)
 
 
+def in_use() -> Failed:
+    """what the native module says to a second reader"""
+    fields = {"code": "internal", "class": "invalid", "status": 0, "retryable": False, "reason": {"kind": "internal"}}
+    return Failed({**fields, "message": "the stream is being read already"}, None)
+
+
 class Inflate:
     """Undoes deflate, with or without zlib's frame, or gzip with all of its members. Data that ends too early
     is an error, never a short file. What follows its end is left out, as httpx does."""
@@ -198,19 +204,16 @@ class Pieces:
         self._held = memoryview(b"")
 
     async def read(self) -> bytes | None:
-        piece = await self._piece()
-        return None if piece is None else self._in_time(piece)
-
-    def _in_time(self, piece: bytes) -> bytes:
-        if time.time() >= self._until:
+        piece = await self._next()
+        if piece is not None and time.time() >= self._until:
             self.close()
             raise too_late(self._operation)
         return piece
 
-    async def _piece(self) -> bytes | None:
+    async def _next(self) -> bytes | None:
         if self._held:
             await asyncio.sleep(0)
-        else:
+        if not self._held:
             chunk = await self._stream.read()
             if chunk is None:
                 return None
@@ -219,9 +222,11 @@ class Pieces:
         return piece
 
     def close(self) -> None:
+        self._held = memoryview(b"")
         self._stream.close()
 
     async def aclose(self, until: float = INF) -> None:
+        self._held = memoryview(b"")
         await self._stream.aclose(until)
 
 
@@ -233,9 +238,9 @@ class Decoded(Pieces):
         self._chain = Chain(headers)
         self._ended = False
 
-    async def read(self) -> bytes | None:
+    async def _next(self) -> bytes | None:
         while not self._ended:
-            data = await self._piece()
+            data = await super()._next()
             self._ended = data is None
             try:
                 piece = self._chain.flush() if data is None else self._chain.decode(data)
@@ -244,5 +249,5 @@ class Decoded(Pieces):
                 self.close()
                 raise broke_off(error) from None
             if piece:
-                return self._in_time(piece)
+                return piece
         return None
