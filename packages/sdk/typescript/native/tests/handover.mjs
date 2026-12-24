@@ -51,8 +51,8 @@ if (process.env.BASE) {
   const { Kyora } = await import(`./${engine}.mjs`)
   const kyora = new Kyora({ baseUrl: `${process.env.BASE}/${way}`, token: "a-token-for-tests", retry: { maxAttempts: 3, baseDelayMs: 2, maxDelayMs: 5 } })
   const events = []
-  // the addon is loaded by then, which takes its time when many programs start at once
-  await new Kyora({ baseUrl: "http://127.0.0.1:9", token: "a-token-for-tests", retry: false }).health().catch(() => {})
+  // the addon is loaded by then and has read its certificates, which takes its time when many programs start at once
+  await new Kyora({ baseUrl: "https://127.0.0.1:9", token: "a-token-for-tests", retry: false }).health().catch(() => {})
   const begun = performance.now()
   const ended = await handovers[name].run(kyora, events).then((value) => ["ok", value], (error) => ["failed", error?.message ?? error, error?.code, error?.operation])
   const took = performance.now() - begun
