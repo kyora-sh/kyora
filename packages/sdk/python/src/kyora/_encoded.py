@@ -65,7 +65,7 @@ class Inflate:
         return b"".join(read)
 
     def flush(self) -> bytes:
-        if self._begun and not self._zlib.eof:
+        if self._rest or (self._begun and not self._zlib.eof):
             raise httpx.DecodingError("unexpected end of the compressed data")
         return b""
 
@@ -179,9 +179,9 @@ async def decoded_whole(headers: Pairs, body: bytes, until: float) -> bytes:
         for start in range(0, len(body), PIECE):
             # a large one leaves the loop's other tasks their turns
             await asyncio.sleep(0)
+            read.append(chain.decode(body[start : start + PIECE]))
             if time.time() >= until:
                 raise TimeoutError
-            read.append(chain.decode(body[start : start + PIECE]))
         return b"".join([*read, chain.flush()])
     except httpx.DecodingError as error:
         raise broke_off(error) from None
@@ -198,9 +198,17 @@ class Pieces:
         self._held = memoryview(b"")
 
     async def read(self) -> bytes | None:
+        piece = await self._piece()
+        return None if piece is None else self._in_time(piece)
+
+    def _in_time(self, piece: bytes) -> bytes:
+        if time.time() >= self._until:
+            self.close()
+            raise too_late(self._operation)
+        return piece
+
+    async def _piece(self) -> bytes | None:
         if self._held:
-            if time.time() >= self._until:
-                raise too_late(self._operation)
             await asyncio.sleep(0)
         else:
             chunk = await self._stream.read()
@@ -227,7 +235,7 @@ class Decoded(Pieces):
 
     async def read(self) -> bytes | None:
         while not self._ended:
-            data = await super().read()
+            data = await self._piece()
             self._ended = data is None
             try:
                 piece = self._chain.flush() if data is None else self._chain.decode(data)
@@ -236,5 +244,5 @@ class Decoded(Pieces):
                 self.close()
                 raise broke_off(error) from None
             if piece:
-                return piece
+                return self._in_time(piece)
         return None

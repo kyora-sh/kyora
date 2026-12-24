@@ -13,7 +13,7 @@ import pytest
 from fakes import sandbox
 
 from kyora import AsyncKyora, Kyora, KyoraError
-from kyora._encoded import PIECE, Chain, Decoded, decoded_whole
+from kyora._encoded import PIECE, Chain, Decoded, Pieces, decoded_whole
 from kyora._engine import Failed
 from kyora._http import INF
 
@@ -190,14 +190,35 @@ def test_members_are_found_however_the_pieces_fall(size):
     assert b"".join([*read, chain.flush()]) == b"abc"
 
 
+@pytest.mark.parametrize("size", range(1, 21))
+def test_a_member_that_was_cut_anywhere_is_an_error(size):
+    stored = gzip.compress(b"a") + gzip.compress(b"b")[:size]
+    for step in (1, len(stored)):
+        chain = Chain(GZIPPED)
+        assert b"".join(chain.decode(stored[at : at + step]) for at in range(0, len(stored), step)) in (b"a", b"ab")
+        with pytest.raises(httpx.DecodingError):
+            chain.flush()
+
+
+@pytest.mark.parametrize("way", ["object", "stream"])
+async def test_one_byte_of_a_second_member_is_not_passed_over(client, way):
+    kyora, _ = client(lambda r, i: answer("gzip", gzip.compress(DATA) + b"\x1f"))
+    with pytest.raises(KyoraError, match="the answer broke off"):
+        await read(kyora, way)
+
+
 class InOneChunk:
     """a stream that gives all it has at once"""
 
     def __init__(self, data):
         self.chunks = [data, None]
+        self.closed = False
 
     async def read(self):
         return self.chunks.pop(0)
+
+    def close(self):
+        self.closed = True
 
 
 @pytest.mark.parametrize("way", ["object", "stream"])
@@ -240,14 +261,38 @@ async def test_a_decoder_never_gets_a_large_chunk_at_once(client, monkeypatch, w
     assert max(sizes) <= PIECE
 
 
-async def test_a_held_piece_stays_back_after_the_deadline(monkeypatch):
-    until = time.time() + 60
-    stream = Decoded(InOneChunk(bytes(2 * PIECE)), [(b"content-encoding", b"identity")], "getObject", until)
-    assert await stream.read() == bytes(PIECE)
-    monkeypatch.setattr("kyora._encoded.time", SimpleNamespace(time=lambda: until))
-    with pytest.raises(Failed) as caught:
-        await stream.read()
-    assert caught.value.data["code"] == "timeout"
+@pytest.mark.parametrize("way", ["object", "decoded", "as it is"])
+@pytest.mark.parametrize("passes", ["while it is decoded", "in another task's turn"])
+async def test_nothing_is_handed_out_after_the_deadline(monkeypatch, way, passes):
+    now = 0
+
+    class Late(StandIn):
+        def decode(self, data):
+            nonlocal now
+            now += passes == "while it is decoded" and way != "as it is"
+            return super().decode(data)
+
+    async def other():
+        nonlocal now
+        now = 2
+
+    monkeypatch.setitem(httpx._decoders.SUPPORTED_DECODERS, "br", Late)
+    monkeypatch.setattr("kyora._encoded.time", SimpleNamespace(time=lambda: now))
+    headers = [(b"content-encoding", b"br")]
+    if way == "object":
+        turn = asyncio.ensure_future(other()) if passes == "in another task's turn" else None
+        with pytest.raises(TimeoutError):
+            await decoded_whole(headers, bytes(2 * PIECE), 2)
+    else:
+        source = InOneChunk(bytes(3 * PIECE))
+        stream = Decoded(source, headers, "getObject", 2) if way == "decoded" else Pieces(source, "getObject", 2)
+        assert await stream.read()
+        turn = asyncio.ensure_future(other()) if passes == "in another task's turn" or way == "as it is" else None
+        with pytest.raises(Failed) as caught:
+            await stream.read()
+        assert caught.value.data["code"] == "timeout"
+        assert source.closed
+    assert turn is None or turn.done()
 
 
 @pytest.mark.parametrize("way", ["stream", "call"])
