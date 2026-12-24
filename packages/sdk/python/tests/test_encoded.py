@@ -99,6 +99,11 @@ JOINED = {
     "zeros around members": ("gzip", gzip.compress(DATA[:9]) + bytes(20_000) + gzip.compress(DATA[9:]) + bytes(512)),
     "rubbish after gzip": ("gzip", gzip.compress(DATA) + b"\x1frubbish" * 1000),
 }
+UNFIT = {
+    "no gzip": ("gzip", b"no such data"),
+    "deflate as gzip": ("gzip", bare(DATA)),
+    "no deflate": ("deflate", b"no such data"),
+}
 CUT = {name: READABLE[name] for name in ("gzip", "capitals", "deflate", "bare deflate", "several")}
 CUT["two members"] = JOINED["two members"]
 
@@ -160,11 +165,9 @@ async def test_one_that_was_stored_cut_is_never_a_short_file(client, name, way):
 
 
 @pytest.mark.parametrize("way", ["object", "stream"])
-@pytest.mark.parametrize(
-    ("encoding", "stored"), [("gzip", b"no such data"), ("gzip", bare(DATA)), ("deflate", b"no such data")]
-)
-async def test_data_that_does_not_fit_its_encoding_is_an_error(client, encoding, stored, way):
-    kyora, _ = client(lambda r, i: answer(encoding, stored))
+@pytest.mark.parametrize("name", UNFIT)
+async def test_data_that_does_not_fit_its_encoding_is_an_error(client, name, way):
+    kyora, _ = client(lambda r, i: answer(*UNFIT[name]))
     with pytest.raises(KyoraError, match="the answer broke off") as caught:
         await read(kyora, way)
     assert caught.value.code == "network_error"
