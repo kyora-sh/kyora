@@ -10,7 +10,7 @@ export function plan(seed) {
   const below = (n) => Math.floor(next() * n)
   const pick = (...all) => all[below(all.length)]
   const many = (n, make) => Array.from({ length: n }, make)
-  const kind = pick("request", "create", "exec", "open", "upload")
+  const kind = pick("request", "create", "exec", "open", "upload", "object")
   const trouble = () => {
     if (next() < 0.5) return {}
     return pick({ refuse: true }, { cut: below(60) }, { cut: below(60) }, { stall: below(60) }, { status: 500 }, { status: 503, after: "0" }, { status: 429, after: "0" }, { status: 404 }, { status: 409 }, { wait: below(20) }, { status: 502 })
@@ -45,6 +45,14 @@ export function plan(seed) {
     words: next() < 0.05 ? below(4) : undefined,
     /** four tries fit into the long one */
     windowMs: next() < 0.15 ? 60 : 6000,
+    dest: pick(undefined, undefined, "a b", null, ""),
+    /** how an object is stored */
+    stored: kind === "object" ? pick(undefined, "gzip", "two", "br") : undefined,
+    /** an object is read as a stream */
+    streamed: kind === "open" || (kind === "object" && next() < 0.5),
+    /** the client's own limit, and how long a download waits before each piece */
+    clientMs: undefined,
+    pace: 0,
   }
   // the caller's own code aborts: in a callback that goes on after the deadline, or while the body is made into JSON
   const own = next()
@@ -59,6 +67,8 @@ export function plan(seed) {
     const fails = Object.assign(many(1 + below(4), () => ({})), { [1 + below(3)]: { status: pick(403, 409) } })
     return { ...made, act: pick("abort", "abort", "none"), ms: below(150), troubles: pick(troubles, fails, fails), source: { ...source, chunks: 2 + below(4), size: 70_000, end: pick("close", "error") }, timeoutMs: 10_000, early: false, undo: pick(40, 80) }
   }
+  // the client's own limit is not for a download, which goes on for longer
+  if ((kind === "open" || kind === "object") && own < 0.3) return { ...made, act: act === "deadline" ? "none" : act, troubles: troubles.map((one) => (one.stall === undefined ? one : {})), timeoutMs: 10_000, clientMs: 20 + below(60), pace: 25 }
   if ((kind === "exec" || kind === "create") && own > 0.95) return { ...made, act: "body", ms: undefined }
   return made
 }

@@ -10,6 +10,8 @@ export function calls({ Kyora }, baseUrl, config = {}) {
     open: (options) => kyora.files.downloadTar("sb", ["a"], options),
     upload: (archive, options) => kyora.files.uploadTar("sb", archive, options),
     put: (data, options) => kyora.storage.objects.put("b", "k", data, options),
+    get: (options) => kyora.storage.objects.get("b", "k", options),
+    getStream: (options) => kyora.storage.objects.getStream("b", "k", options),
     head: (options) => kyora.storage.objects.head("b", "k", options),
   }
 }
