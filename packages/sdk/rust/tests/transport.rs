@@ -620,9 +620,14 @@ async fn a_command_that_is_named_as_its_call_is_cancelled_is_cancelled_too() {
     let mut run = Box::pin(exec.run("s", ExecRequest::default(), options));
     let answer = "{\"type\":\"started\",\"id\":\"e\",\"resumable\":true}\n";
     stop_as_the_answer_ends(&server, &mut run, (200, answer), Some(&cancel)).await;
-    let (ran, target) = tokio::join!(run, server.reply(200, json!({"cancelled":true})));
+    // a server that is too busy for it is asked again
+    let stops = async {
+        let busy = server.reply(429, json!({"error":"busy"})).await;
+        [busy, server.reply(200, json!({"cancelled":true})).await]
+    };
+    let (ran, targets) = tokio::join!(run, stops);
     assert_eq!(ran.unwrap_err().code, code);
-    assert_eq!(target, "POST /v1/sandboxes/s/execs/e/cancel");
+    assert_eq!(targets, ["POST /v1/sandboxes/s/execs/e/cancel"; 2]);
 }
 
 #[tokio::test]
