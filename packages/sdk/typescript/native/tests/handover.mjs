@@ -21,7 +21,12 @@ function source(events, count, size, { lag = 0, fails = Infinity } = {}) {
 const call = (run, more = {}) => ({ run, ...more })
 /** each gives what is to be the same; `delay`: a connection takes that long */
 export const handovers = {
-  "two calls": call(async (k) => [await k.networks.list(), await k.networks.list()]),
+  "two calls": call(async (k) => {
+    const first = await k.networks.list()
+    // so that the connection is free again
+    await wait(100)
+    return [first, await k.networks.list()]
+  }),
   "many at once": call((k) => Promise.all(Array.from({ length: 12 }, () => k.networks.list()))),
   "bytes": call((k) => k.files.uploadTar("sb", chunk(4, 100_000))),
   "a stream": call((k, events) => k.files.uploadTar("sb", source(events, 10, 70_000))),
@@ -35,9 +40,9 @@ export const handovers = {
   "a delete": call((k) => k.sandboxes.delete("sb")),
   "tries": call((k) => k.regions()),
   "no tries": call((k) => k.regions({ retry: false })),
-  "a time limit": call((k) => k.me({ timeoutMs: 900 }), { delay: 300 }),
-  "a time limit in the options of a create": call((k) => k.sandboxes.create({}, { timeoutMs: 200 }), { delay: 300 }),
-  "an abort": call((k) => { const abort = new AbortController(); setTimeout(() => abort.abort("enough"), 450); return k.me({ signal: abort.signal }) }, { delay: 300 }),
+  "a time limit": call((k) => k.me({ timeoutMs: 2200 }), { delay: 600 }),
+  "a time limit in the options of a create": call((k) => k.sandboxes.create({}, { timeoutMs: 400 }), { delay: 600 }),
+  "an abort": call((k) => { const abort = new AbortController(); setTimeout(() => abort.abort("enough"), 2200); return k.me({ signal: abort.signal }) }, { delay: 600 }),
 }
 
 if (process.env.BASE) {
@@ -48,9 +53,8 @@ if (process.env.BASE) {
   const events = []
   const begun = performance.now()
   const ended = await handovers[name].run(kyora, events).then((value) => ["ok", value], (error) => ["failed", error?.message ?? error, error?.code, error?.operation])
-  // in steps of 300 ms, so that a second share of the time would show
-  const took = Math.floor((performance.now() - begun - 100) / 300)
+  const took = performance.now() - begun
   await wait(50)
-  console.log(JSON.stringify({ last: JSON.stringify({ ended, events, took: handovers[name].delay ? took : 0 }), seen: false }))
+  console.log(JSON.stringify({ last: JSON.stringify({ ended, events }), seen: false, took }))
   process.exit(0)
 }

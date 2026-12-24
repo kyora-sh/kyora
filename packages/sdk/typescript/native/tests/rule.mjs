@@ -18,6 +18,7 @@ const counted = (object, name) => {
   }
   object[name].prototype = real.prototype
 }
+const lookup = (_, options, done) => (seen++, done(null, options.all ? [{ address: "127.0.0.1", family: 4 }] : "127.0.0.1", 4))
 const subscribed = (name) => () => on("diagnostics_channel").subscribe(name, () => seen++)
 const mocked = (version) => async () => {
   const { MockAgent, setGlobalDispatcher } = await library(version)
@@ -79,7 +80,13 @@ export const rows = {
   "undici 6 ProxyAgent": [dispatching("undici6", ({ ProxyAgent }) => new ProxyAgent(process.env.PROXY)), { on: /node/, libraries: true }],
   "undici 7 ProxyAgent": [dispatching("undici7", ({ ProxyAgent }) => new ProxyAgent(process.env.PROXY)), { on: /node/, libraries: true }],
   "undici 8 ProxyAgent": [dispatching("undici8", ({ ProxyAgent }) => new ProxyAgent(process.env.PROXY)), { on: /node(22|24|26)|node$/, libraries: true }],
-  "undici 7 Agent with settings": [dispatching("undici7", ({ Agent }) => new Agent({ connect: { lookup: (_, options, done) => (seen++, done(null, options.all ? [{ address: "127.0.0.1", family: 4 }] : "127.0.0.1", 4)) } })), { on: /node/, libraries: true, host: true }],
+  "undici 7 Agent with settings": [dispatching("undici7", ({ Agent }) => new Agent({ connect: { lookup } })), { on: /node/, libraries: true, host: true }],
+  "the built-in agent with settings": [async () => {
+    await used().catch(() => {})
+    const [one, two] = [1, 2].map((version) => Symbol.for(`undici.globalDispatcher.${version}`))
+    const symbol = globalThis[two] ? two : one
+    globalThis[symbol] = new globalThis[symbol].constructor({ connect: { lookup } })
+  }, { on: /node/, host: true }],
   "undici 7 interceptors": [dispatching("undici7", ({ Agent }) => new Agent().compose((dispatch) => (options, handler) => (seen++, dispatch(options, handler)))), { on: /node/, libraries: true }],
   "a patched dispatcher": [async () => { await used(); for (const version of [1, 2]) { const one = globalThis[Symbol.for(`undici.globalDispatcher.${version}`)]; if (one) counted(one, "dispatch") } }, { on: /node/ }],
   "a patched dispatcher class": [async () => {
@@ -118,6 +125,7 @@ export const rows = {
   "NODE_TLS_REJECT_UNAUTHORIZED on Deno": [null, { on: /deno/, secure: true, env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" }, tries: 1 }],
   "NODE_TLS_REJECT_UNAUTHORIZED set in the program": [() => { process.env.NODE_NO_WARNINGS = "1"; process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0" }, { on: /node/, secure: true, orders: ["before", "new"] }],
   "--use-openssl-ca": [null, { on: /node/, secure: true, flags: ["--use-openssl-ca"], env: { SSL_CERT_FILE: "CA" } }],
+  "a flag in NODE_OPTIONS": [null, { on: /node/, secure: true, env: { NODE_OPTIONS: "--use-openssl-ca", SSL_CERT_FILE: "CA" } }],
   "--use-system-ca": [null, { on: /node(22|24|26)|node$/, flags: ["--use-system-ca"] }],
   "NODE_USE_SYSTEM_CA": [null, { on: /node(24|26)|node$/, env: { NODE_USE_SYSTEM_CA: "1" } }],
   "--tls-min-v1.3": [null, { on: /node/, flags: ["--tls-min-v1.3"] }],
@@ -125,6 +133,7 @@ export const rows = {
   "a patched createSecureContext": [() => { const { createSecureContext } = on("tls"); on("tls").createSecureContext = (options) => { const made = createSecureContext(options); seen++; made.context.addCACert(own()); return made } }, { on: /node/, secure: true, orders: ["before", "new"] }],
   "syswide-cas": [async () => (await library("syswide-cas")).addCAs(process.env.CA), { on: /node/, libraries: true, secure: true, orders: ["before", "new"] }],
   "a patched tls.connect": [() => { const { connect } = on("tls"); on("tls").connect = (options, ...rest) => (seen++, connect({ ...options, ca: own() }, ...rest)) }, { on: /node/, secure: true, orders: ["before", "new"] }],
+  "a patched checkServerIdentity": [() => counted(on("tls"), "checkServerIdentity"), { on: /node/, secure: true, orders: ["before", "new"] }],
   "tls.DEFAULT_MIN_VERSION": [() => void (on("tls").DEFAULT_MIN_VERSION = "TLSv1.3"), { on: /node/, secure: true, orders: ["before", "new"] }],
   "--cert": [null, { on: /deno/, secure: true, flags: ["--cert", "CA"], tries: 1 }],
   "--unsafely-ignore-certificate-errors": [null, { on: /deno/, secure: true, flags: ["--unsafely-ignore-certificate-errors"], tries: 1 }],

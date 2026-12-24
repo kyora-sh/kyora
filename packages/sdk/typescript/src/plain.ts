@@ -120,6 +120,7 @@ function trusted(): boolean {
   const now = tls.getCACertificates("default")
   if (now === certificates) return true
   const own = tls.getCACertificates("bundled")
+  if (tls.getCACertificates("extra").length > 0) return false
   if (now.length !== own.length || !now.every((one: string, at: number) => one === own[at])) return false
   certificates = now
   return true

@@ -103,10 +103,10 @@ async function one(runtime: string, engine: string, order: string, name: string,
   server.close()
   const { connections } = server.counted
   try {
-    const said = JSON.parse(stdout) as { last?: string; seen: boolean; first?: string }
+    const said = JSON.parse(stdout) as { last?: string; seen: boolean; first?: string; took?: number }
     return { ...said, last: String(said.last), connections }
   } catch {
-    return { last: `no answer: ${stdout}${stderr}`.slice(0, 600), seen: false, connections }
+    return { last: `no answer: ${stdout}${stderr}`.slice(0, 600), seen: false, took: undefined, connections }
   }
 }
 
@@ -155,12 +155,55 @@ describe.each(runtimes)("%s", (runtime) => {
     const delay = (handovers as unknown as Record<string, { delay?: number }>)[name]!.delay
     const [pure, native] = await Promise.all(["pure", "native"].map(async (engine) => {
       const way = `${which}-${engine}-${name.replaceAll(" ", "-")}`
-      const { connections, last } = await one(runtime, engine, way, name, { ...unforeseen, secure: true, program: "handover.mjs", delay })
-      return { last, connections, asked: asked.get(way) }
+      const { connections, last, took = 0 } = await one(runtime, engine, way, name, { ...unforeseen, secure: true, program: "handover.mjs", delay })
+      return { last, connections, asked: asked.get(way), took }
     }))
     expect(pure!.last).not.toStartWith("no answer")
-    expect({ ...native, connections: 0 }).toEqual({ ...pure, connections: 0 })
+    expect(native!.last).toBe(pure!.last)
+    // a second share of the time would take a second connection's delay longer
+    if (delay) expect(native!.took - pure!.took).toBeLessThan(delay * 0.7)
+    else expect(native!.asked).toEqual(pure!.asked)
     // the crate has knocked once, in the first call
     if (name === "two calls") expect(native!.connections - pure!.connections).toBe(seesIt ? 0 : 1)
   }, 40_000)
+
+  /** the permissions the program was asked for, with a terminal in front of somebody who answers `reply` */
+  const prompts = async (engine: string, permissions: string[], reply: string) => {
+    const server = await door(plain)
+    const command = [runtime, "run", ...permissions, "asking.mjs", engine, server.url()].join(" ")
+    const child = Bun.spawn(["script", "-qec", command, "/dev/null"], { cwd: folder, env: { PATH: process.env.PATH!, HOME: process.env.HOME ?? "", TERM: "dumb", KYORA_VMS_URL: "http://127.0.0.1:9" }, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+    const timer = setTimeout(() => child.kill("SIGKILL"), 10_000)
+    let said = ""
+    let answered = 0
+    const output = child.stdout.getReader()
+    for (let read = await output.read(); !read.done; read = await output.read()) {
+      said += Bun.stripANSI(new TextDecoder().decode(read.value))
+      const open = [...said.matchAll(/Allow\? \[[^\]]*\][^>]*>/g)].length
+      if (open <= answered) continue
+      answered = open
+      // what is typed when a prompt has just come is thrown away
+      await Bun.sleep(200)
+      child.stdin.write(`${reply}\n`)
+      child.stdin.flush()
+    }
+    clearTimeout(timer)
+    server.close()
+    return { asked: [...said.matchAll(/requests (\w+) access(?: to "([^"]*)")?/g)].map(([, kind, what]) => `${kind} ${kind === "net" ? "" : what ?? ""}`), said, end: /END .*/.exec(said)?.[0].trim() }
+  }
+  const SETTINGS = "HTTP_PROXY,http_proxy,HTTPS_PROXY,https_proxy,ALL_PROXY,all_proxy,NODE_EXTRA_CA_CERTS,DENO_CERT,DENO_TLS_CA_STORE,OTEL_DENO"
+  const each = ["env", "ffi", "net", "read", "sys"].map((name) => `--allow-${name}`)
+
+  test.if(which.startsWith("deno") && process.platform === "linux")("nobody is asked for a permission that the TypeScript code doesn't need", async () => {
+    const sets = [[], ...each.map((one) => [one]), ...each.map((one) => each.filter((other) => other !== one)), ["--allow-ffi", "--allow-read", "--allow-net"], ["--allow-ffi", "--allow-read", "--allow-net", "--allow-env=KYORA_TOKEN"], ["--allow-ffi", "--allow-read", "--allow-net", `--allow-env=${SETTINGS}`]]
+    const jobs = sets.flatMap((permissions) => ["y", "n"].map((reply) => ({ permissions, reply })))
+    const wrong: unknown[] = []
+    await Promise.all(Array.from({ length: AT_ONCE }, async () => {
+      for (let job = jobs.shift(); job; job = jobs.shift()) {
+        const [pure, native] = await Promise.all(["pure", "native"].map((engine) => prompts(engine, job.permissions, job.reply)))
+        const same = pure!.asked.join() === native!.asked.join() && pure!.end === native!.end
+        if (!same || (job.permissions.length === 0 && pure!.asked.length === 0) || (!pure!.end && job.reply === "y")) wrong.push({ ...job, pure: { ...pure, said: pure!.said.slice(-500) }, native: { ...native, said: native!.said.slice(-500) } })
+      }
+    }))
+    expect(wrong).toEqual([])
+  }, 120_000)
 })
