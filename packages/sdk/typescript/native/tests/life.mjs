@@ -348,6 +348,18 @@ const cases = {
     console.log(seen.filter(Boolean).join("\n") || "done")
     process.exit(0)
   },
+  /** the server refuses a stream after its first bytes: nobody waits for the next ones */
+  async early() {
+    const { Engine } = await import("./engine.mjs")
+    const addon = process.getBuiltinModule("node:module").createRequire(import.meta.url)(`@kyora-sh/sdk-${process.platform}-${process.arch}`)
+    const engine = new Engine(addon, { baseUrl: `${base}/early`, token: "a-token-for-tests", userAgent: "tests", timeoutMs: 20_000, builtInRoots: true })
+    let given = 0
+    let cancelled = 0
+    const source = new ReadableStream({ pull: (controller) => (given++ ? never : controller.enqueue(new Uint8Array(1000))), cancel: () => void cancelled++ }).getReader()
+    const call = engine.call("request", { operation: "pushFiles", path: { id: "sb" }, query: {} }, { text: true, callbacks: { source } }).catch(({ problem }) => problem?.status)
+    const status = await call
+    if (status !== 413 || cancelled !== 1) throw new Error(`${status}, given up ${cancelled} times`)
+  },
   /** the caller's code goes on after the deadline and aborts then: the command is stopped, or left when they want that */
   async overtime(engine, made) {
     const block = (ms) => {

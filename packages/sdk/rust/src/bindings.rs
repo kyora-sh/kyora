@@ -423,8 +423,9 @@ impl Bindings<'_> {
     pub async fn deleted(self, id: &str, input: Input, options: CallOptions) -> Result<bool> {
         self.0.deleted(id, input, options).await
     }
-    /// Uploads, and hands the last answer out as it came. A cancel comes out at once: the abort of
-    /// an upload in parts goes on without the call. One that comes during the abort changes nothing.
+    /// Uploads, and hands the last answer out as it came. A cancel ends the call at once, and the
+    /// abort of an upload in parts goes on without it. One that comes during the abort leaves the
+    /// error as it is.
     pub async fn upload(
         self,
         to: Destination<'_>,

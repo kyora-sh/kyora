@@ -32,7 +32,14 @@ class Fake {
   settled(call: number) {
     if (this.settles) queueMicrotask(() => this.post([call, 2, undefined, undefined, undefined]))
   }
-  failed() {}
+  /** what the crate heard of the source */
+  heard: string[] = []
+  failed() {
+    this.heard.push("failed")
+  }
+  chunk(_call: number, _ask: number, chunk: Uint8Array | null) {
+    this.heard.push(chunk ? "chunk" : "end")
+  }
 }
 
 let copies = 0
@@ -97,6 +104,50 @@ test.each([
   expect([cancelled, stream.locked]).toEqual([0, false])
   addon.post([1, 4, 1, "{}", undefined])
   expect([reports, addon.holds]).toEqual([0, []])
+})
+
+test.each(["request", "open", "download"])("an abort counts for a call that undoes nothing, also when its answer is there already: %s", async (method) => {
+  const { engine, addon } = await load()
+  const abort = new AbortController()
+  const options = { signal: abort.signal }
+  const call = (method === "open" ? engine.open({}, options, (problem) => problem) : engine.call(method, {}, options)).catch((error: unknown) => error)
+  addon.post([addon.starts[0], 1, '{"code":"not_found","status":404}', undefined, undefined])
+  abort.abort("enough")
+  expect(await call).toBe("enough")
+})
+
+test.each(["the server", "its source"])("an upload whose abort came while it was given up keeps its error, and ends after that: %s", async (whose) => {
+  const { engine, addon } = await load()
+  addon.settles = false
+  const abort = new AbortController()
+  const source = new ReadableStream({ pull: (made) => made.error("broken") }).getReader()
+  const call = engine.call("upload", {}, { signal: abort.signal, callbacks: { source } }).catch((error: unknown) => error)
+  const [id] = addon.starts
+  const broken = whose === "its source"
+  if (broken) addon.post([id, 6, 1, id, undefined])
+  await Bun.sleep(1)
+  abort.abort("too late")
+  addon.post([id, 1, broken ? '{"code":"callback_failed","status":0,"reason":{"kind":"failed"}}' : '{"code":"denied","status":403}', undefined, undefined])
+  expect(await Promise.race([call, Bun.sleep(50).then(() => "waits")])).toBe("waits")
+  addon.post([id, 2, undefined, undefined, undefined])
+  if (broken) expect(await call).toBe("broken")
+  else expect(await call).toMatchObject({ problem: { status: 403 } })
+})
+
+test.each(["the call ends", "the caller aborts", "the crate has enough", "the source ends with the abort"])("data that breaks off is not taken for its end: %s", async (how) => {
+  const { engine, addon } = await load()
+  const abort = new AbortController()
+  const source = new ReadableStream({ start: (made) => abort.signal.addEventListener("abort", () => how.startsWith("the source") && made.close()) }).getReader()
+  const call = engine.call("upload", {}, { signal: abort.signal, callbacks: { source } }).catch(() => {})
+  const [id] = addon.starts
+  addon.post([id, 6, 1, id, undefined])
+  if (how === "the crate has enough") addon.post([id, 3, 1, undefined, undefined])
+  else if (how !== "the call ends") abort.abort("enough")
+  if (how.startsWith("the source")) await Bun.sleep(1)
+  addon.post([id, 1, how === "the call ends" ? '{"code":"denied","status":403}' : '{"code":"cancelled","status":0}', undefined, undefined])
+  await call
+  await Bun.sleep(1)
+  expect(addon.heard).toEqual(["failed"])
 })
 
 test.each([[true, 1], [false, 2]])("a command is cancelled once, whoever does it: the crate has done it %p", async (stopped, starts) => {

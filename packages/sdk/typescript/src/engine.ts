@@ -94,6 +94,8 @@ const NONE: Callbacks = Object.freeze({})
 const PLAIN = new Set(["request", "delete"])
 /** what these have begun is undone when they fail, and that is waited for */
 const UNDONE = new Set(["create", "restore", "exec"])
+/** an abort that comes while they undo it leaves their error as it is */
+const FIRST = new Set(["create", "restore", "upload"])
 const hooks = globalThis.process?.getBuiltinModule?.("node:async_hooks")
 /** Deno can miss a call from another thread (denoland/deno#37377), so what is there is also fetched every so many ms */
 const FETCH_MS = "Deno" in globalThis ? 50 : 0
@@ -149,8 +151,7 @@ class Bridge {
   /** nobody waits for the source any more, and a read that hangs would keep it open */
   private withdraw(running: Running | undefined, ask: number): void {
     if (running?.pull !== ask) return
-    running.pull = undefined
-    running.callbacks.source!.cancel().catch(() => {})
+    release(running)
   }
 
   private answer(id: number, running: Running | undefined, kind: number, ask: number, what: unknown, sizes: unknown): void {
@@ -169,7 +170,7 @@ class Bridge {
       else if (kind === 6) {
         running.pull = ask
         const read = source!.read().then(({ done, value }) => {
-          if (running.pull !== ask) return this.native.failed(id, ask)
+          if (running.pull !== ask || running.signal?.aborted) return this.native.failed(id, ask)
           running.pull = undefined
           if (!done && !ArrayBuffer.isView(value)) throw NO_BYTES
           this.native.chunk(id, ask, done ? null : value)
@@ -177,7 +178,7 @@ class Bridge {
         // an abort before that is what the caller hears of
         return void read.catch((error) => (running.signal?.aborted ? this.native.failed(id, ask) : failed(error)))
       }
-      else if (kind === 7) source!.cancel().catch(() => {})
+      else if (kind === 7) release(running)
       if (!thenable(waiting)) return done()
       const busy = Promise.resolve(waiting).then(done, failed)
       running.busy = busy.then(() => void (running.busy = undefined))
@@ -188,6 +189,12 @@ class Bridge {
 }
 
 const inside = (running: Running | undefined, work: () => void): void => (running?.scope ? running.scope.runInAsyncScope(work) : work())
+
+/** nobody wants the source's data any more. A read that is open ends as if the data did, and the crate must not take it for that */
+function release(running: Running): void {
+  running.pull = undefined
+  running.callbacks.source?.cancel().catch(() => {})
+}
 
 const thenable = (value: unknown): value is PromiseLike<unknown> => typeof (value as PromiseLike<unknown> | null | undefined)?.then === "function"
 
@@ -266,26 +273,29 @@ export class Engine {
     if (running.busy) await running.busy
     // an abort after this comes too late
     const aborted = signal?.aborted
-    callbacks.source?.cancel().catch(() => {})
+    release(running)
+    const failed = output[0] === 1 ? failure(output) : undefined
+    const cut = aborted && failed && !running.raised && (!FIRST.has(method) || cutOff(failed.problem))
     if (last) {
       bridge.running.delete(id)
       bridge.drop()
     } else {
-      const settled = output[0] === 1 && UNDONE.has(method) ? new Promise<void>((settled) => (running.settled = settled)) : undefined
+      // an upload waits for its abort by itself, until the caller's
+      const undone = failed && (UNDONE.has(method) || (method === "upload" && aborted && !cut))
+      const settled = undone ? new Promise<void>((settled) => (running.settled = settled)) : undefined
       bridge.native.settled(id)
       if (settled) await settled
     }
-    if (output[0] !== 1) return [id, output]
-    const failed = failure(output)
+    if (!failed) return [id, output]
     if (running.raised) {
       const { error } = running.raised
       if (error === NO_BYTES) throw new TypeError("a source has to give its bytes as Uint8Array")
       callbacks.raised?.(error, failed.problem)
       throw error
     }
-    if (aborted && (method === "exec" || cutOff(failed.problem))) {
+    if (cut) {
       if (method === "exec") await this.stop(args, failed.problem)
-      throw signal.reason
+      throw signal!.reason
     }
     throw failed
   }

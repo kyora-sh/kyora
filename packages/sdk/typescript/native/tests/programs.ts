@@ -117,6 +117,7 @@ function* watched(steps: Iterable<Step>, over: () => void): Generator<Step> {
 
 /** the first part of the path says how the server behaves, in words with a dash between them */
 const handler = (asked: string[], undone: string[], over: string[], fetched: string[], deletes = new Map<string, number>()): Handler => ({
+  early: ({ url }) => (url.pathname.startsWith("/early/") ? { status: 413, headers: { ...json, connection: "close" }, body: '{"error":"no"}' } : undefined),
   answer(request: Asked): Reply {
     const { method, url } = request
     const { searchParams } = url

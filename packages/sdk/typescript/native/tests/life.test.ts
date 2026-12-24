@@ -31,7 +31,7 @@ describe.each(runtimes)("%s", (runtime) => {
     expect(await program(runtime, name, 30_000, engine)).toEqual(fine)
   }, 40_000)
 
-  test.concurrent.each(["idle", "answered", "aborted", "read", "cancelled", "small", "large", "stalled"])("a program ends: %s", async (name) => {
+  test.concurrent.each(["idle", "answered", "aborted", "read", "cancelled", "small", "large", "stalled", "early"])("a program ends: %s", async (name) => {
     expect(await program(runtime, name, 30_000)).toEqual(fine)
   }, 40_000)
 
