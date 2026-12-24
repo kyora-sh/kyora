@@ -108,7 +108,7 @@ test("the CLI's packages publish platforms first, a version from before the nati
   expect(cliTag("0.9.0")).toBe("cli-v0.9.0")
 })
 
-type Jobs = Record<string, { if?: string; needs?: string | string[]; uses?: string; with?: Record<string, unknown>; steps?: Array<{ id?: string; if?: string; run?: string; with?: Record<string, unknown> }> }>
+type Jobs = Record<string, { if?: string; needs?: string | string[]; outputs?: Record<string, string>; uses?: string; with?: Record<string, unknown>; steps?: Array<{ id?: string; if?: string; run?: string; with?: Record<string, unknown> }> }>
 const workflow = async (name: string) => Bun.YAML.parse(await Bun.file(join(import.meta.dir, "../workflows", name)).text()) as { on: Record<string, unknown> & { workflow_call?: { inputs: Record<string, unknown> } }; jobs: Jobs }
 
 test("the CLI publishes only with KYORA_PUBLISH_CLI, and only from the release pull request's merge", async () => {
@@ -147,14 +147,14 @@ function jobsRun(jobs: Jobs, { outputs, off, failed, cancelledAfter }: Push): st
   return Object.keys(ended).filter((job) => ended[job]!.result !== "skipped")
 }
 
-const due = (names: string[]) => ({ version: { pending: "false" }, "pypi-plan": { commit: "" }, "addons-plan": { build: "false" }, preflight: Object.fromEntries(["npm", "cli", "crates", "go", "pypi", "maven"].map((name) => [name, names.includes(name) ? "1" : "0"])) })
+const due = (names: string[]) => ({ version: { pending: "false", addons: "false" }, "pypi-plan": { commit: "" }, preflight: Object.fromEntries(["npm", "cli", "crates", "go", "pypi", "maven"].map((name) => [name, names.includes(name) ? "1" : "0"])) })
 const everything = due(["npm", "cli", "crates", "go", "pypi", "maven"])
 const withWheels = { ...everything, "pypi-plan": { commit: sha } }
-const withAddons = { ...everything, "addons-plan": { build: "true" } }
+const withAddons = { ...everything, version: { pending: "false", addons: "true" } }
 
 test("each kind of release runs its own jobs, and builds the Python wheels and the addons only when there are some to build", async () => {
   const { jobs } = await workflow("release.yml")
-  const ready = ["version", "pypi-plan", "addons-plan", "preflight"]
+  const ready = ["version", "pypi-plan", "preflight"]
   const sdks = ["crates", "go", "pypi", "maven"]
   const rest = ["npm", "cli-build", "cli", ...sdks]
   const kinds: Array<[string, Push, string[]]> = [
@@ -164,18 +164,17 @@ test("each kind of release runs its own jobs, and builds the Python wheels and t
     ["the CLI alone", { outputs: due(["cli"]) }, [...ready, "cli-build", "cli"]],
     ["the SDKs", { outputs: due(["npm", ...sdks]) }, [...ready, "npm", ...sdks]],
     ["everything", { outputs: everything }, [...ready, "npm", "cli-build", "cli", ...sdks]],
-    ["everything, with wheels", { outputs: withWheels }, ["version", "pypi-plan", "pypi-wheels", "addons-plan", "preflight", ...rest]],
-    ["everything, with addons", { outputs: withAddons }, ["version", "pypi-plan", "addons-plan", "addons", "preflight", ...rest]],
-    ["everything, with both", { outputs: { ...withAddons, "pypi-plan": { commit: sha } } }, ["version", "pypi-plan", "pypi-wheels", "addons-plan", "addons", "preflight", ...rest]],
-    ["an addon fails", { outputs: withAddons, failed: "addons" }, ["version", "pypi-plan", "addons-plan", "addons"]],
-    ["the addons' plan fails", { outputs: { ...everything, "addons-plan": {} }, failed: "addons-plan" }, [...ready, ...rest]],
-    ["cancelled during the addons", { outputs: withAddons, cancelledAfter: "addons" }, ["version", "pypi-plan", "addons-plan", "addons"]],
+    ["everything, with wheels", { outputs: withWheels }, ["version", "pypi-plan", "pypi-wheels", "preflight", ...rest]],
+    ["everything, with addons", { outputs: withAddons }, ["version", "pypi-plan", "addons", "preflight", ...rest]],
+    ["everything, with both", { outputs: { ...withAddons, "pypi-plan": { commit: sha } } }, ["version", "pypi-plan", "pypi-wheels", "addons", "preflight", ...rest]],
+    ["an addon fails", { outputs: withAddons, failed: "addons" }, ["version", "pypi-plan", "addons"]],
+    ["cancelled during the addons", { outputs: withAddons, cancelledAfter: "addons" }, ["version", "pypi-plan", "addons"]],
     ["the rest after npm is out", { outputs: due(["crates", "maven"]) }, [...ready, "crates", "maven"]],
-    ["PyPI is off", { outputs: everything, off: "PYPI" }, ["version", "addons-plan", "preflight", "npm", "cli-build", "cli", "crates", "go", "maven"]],
+    ["PyPI is off", { outputs: everything, off: "PYPI" }, ["version", "preflight", "npm", "cli-build", "cli", "crates", "go", "maven"]],
     ["npm is off", { outputs: everything, off: "NPM" }, [...ready, "cli-build", "cli", ...sdks]],
     ["version fails", { outputs: everything, failed: "version" }, ["version"]],
     ["the plan fails", { outputs: { ...everything, "pypi-plan": {} }, failed: "pypi-plan" }, [...ready, "npm", "cli-build", "cli", ...sdks]],
-    ["preflight fails", { outputs: withWheels, failed: "preflight" }, ["version", "pypi-plan", "pypi-wheels", "addons-plan", "preflight"]],
+    ["preflight fails", { outputs: withWheels, failed: "preflight" }, ["version", "pypi-plan", "pypi-wheels", "preflight"]],
     ["npm fails", { outputs: everything, failed: "npm" }, [...ready, "npm", "cli-build", "cli"]],
     ["the CLI's build fails", { outputs: everything, failed: "cli-build" }, [...ready, "npm", "cli-build", ...sdks]],
     ["cancelled during the wheels", { outputs: withWheels, cancelledAfter: "pypi-wheels" }, ["version", "pypi-plan", "pypi-wheels"]],
@@ -206,8 +205,11 @@ test("a job names every job it reads from, a called workflow has the inputs it i
   }
   const download = expect.objectContaining({ if: "needs.pypi-plan.outputs.commit != ''", with: { pattern: "python-wheels-*", "merge-multiple": true, path: "dist/python-wheels" } })
   for (const job of ["preflight", "pypi"]) expect(jobs[job]!.steps).toContainEqual(download)
-  const addons = expect.objectContaining({ if: "needs.addons-plan.outputs.build == 'true'", with: { name: "node-packages", path: "dist/node-packages" } })
+  const addons = expect.objectContaining({ if: "needs.version.outputs.addons == 'true'", with: { name: "node-packages", path: "dist/node-packages" } })
   for (const job of ["preflight", "npm"]) expect(jobs[job]!.steps).toContainEqual(addons)
+  const { outputs, steps } = jobs.version!
+  expect(outputs).toEqual({ pending: "${{ steps.changesets.outputs.has-changesets }}", addons: "${{ steps.addons.outputs.build }}" })
+  expect(steps!.at(-1)).toEqual({ id: "addons", if: "steps.changesets.outputs.has-changesets == 'false'", run: "bun .github/scripts/release.ts addons-plan" })
   expect(jobs.addons!.with).toEqual({ release: true })
   const packed = (await workflow("node-addons.yml")).jobs.pack!.steps!.map((step) => step.with)
   expect(packed).toContainEqual({ name: "node-packages", path: "dist/node-packages/*.tgz", "if-no-files-found": "error" })
