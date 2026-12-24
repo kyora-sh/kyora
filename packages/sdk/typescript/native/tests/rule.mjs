@@ -5,7 +5,6 @@ const library = async (name) => {
   const all = globalThis.Deno ? require(name) : await import(on("url").pathToFileURL(require.resolve(name)).href)
   return all.default ?? all
 }
-const wait = (ms) => new Promise((after) => setTimeout(after, ms))
 const double = () => Response.json({ from: "a double" })
 let seen = 0
 
@@ -39,7 +38,7 @@ const msw = (version) => async () => {
 const nock = (version) => async () => void (await library(version))(new URL(process.env.BASE).origin).persist().get(/health/).reply(200, { from: "a double" })
 const traced = (name, file) => async () => {
   const { registerInstrumentations } = await library("@opentelemetry/instrumentation")
-  const { NodeTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } = await library("@opentelemetry/sdk-trace-node")
+  const { NodeTracerProvider, SimpleSpanProcessor } = await library("@opentelemetry/sdk-trace-node")
   new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor({ export: (spans, done) => ((seen += spans.length), done({ code: 0 })), shutdown: async () => {} })] }).register()
   registerInstrumentations({ instrumentations: [new (await library(file))[name]()] })
   if (file.endsWith("net")) on("module").createRequire(import.meta.url)("net")
@@ -208,7 +207,7 @@ if (process.env.BASE) {
   }
   if (order === "before") await set()
   // Deno needs no permission to import a name it can read here
-  const { Kyora } = await (from ? import(`${from}/${engine}.mjs`) : engine === "pure" ? import("./pure.mjs") : import("./native.mjs"))
+  const { Kyora } = await (from ? import(on("url").pathToFileURL(`${from}/${engine}.mjs`).href) : engine === "pure" ? import("./pure.mjs") : import("./native.mjs"))
   const kyora = new Kyora({ baseUrl: base, token: "a-token-for-tests", retry: false, ...config })
   if (order === "used") answered.push(await kyora.health().then((answer) => answer.from, () => "an error"))
   if (order !== "before") await set()

@@ -33,7 +33,7 @@ export interface Handler {
 }
 
 /** a request of the SDK that went through the runtime's `fetch`: the addon never asks for more than one encoding */
-export const isFetched = ({ headers }: Asked): boolean => /^kyora-sdk/.test(headers.get("user-agent") ?? "") && (headers.get("accept-encoding") ?? "").includes(",")
+export const isFetched = ({ headers }: Asked): boolean => (headers.get("user-agent") ?? "").startsWith("kyora-sdk") && (headers.get("accept-encoding") ?? "").includes(",")
 
 const encoder = new TextEncoder()
 const bytes = (step: Uint8Array | string) => (typeof step === "string" ? encoder.encode(step) : step)

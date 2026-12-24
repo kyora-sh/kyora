@@ -39,7 +39,8 @@ const after = (ms, reason) => {
 const tar = (name = "a.txt", size = 5) => {
   const header = new Uint8Array(512)
   const put = (at, words) => header.set(new TextEncoder().encode(words), at)
-  put(0, name), put(100, "0000644\0"), put(108, "0000000\0"), put(116, "0000000\0"), put(124, `${size.toString(8).padStart(11, "0")}\0`), put(136, "00000000017\0"), put(148, "        "), put(156, "0"), put(257, "ustar\x0000")
+  const fields = { 0: name, 100: "0000644\0", 108: "0000000\0", 116: "0000000\0", 124: `${size.toString(8).padStart(11, "0")}\0`, 136: "00000000017\0", 148: "        ", 156: "0", 257: "ustar\x0000" }
+  for (const [at, words] of Object.entries(fields)) put(Number(at), words)
   put(148, `${header.reduce((all, byte) => all + byte, 0).toString(8).padStart(6, "0")}\0 `)
   return new Uint8Array([...header, ...new TextEncoder().encode("hello".padEnd(512, "\0")), ...new Uint8Array(1024)])
 }

@@ -243,7 +243,7 @@ describe.each(runtimes)("%s", (runtime) => {
       await mkdir(project)
       await symlink(join(libraries!, "node_modules"), join(project, "node_modules"), "junction")
       await Bun.write(join(project, "package.json"), JSON.stringify({ type: "module", jest: { testMatch: ["**/*.test.mjs"], transform: {} } }))
-      await copyFile(join(folder, "runner.test.mjs"), join(project, "runner.test.mjs"))
+      await copyFile(join(folder, "runner.mjs"), join(project, "runner.test.mjs"))
       const program = runner === "jest" ? ["--experimental-vm-modules", "node_modules/jest/bin/jest.js", "--no-cache"] : ["node_modules/vitest/vitest.mjs", "run", "--globals"]
       const env = { ...surroundings(), HOME: folder, NO_COLOR: "1", BASE: `http://127.0.0.1:${plain.port}/closing`, ENGINE: engine, RUNNER: runner, OUT: out, MSW: which === "node20" ? "msw2" : "msw2,msw3" }
       const child = Bun.spawn([runtime, ...program], { cwd: project, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })

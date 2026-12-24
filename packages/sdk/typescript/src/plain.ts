@@ -86,7 +86,7 @@ const CHANNELS = [
   "net.client.socket",
 ]
 /** undici 8 as Node's `fetch` doesn't ask the first one, which is there for older copies of undici */
-const DISPATCHERS = [1, 2, 3, 4, 5].slice(/^8\./.test(here.process?.versions?.undici) ? 1 : 0).map((version) => Symbol.for(`undici.globalDispatcher.${version}`))
+const DISPATCHERS = [1, 2, 3, 4, 5].slice(here.process?.versions?.undici?.startsWith("8.") ? 1 : 0).map((version) => Symbol.for(`undici.globalDispatcher.${version}`))
 const channels: Loose[] = deno || here.Bun ? [] : CHANNELS.map((name) => builtin("node:diagnostics_channel")?.channel(name)).filter((channel) => channel !== undefined)
 const DISPATCH = /^dispatch ?\(opts, handler\) \{\s+if \(!handler \|\| typeof handler !== ["']object["']\) \{/
 const seen: unknown[] = []
