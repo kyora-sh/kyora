@@ -68,15 +68,25 @@ const FLAG = /^--?[^=]*(proxy|cert|ca(=|$)|tls|ssl|fips|dns|network|http|fetch|p
 /** about Node's own HTTP client and server, or without effect; AWS Lambda sets the first one */
 const HARMLESS = /^--(max[-_]http[-_]header[-_]size|insecure[-_]http[-_]parser|experimental[-_]fetch)(=|$)/
 
+function granted(name: string, variable?: string): boolean {
+  const { state, partial } = deno!.permissions.querySync({ name, variable })
+  return state === "granted" && !partial
+}
+
+/** how many calls the addon has sent */
+let sent = 0
+export const sends = (more: 1 | -1): void => void (sent += more)
+
 let started: boolean | undefined
 /**
- * Whether the runtime was started without settings for its network. A program can delete them before
- * this looks, so what still shows them is asked for too, here and below. Some builds of Node trust what
- * is in SSL_CERT_FILE, and their list of authorities is the bundled one all the same.
+ * Whether the runtime has no settings for its network. Node reads them when it starts, Deno at its first
+ * request, for which the addon's first one stands: until then they can still come. A program can delete
+ * them before this looks, so what still shows them is asked for too, here and below. Some builds of Node
+ * trust what is in SSL_CERT_FILE, and their list of authorities is the bundled one all the same.
  */
 function unset(): boolean {
-  if (started !== undefined) return started
-  if (deno && SETTINGS.some((name) => deno.permissions.querySync({ name: "env", variable: name }).state !== "granted")) return (started = false)
+  if (started !== undefined && (!deno || sent > 0)) return started
+  if (deno && !granted("env") && !SETTINGS.every((name) => granted("env", name))) return (started = false)
   const { env = {}, execArgv = [], permission } = runtime
   // they are not for Deno
   const flags = deno ? execArgv : [...execArgv, ...(env.NODE_OPTIONS ?? "").split(/\s+/)]
@@ -125,11 +135,7 @@ function module(name: string): Loose | undefined {
 const untouchedBelow = (functions: Below[]): boolean => functions.every(([from, name, own]) => isOwn(module(from)?.[name], own))
 
 /** Whether requests may go to the server. Deno also holds the address that a name leads to against what is denied, which can't be asked for, so nothing may be. */
-function allowed(): boolean {
-  if (!deno) return true
-  const { state, partial } = deno.permissions.querySync({ name: "net" })
-  return state === "granted" && !partial
-}
+const allowed = (): boolean => !deno || granted("net")
 
 /** whether connections are made as Node does it when nothing is set */
 function connects(): boolean {

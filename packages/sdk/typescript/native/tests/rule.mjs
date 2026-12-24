@@ -79,6 +79,12 @@ const outlived = (first) => async () => {
     return said.join()
   }
 }
+/** a proxy comes into the environment after a call, which `first` makes */
+const proxied = (first) => () => async (kyora) => {
+  await first(kyora).catch(() => {})
+  process.env.HTTP_PROXY = process.env.PROXY
+  return kyora.health().then((answer) => answer.from, (error) => error.code)
+}
 /** a call that the server never answers: only the double's clock ends it */
 const ticking = (clock) => async (kyora) => {
   const ended = kyora.me({ retry: false }).then(() => "an answer", (error) => error.code)
@@ -178,6 +184,10 @@ export const rows = {
   "http_proxy on Deno": [null, { on: /deno/, env: { http_proxy: "PROXY" } }],
   "ALL_PROXY on Deno": [null, { on: /deno/, env: { ALL_PROXY: "PROXY" } }],
   "HTTP_PROXY set in the program": [() => void (process.env.HTTP_PROXY = process.env.PROXY), { on: /deno/, orders: ["before", "new"] }],
+  "HTTP_PROXY set after a call": [proxied((kyora) => kyora.health()), { on: /deno/, orders: ["before", "new"], addon: ["before", "new"] }],
+  "HTTP_PROXY set after a call of a client with a fetch of its own": [proxied((kyora) => new kyora.constructor({ baseUrl: process.env.BASE, token: "a-token-for-tests", fetch: async () => double() }).health()), { on: /deno/, orders: ["before", "new"] }],
+  "HTTP_PROXY set after a call that is refused": [proxied((kyora) => kyora.sandboxes.get("")), { on: /deno/, orders: ["before", "new"] }],
+  "HTTP_PROXY set after a call that was aborted before": [proxied((kyora) => kyora.health({ signal: AbortSignal.abort() })), { on: /deno/, orders: ["before", "new"] }],
 
   "a certificate nobody knows": [null, { secure: true, tries: 1 }],
   "NODE_EXTRA_CA_CERTS": [null, { secure: true, env: { NODE_EXTRA_CA_CERTS: "CA" } }],

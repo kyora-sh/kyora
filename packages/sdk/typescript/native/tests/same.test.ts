@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { cleared, prepare, run } from "./programs.js"
+import { called, cleared, prepare, run } from "./programs.js"
 import { cases } from "./same.mjs"
 import { isFetched, serve, type Asked, type Reply } from "./server.js"
 
@@ -74,8 +74,8 @@ describe.each(runtimes)("%s", (runtime) => {
         const requests = server.requests(`${index}-${engine}`, differs).slice(differs === "twice" && engine === "native" ? 1 : 0)
         const one = alike(seen[name][engine], differs) as { error?: { asker?: boolean } }
         // Bun has no such lines in many stacks, and one more on the addon is fine
-        if (runtime.includes("bun") || differs === "reason" || seen[name].pure.error?.asker !== true) delete one.error?.asker
-        const some = differs.includes("parts") || (differs.includes("again") && !runtime.includes("node"))
+        if (called(runtime).startsWith("bun") || differs === "reason" || seen[name].pure.error?.asker !== true) delete one.error?.asker
+        const some = differs.includes("parts") || (differs.includes("again") && !called(runtime).startsWith("node"))
         return { ...one, requests: some ? requests.length > 1 : differs === "edge" ? requests.slice(0, 1) : requests }
       })
       if (!Bun.deepEquals(pure, native)) wrong.push({ name, pure, native })
