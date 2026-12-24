@@ -78,8 +78,7 @@ export function handler(): Handler {
       const path = rest.join("/")
       const w = world(name)
       if (path === "state") {
-        worlds.delete(name)
-        return { status: 200, headers: json, body: JSON.stringify({ left: w.sandboxes.size - w.deleted, line: w.line, cancelled: w.cancels > 0, put: w.put }) }
+        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, line: w.line, cancelled: w.cancels > 0, put: w.put }) }
       }
       if (path === "v1/health") return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })
       if (path === "v1/sandboxes") {

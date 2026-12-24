@@ -42,7 +42,11 @@ export function native({ Engine, addon }, baseUrl, config = {}) {
     open: (options = {}) => engine.open({ operation: "pullFiles", path: { id: "sb" }, query: { path: ["a"] }, ...bounds(options) }, { signal: options.signal }, (problem) => ({ problem })),
     async upload(archive, options = {}) {
       const given = archive instanceof Uint8Array ? { given: archive } : { callbacks: { source: archive.getReader() } }
-      const [, body] = await engine.call("upload", { sandbox: "sb", ...bounds(options) }, { signal: options.signal, text: true, ...given })
+      const answer = engine.call("upload", { sandbox: "sb", ...bounds(options) }, { signal: options.signal, text: true, ...given })
+      const [, body] = await answer.catch((error) => {
+        if (error.problem?.code === "timeout" && error.problem.reason?.kind === "source") error.problem.operation = "uploadTar"
+        throw error
+      })
       return json(body)
     },
   }

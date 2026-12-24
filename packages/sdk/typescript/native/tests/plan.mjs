@@ -39,6 +39,8 @@ export function plan(seed) {
     part: next(),
     /** the chunk of a source that is no Uint8Array */
     words: next() < 0.05 ? below(4) : undefined,
+    /** four tries fit into the long one */
+    windowMs: next() < 0.15 ? 60 : 6000,
   }
 }
 

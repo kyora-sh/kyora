@@ -331,6 +331,49 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  node-addon:
+    name: node-addon (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runner: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
+          - os: macos
+            runner: macos-latest
+          - os: windows
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: bun install --frozen-lockfile
+      - run: cargo fmt -p kyora-node --check
+      - run: cargo clippy -p kyora-node --all-targets --locked -- -D warnings
+      - run: cargo build -p kyora-node --locked
+      - name: Older Node versions and Deno
+        if: matrix.os == 'linux'
+        run: |
+          runtimes=node,bun
+          for runtime in node@20 node@22 node@24 deno@2.9.10; do
+            npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/$runtime" "$runtime"
+            runtimes="$runtimes,$RUNNER_TEMP/$runtime/node_modules/.bin/${runtime%@*}"
+          done
+          echo "KYORA_TEST_RUNTIMES=$runtimes" >> "$GITHUB_ENV"
+      - run: bun run test:native
+        working-directory: packages/sdk/typescript
+
   java-sdk:
     strategy:
       matrix:
@@ -454,10 +497,10 @@ jobs:
 
   ci-ok:
     if: ${{ always() }}
-    needs: [ts, native, native-build, cli-native, cli-native-windows, native-pack, cli-install, cli-npm, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, java-sdk, go-sdk]
+    needs: [ts, native, native-build, cli-native, cli-native-windows, native-pack, cli-install, cli-npm, lint, python, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, node-addon, java-sdk, go-sdk]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['cli-native-windows'].result == 'success' && needs['native-pack'].result == 'success' && needs['cli-install'].result == 'success' && needs['cli-npm'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
+          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['cli-native-windows'].result == 'success' && needs['native-pack'].result == 'success' && needs['cli-install'].result == 'success' && needs['cli-npm'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['node-addon'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
         run: test "$CHECKS_PASSED" = true
