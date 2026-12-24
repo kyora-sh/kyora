@@ -344,8 +344,9 @@ export class Kyora {
   readonly secrets: Secrets
 
   constructor(options?: KyoraOptions)
-  /** `parts`: the classes the client is made of */
-  constructor(options: KyoraOptions = {}, parts: Parts = PARTS) {
+  /** `own`: classes that take the place of the client's */
+  constructor(options: KyoraOptions = {}, own?: Partial<Parts>) {
+    const parts = { ...PARTS, ...own }
     const fetcher = options.fetch ?? globalThis.fetch
     if (typeof fetcher !== "function") throw new KyoraTypeError("no fetch: pass one as options.fetch")
     this.transport = new parts.Transport(

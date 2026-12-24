@@ -125,12 +125,13 @@ impl<T> PerProcess<T> {
     }
 }
 
-/// what connections depend on besides the server: the proxy, and which certificates are trusted
+/// what connections depend on besides the server: the proxy, which certificates are trusted, the time they get
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Route {
     pub(crate) proxy: Option<String>,
     pub(crate) built_in_roots: bool,
     pub(crate) roots: Option<Vec<u8>>,
+    pub(crate) connect: Option<std::time::Duration>,
 }
 
 /// the one runtime of a process, and the cleanups that go on in it

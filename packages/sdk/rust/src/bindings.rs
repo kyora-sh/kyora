@@ -386,9 +386,9 @@ impl Client {
         client.sent = client.sent.map(|_| Default::default());
         client
     }
-    /// A certificate that isn't trusted ends a call at once and as `Reason::Untrusted`, as long as
-    /// nothing of the call can have been sent: the caller can send it another way.
-    pub fn telling_untrusted(mut self) -> Self {
+    /// The caller has another way to send a call. One ends at once and as `Reason::Fallback` when there
+    /// is no TLS with the server, as long as nothing of it can have been sent.
+    pub fn with_fallback(mut self) -> Self {
         self.sent = Some(Default::default());
         self
     }
@@ -633,11 +633,21 @@ pub(crate) fn broken(error: &reqwest::Error) -> Broken {
     Broken::Lost(detail)
 }
 
-/// what is wrong with the server's certificate, when that is why there is no connection
-pub(crate) fn untrusted(error: &reqwest::Error) -> Option<String> {
+/// how rustls says that it doesn't trust a certificate, or has no version and no cipher in common with
+/// the server: its own words, or the server's alert
+const NO_TLS: [&str; 5] = [
+    "invalid peer certificate",
+    "peer is incompatible",
+    "received fatal alert: HandshakeFailure",
+    "received fatal alert: InsufficientSecurity",
+    "received fatal alert: ProtocolVersion",
+];
+
+/// why there is no connection, when another TLS client could have one
+pub(crate) fn no_tls(error: &reqwest::Error) -> Option<String> {
     match broken(error) {
         Broken::Lost(detail)
-            if error.is_connect() && detail.starts_with("invalid peer certificate") =>
+            if error.is_connect() && NO_TLS.iter().any(|words| detail.starts_with(words)) =>
         {
             Some(detail)
         }

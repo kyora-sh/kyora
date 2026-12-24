@@ -86,7 +86,7 @@ pub enum Reason {
     Unreachable(String),
     /// the server's certificate is not trusted, so nothing was sent
     #[cfg(feature = "bindings")]
-    Untrusted(String),
+    Fallback(String),
     /// the answer broke off
     BrokeOff(String),
     /// the body of a refusal took too long
@@ -321,13 +321,13 @@ impl Error {
         }
     }
     #[cfg(feature = "bindings")]
-    pub(crate) fn untrusted(op: &'static str, detail: String) -> Self {
+    pub(crate) fn fallback(op: &'static str, detail: String) -> Self {
         Self {
             retryable: false,
             refused: true,
             ..Self::network(op)
         }
-        .because(Reason::Untrusted(detail))
+        .because(Reason::Fallback(detail))
     }
     pub(crate) fn network(op: &'static str) -> Self {
         Self::new(op, "network_error", 0, "request or response interrupted")

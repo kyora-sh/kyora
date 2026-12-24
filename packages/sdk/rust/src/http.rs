@@ -413,6 +413,27 @@ impl Drop for Counted {
 #[cfg(feature = "bindings")]
 redacted_debug!(Cleanups, Counted);
 
+/// a try that counts as sent when it is dropped, also because its time was over
+#[cfg(feature = "bindings")]
+struct Sending<'a>(&'a AtomicBool);
+
+#[cfg(feature = "bindings")]
+impl Sending<'_> {
+    /// there was no connection; whether an earlier try was sent
+    fn failed(self) -> bool {
+        let sent = self.0.load(Ordering::Relaxed);
+        std::mem::forget(self);
+        sent
+    }
+}
+
+#[cfg(feature = "bindings")]
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// What a call owes when it ends early. One that is dropped outside of any runtime goes on in the one
 /// it was made in.
 pub(crate) struct Cleanup {
@@ -528,7 +549,7 @@ pub struct Client {
     pub(crate) fetch: Option<crate::bindings::Fetch>,
     #[cfg(feature = "bindings")]
     pub(crate) running: Cleanups,
-    /// whether a request may have come to the server, for a client that tells of untrusted certificates
+    /// whether a request may have come to the server, for a caller that has another way to send
     #[cfg(feature = "bindings")]
     pub(crate) sent: Option<Arc<AtomicBool>>,
 }
@@ -823,19 +844,17 @@ impl Client {
             Some(heads) if request.method() == reqwest::Method::HEAD => heads,
             _ => http,
         };
+        #[cfg(feature = "bindings")]
+        let sending = self.sent.as_deref().map(Sending);
         let answer = http.execute(request).await;
         #[cfg(feature = "bindings")]
-        if let Some(sent) = &self.sent {
-            match &answer {
-                Err(error) if error.is_connect() => {
-                    if let Some(detail) = crate::bindings::untrusted(error)
-                        && !sent.load(Ordering::Relaxed)
-                    {
-                        return Err(Error::untrusted(op, detail));
-                    }
-                }
-                _ => sent.store(true, Ordering::Relaxed),
-            }
+        if let Err(error) = &answer
+            && error.is_connect()
+            && let Some(sending) = sending
+            && !sending.failed()
+            && let Some(detail) = crate::bindings::no_tls(error)
+        {
+            return Err(Error::fallback(op, detail));
         }
         answer.map_err(|e| Error::interrupted(op, &e, false))
     }

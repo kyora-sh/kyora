@@ -96,6 +96,29 @@ const PLAIN = new Set(["request", "delete"])
 const UNDONE = new Set(["create", "restore", "exec"])
 /** an abort that comes while they undo it leaves their error as it is */
 const FIRST = new Set(["create", "restore", "upload"])
+
+/** what waits for a signal, behind one listener: from the eleventh on Node 20 warns of a leak */
+const waiting = new WeakMap<AbortSignal, { acts: Set<() => void>; listener: () => void }>()
+
+/** runs `act` at the signal's abort, until the answer is called */
+function onAbort(signal: AbortSignal, act: () => void): () => void {
+  let one = waiting.get(signal)
+  if (!one) {
+    const acts = new Set<() => void>()
+    one = { acts, listener: () => acts.forEach((act) => act()) }
+    waiting.set(signal, one)
+    signal.addEventListener("abort", one.listener, { once: true })
+  }
+  const { acts, listener } = one
+  acts.add(act)
+  return () => {
+    acts.delete(act)
+    if (acts.size > 0 || waiting.get(signal)?.acts !== acts) return
+    waiting.delete(signal)
+    signal.removeEventListener("abort", listener)
+  }
+}
+
 const hooks = globalThis.process?.getBuiltinModule?.("node:async_hooks")
 /** Deno can miss a call from another thread (denoland/deno#37377), so what is there is also fetched every so many ms */
 const FETCH_MS = "Deno" in globalThis ? 50 : 0
@@ -266,10 +289,9 @@ export class Engine {
       throw signal.reason
     }
     bridge.hold()
-    const abort = signal && (() => bridge.native.cancel(id))
-    if (abort) signal.addEventListener("abort", abort, { once: true })
+    const heard = signal && onAbort(signal, () => bridge.native.cancel(id))
     const output = await ended
-    if (abort) signal.removeEventListener("abort", abort)
+    heard?.()
     if (running.busy) await running.busy
     // an abort after this comes too late
     const aborted = signal?.aborted
@@ -309,10 +331,11 @@ export class Engine {
   /** the bytes of a stream the crate opened; holds the process while somebody waits for them */
   private stream(reading: Reading, signal: AbortSignal | undefined, wrap: (problem: Problem) => unknown): ReadableStream<Uint8Array> {
     let open = true
+    let heard: (() => void) | undefined
     const close = () => {
       if (!open) return
       open = false
-      signal?.removeEventListener("abort", abort)
+      heard?.()
       reading.close()
     }
     let controller: ReadableByteStreamController
@@ -335,7 +358,7 @@ export class Engine {
         controller = made
         ahead.ask(reading)
         if (signal?.aborted) abort()
-        else signal?.addEventListener("abort", abort, { once: true })
+        else if (signal) heard = onAbort(signal, abort)
       },
       pull: async () => {
         const output = await ahead.next()

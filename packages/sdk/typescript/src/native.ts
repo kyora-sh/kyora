@@ -5,7 +5,7 @@ import { KyoraError } from "./errors.js"
 import { Exec as PureExec, type ByteOffsets, type ExecOptions, type ExecRequest, type ExecResult } from "./exec.js"
 import { OPERATIONS, type OperationId } from "./generated/operations.js"
 import type { CreateSandboxRequest, PushFilesResponse, PutObjectResponse, Sandbox } from "./generated/schemas.js"
-import { callerKey, DEFAULT_TIMEOUTS, endOf, parseJson, randomKey, Transport as PureTransport, type CallOptions, type Reader, type RequestParts, type RetryOptions, type TransportConfig, type WaitOptions } from "./http.js"
+import { callerKey, DEFAULT_RETRY, DEFAULT_TIMEOUTS, endOf, parseJson, randomKey, Transport as PureTransport, type CallOptions, type Reader, type RequestParts, type RetryOptions, type TransportConfig, type WaitOptions } from "./http.js"
 import { own, plain } from "./plain.js"
 import { callError, execError } from "./problems.js"
 import type { TarEntry } from "./tar.js"
@@ -27,9 +27,15 @@ function finite(value: number | null | undefined, endless = 1e15): number | unde
 function tries(retry: RetryOptions | false | undefined): object | false | undefined {
   if (!retry) return retry
   const { maxAttempts, baseDelayMs, maxDelayMs, maxRetryAfterMs } = retry
-  if (Object.values(retry).some((value) => value === undefined)) unfit()
+  if (Object.values(retry).some((value) => value === undefined || value === null)) unfit()
   return { maxAttempts: finite(maxAttempts, 0xffffffff), baseDelayMs: finite(baseDelayMs), maxDelayMs: finite(maxDelayMs), maxRetryAfterMs: finite(maxRetryAfterMs) }
 }
+
+/** the TypeScript code holds each of its waits against `maxRetryAfterMs`, the crate only those the server asks for */
+const patient = ({ maxAttempts, baseDelayMs, maxDelayMs, maxRetryAfterMs }: Required<RetryOptions>): boolean => Math.min(maxDelayMs, baseDelayMs * 2 ** (maxAttempts - 2)) <= maxRetryAfterMs
+
+const RETRY = Object.keys(DEFAULT_RETRY) as (keyof RetryOptions)[]
+const alike = (one: TransportConfig["retry"], other: TransportConfig["retry"]): boolean => one === other || (one !== false && other !== false && RETRY.every((name) => one[name] === other[name]))
 
 /** null is no limit for the crate, and nothing is the client's own */
 function limits({ timeoutMs, deadline }: WaitOptions): object {
@@ -55,6 +61,9 @@ function sendable(headers: Record<string, string> | undefined): boolean {
 const strings = (values: object | undefined): Record<string, string | string[]> =>
   Object.fromEntries(Object.entries(values ?? {}).filter(([, value]) => value !== undefined).map(([name, value]) => [name, Array.isArray(value) ? value.map(String) : String(value)]))
 
+/** Node's `fetch` gives up a connect after this, whatever time the call has. Deno's has no such limit */
+const CONNECT_MS = "Deno" in globalThis ? undefined : 10_000
+
 /** sends through the addon what nothing in front of `fetch` would see */
 class Transport extends PureTransport {
   readonly #token: string | undefined
@@ -65,9 +74,9 @@ class Transport extends PureTransport {
   constructor(config: TransportConfig, token: string | undefined) {
     super(config, token)
     this.#token = token
-    this.#made = { ...config }
+    this.#made = { ...config, retry: config.retry && { ...config.retry } }
     this.#checked = !config.baseUrl.toLowerCase().startsWith("http:")
-    if (!own(config.fetch) || !VALUE.test(config.userAgent) || !/^https?:\/\/[^@?#\\\s]+$/i.test(config.baseUrl)) this.#engine = null
+    if (!own(config.fetch) || Number(config.timeoutMs) <= 0 || !VALUE.test(config.userAgent) || !/^https?:\/\/[^@?#\\\s]+$/i.test(config.baseUrl)) this.#engine = null
   }
 
   /** the server shows a certificate, and the runtime may trust one that the crate doesn't */
@@ -89,12 +98,13 @@ class Transport extends PureTransport {
     }
   }
 
-  #usable({ signal, headers }: CallOptions): Engine | undefined {
+  #usable({ signal, headers, retry: tried }: CallOptions): Engine | undefined {
     if (!plain(this.config.baseUrl)) return undefined
     if (!sendable(headers) || (signal !== undefined && !(signal instanceof AbortSignal))) return undefined
     const { baseUrl, fetch, timeoutMs, retry, userAgent } = this.config
     const made = this.#made
-    if (baseUrl !== made.baseUrl || fetch !== made.fetch || timeoutMs !== made.timeoutMs || retry !== made.retry || userAgent !== made.userAgent || Object.keys(this).length !== 1) return undefined
+    if (baseUrl !== made.baseUrl || fetch !== made.fetch || timeoutMs !== made.timeoutMs || !alike(retry, made.retry) || userAgent !== made.userAgent || Object.keys(this).length !== 1) return undefined
+    if (retry !== false && tried !== false && !patient({ ...retry, ...tried })) return undefined
     return (this.#engine ??= this.#open()) ?? undefined
   }
 
@@ -102,7 +112,7 @@ class Transport extends PureTransport {
     const addon = load()
     const { baseUrl, timeoutMs, retry, userAgent } = this.config
     try {
-      return addon ? new Engine(addon, { baseUrl, token: this.#token, userAgent, timeoutMs: timeoutMs === Infinity ? null : finite(timeoutMs), retry: tries(retry), builtInRoots: true, tellUntrusted: this.#checked, shared: true }) : null
+      return addon ? new Engine(addon, { baseUrl, token: this.#token, userAgent, timeoutMs: timeoutMs === Infinity ? null : finite(timeoutMs), retry: tries(retry), builtInRoots: true, connectMs: CONNECT_MS, fallback: true, shared: true }) : null
     } catch {
       return null
     }
@@ -188,17 +198,18 @@ const engineOf = (transport: PureTransport, options: CallOptions): Engine | unde
 
 /**
  * Runs a call on the engine, or as `other` does it when the crate can't read the arguments: the
- * TypeScript code then says what is wrong with them, or sends them. So it does when the crate doesn't
- * trust the server's certificate, because the runtime may have been told to.
+ * TypeScript code then says what is wrong with them, or sends them. So it does for a server whose
+ * certificate the crate doesn't trust, because the runtime may have been told to, and for one that
+ * answers in an encoding the crate can't read.
  */
 async function through<O extends WaitOptions, T>(from: PureTransport, engine: Engine, operation: string, options: O, run: () => Promise<T>, other: (options: O) => Promise<T>, way: Way = {}): Promise<T> {
   const transport = from as Transport
   const { limitMs, told = (error) => callError(error, operation, transport.config.baseUrl) } = way
-  const until = transport.checked ? endOf(options, limitMs) : Infinity
+  const until = endOf(options, limitMs)
   try {
     return await run()
   } catch (error) {
-    if (untrusted(error)) {
+    if (fallback(error)) {
       transport.detour()
       return other(until === Infinity ? options : { ...options, deadline: until })
     }
@@ -208,7 +219,7 @@ async function through<O extends WaitOptions, T>(from: PureTransport, engine: En
   return other(options)
 }
 
-const untrusted = (error: unknown): boolean => error instanceof Failure && error.problem.reason?.kind === "untrusted"
+const fallback = (error: unknown): boolean => error instanceof Failure && error.problem.reason?.kind === "fallback"
 
 /** more than this goes up in parts */
 const WHOLE_BYTES = 64 * 1024 * 1024
@@ -274,7 +285,7 @@ function upload<O extends CallOptions, T>(transport: PureTransport, engine: Engi
     try {
       return await run({ callbacks: { source: kept } })
     } catch (error) {
-      if (untrusted(error)) rest = kept.rest()
+      if (fallback(error)) rest = kept.rest()
       throw error
     } finally {
       if (!rest) kept.over()
@@ -287,15 +298,8 @@ function upload<O extends CallOptions, T>(transport: PureTransport, engine: Engi
 }
 
 export class Sandboxes extends pure.Sandboxes {
-  readonly #kyora: pure.Kyora
-
-  constructor(kyora: pure.Kyora) {
-    super(kyora)
-    this.#kyora = kyora
-  }
-
   override create(spec: CreateSandboxRequest = {}, options: pure.CreateOptions = {}): Promise<Sandbox> {
-    const { transport, region } = this.#kyora
+    const { transport, region } = (this as unknown as { kyora: pure.Kyora }).kyora
     const engine = engineOf(transport, options)
     if (!engine) return super.create(spec, options)
     return through(transport, engine, "createSandbox", options, async () => {
@@ -320,45 +324,43 @@ export class Sandboxes extends pure.Sandboxes {
   }
 }
 
+/** a private field of the class below, not one of its own here: somebody may have put a Proxy around the object */
+const transportOf = (part: unknown): PureTransport => (part as { transport: PureTransport }).transport
+
 export class Exec extends PureExec {
-  readonly #transport: PureTransport
-
-  constructor(transport: PureTransport) {
-    super(transport)
-    this.#transport = transport
-  }
-
   override run(sandbox: string, request: ExecRequest, options: ExecOptions = {}): Promise<ExecResult> {
-    const engine = engineOf(this.#transport, options)
+    const transport = transportOf(this)
+    const engine = engineOf(transport, options)
     if (!engine) return super.run(sandbox, request, options)
     const start = () => {
       const key = request.key === "" ? unfit() : (request.key ?? randomKey("sdk-"))
       return { run: { body: { ...request, resumable: true, key }, key, stdin: request.stdin ? new TextEncoder().encode(request.stdin).length : 0 } }
     }
-    return this.#drive(engine, sandbox, start, options, false, (options) => super.run(sandbox, request, options))
+    return drive(transport, engine, sandbox, start, options, false, (options) => super.run(sandbox, request, options))
   }
 
   override attach(sandbox: string, execId: string, options: ExecOptions & { from?: ByteOffsets } = {}): Promise<ExecResult> {
-    const engine = engineOf(this.#transport, options)
+    const transport = transportOf(this)
+    const engine = engineOf(transport, options)
     if (!engine) return super.attach(sandbox, execId, options)
-    return this.#drive(engine, sandbox, () => ({ attach: execId, from: options.from }), options, true, (options) => super.attach(sandbox, execId, options))
+    return drive(transport, engine, sandbox, () => ({ attach: execId, from: options.from }), options, true, (options) => super.attach(sandbox, execId, options))
   }
+}
 
-  #drive<O extends ExecOptions>(engine: Engine, sandbox: string, command: () => object, options: O, attached: boolean, other: (options: O) => Promise<ExecResult>): Promise<ExecResult> {
-    const { baseUrl } = this.#transport.config
-    let until = Infinity
-    return through(this.#transport, engine, "execCommand", options, async () => {
-      const { signal, onOutput, maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort } = options
-      until = endOf(options)
-      const args = {
-        sandbox, ...command(), ...limits(options),
-        maxOutputBytes: finite(maxOutputBytes), reattachWindowMs: finite(reattachWindowMs), idleMs: finite(idleMs),
-        cancelOnAbort: cancelOnAbort !== false, output: onOutput ? "handed" : undefined,
-      }
-      const callbacks = onOutput && { output: (stderr: boolean, chunk: Uint8Array) => onOutput(stderr ? "stderr" : "stdout", chunk) }
-      return exited(await engine.call("exec", args, { signal, callbacks }))
-    }, other, { told: (error) => execError(error, sandbox, baseUrl, attached, Date.now() >= until) })
-  }
+function drive<O extends ExecOptions>(transport: PureTransport, engine: Engine, sandbox: string, command: () => object, options: O, attached: boolean, other: (options: O) => Promise<ExecResult>): Promise<ExecResult> {
+  const { baseUrl } = transport.config
+  let until = Infinity
+  return through(transport, engine, "execCommand", options, async () => {
+    const { signal, onOutput, maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort } = options
+    until = endOf(options)
+    const args = {
+      sandbox, ...command(), ...limits(options),
+      maxOutputBytes: finite(maxOutputBytes), reattachWindowMs: finite(reattachWindowMs), idleMs: finite(idleMs),
+      cancelOnAbort: cancelOnAbort !== false, output: onOutput ? "handed" : undefined,
+    }
+    const callbacks = onOutput && { output: (stderr: boolean, chunk: Uint8Array) => onOutput(stderr ? "stderr" : "stdout", chunk) }
+    return exited(await engine.call("exec", args, { signal, callbacks }))
+  }, other, { told: (error) => execError(error, sandbox, baseUrl, attached, Date.now() >= until) })
 }
 
 function exited([, data, stdout, stderr]: Output): ExecResult {
@@ -377,24 +379,19 @@ interface Entry {
 }
 
 export class Files extends pure.Files {
-  readonly #transport: PureTransport
-
-  constructor(transport: PureTransport) {
-    super(transport)
-    this.#transport = transport
-  }
-
   override uploadTar(sandbox: string, archive: Uint8Array | ReadableStream<Uint8Array>, options: pure.UploadOptions & { contentType?: "application/x-tar" | "application/zstd" } = {}): Promise<PushFilesResponse> {
-    const engine = engineOf(this.#transport, options)
+    const transport = transportOf(this)
+    const engine = engineOf(transport, options)
     if (!engine) return super.uploadTar(sandbox, archive, options)
     const { dest, contentType = "application/x-tar" } = options
-    return upload(this.#transport, engine, "uploadTar", { sandbox, dest }, contentType, archive, options, (archive, options) => super.uploadTar(sandbox, archive, options))
+    return upload(transport, engine, "uploadTar", { sandbox, dest: dest === undefined ? dest : String(dest) }, contentType, archive, options, (archive, options) => super.uploadTar(sandbox, archive, options))
   }
 
   override download(sandbox: string, paths: readonly string[], options: CallOptions = {}): Promise<TarEntry[]> {
-    const engine = engineOf(this.#transport, options)
+    const transport = transportOf(this)
+    const engine = engineOf(transport, options)
     if (!engine) return super.download(sandbox, paths, options)
-    return through(this.#transport, engine, "pullFiles", options, async () => {
+    return through(transport, engine, "pullFiles", options, async () => {
       const [, entries] = await engine.call("download", { sandbox, paths, ...bounds(options) }, options)
       return (entries as Entry[]).map(({ name, kind: type, mode, size, mtime, linkname, data }) => ({ name, type, mode, size, mtime, linkname, data }))
     }, (options) => super.download(sandbox, paths, options))
@@ -402,18 +399,12 @@ export class Files extends pure.Files {
 }
 
 export class Objects extends pure.Objects {
-  readonly #transport: PureTransport
-
-  constructor(transport: PureTransport) {
-    super(transport)
-    this.#transport = transport
-  }
-
   override put(bucket: string, key: string, data: Uint8Array | string | ReadableStream<Uint8Array>, options: pure.PutObjectOptions = {}): Promise<PutObjectResponse> {
-    const engine = engineOf(this.#transport, options)
+    const transport = transportOf(this)
+    const engine = engineOf(transport, options)
     if (!engine) return super.put(bucket, key, data, options)
     const { contentType, ...rest } = options
-    return upload(this.#transport, engine, "putObject", { bucket, key }, contentType, typeof data === "string" ? new TextEncoder().encode(data) : data, rest, (data, rest) => super.put(bucket, key, data, contentType === undefined ? rest : { ...rest, contentType }))
+    return upload(transport, engine, "putObject", { bucket, key }, contentType, typeof data === "string" ? new TextEncoder().encode(data) : data, rest, (data, rest) => super.put(bucket, key, data, contentType === undefined ? rest : { ...rest, contentType }))
   }
 }
 

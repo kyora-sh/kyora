@@ -225,10 +225,14 @@ pub(crate) struct Config {
     /// outlive them.
     #[serde(default)]
     pub shared: bool,
-    /// A certificate that isn't trusted ends a call at once with the reason "untrusted", as long as
-    /// nothing of it can have been sent. So the host can send it another way.
+    /// The host has another way to send a call. One ends at once with the reason "fallback" at a
+    /// certificate that isn't trusted, or when there is no version or cipher in common with the server,
+    /// as long as nothing of it can have been sent.
     #[serde(default)]
-    pub tell_untrusted: bool,
+    pub fallback: bool,
+    /// without it only the call's own time limits a connect
+    #[serde(default, deserialize_with = "duration")]
+    pub connect_ms: Option<Duration>,
     /// the host sends the requests
     #[serde(default)]
     pub fetch: bool,
