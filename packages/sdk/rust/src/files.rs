@@ -120,7 +120,8 @@ fn unpack(bytes: &[u8]) -> io::Result<Vec<Entry>> {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
         }
-        let mut mtime = item.header().mtime()?;
+        // one before 1970 is negative in both of its forms
+        let mut mtime = (item.header().mtime()? as i64).max(0) as u64;
         if let Some(fields) = item.pax_extensions()? {
             for field in fields {
                 let field = field?;
@@ -280,6 +281,24 @@ mod tests {
             tar.append_data(&mut header, "a", io::empty())?;
             let entries = unpack(&tar.into_inner()?);
             assert_eq!(entries.ok().map(|all| all[0].mtime), read, "{time}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tar_times_before_1970_are_zero() -> io::Result<()> {
+        for pax in [true, false] {
+            let mut tar = Builder::new(Vec::new());
+            let mut header = Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(0);
+            if pax {
+                tar.append_pax_extensions([("mtime", &b"-1"[..])])?;
+            } else {
+                header.as_old_mut().mtime = [0xff; 12];
+            }
+            tar.append_data(&mut header, "a", io::empty())?;
+            assert_eq!(unpack(&tar.into_inner()?)?[0].mtime, 0, "{pax}");
         }
         Ok(())
     }
