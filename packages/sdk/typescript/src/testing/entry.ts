@@ -29,7 +29,7 @@ export function serve(handler: Handler, requests: Recorded[]): string {
     }
     const recorded: Recorded = { method: request.method!, url: new URL(request.url!, "https://kyora.test"), headers: new Headers(request.headers as Record<string, string>), body, json, signal: gone.signal }
     // only the addon writes it like this
-    if (recorded.method !== "HEAD" && recorded.headers.get("accept-encoding") !== "gzip,deflate") strays.push(`${recorded.method} ${recorded.url.pathname}`)
+    if (recorded.method !== "HEAD" && recorded.headers.get("accept-encoding") !== "gzip") strays.push(`${recorded.method} ${recorded.url.pathname}`)
     requests.push(recorded)
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     let broken = false

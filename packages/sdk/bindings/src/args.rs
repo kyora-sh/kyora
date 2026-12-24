@@ -227,7 +227,8 @@ pub(crate) struct Config {
     pub shared: bool,
     /// The host has another way to send a call. One ends at once with the reason "fallback" at a
     /// certificate that isn't trusted, or when there is no version or cipher in common with the server,
-    /// as long as nothing of it can have been sent.
+    /// as long as nothing of it can have been sent. An answer in an encoding that is not decoded here
+    /// is an error with the reason "encoded". Without this its bytes come with their header.
     #[serde(default)]
     pub fallback: bool,
     /// without it only the call's own time limits a connect

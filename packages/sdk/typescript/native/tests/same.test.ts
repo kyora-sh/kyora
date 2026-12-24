@@ -58,8 +58,13 @@ describe.each(runtimes)("%s", (runtime) => {
     const seen = JSON.parse(stdout)
     const wrong: unknown[] = []
     table.forEach(([name, [, , differs = ""]], index) => {
+      if (differs === "unread") {
+        const { code, status, retryable } = seen[name].native.error
+        const once = server.requests(`${index}-native`, "").length
+        return void (Bun.deepEquals([code, status, retryable, once], ["bad_response", 200, false, 1]) || wrong.push({ name, native: seen[name].native, once }))
+      }
       const [pure, native] = ["pure", "native"].map((engine) => {
-        const requests = server.requests(`${index}-${engine}`, differs)
+        const requests = server.requests(`${index}-${engine}`, differs).slice(differs === "twice" && engine === "native" ? 1 : 0)
         const one = alike(seen[name][engine], differs) as { error?: { asker?: boolean } }
         // Bun has no such lines in many stacks, and one more on the addon is fine
         if (runtime.includes("bun") || differs === "reason" || seen[name].pure.error?.asker !== true) delete one.error?.asker
@@ -68,7 +73,7 @@ describe.each(runtimes)("%s", (runtime) => {
       })
       if (!Bun.deepEquals(pure, native)) wrong.push({ name, pure, native })
       const fetched = (server.asked.get(`${index}-native`) ?? []).filter(isFetched).length > 0
-      if (fetched !== (differs === "pure" && server.asked.has(`${index}-native`))) wrong.push({ name, fetched })
+      if (fetched !== (/pure|twice/.test(differs) && server.asked.has(`${index}-native`))) wrong.push({ name, fetched })
     })
     if (process.env.KYORA_TEST_SHOW) await Bun.write(process.env.KYORA_TEST_SHOW, JSON.stringify(wrong, null, 1))
     expect(wrong).toEqual([])

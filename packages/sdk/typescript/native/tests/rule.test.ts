@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { copyFile, cp, mkdir, mkdtemp, readdir, symlink } from "node:fs/promises"
+import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { certificates, door, proxy, serving } from "./fronts.js"
@@ -66,11 +67,12 @@ const answer: Parameters<typeof serving>[0] = async (request, response) => {
   const [, way = "", ...rest] = request.url!.split("/")
   const path = rest.join("/")
   const json = (status: number, body: unknown, headers = {}) => response.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(body))
-  const from = request.headers["accept-encoding"] === "gzip,deflate" ? "addon" : "fetch"
+  const from = request.headers["accept-encoding"] === "gzip" ? "addon" : "fetch"
   if (way === "v1") return path === "me" ? undefined : json(200, { from })
   // msw 3 doesn't see a request on a connection that was there before it
   if (way === "closing") return path === "v1/me" ? undefined : json(200, { from }, { connection: "close" })
   if (way === "breaking") return request.socket.destroy()
+  if (way === "silent") return
   let size = 0
   let sum = 0
   for await (const chunk of request) for (const byte of ((size += chunk.length), chunk)) sum = (sum * 31 + byte) >>> 0
@@ -182,10 +184,14 @@ describe.each(runtimes)("%s", (runtime) => {
 
   test("a call goes to fetch for another certificate only while nothing of it can have been sent", async () => {
     const other = await serving(answer, await certificates(join(folder, `other-${which}`)))
-    const { stdout, stderr } = await run(runtime, folder, ["changing.mjs", String(secure.port), String(other.port), tls.ca], {}, 20_000)
-    other.close()
-    // the last one was sent and lost, and asks again twice
-    expect({ stdout, stderr }).toEqual({ stdout: "200 1,untrusted 1,200 1,network_error 3\n", stderr: "" })
+    const old = await serving(answer, { ...tls, ciphers: "AES128-SHA", maxVersion: "TLSv1.2" })
+    const gone = createServer((socket) => socket.once("data", () => socket.destroy()))
+    await new Promise<void>((ready) => gone.listen(0, "127.0.0.1", ready))
+    const ports = [other.port, old.port, (gone.address() as AddressInfo).port].map(String)
+    const { stdout, stderr } = await run(runtime, folder, ["changing.mjs", String(secure.port), tls.ca, ...ports], {}, 20_000)
+    for (const one of [other, old, gone]) one.close()
+    // what was sent and lost asks again twice, and so does a handshake that breaks off
+    expect({ stdout, stderr }).toEqual({ stdout: "200 1,fallback 1,200 1,network_error 3,fallback 1,network_error 3,started once\n", stderr: "" })
   }, 30_000)
 
   /** the permissions the program was asked for, with a terminal in front of somebody who answers `reply` */

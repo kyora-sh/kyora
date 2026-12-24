@@ -27,8 +27,8 @@ const listening = async (server: Server) => {
 
 type Answer = (request: IncomingMessage, response: ServerResponse) => void
 
-export async function serving(answer: Answer, tls?: { key: string; cert: string }) {
-  const server = tls ? createHttps({ key: tls.key, cert: tls.cert }, answer) : createHttp(answer)
+export async function serving(answer: Answer, tls?: { key: string; cert: string; ciphers?: string; maxVersion?: "TLSv1.2" }) {
+  const server = tls ? createHttps({ key: tls.key, cert: tls.cert, ciphers: tls.ciphers, maxVersion: tls.maxVersion }, answer) : createHttp(answer)
   return { port: await listening(server), secure: tls !== undefined, close: () => void server.close() }
 }
 

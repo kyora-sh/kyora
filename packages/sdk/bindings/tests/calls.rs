@@ -781,9 +781,14 @@ fn direct() -> (Test, Receiver<(Vec<String>, TcpStream)>) {
 }
 
 fn direct_and(shared: bool) -> (Test, Receiver<(Vec<String>, TcpStream)>) {
+    direct_with(json!({"shared": shared}))
+}
+
+fn direct_with(mut config: Value) -> (Test, Receiver<(Vec<String>, TcpStream)>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let test = Test::new(json!({"baseUrl": url, "fetch": false, "shared": shared}));
+    config["baseUrl"] = format!("http://{}", listener.local_addr().unwrap()).into();
+    config["fetch"] = false.into();
+    let test = Test::new(config);
     (test, served(listener, ""))
 }
 
@@ -812,9 +817,9 @@ fn a_compressed_command_comes_line_by_line() {
     let (test, served) = direct();
     let _call = test.start("exec", command(), Given::Nothing);
     let (head, mut socket) = served.recv().unwrap();
-    let both = "accept-encoding: gzip,deflate";
+    let asked = "accept-encoding: gzip";
     assert!(
-        head.iter().any(|line| line.to_lowercase() == both),
+        head.iter().any(|line| line.to_lowercase() == asked),
         "{head:?}"
     );
     socket.write_all(answer_head("gzip").as_bytes()).unwrap();
@@ -849,9 +854,9 @@ fn a_compressed_answer_comes_decoded_and_never_short() {
     for (encoding, cut) in [
         ("gzip", false),
         ("gzip", true),
+        // nobody has asked for these. a deflate can be the raw one, which the host tells apart
         ("deflate", false),
-        ("deflate", true),
-        ("identity", false),
+        ("br", false),
     ] {
         let sent = encoded(encoding, &data);
         let sent = &sent[..if cut { sent.len() / 2 } else { sent.len() }];
@@ -893,26 +898,28 @@ fn a_compressed_answer_comes_decoded_and_never_short() {
                 assert!(data.starts_with(&read));
             } else {
                 ended.unwrap();
-                assert!(read == data, "{encoding} {method}");
+                let decoded = encoding == "gzip";
+                let whole = if decoded { &data } else { sent };
+                assert!(read == whole, "{encoding} {method}");
                 let kept = names.unwrap().contains_key("content-encoding");
-                assert_eq!(kept, encoding == "identity");
+                assert_eq!(kept, !decoded);
             }
         }
     }
 }
 
 #[test]
-fn an_answer_in_an_encoding_that_is_not_decoded_is_refused_before_its_first_byte() {
+fn a_host_with_a_fallback_hears_of_an_encoding_before_the_first_byte() {
     let object = json!({"operation": "getObject", "path": {"name": "b", "objectKey": "k"}});
     let bucket = json!({"operation": "createBucket", "body": {"name": "b"}});
-    for encoding in ["br", "zstd", "GZIP", "x-gzip", "gzip, br", "aws-chunked"] {
+    for encoding in ["br", "deflate", "GZIP", "x-gzip", "gzip, br", "aws-chunked"] {
         for (method, args) in [
             ("request", object.clone()),
             ("open", object.clone()),
             ("download", json!({"sandbox": "s", "paths": ["a"]})),
             ("request", bucket.clone()),
         ] {
-            let (test, served) = direct();
+            let (test, served) = direct_with(json!({"fallback": true}));
             let _call = test.start(method, args, Given::Nothing);
             // the body never comes
             let (_, mut socket) = served.recv().unwrap();

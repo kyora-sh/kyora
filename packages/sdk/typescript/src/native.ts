@@ -70,6 +70,7 @@ class Transport extends PureTransport {
   #engine: Engine | null | undefined
   #made: TransportConfig
   readonly #checked: boolean
+  #encoded = false
 
   constructor(config: TransportConfig, token: string | undefined) {
     super(config, token)
@@ -84,15 +85,20 @@ class Transport extends PureTransport {
     return this.#checked
   }
 
+  /** objects can be stored in an encoding that the crate can't read: from now on they come through `fetch` */
+  encoded(): void {
+    this.#encoded = true
+  }
+
   /** all calls go through `fetch` from now on */
   detour(): void {
     this.#engine = null
   }
 
   /** what runs a call now, nothing when it has to go through `fetch` */
-  engine(options: CallOptions): Engine | undefined {
+  engine(options: CallOptions, operation?: OperationId): Engine | undefined {
     try {
-      return this.#engine === null ? undefined : this.#usable(options)
+      return this.#engine === null || (this.#encoded && operation === "getObject") ? undefined : this.#usable(options)
     } catch {
       return undefined
     }
@@ -139,7 +145,7 @@ class Transport extends PureTransport {
   }
 
   override bytes(operation: OperationId, parts: RequestParts, options: CallOptions): Promise<Uint8Array> {
-    const engine = this.engine(options)
+    const engine = this.engine(options, operation)
     if (!engine) return super.bytes(operation, parts, options)
     return this.#request<Uint8Array>(engine, operation, parts, options, false, (_, body) => body, (options) => super.bytes(operation, parts, options))
   }
@@ -170,7 +176,7 @@ class Transport extends PureTransport {
   }
 
   override stream(operation: OperationId, parts: RequestParts, options: CallOptions): Promise<ReadableStream<Uint8Array>> {
-    const engine = this.engine(options)
+    const engine = this.engine(options, operation)
     if (!engine) return super.stream(operation, parts, options)
     const { baseUrl } = this.config
     return through(this, engine, operation, options, () => engine.open({ ...request(operation, parts), ...bounds(options) }, options, (problem) => callError(new Failure(problem), operation, baseUrl)), (options) => super.stream(operation, parts, options))
@@ -198,9 +204,9 @@ const engineOf = (transport: PureTransport, options: CallOptions): Engine | unde
 
 /**
  * Runs a call on the engine, or as `other` does it when the crate can't read the arguments: the
- * TypeScript code then says what is wrong with them, or sends them. So it does for a server whose
- * certificate the crate doesn't trust, because the runtime may have been told to, and for one that
- * answers in an encoding the crate can't read.
+ * TypeScript code then says what is wrong with them, or sends them. So it does when the crate has no
+ * TLS with the server, because the runtime may have been told to trust it or have older ciphers, and
+ * for a GET whose answer has an encoding that the crate can't read.
  */
 async function through<O extends WaitOptions, T>(from: PureTransport, engine: Engine, operation: string, options: O, run: () => Promise<T>, other: (options: O) => Promise<T>, way: Way = {}): Promise<T> {
   const transport = from as Transport
@@ -209,8 +215,10 @@ async function through<O extends WaitOptions, T>(from: PureTransport, engine: En
   try {
     return await run()
   } catch (error) {
-    if (fallback(error)) {
-      transport.detour()
+    const again = why(error) === "encoded" && OPERATIONS[operation as OperationId]?.method === "GET"
+    if (again || why(error) === "fallback") {
+      if (!again) transport.detour()
+      else if (operation === "getObject") transport.encoded()
       return other(until === Infinity ? options : { ...options, deadline: until })
     }
     const unsent = error instanceof Unstarted || (error instanceof Failure && error.problem.code === "caller_error" && error.problem.status === 0)
@@ -219,7 +227,7 @@ async function through<O extends WaitOptions, T>(from: PureTransport, engine: En
   return other(options)
 }
 
-const fallback = (error: unknown): boolean => error instanceof Failure && error.problem.reason?.kind === "fallback"
+const why = (error: unknown): string | undefined => (error instanceof Failure ? error.problem.reason?.kind : undefined)
 
 /** more than this goes up in parts */
 const WHOLE_BYTES = 64 * 1024 * 1024
@@ -285,7 +293,7 @@ function upload<O extends CallOptions, T>(transport: PureTransport, engine: Engi
     try {
       return await run({ callbacks: { source: kept } })
     } catch (error) {
-      if (fallback(error)) rest = kept.rest()
+      if (why(error) === "fallback") rest = kept.rest()
       throw error
     } finally {
       if (!rest) kept.over()

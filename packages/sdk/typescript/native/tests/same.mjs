@@ -4,6 +4,8 @@ import { load } from "./calls.mjs"
 const json = (status, body, headers = {}) => ({ status, headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
 const response = async (answer) => [answer instanceof Response, answer.status, answer.type, new URL(answer.url).pathname.replace(/^\/[^/]*/, ""), ["etag", "content-type", "content-length"].map((name) => answer.headers.get(name)), await answer.text()]
 const text = (status, body, headers = {}) => ({ status, headers, body })
+const zlib = process.getBuiltinModule("node:zlib")
+const encoded = (name, how, words = "hello ".repeat(50)) => ({ status: 200, headers: { "content-type": "application/json", "content-encoding": name }, steps: [zlib[`${how}Sync`](words)] })
 const lines = (...frames) => ({ status: 200, steps: frames.map((frame) => (typeof frame === "string" ? frame : `${JSON.stringify(frame)}\n`)) })
 const refuse = { status: 0, refuse: true }
 const hang = { status: 200, wait: Infinity }
@@ -44,6 +46,7 @@ const tar = (name = "a.txt", size = 5) => {
  * "words": why a connection broke, in the runtime's words; "again": Deno's and Bun's `fetch` ask once more by themselves;
  * "pure": such a call always goes through `fetch`; "key": a random one; "cause", "archive", "type": other words;
  * "edge": a millisecond decides whether another attempt fits into the window;
+ * "twice": the addon can't read the encoding, so `fetch` asks once more; "unread": that isn't done with a write, which fails;
  * "token": the addon never shows it; "reason": Node 20 and 22 write a new stack into the caller's own reason
  */
 export const cases = {
@@ -92,6 +95,16 @@ export const cases = {
   "no tries": [[json(503, { error: "x" })], (k) => k.me({ retry: false })],
   "none of anything": [[json(503, { error: "x" })], (k) => k.me({ retry: { maxAttempts: 0 } })],
   "tries that are no number": [[json(503, { error: "x" })], (k) => k.me({ retry: { maxAttempts: "2" } }), "pure"],
+  "null for tries": [[json(503, { error: "x" })], (k) => k.me({ retry: { maxAttempts: null } }), "pure"],
+  "null for a wait": [[json(503, { error: "x" })], (k) => k.me({ retry: { maxRetryAfterMs: null } }), "pure"],
+  "waits that are longer than allowed": [[json(503, { error: "x" })], (k) => k.me({ retry: { baseDelayMs: 50, maxDelayMs: 50, maxRetryAfterMs: 10 } }), "pure"],
+  "waits that get longer than allowed": [[json(503, { error: "x" })], (k) => k.me({ retry: { baseDelayMs: 4, maxDelayMs: 50, maxRetryAfterMs: 10, maxAttempts: 5 } }), "pure"],
+  "a client whose waits are longer than allowed": [[json(503, { error: "x" })], (k) => k.me(), "pure", { retry: { maxAttempts: 4, baseDelayMs: 5, maxDelayMs: 5, maxRetryAfterMs: 0 } }],
+  "tries changed after a call": [[json(200, { ok: true }), json(503, { error: "x" })], async (k) => { await k.health(); k.transport.config.retry.maxAttempts = 1; return k.me() }, "pure"],
+  "a client without any time": [[json(200, {})], (k) => k.me(), "", { timeoutMs: 0 }],
+  "JSON in br": [[encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.me(), "twice"],
+  "JSON in gzip": [[encoded("gzip", "gzip", '{"id":"x"}')], (k) => k.me()],
+  "a write that is answered in br": [[encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.tokens.create({ name: "a", scopes: [] }), "unread"],
   "dots": [[json(200, {})], (k) => k.sandboxes.get("..")],
   "an empty id": [[json(200, {})], (k) => k.sandboxes.get("")],
   "no id": [[json(200, sandbox)], (k) => k.sandboxes.get(undefined)],
@@ -161,11 +174,18 @@ export const cases = {
   "exec, aborted": [[lines(started, out("a"), "stall"), json(200, { cancelled: true, running: false })], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { signal: after(250, own) }), "undone"],
   "exec, aborted and left running": [[lines(started, out("a"), "stall")], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { signal: after(250, own), cancelOnAbort: false })],
   "exec, onOutput throws": [[lines(started, out("a"), exit)], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { onOutput: () => { throw own } })],
+  "exec through a Proxy": [[lines(started, out("a"), exit)], (k) => new Proxy(k.exec, {}).run("sb_1", { cmd: ["x"], key: "k" })],
+  "attach through a Proxy": [[lines(attached, exit)], (k) => new Proxy(k.exec, {}).attach("sb_1", "e1")],
+  "create through a Proxy": [[json(201, sandbox)], (k) => new Proxy(k.sandboxes, {}).create({}, { idempotencyKey: "mine" })],
+  "upload with an object made of files": [[json(200, { ok: true })], (k) => Object.create(k.files).uploadTar("sb_1", new Uint8Array(3))],
+  "download through a Proxy": [[{ status: 200, steps: [tar()] }], (k) => new Proxy(k.files, {}).download("sb_1", ["/a"])],
+  "put through a Proxy": [[json(200, { etag: "e" })], (k) => new Proxy(k.storage.objects, {}).put("b", "k", "x")],
   "attach": [[lines(attached, out("c"), exit)], (k) => k.exec.attach("sb_1", "e1", { from: { stdout: 2, stderr: 1 } })],
   "attach, 404": [[no], (k) => k.exec.attach("sb_1", "e1")],
   "attach, 401": [[json(401, { error: "unauthorized" })], (k) => k.exec.attach("sb_1", "e1")],
 
   "upload": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array([1, 2]), { dest: "/a b" })],
+  "upload to null": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array(2), { dest: null })],
   "upload a stream": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", words("one", "two"), { contentType: "application/zstd" })],
   "upload nothing": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array())],
   "upload a stream of nothing": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", words())],
@@ -181,6 +201,7 @@ export const cases = {
   "upload in parts, sizes that can't be": [[json(201, { ...parts, partSize: 1024 }), text(204, "")], (k) => k.files.uploadTar("sb_1", big), "undone"],
   "upload in parts, a part is refused": [[json(201, parts), json(400, { error: "bad_part" })], (k) => k.files.uploadTar("sb_1", big), "undone parts"],
   "download": [[{ status: 200, steps: [tar()] }], (k) => k.files.download("sb_1", ["/a", "b c"])],
+  "download in br": [[encoded("br", "brotliCompress", tar())], (k) => k.files.download("sb_1", ["/a"]), "twice"],
   "download, cut": [[{ status: 200, steps: [tar().subarray(0, 700)] }], (k) => k.files.download("sb_1", ["/a"]), "archive"],
   "download, no archive": [[{ status: 200, steps: ["x".repeat(1024)] }], (k) => k.files.download("sb_1", ["/a"]), "archive"],
   "download, 404": [[no], (k) => k.files.download("sb_1", ["/a"])],
@@ -197,6 +218,14 @@ export const cases = {
   "put, refused": [[json(507, { error: "full" })], (k) => k.storage.objects.put("b", "k", "x")],
   "put, a type that can't be": [[json(200, { etag: "e" })], (k) => k.storage.objects.put("b", "k", "x", { contentType: "a\nb" }), "pure"],
   "get": [[text(200, "hello")], async (k) => k.storage.objects.get("b", "k")],
+  "get, stored with gzip": [[encoded("gzip", "gzip")], (k) => k.storage.objects.get("b", "k")],
+  "get, stored with br": [[encoded("br", "brotliCompress")], (k) => k.storage.objects.get("b", "k"), "twice"],
+  "get, stored with GZIP": [[encoded("GZIP", "gzip")], (k) => k.storage.objects.get("b", "k"), "twice"],
+  "get, stored with deflate": [[encoded("deflate", "deflate")], (k) => k.storage.objects.get("b", "k"), "twice"],
+  "get, stored with a raw deflate": [[encoded("deflate", "deflateRaw")], (k) => k.storage.objects.get("b", "k"), "twice"],
+  "get, stored with an encoding nobody knows": [[encoded("own", "gzip")], (k) => k.storage.objects.get("b", "k"), "twice"],
+  "get, stored with br, again and as a stream": [[encoded("br", "brotliCompress")], async (k) => [await k.storage.objects.get("b", "k"), await read(await k.storage.objects.getStream("b", "k")), await k.storage.objects.get("b", "k")], "twice"],
+  "get a stream, stored with br": [[encoded("br", "brotliCompress")], async (k) => read(await k.storage.objects.getStream("b", "k")), "twice"],
   "get, 404": [[no], (k) => k.storage.objects.get("b", "k")],
   "get a stream": [[text(200, "hello")], async (k) => read(await k.storage.objects.getStream("b", "k"))],
 }

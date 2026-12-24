@@ -812,13 +812,13 @@ impl Client {
             .apply(self.config.retry.unwrap_or_default())
             .max_retry_after
     }
-    /// Refuses an answer that is still encoded, because its bytes would pass for the data. The clients
-    /// that decode are those with one of their own for HEAD, and what they decode loses the header.
+    /// Refuses an answer that is still encoded, for a caller that has another way to ask for it: the
+    /// bytes would pass for the data. What was decoded here has lost the header.
     #[cfg(feature = "bindings")]
     pub(crate) fn decoded(&self, op: &'static str, response: &Response) -> Result<()> {
         // a HEAD has no body either
         let empty = response.content_length() == Some(0);
-        if self.heads.is_none() || self.fetch.is_some() || empty {
+        if self.sent.is_none() || empty {
             return Ok(());
         }
         let names = response.headers().get_all("content-encoding").iter();

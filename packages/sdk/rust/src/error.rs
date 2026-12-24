@@ -84,7 +84,7 @@ pub enum Reason {
     Refused(bytes::Bytes),
     /// no answer came
     Unreachable(String),
-    /// the server's certificate is not trusted, so nothing was sent
+    /// there is no TLS with the server, so nothing was sent
     #[cfg(feature = "bindings")]
     Fallback(String),
     /// the answer broke off
@@ -98,7 +98,8 @@ pub enum Reason {
     Dots(String),
     /// an answer that is not JSON, or not what was asked for
     Unreadable,
-    /// an answer whose encoding is none that is decoded here, by the name the server gives it
+    /// an answer whose encoding is none that is decoded here, by the name the server gives it, for a
+    /// caller with a fallback
     Encoded(String),
     /// JSON, but no sandbox, snapshot or ticket: what came
     Unexpected(bytes::Bytes),

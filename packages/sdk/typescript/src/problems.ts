@@ -54,6 +54,8 @@ function words(reason: Reason, operation: string, baseUrl: string): [string, unk
       return [`${reason.name} may not have "." or ".." segments`]
     case "unreadable":
       return ["the answer is not JSON", new SyntaxError("the answer is not JSON")]
+    case "encoded":
+      return [`the answer has the encoding "${reason.name}", which can't be read here`]
     case "unexpected":
       return ["expected a sandbox or queue ticket"]
     case "archive": {

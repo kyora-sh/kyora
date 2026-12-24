@@ -198,7 +198,7 @@ impl Settings {
     fn client(&self, options: ClientOptions, limits: Limits) -> Result<Client, Problem> {
         let setup = Setup {
             http: self.http()?,
-            heads: Some(self.http()?.no_gzip().no_deflate()),
+            heads: Some(self.http()?.no_gzip()),
             fetch: None,
             limits,
         };

@@ -360,6 +360,35 @@ const cases = {
     const status = await call
     if (status !== 413 || cancelled !== 1) throw new Error(`${status}, given up ${cancelled} times`)
   },
+  /** one signal for many calls: no warning, and all of them end */
+  async shared(engine, made) {
+    const abort = new AbortController()
+    const { signal } = abort
+    const calls = Array.from({ length: 40 }, () => client(made, "/hang").request({ signal }).catch((error) => error))
+    const streams = await Promise.all(Array.from({ length: 20 }, () => client(made, "/loud").open({ signal })))
+    await Promise.all(Array.from({ length: 40 }, () => client(made).request({ signal })))
+    await wait(100)
+    abort.abort("enough")
+    const reasons = await Promise.all([...calls, ...streams.map((stream) => drain(stream).catch((error) => error))])
+    if (reasons.length !== 60 || reasons.some((reason) => reason !== "enough")) throw new Error(`${reasons}`)
+  },
+  /** a server that doesn't accept: its queue is full, so nothing answers the next connect */
+  async full() {
+    const stuck = new Worker(new URL(import.meta.url), { workerData: { kind: "stuck" } })
+    const port = await new Promise((told) => stuck.once("message", told))
+    const { connect } = await import("node:net")
+    const queue = Array.from({ length: 5 }, () => connect(port, "127.0.0.1").on("error", () => {}))
+    await wait(300)
+    const { Engine } = await import("./engine.mjs")
+    const addon = process.getBuiltinModule("node:module").createRequire(import.meta.url)(`@kyora-sh/sdk-${process.platform}-${process.arch}`)
+    const engine = new Engine(addon, { baseUrl: `http://127.0.0.1:${port}`, token: "a-token-for-tests", userAgent: "tests", timeoutMs: 20_000, connectMs: 300, retry: { maxAttempts: 2, baseDelayMs: 1 } })
+    const begun = performance.now()
+    const code = await engine.call("request", { operation: "getHealth", path: {}, query: {} }, { text: true }).catch(({ problem }) => problem?.code)
+    const took = performance.now() - begun
+    for (const socket of queue) socket.destroy()
+    await stuck.terminate()
+    if (code !== "network_error" || took < 580 || took > 5000) throw new Error(`${code} after ${took} ms`)
+  },
   /** the caller's code goes on after the deadline and aborts then: the command is stopped, or left when they want that */
   async overtime(engine, made) {
     const block = (ms) => {
@@ -407,6 +436,15 @@ if (isMainThread) {
   console.log("done")
 } else {
   const { engine, kind } = workerData
+  if (kind === "stuck") {
+    const { createServer } = await import("node:net")
+    const server = createServer().listen({ port: 0, host: "127.0.0.1", backlog: 1 }, () => {
+      parentPort.postMessage(server.address().port)
+      // it never accepts
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15_000)
+    })
+    await never
+  }
   const made = await load(engine)
   if (kind === "give") await give(made)
   else {

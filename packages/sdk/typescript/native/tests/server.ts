@@ -34,7 +34,7 @@ export interface Handler {
 
 /** a request of the SDK that went through the runtime's `fetch`: the addon alone writes this header so */
 export const isFetched = ({ method, headers }: Asked): boolean =>
-  /^kyora-sdk/.test(headers.get("user-agent") ?? "") && headers.get("accept-encoding") !== (method === "HEAD" ? undefined : "gzip,deflate")
+  /^kyora-sdk/.test(headers.get("user-agent") ?? "") && headers.get("accept-encoding") !== (method === "HEAD" ? undefined : "gzip")
 
 const encoder = new TextEncoder()
 const bytes = (step: Uint8Array | string) => (typeof step === "string" ? encoder.encode(step) : step)
