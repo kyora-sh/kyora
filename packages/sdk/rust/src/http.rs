@@ -786,6 +786,26 @@ impl Client {
             .apply(self.config.retry.unwrap_or_default())
             .max_retry_after
     }
+    /// Refuses an answer that is still encoded, because its bytes would pass for the data. The clients
+    /// that decode are those with one of their own for HEAD, and what they decode loses the header.
+    #[cfg(feature = "bindings")]
+    pub(crate) fn decoded(&self, op: &'static str, response: &Response) -> Result<()> {
+        // a HEAD has no body either
+        let empty = response.content_length() == Some(0);
+        if self.heads.is_none() || self.fetch.is_some() || empty {
+            return Ok(());
+        }
+        let names = response.headers().get_all("content-encoding").iter();
+        let names = names.map(|name| String::from_utf8_lossy(name.as_bytes()));
+        let names: Vec<_> = names
+            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("identity"))
+            .collect();
+        if names.is_empty() {
+            return Ok(());
+        }
+        let name = self.redact(&names.join(", "));
+        Err(Error::bad(op, response.status().as_u16()).because(Reason::Encoded(name)))
+    }
     /// the one place that sends
     async fn execute(&self, op: &'static str, request: reqwest::Request) -> Result<Response> {
         #[cfg(feature = "bindings")]
@@ -1072,6 +1092,8 @@ impl Client {
                 |r, _| async move { Ok(r) },
             )
             .await?;
+        #[cfg(feature = "bindings")]
+        self.decoded(id, &response)?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         Ok((status, headers, response_stream(id, response, call)))

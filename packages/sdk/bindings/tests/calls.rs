@@ -851,8 +851,7 @@ fn a_compressed_answer_comes_decoded_and_never_short() {
         ("gzip", true),
         ("deflate", false),
         ("deflate", true),
-        // nobody has asked for it
-        ("br", false),
+        ("identity", false),
     ] {
         let sent = encoded(encoding, &data);
         let sent = &sent[..if cut { sent.len() / 2 } else { sent.len() }];
@@ -896,25 +895,53 @@ fn a_compressed_answer_comes_decoded_and_never_short() {
                 ended.unwrap();
                 assert!(read == data, "{encoding} {method}");
                 let kept = names.unwrap().contains_key("content-encoding");
-                assert_eq!(kept, encoding == "br");
+                assert_eq!(kept, encoding == "identity");
             }
         }
     }
 }
 
 #[test]
+fn an_answer_in_an_encoding_that_is_not_decoded_is_refused_before_its_first_byte() {
+    let object = json!({"operation": "getObject", "path": {"name": "b", "objectKey": "k"}});
+    let bucket = json!({"operation": "createBucket", "body": {"name": "b"}});
+    for encoding in ["br", "zstd", "GZIP", "x-gzip", "gzip, br", "aws-chunked"] {
+        for (method, args) in [
+            ("request", object.clone()),
+            ("open", object.clone()),
+            ("download", json!({"sandbox": "s", "paths": ["a"]})),
+            ("request", bucket.clone()),
+        ] {
+            let (test, served) = direct();
+            let _call = test.start(method, args, Given::Nothing);
+            // the body never comes
+            let (_, mut socket) = served.recv().unwrap();
+            socket.write_all(answer_head(encoding).as_bytes()).unwrap();
+            let Err(problem) = test.ended() else {
+                panic!("{method} {encoding}")
+            };
+            assert_eq!(problem.data["code"], "bad_response");
+            assert_eq!(problem.data["status"], 200);
+            let reason = json!({"kind": "encoded", "name": encoding});
+            assert_eq!(problem.data["reason"], reason);
+        }
+    }
+}
+
+#[test]
 fn an_answer_without_a_body_has_nothing_to_decode() {
-    for (operation, length, shared) in [
-        ("headObject", "5", false),
-        ("headObject", "5", true),
-        ("getObject", "0", false),
+    for (operation, encoding, length, shared) in [
+        ("headObject", "gzip", "5", false),
+        ("headObject", "br", "5", true),
+        ("getObject", "gzip", "0", false),
+        ("getObject", "br", "0", false),
     ] {
         let (test, served) = direct_and(shared);
         let object = json!({"operation": operation, "path": {"name": "b", "objectKey": "k"}});
         let _call = test.start("request", object, Given::Nothing);
         let (head, mut socket) = served.recv().unwrap();
         let sent = format!("content-length: {length}\r\n\r\n");
-        let sent = answer_head("gzip").replace("\r\n\r\n", &format!("\r\n{sent}"));
+        let sent = answer_head(encoding).replace("\r\n\r\n", &format!("\r\n{sent}"));
         socket.write_all(sent.as_bytes()).unwrap();
         let Ok(Output::Answer { headers, body, .. }) = test.ended() else {
             panic!("{operation}")
@@ -922,7 +949,7 @@ fn an_answer_without_a_body_has_nothing_to_decode() {
         assert!(body.is_empty());
         if operation == "headObject" {
             assert_eq!(headers["content-length"], length);
-            assert_eq!(headers["content-encoding"], "gzip");
+            assert_eq!(headers["content-encoding"], encoding);
             let asks = |line: &String| line.to_lowercase().starts_with("accept-encoding");
             assert!(!head.iter().any(asks), "{head:?}");
         }

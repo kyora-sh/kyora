@@ -404,6 +404,7 @@ impl Bindings<'_> {
         let mode = ResponseMode::Standard;
         self.0
             .request(op.id, input, &call, mode, |response, _| async move {
+                self.0.decoded(op.id, &response)?;
                 Ok(Reply {
                     status: response.status().as_u16(),
                     headers: response.headers().clone(),

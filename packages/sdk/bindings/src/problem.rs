@@ -82,6 +82,7 @@ fn describe(reason: &Reason, body: &mut Option<Bytes>) -> Value {
         Reason::Missing(name) => json!({"kind": "missing", "name": name}),
         Reason::Dots(name) => json!({"kind": "dots", "name": name}),
         Reason::Unreadable => json!({"kind": "unreadable"}),
+        Reason::Encoded(name) => json!({"kind": "encoded", "name": name}),
         Reason::Unexpected(answer) => {
             *body = Some(answer.clone());
             json!({"kind": "unexpected"})
