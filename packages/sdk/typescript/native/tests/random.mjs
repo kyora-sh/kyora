@@ -8,6 +8,8 @@ const base = process.env.BASE
 const [first, count, runs = 1, again = 12] = process.argv.slice(2).map(Number)
 const retry = { maxAttempts: 3, baseDelayMs: 2, maxDelayMs: 8 }
 const runtime = globalThis.Bun ? "bun" : globalThis.Deno ? "deno" : `node${process.versions.node.split(".")[0]}`
+/** Bun and Deno ask again by themselves when a connection closes before the answer's headers are through, so for them it closes after those */
+const asksAgain = !runtime.startsWith("node")
 const wait = (ms) => new Promise((after) => setTimeout(after, ms))
 const engines = {
   pure: [pure, await import("./pure.mjs")],
@@ -24,8 +26,7 @@ function told(error, own) {
 }
 
 async function once(p, engine, turn) {
-  // Bun and Deno ask again by themselves when a connection closes before the answer's headers are through
-  const way = `/${p.seed}-${engine}-${turn}${runtime.startsWith("node") ? "" : "-late"}`
+  const way = `/${p.seed}-${engine}-${turn}${asksAgain ? "-late" : ""}`
   const [make, made] = engines[engine]
   const calls = make(made, base + way, { retry })
   const abort = new AbortController()
@@ -119,11 +120,12 @@ async function once(p, engine, turn) {
 
 /** what has to be the same; how far a call came when time ended it is not */
 const offsets = /,"offsets":\[[^\]]*\]/
+const id = ',"execId":"e1"'
 const timed = (p) => p.act === "abort" || p.timeoutMs < 10_000
 const key = (p, { ended, events, cancelled, put, gaveUp }, but) => {
   const cut = timed(p) && !ended.startsWith("ok")
   const how = cut ? ended.replace(offsets, "") : ended
-  return `${but === "known" ? how.replace(',"execId":"e1"', "") : how} | ${cut ? "" : events.join()} | ${cancelled && !(but === "known" && ended === "reason") ? "cancelled" : ""} | ${cut ? "" : put} | ${gaveUp ? "gave up" : ""}`
+  return `${but === "known" ? how.replace(id, "") : how} | ${cut ? "" : events.join()} | ${cancelled && !(but === "known" && ended === "reason") ? "cancelled" : ""} | ${cut ? "" : put} | ${gaveUp ? "gave up" : ""}`
 }
 const starts = (some, all) => some.every((one, i) => i >= all.length || one === all[i])
 
@@ -190,14 +192,19 @@ const rows = {
   },
   /** the addon knows the command's id a moment earlier, so it has something to cancel and an error names it */
   known: (p, one, pure) => p.kind === "exec" && timed(p) && pure.some((other) => key(p, other) === key(p, one, "known")),
-  /** what came before a connection broke is handed out. Some runtimes' fetch drops what was not read yet, so the pure code asks for it again */
+  /**
+   * what came before a connection broke is handed out. Some runtimes' fetch drops what was not read yet, down to the answer's
+   * headers and the command's id, so the pure code asks again, or fails where the addon has a stream or can name the command
+   */
   kept(p, one, pure) {
-    if (p.cuts.length === 0 && !p.troubles.some(({ cut }) => cut !== undefined)) return false
+    if (p.cuts.length === 0 && !p.troubles.some(({ cut, refuse }) => cut !== undefined || (asksAgain && refuse))) return false
     if (p.kind === "open") return (one.ended === "ok undefined" || one.ended === "reason") && pure.every(({ ended }) => /"code":"(network_error|timeout)"/.test(ended))
+    if (p.kind !== "exec") return false
     const own = one.events.length > p.at && one.ended === { throw: "thrown", reject: "thrown", abort: "reason" }[p.act]
     const how = ({ ended }) => ended.replace(offsets, "")
-    const sound = own || one.ended.startsWith("ok") || pure.some((other) => how(other) === how(one))
-    return p.kind === "exec" && sound && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked || (one.ended.startsWith("ok") && !other.ended.startsWith("ok")))
+    const named = ({ ended }) => ended.includes(id)
+    const sound = own || one.ended.startsWith("ok") || pure.some((other) => how(other) === how(one) || how(other) === how(one).replace(id, ""))
+    return sound && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked || (named(one) && !named(other)) || (one.ended.startsWith("ok") && !other.ended.startsWith("ok")))
   },
   /** time was over between a failure and the next try, so the failure comes out */
   lastFailure(p, one) {
