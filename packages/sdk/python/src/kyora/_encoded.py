@@ -210,18 +210,21 @@ class Pieces:
     async def _piece(self) -> bytes | None:
         if self._held:
             await asyncio.sleep(0)
-        else:
+        if not self._held:
             chunk = await self._stream.read()
             if chunk is None:
                 return None
-            self._held = memoryview(chunk)
+            # two reads can come back at once
+            self._held = memoryview(bytes(self._held) + chunk if self._held else chunk)
         piece, self._held = bytes(self._held[:PIECE]), self._held[PIECE:]
         return piece
 
     def close(self) -> None:
+        self._held = memoryview(b"")
         self._stream.close()
 
     async def aclose(self, until: float = INF) -> None:
+        self._held = memoryview(b"")
         await self._stream.aclose(until)
 
 
@@ -236,6 +239,8 @@ class Decoded(Pieces):
     async def read(self) -> bytes | None:
         while not self._ended:
             data = await self._piece()
+            if self._ended:
+                break
             self._ended = data is None
             try:
                 piece = self._chain.flush() if data is None else self._chain.decode(data)

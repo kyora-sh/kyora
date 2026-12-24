@@ -5,6 +5,7 @@ import gzip
 import random
 import sys
 import time
+import weakref
 import zlib
 from types import SimpleNamespace
 
@@ -220,6 +221,60 @@ class InOneChunk:
     def close(self):
         self.closed = True
 
+    async def aclose(self, until):
+        self.closed = True
+
+
+class AtOnce:
+    """a stream that has answered all reads that wait before the first of them goes on"""
+
+    def __init__(self, *chunks):
+        self.chunks = [*chunks]
+
+    async def read(self):
+        chunk = self.chunks.pop(0) if self.chunks else None
+        await asyncio.sleep(0)
+        return chunk
+
+
+async def test_two_reads_that_come_back_at_once_lose_nothing_and_end_alike():
+    data = random.Random(0).randbytes(4 * PIECE)
+    source = AtOnce(data[: 2 * PIECE], data[2 * PIECE :])
+    stream = Decoded(source, [(b"content-encoding", b"identity")], "getObject")
+    pieces = await asyncio.gather(stream.read(), stream.read())
+    pieces += [await stream.read(), await stream.read()]
+    assert b"".join(pieces) == data
+    assert await asyncio.gather(stream.read(), stream.read()) == [None, None]
+    assert await stream.read() is None
+
+
+async def test_a_read_that_waits_for_its_turn_gets_nothing_of_a_closed_stream():
+    stream = Pieces(InOneChunk(bytes(2 * PIECE)), "getObject")
+    assert await stream.read()
+    waiting = asyncio.ensure_future(stream.read())
+    await asyncio.sleep(0)
+    stream.close()
+    assert await waiting is None
+
+
+@pytest.mark.parametrize("how", ["close", "aclose", "damaged"])
+async def test_a_stream_that_is_over_lets_go_of_its_chunk(how):
+    class Chunk(bytearray):
+        """bytes that a weak reference can point to"""
+
+    chunk = Chunk((b"no gzip" if how == "damaged" else gzip.compress(DATA)) + bytes(PIECE))
+    left = weakref.ref(chunk)
+    stream = Decoded(InOneChunk(chunk), GZIPPED, "getObject")
+    del chunk
+    if how == "damaged":
+        with pytest.raises(Failed):
+            await stream.read()
+    else:
+        assert await stream.read()
+        assert left() is not None
+        stream.close() if how == "close" else await stream.aclose()
+    assert left() is None
+
 
 @pytest.mark.parametrize("way", ["object", "stream"])
 async def test_a_large_one_is_decoded_in_pieces_with_turns_for_other_tasks(way):
@@ -296,7 +351,8 @@ async def test_nothing_is_handed_out_after_the_deadline(monkeypatch, way, passes
 
 
 @pytest.mark.parametrize("way", ["stream", "call"])
-async def test_a_slow_reader_gets_nothing_more_of_a_chunk_after_the_deadline(client, monkeypatch, way):
+@pytest.mark.parametrize("held", [False, True], ids=["idle loop", "held loop"])
+async def test_a_slow_reader_gets_nothing_more_of_a_chunk_after_the_deadline(client, monkeypatch, way, held):
     monkeypatch.setattr("kyora._encoded.PIECE", 100)
     kyora, _ = client(lambda r, i: answer("br", flipped(DATA)))
     if way == "stream":
@@ -304,7 +360,7 @@ async def test_a_slow_reader_gets_nothing_more_of_a_chunk_after_the_deadline(cli
     else:
         chunks = (await kyora.call("getObject", path=OBJECT, timeout=0.5)).aiter_bytes()
     assert await anext(chunks)
-    await asyncio.sleep(0.6)
+    time.sleep(0.6) if held else await asyncio.sleep(0.6)
     with pytest.raises(KyoraError) as caught:
         await anext(chunks)
     assert caught.value.code == "timeout"
