@@ -410,7 +410,8 @@ async def test_after_an_error_of_the_callers_own_client_a_download_stays_broken(
             await anext(stream)
 
 
-async def test_a_second_reader_is_refused_and_the_first_reads_on(client):
+@pytest.mark.parametrize("headers", [{}, {"content-encoding": "identity"}], ids=["as it is", "decoded"])
+async def test_a_second_reader_is_refused_and_the_first_reads_on(client, headers):
     go = asyncio.Event()
 
     async def body():
@@ -418,7 +419,7 @@ async def test_a_second_reader_is_refused_and_the_first_reads_on(client):
         await go.wait()
         yield b" more"
 
-    kyora, _ = client(lambda r, i: httpx.Response(200, stream=Parts(body)))
+    kyora, _ = client(lambda r, i: httpx.Response(200, headers=headers, stream=Parts(body)))
     stream = await kyora.storage.objects.get_stream("b", "k")
     assert await anext(stream) == b"some"
     first = asyncio.ensure_future(anext(stream))

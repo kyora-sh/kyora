@@ -225,27 +225,35 @@ class InOneChunk:
         self.closed = True
 
 
-class AtOnce:
-    """a stream that has answered all reads that wait before the first of them goes on"""
-
-    def __init__(self, *chunks):
-        self.chunks = [*chunks]
-
-    async def read(self):
-        chunk = self.chunks.pop(0) if self.chunks else None
-        await asyncio.sleep(0)
-        return chunk
-
-
-async def test_two_reads_that_come_back_at_once_lose_nothing_and_end_alike():
-    data = random.Random(0).randbytes(4 * PIECE)
-    source = AtOnce(data[: 2 * PIECE], data[2 * PIECE :])
-    stream = Decoded(source, [(b"content-encoding", b"identity")], "getObject")
-    pieces = await asyncio.gather(stream.read(), stream.read())
-    pieces += [await stream.read(), await stream.read()]
+@pytest.mark.parametrize("headers", [[], [(b"content-encoding", b"identity")]], ids=["as it is", "decoded"])
+@pytest.mark.parametrize("first", ["waits for data", "has its data", "waits for its turn", "was cancelled"])
+async def test_a_stream_has_one_reader_at_a_time(headers, first):
+    data, source = random.Random(0).randbytes(4 * PIECE), asyncio.Queue()
+    given = SimpleNamespace(read=source.get)
+    stream = Decoded(given, headers, "getObject") if headers else Pieces(given, "getObject")
+    source.put_nowait(data[: 2 * PIECE])
+    pieces = [await stream.read()]
+    if first != "waits for its turn":
+        pieces.append(await stream.read())
+    reading = asyncio.ensure_future(stream.read())
+    await asyncio.sleep(0)
+    if first == "was cancelled":
+        reading.cancel()
+        await asyncio.wait([reading])
+    if first != "waits for data":
+        source.put_nowait(data[2 * PIECE :])
+    if first != "was cancelled":
+        for _ in range(2):
+            with pytest.raises(Failed) as caught:
+                await stream.read()
+            assert caught.value.data["message"] == "the stream is being read already"
+        if first == "waits for data":
+            source.put_nowait(data[2 * PIECE :])
+        pieces.append(await reading)
+    source.put_nowait(None)
+    while piece := await stream.read():
+        pieces.append(piece)
     assert b"".join(pieces) == data
-    assert await asyncio.gather(stream.read(), stream.read()) == [None, None]
-    assert await stream.read() is None
 
 
 async def test_a_read_that_waits_for_its_turn_gets_nothing_of_a_closed_stream():
