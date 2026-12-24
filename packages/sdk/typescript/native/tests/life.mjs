@@ -1,14 +1,14 @@
 // life.mjs <engine> <case>: a program of its own for each case, against the server at BASE
 import { AsyncLocalStorage } from "node:async_hooks"
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads"
-import { native, pure } from "./calls.mjs"
+import { native, parts, pure } from "./calls.mjs"
 
 const require = process.getBuiltinModule("node:module").createRequire(import.meta.url)
 const base = process.env.BASE
 const never = new Promise(() => {})
 const wait = (ms) => new Promise((after) => setTimeout(after, ms))
 const collect = globalThis.gc ?? (() => Bun.gc(true))
-const load = async (engine) => (engine === "pure" ? { ...(await import("./pure.mjs")) } : { ...(await import("./engine.mjs")), addon: require("./kyora.node") })
+const load = async (engine) => (engine === "pure" ? { ...(await import("./pure.mjs")), small: await import("./small.mjs") } : { ...(await import("./engine.mjs")), addon: require("./kyora.node") })
 const client = (made, way = "") => (made.Kyora ? pure : native)(made, base + way)
 
 async function drain(stream) {
@@ -307,16 +307,23 @@ const cases = {
       setTimeout(() => abort.abort("enough"), 1900)
       return call(abort.signal)
     }
-    /** aborts once the server was asked to undo the call, which it takes its time for */
-    const tooLate = async (name, options) => {
-      const way = `${name}-${process.pid}`
+    /** aborts once the server was asked to undo the call, which it takes its time for: too late to change how the call ends */
+    const tooLate = async (name, call) => {
+      const way = `/${name}-slow-${process.pid}`
       const abort = new AbortController()
-      const deletes = async () => (await (await fetch(`${base}/asked`)).json()).filter((one) => one === `DELETE ${way}/v1/queue/q1`).length
+      const deletes = async () => (await (await fetch(`${base}/asked`)).json()).filter((one) => one.startsWith(`DELETE ${way}/`)).length
       const before = await deletes()
-      const watch = async () => ((await deletes()) > before ? abort.abort("enough") : wait(10).then(watch))
+      const watch = async () => ((await deletes()) > before ? abort.abort("too late") : wait(10).then(watch))
       watch()
-      return client(made, way).create({}, { ...options, signal: abort.signal }).catch((error) => Promise.reject((error?.problem ?? error)?.code ?? error))
+      const make = name.startsWith("parts") ? parts : made.Kyora ? pure : native
+      return call(make(made, base + way), { signal: abort.signal }).catch((error) => Promise.reject((error?.problem ?? error)?.code ?? error))
     }
+    /** a source that breaks in the second part */
+    const breaks = () => {
+      let given = 0
+      return new ReadableStream({ pull: (controller) => (given++ < 3 ? controller.enqueue(new Uint8Array(40_000)) : controller.error("enough")) })
+    }
+    const large = new Uint8Array(200_000)
     const calls = {
       sandbox: [300, () => client(made).create({}, { onReplayed: throws })],
       queued: [300, () => client(made, "/line").create({}, { onQueued: throws })],
@@ -325,8 +332,16 @@ const cases = {
       command: [2200, () => aborted((signal) => client(made, "/stall").exec({ cmd: ["x"] }, { signal, timeoutMs: 2000 }))],
       busy: [2200, () => aborted((signal) => client(made, "/stall-busy").exec({ cmd: ["x"] }, { signal }))],
       attached: [300, () => client(made, "/stall-attached").attach("e1", { signal: AbortSignal.abort("enough") })],
-      late: [3500, () => tooLate("/queue-slow", { timeoutMs: 2000 }), "timeout"],
-      refused: [1500, () => tooLate("/queue-lost-slow"), "not_found"],
+      late: [3500, () => tooLate("queue", (kyora, options) => kyora.create({}, { ...options, timeoutMs: 2000 })), "timeout"],
+      refused: [1500, () => tooLate("queue-lost", (kyora, options) => kyora.create({}, options)), "not_found"],
+      reported: [1500, () => tooLate("queue-reported", (kyora, options) => kyora.create({}, { ...options, onQueued: throws }))],
+      replayed: [1500, () => tooLate("replayed", (kyora, options) => kyora.create({}, { ...options, onReplayed: throws }))],
+      restored: [1500, () => tooLate("restore", (kyora, options) => kyora.restore(options)), "not_found"],
+      part: [1500, () => tooLate("parts-denied", (kyora, options) => kyora.upload(large, options)), "denied"],
+      parts: [1500, () => tooLate("parts-unfinished", (kyora, options) => kyora.upload(large, options)), "unfinished"],
+      source: [1500, () => tooLate("parts-source", (kyora, options) => kyora.upload(breaks(), options))],
+      object: [1500, () => tooLate("parts-denied-object", (kyora, options) => kyora.put(large, options)), "denied"],
+      objects: [1500, () => tooLate("parts-unfinished-object", (kyora, options) => kyora.put(large, options)), "unfinished"],
     }
     const seen = await Promise.all(Object.entries(calls).map(async ([name, [least, call, end = "enough"]]) => {
       const begun = performance.now()

@@ -4,10 +4,12 @@ export function pure({ Kyora }, baseUrl, config = {}) {
   return {
     request: (options = {}) => kyora.transport.jsonWithStatus("getHealth", {}, options),
     create: (spec, options) => kyora.sandboxes.create(spec, options),
+    restore: (options) => kyora.snapshots.restore("sn", {}, options),
     exec: (request, options) => kyora.exec.run("sb", request, options),
     attach: (id, options) => kyora.exec.attach("sb", id, options),
     open: (options) => kyora.files.downloadTar("sb", ["a"], options),
     upload: (archive, options) => kyora.files.uploadTar("sb", archive, options),
+    put: (data, options) => kyora.storage.objects.put("b", "k", data, options),
     head: (options) => kyora.storage.objects.head("b", "k", options),
   }
 }
@@ -28,11 +30,14 @@ export function native({ Engine, addon }, baseUrl, config = {}) {
       const headers = new Headers(JSON.parse(heads))
       return { size: Number(headers.get("content-length")), etag: headers.get("etag"), contentType: headers.get("content-type"), lastModified: headers.get("last-modified") }
     },
-    async create(spec, options = {}) {
+    async create(spec, options = {}, method = "create") {
       const report = ({ type, replayed, body }) => (type === "replayed" ? options.onReplayed?.(replayed ?? null) : type === "queued" ? options.onQueued?.(JSON.parse(body)) : undefined)
       const args = { body: spec, seconds: spec.wait, idempotencyKey: options.idempotencyKey, report: true, ...bounds(options) }
-      const [, body] = await engine.call("create", args, { signal: options.signal, callbacks: { report }, text: true })
+      const [, body] = await engine.call(method, args, { signal: options.signal, callbacks: { report }, text: true })
       return json(body)
+    },
+    restore(options) {
+      return this.create({ fromSnapshot: "sn" }, options, "restore")
     },
     exec(request, options) {
       const key = request.key ?? `sdk-${crypto.randomUUID()}`
@@ -52,9 +57,12 @@ export function native({ Engine, addon }, baseUrl, config = {}) {
       return { exitCode: code, signal: ended, timedOut: timedOut === true, durationMs, stdout, stderr, truncated, execId, key: ran }
     },
     open: (options = {}) => engine.open({ operation: "pullFiles", path: { id: "sb" }, query: { path: ["a"] }, ...bounds(options) }, { signal: options.signal }, (problem) => ({ problem })),
-    async upload(archive, options = {}) {
+    put(data, options) {
+      return this.upload(data, options, { bucket: "b", key: "k" })
+    },
+    async upload(archive, options = {}, to = { sandbox: "sb" }) {
       const given = archive instanceof Uint8Array ? { given: archive } : { callbacks: { source: archive.getReader() } }
-      const answer = engine.call("upload", { sandbox: "sb", ...bounds(options) }, { signal: options.signal, text: true, ...given })
+      const answer = engine.call("upload", { ...to, ...bounds(options) }, { signal: options.signal, text: true, ...given })
       const [, body] = await answer.catch((error) => {
         if (error.problem?.code === "timeout" && error.problem.reason?.kind === "source") error.problem.operation = "uploadTar"
         throw error
@@ -63,3 +71,8 @@ export function native({ Engine, addon }, baseUrl, config = {}) {
     },
   }
 }
+
+/** more than this goes up in parts, in what `parts` makes */
+export const SINGLE = 100_000
+/** a client whose uploads soon go up in parts */
+export const parts = (made, baseUrl, config) => (made.Kyora ? pure(made.small, baseUrl, config) : native(made, baseUrl, { ...config, limits: { singleUpload: SINGLE } }))

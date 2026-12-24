@@ -1,13 +1,14 @@
 import { existsSync } from "node:fs"
-import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises"
+import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { SINGLE } from "./calls.mjs"
 import { serve, type Asked, type Handler, type Reply, type Step } from "./server.js"
 
 const root = resolve(import.meta.dir, "../../../../..")
 const library = { darwin: "libkyora_node.dylib", win32: "kyora_node.dll" }[process.platform as string] ?? "libkyora_node.so"
 
-/** a folder with the programs, both engines as bundles and the addon twice */
+/** a folder with the programs, both engines as bundles, the pure one also with uploads that soon go up in parts, and the addon twice */
 export async function prepare(): Promise<string> {
   const addon = process.env.KYORA_NODE_ADDON ?? join(root, "target/debug", library)
   if (!existsSync(addon)) throw new Error(`no addon at ${addon}: cargo build -p kyora-node`)
@@ -16,6 +17,10 @@ export async function prepare(): Promise<string> {
     const built = await Bun.build({ entrypoints: [resolve(import.meta.dir, "../../src", entry!)], target: "node", naming: `${name}.mjs`, outdir: folder })
     if (!built.success) throw new AggregateError(built.logs)
   }
+  const pure = await readFile(join(folder, "pure.mjs"), "utf8")
+  const small = pure.replace(/(SINGLE_UPLOAD_BYTES = )64 \* 1024 \* 1024/, `$1${SINGLE}`)
+  if (small === pure) throw new Error("no SINGLE_UPLOAD_BYTES in the bundle")
+  await writeFile(join(folder, "small.mjs"), small)
   for (const name of ["kyora.node", "other.node"]) await copyFile(addon, join(folder, name))
   for (const name of await readdir(import.meta.dir)) if (name.endsWith(".mjs")) await copyFile(join(import.meta.dir, name), join(folder, name))
   return folder
@@ -74,6 +79,7 @@ function* watched(steps: Iterable<Step>, over: () => void): Generator<Step> {
 /** the first part of the path says how the server behaves, in words with a dash between them */
 const handler = (asked: string[], undone: string[], over: string[]): Handler => ({
   answer({ method, url }: Asked): Reply {
+    const { searchParams } = url
     if (url.pathname === "/asked") return { status: 200, headers: json, body: JSON.stringify(asked) }
     asked.push(`${method} ${url.pathname}`)
     if (url.pathname === "/over") return { status: 200, headers: json, body: JSON.stringify(over) }
@@ -88,6 +94,7 @@ const handler = (asked: string[], undone: string[], over: string[]): Handler => 
     }
     if (path === "v1/sandboxes") {
       const headers: Record<string, string> = { ...json, ...(is("made") ? { "idempotent-replayed": "false" } : is("again") ? { "idempotent-replayed": "true" } : {}) }
+      if (is("restore")) return { status: 201, headers, body: '{"id":"sb","status":"restoring"}' }
       return is("line") || is("queue") ? { status: 202, headers, body: '{"status":"queued","ticket":"q1","position":1}' } : { status: 201, headers, body: '{"id":"sb","status":"running"}' }
     }
     if (method === "HEAD") return { status: 200, headers: { etag: '"\u00e9"', "content-type": "text/plain", "Content-Type": "text/html" }, body: "x".repeat(1234) }
@@ -102,6 +109,14 @@ const handler = (asked: string[], undone: string[], over: string[]): Handler => 
       if (is("few")) return stream([started + few, "stall"])
       return stream([started, loud, line({ type: "exit", code: 0, signal: null, durationMs: 5 })])
     }
+    if (is("parts")) {
+      const part = Number(searchParams.get("partNumber") ?? path.match(/\/parts\/(\d+)$/)?.[1] ?? 0)
+      if (part === 2 && is("denied")) return { status: 403, headers: json, body: '{"error":"denied"}' }
+      if (part) return { status: 200, headers: json, body: JSON.stringify({ n: part, partNumber: part, etag: "e" }) }
+      if (path.endsWith("/uploads") || searchParams.has("uploads")) return { status: 201, headers: json, body: '{"uploadId":"u1","partSize":65536,"maxPartBytes":65536,"maxParts":9}' }
+      return { status: 403, headers: json, body: '{"error":"unfinished"}' }
+    }
+    if (path === "v1/sandboxes/sb" && method === "GET") return { status: 404, headers: json, body: '{"error":"not_found"}' }
     if (path.endsWith("/uploads")) return { status: 201, headers: json, body: '{"uploadId":"u1","partSize":8388608,"maxPartBytes":8388608}' }
     if (is("owed")) return { status: 200, wait: Infinity }
     if (method === "PUT") return { status: 200, headers: json, body: '{"ok":true}' }

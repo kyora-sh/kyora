@@ -12,6 +12,11 @@ interface World {
   cancels: number
   /** how often its ticket was given up */
   tickets: number
+  /** an upload in parts: the parts that came, and what became of it */
+  parts?: Uint8Array[]
+  upload: "none" | "open" | "left" | "done"
+  /** how often it was given up */
+  aborts: number
   /** deletes and cancels that have no answer yet */
   undoing: number
   /** when the first of them came, and how many were refused */
@@ -52,7 +57,7 @@ export function handler(): Handler {
   const worlds = new Map<string, World>()
   const world = (name: string) => {
     let made = worlds.get(name)
-    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, tickets: 0, undoing: 0, refused: 0, put: [], exited: false, late: name.endsWith("-late") }))
+    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, tickets: 0, upload: "none", aborts: 0, undoing: 0, refused: 0, put: [], exited: false, late: name.endsWith("-late") }))
     return made
   }
   const troubled = (w: World, sound: Reply): Reply => {
@@ -98,7 +103,7 @@ export function handler(): Handler {
       const path = rest.join("/")
       const w = world(name)
       if (path === "state") {
-        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, deleted: w.deleted, exited: w.exited, line: w.line, cancelled: w.cancels, tickets: w.tickets, undoing: w.undoing, undoneAt: w.undoneAt, put: w.put }) }
+        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, deleted: w.deleted, exited: w.exited, line: w.line, cancelled: w.cancels, tickets: w.tickets, upload: w.upload, aborts: w.aborts, undoing: w.undoing, undoneAt: w.undoneAt, put: w.put }) }
       }
       if (path === "v1/health") return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })
       if (path === "v1/sandboxes") {
@@ -119,7 +124,24 @@ export function handler(): Handler {
       if (path.endsWith("/cancel")) return undone(w, '{"cancelled":true,"running":false}', () => w.cancels++)
       if (path.endsWith("/exec")) return stream(w, [0, 0], '{"type":"started","resumable":true,"id":"e1"}\n')
       if (path.endsWith("/stream")) return stream(w, url.searchParams.get("from")!.split(",").map(Number) as [number, number], '{"type":"attached","id":"e1"}\n')
+      if (method === "DELETE" && path.endsWith("/uploads/u1")) return undone(w, "{}", () => ((w.upload = "left"), w.aborts++))
       if (method === "DELETE") return undone(w, "{}", () => w.deleted++)
+      if (path.endsWith("/uploads")) {
+        w.upload = "open"
+        w.parts = []
+        return troubled(w, { status: 201, headers: json, body: '{"uploadId":"u1","partSize":65536,"maxPartBytes":65536}' })
+      }
+      const part = Number(path.match(/\/parts\/(\d+)$/)?.[1])
+      if (part) {
+        if (whole) w.parts![part - 1] = body
+        return troubled(w, { status: 200, headers: json, body: `{"n":${part},"etag":"e${part}"}` })
+      }
+      if (path.endsWith("/complete")) {
+        const all = Buffer.concat(w.parts!)
+        w.upload = "done"
+        w.put.push(`${all.length} ${sum(all)}`)
+        return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })
+      }
       if (method === "PUT") {
         if (whole) w.put.push(`${body.length} ${sum(body)}`)
         return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })
