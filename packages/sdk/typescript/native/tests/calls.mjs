@@ -5,6 +5,7 @@ export function pure({ Kyora }, baseUrl, config = {}) {
     request: (options = {}) => kyora.transport.jsonWithStatus("getHealth", {}, options),
     create: (spec, options) => kyora.sandboxes.create(spec, options),
     exec: (request, options) => kyora.exec.run("sb", request, options),
+    attach: (id, options) => kyora.exec.attach("sb", id, options),
     open: (options) => kyora.files.downloadTar("sb", ["a"], options),
     upload: (archive, options) => kyora.files.uploadTar("sb", archive, options),
     head: (options) => kyora.storage.objects.head("b", "k", options),
@@ -33,14 +34,19 @@ export function native({ Engine, addon }, baseUrl, config = {}) {
       const [, body] = await engine.call("create", args, { signal: options.signal, callbacks: { report }, text: true })
       return json(body)
     },
-    async exec(request, options = {}) {
-      const { signal, onOutput, maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort } = options
+    exec(request, options) {
       const key = request.key ?? `sdk-${crypto.randomUUID()}`
-      const run = { body: { ...request, resumable: true, key }, key, stdin: 0 }
+      return this.drive({ run: { body: { ...request, resumable: true, key }, key, stdin: 0 } }, options)
+    },
+    attach(id, options) {
+      return this.drive({ attach: id }, options)
+    },
+    async drive(command, options = {}) {
+      const { signal, onOutput, maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort } = options
       const callbacks = onOutput && { output: (stderr, chunk) => onOutput(stderr ? "stderr" : "stdout", chunk) }
       // as in the public class: only the client's own retries, and no headers
       const { timeoutMs, endsInMs } = bounds(options)
-      const args = { sandbox: "sb", run, output: onOutput && "handed", maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort, timeoutMs, endsInMs }
+      const args = { sandbox: "sb", ...command, output: onOutput && "handed", maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort, timeoutMs, endsInMs }
       const [, exit, stdout, stderr] = await engine.call("exec", args, { signal, callbacks })
       const { exit: { code, signal: ended, timedOut, durationMs }, truncated, execId, key: ran } = JSON.parse(exit)
       return { exitCode: code, signal: ended, timedOut: timedOut === true, durationMs, stdout, stderr, truncated, execId, key: ran }

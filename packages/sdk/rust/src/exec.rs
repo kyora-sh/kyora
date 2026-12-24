@@ -330,7 +330,6 @@ impl Command {
         {
             let cleanup = CallOptions {
                 timeout: Some(self.client.limits.cleanup),
-                retry: Some(RetryOptions::DISABLED),
                 ..Default::default()
             };
             let client = self.client.clone();

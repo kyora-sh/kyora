@@ -74,6 +74,7 @@ function* watched(steps: Iterable<Step>, over: () => void): Generator<Step> {
 /** the first part of the path says how the server behaves, in words with a dash between them */
 const handler = (asked: string[], undone: string[], over: string[]): Handler => ({
   answer({ method, url }: Asked): Reply {
+    if (url.pathname === "/asked") return { status: 200, headers: json, body: JSON.stringify(asked) }
     asked.push(`${method} ${url.pathname}`)
     if (url.pathname === "/over") return { status: 200, headers: json, body: JSON.stringify(over) }
     const [, first = "", ...rest] = url.pathname.startsWith("/v1/") ? ["", "", ...url.pathname.split("/").slice(1)] : url.pathname.split("/")
@@ -90,7 +91,10 @@ const handler = (asked: string[], undone: string[], over: string[]): Handler => 
       return is("line") || is("queue") ? { status: 202, headers, body: '{"status":"queued","ticket":"q1","position":1}' } : { status: 201, headers, body: '{"id":"sb","status":"running"}' }
     }
     if (method === "HEAD") return { status: 200, headers: { etag: '"\u00e9"', "content-type": "text/plain", "Content-Type": "text/html" }, body: "x".repeat(1234) }
-    if (method === "DELETE" || path.endsWith("/cancel")) return { status: 200, headers: json, body: '{"cancelled":true,"running":false}', wait: 300, sent: () => undone.push(`${method} ${url.pathname}`) }
+    const busy = is("busy") && asked.filter((one) => one === `${method} ${url.pathname}`).length % 3 > 0
+    if (busy && path.endsWith("/cancel")) return { status: 429, headers: { ...json, "retry-after": "0" }, body: '{"error":"busy"}' }
+    if (method === "DELETE" || path.endsWith("/cancel")) return { status: 200, headers: json, body: '{"cancelled":true,"running":false}', wait: is("slow") ? 1500 : 300, sent: () => undone.push(`${method} ${url.pathname}`) }
+    if (path === "v1/queue/q1" && is("lost")) return { status: 404, headers: json, body: '{"error":"not_found"}' }
     if (path === "v1/queue/q1") return is("queue") ? { status: 200, wait: Infinity } : { status: 200, headers: json, body: '{"id":"sb","status":"running"}' }
     if (path.endsWith("/exec")) {
       if (is("loud")) return stream(forever(started, loud))

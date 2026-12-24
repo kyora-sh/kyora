@@ -83,6 +83,8 @@ interface Running {
 const NONE: Callbacks = Object.freeze({})
 /** these leave nothing behind when they end */
 const PLAIN = new Set(["request", "delete"])
+/** what these have begun is undone when they fail, and that is waited for */
+const UNDONE = new Set(["create", "restore", "exec"])
 const { setInterval, clearInterval } = globalThis
 const hooks = globalThis.process?.getBuiltinModule?.("node:async_hooks")
 /** Deno can miss a call from another thread (denoland/deno#37377), so what is there is also fetched every so many ms */
@@ -241,8 +243,11 @@ export class Engine {
       if (wrong !== null) throw new Failure(JSON.parse(wrong) as Problem)
     } catch (error) {
       if (running === bridge.running.get(id)) bridge.running.delete(id)
-      const first = signal?.aborted ? signal.reason : error
+      const aborted = signal?.aborted
+      const first = aborted ? signal.reason : error
       callbacks.source?.cancel().catch(() => {})
+      // the command to attach to runs already
+      if (aborted && method === "exec") await this.stop(args, { execId: (args as { attach?: string }).attach })
       throw first
     }
     bridge.hold()
@@ -251,26 +256,29 @@ export class Engine {
     const output = await ended
     if (abort) signal.removeEventListener("abort", abort)
     if (running.busy) await running.busy
+    // an abort after this comes too late
+    const aborted = signal?.aborted
+    callbacks.source?.cancel().catch(() => {})
     if (last) {
       bridge.running.delete(id)
       bridge.drop()
     } else {
-      // a call that failed has undone what it began, an upload only as far as its deadline allowed
-      const settled = output[0] === 1 && method !== "upload" ? new Promise<void>((settled) => (running.settled = settled)) : undefined
+      const settled = output[0] === 1 && UNDONE.has(method) ? new Promise<void>((settled) => (running.settled = settled)) : undefined
       bridge.native.settled(id)
       if (settled) await settled
     }
     if (output[0] !== 1) return [id, output]
     if (running.raised) throw running.raised.error
-    if (signal?.aborted) {
-      if (method === "exec") await this.stop(args, failure(output).problem)
+    const failed = failure(output)
+    if (aborted && (method === "exec" || cutOff(failed.problem))) {
+      if (method === "exec") await this.stop(args, failed.problem)
       throw signal.reason
     }
-    throw failure(output)
+    throw failed
   }
 
   /** cancels the command after an abort that came when the crate was through with the call and had not done it */
-  private async stop({ sandbox, cancelOnAbort }: { sandbox?: string; cancelOnAbort?: boolean }, { stopped, execId }: Problem): Promise<void> {
+  private async stop({ sandbox, cancelOnAbort }: { sandbox?: string; cancelOnAbort?: boolean }, { stopped, execId }: { stopped?: unknown; execId?: unknown }): Promise<void> {
     if (stopped || cancelOnAbort === false || !execId) return
     await this.call("request", { operation: "cancelExec", path: { id: sandbox, execId }, query: {} }).catch(() => {})
   }
@@ -327,6 +335,9 @@ export class Engine {
     })
   }
 }
+
+/** whether the call ended for an abort, not for an error of its own that came before it */
+const cutOff = ({ status, code, reason }: Problem): boolean => status === 0 && (code === "cancelled" || reason?.kind === "failed")
 
 function failure([, data, body]: Output): Failure {
   return new Failure({ ...(JSON.parse(data as string) as Problem), ...(body ? { body: body as Uint8Array } : {}) })
