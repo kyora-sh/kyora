@@ -2,6 +2,7 @@
 import { load } from "./calls.mjs"
 
 const json = (status, body, headers = {}) => ({ status, headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
+const response = async (answer) => [answer instanceof Response, answer.status, answer.type, new URL(answer.url).pathname.replace(/^\/[^/]*/, ""), ["etag", "content-type", "content-length"].map((name) => answer.headers.get(name)), await answer.text()]
 const text = (status, body, headers = {}) => ({ status, headers, body })
 const lines = (...frames) => ({ status: 200, steps: frames.map((frame) => (typeof frame === "string" ? frame : `${JSON.stringify(frame)}\n`)) })
 const refuse = { status: 0, refuse: true }
@@ -100,7 +101,13 @@ export const cases = {
   "any operation": [[json(201, { name: "b" })], (k) => k.call("createBucket", { body: { name: "b" } })],
   "an operation that isn't there": [[json(200, {})], (k) => k.call("nothing", {})],
   "a path without its part": [[json(200, {})], (k) => k.call("getSandbox", { path: {} })],
-  "HEAD": [[text(200, "", { etag: '"x"', "content-type": "text/plain" })], (k) => k.storage.objects.head("b", "k"), "pure"],
+  "HEAD": [[text(200, "hello", { etag: '"x"', "content-type": "text/plain", "last-modified": "Wed, 28 Oct 2026 00:00:00 GMT" })], (k) => k.storage.objects.head("b", "a b/ü")],
+  "HEAD without headers": [[text(200, "")], (k) => k.storage.objects.head("b", "k")],
+  "HEAD of what isn't there": [[json(503, { error: "x" }), text(404, "")], (k) => k.storage.objects.head("b", "k")],
+  "a HEAD that is refused": [[text(403, "")], (k) => k.storage.objects.head("b", "k")],
+  "a HEAD that hangs": [[hang], (k) => k.storage.objects.head("b", "k", { timeoutMs: 200 })],
+  "the answer to a HEAD": [[text(200, "hello", { etag: '"x"' })], async (k) => response(await k.call("headObject", { path: { name: "b", objectKey: "k" } })), "pure"],
+  "the answer with bytes": [[text(200, "hello", { etag: '"x"', "content-type": "text/plain" })], async (k) => response(await k.call("getObject", { path: { name: "b", objectKey: "k" } })), "pure"],
 
   "delete": [[text(204, "")], (k) => k.sandboxes.delete("sb_1")],
   "delete what isn't there": [[no], (k) => k.sandboxes.delete("sb_1")],

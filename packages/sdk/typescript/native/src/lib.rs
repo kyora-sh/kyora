@@ -6,7 +6,7 @@ mod message;
 
 use bytes::Bytes;
 use kyora_bindings::{Answer, Call, Given, Host, Message, Output};
-use message::Things;
+use message::{Things, Wants};
 use napi::{
     Either, Env, Status,
     bindgen_prelude::{Function, Uint8Array},
@@ -36,8 +36,7 @@ struct Unheard {
 
 struct Started {
     call: Call,
-    /// its answer is wanted as text
-    text: bool,
+    wants: Wants,
     /// it leaves nothing behind, so its end is its last message
     last: bool,
 }
@@ -72,7 +71,7 @@ impl Inbox {
             all.extend(match message {
                 Message::Ended(ended) => {
                     let started = held.calls.get(&call);
-                    let text = started.is_some_and(|started| started.text);
+                    let wants = started.map_or(Wants(0), |started| started.wants);
                     if started.is_some_and(|started| started.last) {
                         held.calls.remove(&call);
                     }
@@ -81,7 +80,7 @@ impl Inbox {
                             held.streams.insert(call, body);
                             message::opened(call, status)
                         }
-                        ended => message::ended(call, ended, text),
+                        ended => message::ended(call, ended, wants),
                     }
                 }
                 Message::Ask { id, ask, reply } => {
@@ -275,7 +274,7 @@ impl Session {
         method: String,
         arguments: String,
         given: Option<Either<Uint8Array, f64>>,
-        text: bool,
+        wants: u32,
         last: bool,
     ) -> Option<String> {
         let given = match given {
@@ -289,7 +288,7 @@ impl Session {
             Ok(started) => {
                 let started = Started {
                     call: started,
-                    text,
+                    wants: Wants(wants),
                     last,
                 };
                 lock(&self.line.inbox.held).calls.insert(call, started);

@@ -7,6 +7,7 @@ export function calls({ Kyora }, baseUrl, config = {}) {
     exec: (request, options) => kyora.exec.run("sb", request, options),
     open: (options) => kyora.files.downloadTar("sb", ["a"], options),
     upload: (archive, options) => kyora.files.uploadTar("sb", archive, options),
+    head: (options) => kyora.storage.objects.head("b", "k", options),
   }
 }
 

@@ -246,6 +246,42 @@ const cases = {
     await wait(20)
     if (cancelled !== 1) throw new Error("the source is still open")
   },
+  /** what an object's headers say */
+  async heads(engine, made) {
+    const told = JSON.stringify(await client(made).head())
+    if (told !== '{"size":1234,"etag":"\\"\u00c3\u00a9\\"","contentType":"text/plain, text/html","lastModified":null}') throw new Error(told)
+  },
+  /** the caller's code goes on after the deadline and aborts then: the command is stopped, or left when they want that */
+  async overtime(engine, made) {
+    const block = (ms) => {
+      for (const until = Date.now() + ms; Date.now() < until;);
+    }
+    for (const [how, linger, options] of [["waits", wait], ["blocks", block], ["leaves", wait, { cancelOnAbort: false }]]) {
+      const abort = new AbortController()
+      let first = true
+      const onOutput = async () => {
+        if (!first) return
+        first = false
+        await linger(600)
+        abort.abort("enough")
+      }
+      const plain = () => void (first && ((first = false), linger(600), abort.abort("enough")))
+      const call = client(made, `/few-overtime-${how}`).exec({ cmd: ["x"] }, { timeoutMs: 300, signal: abort.signal, onOutput: linger === block ? plain : onOutput, ...options })
+      const reason = await call.then(() => "a result", (error) => error)
+      if (reason !== "enough") throw new Error(`${how}: ${reason}`)
+    }
+  },
+  /** an abort out of the caller's own code in a body comes before the request */
+  async serialized(engine, made) {
+    const bodies = { toJSON: (end) => ({ toJSON: end }), getter: (end) => ({ get A() { return end() } }), throw: (end) => ({ toJSON: () => { throw end() } }) }
+    for (const [how, body] of Object.entries(bodies)) for (const kind of ["exec", "create"]) {
+      const abort = new AbortController()
+      const env = body(() => (abort.abort("enough"), "less"))
+      const call = client(made, `/stall-serialized-${how}`)[kind]({ cmd: ["x"], env }, { signal: abort.signal })
+      const reason = await Promise.race([call.then(() => "a result", (error) => error), wait(2000).then(() => "nothing")])
+      if (reason !== "enough") throw new Error(`${how} ${kind}: ${reason}`)
+    }
+  },
   async exit(engine, made) {
     for (const kind of ["exec", "callback", "download", "upload", "report"]) work[kind](made).catch(() => {})
     await wait(Math.random() * 12)

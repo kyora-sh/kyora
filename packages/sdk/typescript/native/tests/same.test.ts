@@ -68,7 +68,7 @@ describe.each(runtimes)("%s", (runtime) => {
       })
       if (!Bun.deepEquals(pure, native)) wrong.push({ name, pure, native })
       const fetched = (server.asked.get(`${index}-native`) ?? []).filter(isFetched).length > 0
-      if (fetched !== (differs === "pure" && server.asked.has(`${index}-native`) && name !== "HEAD")) wrong.push({ name, fetched })
+      if (fetched !== (differs === "pure" && server.asked.has(`${index}-native`))) wrong.push({ name, fetched })
     })
     if (process.env.KYORA_TEST_SHOW) await Bun.write(process.env.KYORA_TEST_SHOW, JSON.stringify(wrong, null, 1))
     expect(wrong).toEqual([])

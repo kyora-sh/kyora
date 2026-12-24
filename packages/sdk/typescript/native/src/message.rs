@@ -14,6 +14,10 @@ pub(crate) type Thing = Either7<Undefined, f64, String, Own, Uint32Array, Vec<Ow
 pub(crate) type Things = Vec<Thing>;
 pub(crate) type Told = [Thing; 5];
 
+/// how an answer is wanted: 1 its body as text, 2 with its headers
+#[derive(Clone, Copy)]
+pub(crate) struct Wants(pub(crate) u32);
+
 const NOTHING: Thing = Either7::A(());
 
 /// chunks of this size on average go over one by one, because joining them would cost more
@@ -148,9 +152,24 @@ pub(crate) fn opened(call: u32, status: u16) -> Told {
     told(call, 12, number(status), NOTHING, NOTHING)
 }
 
-/// `as_text`: the body of an answer is wanted as text
-pub(crate) fn ended(call: u32, ended: Result<Output, Problem>, as_text: bool) -> Told {
-    let body = |bytes| if as_text { read(bytes) } else { data(bytes) };
+/// as `fetch` reads them, where each byte is a character
+fn heads<'a>(headers: impl Iterator<Item = (&'a str, &'a [u8])>) -> Thing {
+    let read = |value: &[u8]| -> String { value.iter().map(|byte| char::from(*byte)).collect() };
+    text(
+        headers
+            .map(|(name, value)| json!([name, read(value)]))
+            .collect(),
+    )
+}
+
+pub(crate) fn ended(call: u32, ended: Result<Output, Problem>, Wants(wants): Wants) -> Told {
+    let body = |bytes| {
+        if wants & 1 != 0 {
+            read(bytes)
+        } else {
+            data(bytes)
+        }
+    };
     match ended {
         Err(problem) => {
             let body = problem.body.map_or(NOTHING, data);
@@ -159,9 +178,19 @@ pub(crate) fn ended(call: u32, ended: Result<Output, Problem>, as_text: bool) ->
         Ok(Output::Json(json)) => told(call, 10, body(json), NOTHING, NOTHING),
         Ok(Output::Answer {
             status,
+            headers,
             body: answer,
-            ..
-        }) => told(call, 11, number(status), body(answer), NOTHING),
+        }) => {
+            let pairs = headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_bytes()));
+            let heads = if wants & 2 != 0 {
+                heads(pairs)
+            } else {
+                NOTHING
+            };
+            told(call, 11, number(status), body(answer), heads)
+        }
         Ok(Output::Stream { status, .. }) => opened(call, status),
         Ok(Output::Deleted(there)) => told(call, 13, number(there), NOTHING, NOTHING),
         Ok(Output::Sandbox(mut placed)) => {

@@ -101,10 +101,11 @@ function* watched(steps: Iterable<Step>, over: () => void): Generator<Step> {
 }
 
 /** the first part of the path says how the server behaves, in words with a dash between them */
-const handler = (undone: string[], over: string[], fetched: string[]): Handler => ({
-  answer(asked: Asked): Reply {
-    const { method, url } = asked
-    if (isFetched(asked)) fetched.push(`${method} ${url.pathname}`)
+const handler = (asked: string[], undone: string[], over: string[], fetched: string[]): Handler => ({
+  answer(request: Asked): Reply {
+    const { method, url } = request
+    asked.push(`${method} ${url.pathname}`)
+    if (isFetched(request)) fetched.push(`${method} ${url.pathname}`)
     if (url.pathname === "/over") return { status: 200, headers: json, body: JSON.stringify(over) }
     const [, first = "", ...rest] = url.pathname.startsWith("/v1/") ? ["", "", ...url.pathname.split("/").slice(1)] : url.pathname.split("/")
     const path = rest.join("/")
@@ -119,6 +120,7 @@ const handler = (undone: string[], over: string[], fetched: string[]): Handler =
       const headers: Record<string, string> = { ...json, ...(is("made") ? { "idempotent-replayed": "false" } : is("again") ? { "idempotent-replayed": "true" } : {}) }
       return is("line") || is("queue") ? { status: 202, headers, body: '{"status":"queued","ticket":"q1","position":1}' } : { status: 201, headers, body: '{"id":"sb","status":"running"}' }
     }
+    if (method === "HEAD") return { status: 200, headers: { etag: '"\u00e9"', "content-type": "text/plain", "Content-Type": "text/html" }, body: "x".repeat(1234) }
     if (method === "DELETE" || path.endsWith("/cancel")) return { status: 200, headers: json, body: '{"cancelled":true,"running":false}', wait: 300, sent: () => undone.push(`${method} ${url.pathname}`) }
     if (path === "v1/queue/q1") return is("queue") ? { status: 200, wait: Infinity } : { status: 200, headers: json, body: '{"id":"sb","status":"running"}' }
     if (path.endsWith("/exec")) {
@@ -135,10 +137,11 @@ const handler = (undone: string[], over: string[], fetched: string[]): Handler =
   },
 })
 
-/** `undone` has every delete and cancel that got its answer, `over` the first part of the path of every stream that is through, `fetched` what the SDK sent without the addon */
+/** `asked` has every request, `undone` every delete and cancel that got its answer, `over` the first part of the path of every stream that is through, `fetched` what the SDK sent without the addon */
 export async function local() {
+  const asked: string[] = []
   const undone: string[] = []
   const over: string[] = []
   const fetched: string[] = []
-  return { ...(await serve(handler(undone, over, fetched))), undone, over, fetched }
+  return { ...(await serve(handler(asked, undone, over, fetched))), asked, undone, over, fetched }
 }

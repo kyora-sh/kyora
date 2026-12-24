@@ -4,7 +4,7 @@ import { Engine, Failure, Unstarted, type Callbacks, type Output } from "./engin
 import { Exec as PureExec, type ByteOffsets, type ExecOptions, type ExecRequest, type ExecResult } from "./exec.js"
 import { OPERATIONS, type OperationId } from "./generated/operations.js"
 import type { CreateSandboxRequest, PushFilesResponse, PutObjectResponse, Sandbox } from "./generated/schemas.js"
-import { callerKey, DEFAULT_TIMEOUTS, endOf, parseJson, randomKey, Transport as PureTransport, type CallOptions, type RequestParts, type RetryOptions, type TransportConfig, type WaitOptions } from "./http.js"
+import { callerKey, DEFAULT_TIMEOUTS, endOf, parseJson, randomKey, Transport as PureTransport, type CallOptions, type Reader, type RequestParts, type RetryOptions, type TransportConfig, type WaitOptions } from "./http.js"
 import { own, plain } from "./plain.js"
 import { callError, execError } from "./problems.js"
 import type { TarEntry } from "./tar.js"
@@ -136,6 +136,22 @@ class Transport extends PureTransport {
     const engine = this.engine(options)
     if (!engine) return super.bytes(operation, parts, options)
     return this.#request<Uint8Array>(engine, operation, parts, options, false, (_, body) => body, (options) => super.bytes(operation, parts, options))
+  }
+
+  /** a HEAD, whose answer is its headers; what reads another answer needs the one of `fetch` */
+  override read<T>(operation: OperationId, parts: RequestParts, options: CallOptions, read: Reader<T>): Promise<T> {
+    const engine = OPERATIONS[operation].method === "HEAD" ? this.engine(options) : undefined
+    if (!engine) return super.read(operation, parts, options, read)
+    const { accept = [], ...rest } = parts
+    return through(this, engine, operation, options, async () => {
+      const args = { ...request(operation, rest), ...bounds(options) }
+      const answered = await engine.call("request", args, { signal: options.signal, heads: true }).catch((error: unknown) => {
+        if (error instanceof Failure && accept.includes(error.problem.status)) return [11, error.problem.status, undefined, "[]"] as Output
+        throw error
+      })
+      const [, status, , heads] = answered as [number, number, unknown, string]
+      return read(new Response(null, { status, headers: JSON.parse(heads) as [string, string][] }), 1)
+    }, (options) => super.read(operation, parts, options, read), { limitMs: this.config.timeoutMs })
   }
 
   override deleted(operation: OperationId, path: Record<string, string>, options: CallOptions): Promise<boolean> {

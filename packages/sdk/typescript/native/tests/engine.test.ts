@@ -95,3 +95,9 @@ test.each([
   addon.post([1, 4, 1, "{}", undefined])
   expect([reports, addon.holds]).toEqual([0, []])
 })
+
+test("there is no engine where callbacks would lose their context", async () => {
+  const { getBuiltinModule } = process
+  Object.assign(process, { getBuiltinModule: undefined })
+  await expect(load().finally(() => Object.assign(process, { getBuiltinModule }))).rejects.toThrow("async_hooks")
+})
