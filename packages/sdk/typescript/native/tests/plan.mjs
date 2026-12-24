@@ -46,3 +46,4 @@ export function plan(seed) {
 
 /** byte `at` of everything that is sent */
 export const fill = (from, size) => Uint8Array.from({ length: size }, (_, i) => (from + i) % 251)
+export const sum = (chunk) => chunk.reduce((all, byte) => (all * 31 + byte) >>> 0, chunk.length)

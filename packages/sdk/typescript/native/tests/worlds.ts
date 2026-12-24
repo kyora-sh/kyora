@@ -1,4 +1,4 @@
-import { fill, plan } from "./plan.mjs"
+import { fill, plan, sum } from "./plan.mjs"
 import { serve, type Asked, type Handler, type Reply, type Step } from "./server.js"
 
 interface World {
@@ -11,7 +11,9 @@ interface World {
   line: "none" | "open" | "left"
   cancels: number
   /** the size of each upload that came whole */
-  put: number[]
+  put: string[]
+  /** the exit of the command went out */
+  exited: boolean
   /** a refused connection closes after the answer's headers */
   late: boolean
 }
@@ -43,7 +45,7 @@ export function handler(): Handler {
   const worlds = new Map<string, World>()
   const world = (name: string) => {
     let made = worlds.get(name)
-    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, put: [], late: name.endsWith("-late") }))
+    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, put: [], exited: false, late: name.endsWith("-late") }))
     return made
   }
   const troubled = (w: World, sound: Reply): Reply => {
@@ -65,6 +67,7 @@ export function handler(): Handler {
       if (at < seen[stream]) yield `${JSON.stringify({ type: stream, b64: base64(fill(at, seen[stream] - at)) })}\n`
     }
     yield `${JSON.stringify({ type: "exit", code: w.plan.code, signal: null, durationMs: 5, bytes: seen })}\n`
+    w.exited = true
   }
   const stream = (w: World, from: [number, number], first: string): Reply => {
     const cut = w.plan.cuts[w.streams++]
@@ -81,7 +84,7 @@ export function handler(): Handler {
       const path = rest.join("/")
       const w = world(name)
       if (path === "state") {
-        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, line: w.line, cancelled: w.cancels > 0, put: w.put }) }
+        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, deleted: w.deleted, exited: w.exited, line: w.line, cancelled: w.cancels > 0, put: w.put }) }
       }
       if (path === "v1/health") return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })
       if (path === "v1/sandboxes") {
@@ -104,7 +107,7 @@ export function handler(): Handler {
       if (path.endsWith("/stream")) return stream(w, url.searchParams.get("from")!.split(",").map(Number) as [number, number], '{"type":"attached","id":"e1"}\n')
       if (method === "DELETE") return w.deleted++, { status: 200, headers: json, body: "{}" }
       if (method === "PUT") {
-        if (whole) w.put.push(body.length)
+        if (whole) w.put.push(`${body.length} ${sum(body)}`)
         return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })
       }
       return troubled(w, { status: 200, steps: pieces(w.plan.size) })

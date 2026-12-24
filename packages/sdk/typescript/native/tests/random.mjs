@@ -2,7 +2,7 @@
 // ends differently is repeated, because an abort or a deadline may win once and lose the next time; what the pure code
 // never does is told
 import { native, pure } from "./calls.mjs"
-import { fill, plan } from "./plan.mjs"
+import { fill, plan, sum } from "./plan.mjs"
 
 const base = process.env.BASE
 const [first, count, runs = 1, again = 12] = process.argv.slice(2).map(Number)
@@ -23,8 +23,6 @@ function told(error, own) {
   return JSON.stringify({ code, status, retryable, retryAfterMs: retryAfterMs ?? undefined, operation, execId: execId ?? undefined, offsets: offsets && [offsets.stdout, offsets.stderr] })
 }
 
-const sum = (chunk) => chunk.reduce((all, byte) => (all * 31 + byte) >>> 0, chunk.length)
-
 async function once(p, engine, turn) {
   // Bun and Deno ask again by themselves when a connection closes before the answer's headers are through
   const way = `/${p.seed}-${engine}-${turn}${runtime.startsWith("node") ? "" : "-late"}`
@@ -37,6 +35,7 @@ async function once(p, engine, turn) {
   let late = 0
   let happened = 0
   let gaveUp = false
+  let other = false
   let whole = p.source?.bytes
   const event = (what) => {
     if (over) late++
@@ -59,14 +58,14 @@ async function once(p, engine, turn) {
     async open() {
       const reader = (await calls.open(options)).getReader()
       let size = 0
-      let check = 0
+      const all = fill(0, p.size)
       for (;;) {
         const now = size >= p.size * p.part
         if (p.act === "stop" && now) return void (await reader.cancel())
         if (p.act === "abort" && p.ms === undefined && now) abort.abort(own.reason)
         const { done, value } = await reader.read()
-        if (done) return { size, check }
-        for (const byte of value) check = (check * 31 + byte) >>> 0
+        if (done) return { size }
+        if (value.some((byte, i) => byte !== all[size + i])) other = true
         size += value.length
       }
     },
@@ -96,21 +95,26 @@ async function once(p, engine, turn) {
     },
   }
   let ended
-  const guard = setTimeout(() => (ended ??= "HANGS"), 20_000)
+  const begun = performance.now()
   const call = run[p.kind]().then((value) => `ok ${JSON.stringify(value)}`, (error) => told(error, own))
   ended = await Promise.race([call, wait(20_000).then(() => "HANGS")])
-  clearTimeout(guard)
+  const took = performance.now() - begun
   over = true
   await wait(60)
   const state = () => fetch(`${base}${way}/state`).then((answer) => answer.json())
   let now = await state().catch(state)
   // a cleanup that nobody waits for may still be on its way
-  for (let n = 0; n < 20 && p.kind === "create" && !ended.startsWith("ok") && (now.left > 0 || now.line === "open"); n++) {
+  const open = {
+    create: () => now.left > 0 || now.line === "open",
+    exec: () => ended === "reason" && !now.cancelled && !now.exited,
+    upload: () => !gaveUp && !p.source.bytes,
+  }[p.kind]
+  for (let n = 0; n < 40 && !ended.startsWith("ok") && open?.(); n++) {
     await wait(25)
-    now = await state()
+    now = await state().catch(state)
   }
-  const { asked, left, line, cancelled, put } = now
-  return { ended, events, late, gaveUp, whole, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
+  const { asked, left, line, cancelled, put, deleted, exited } = now
+  return { ended, events, late, gaveUp, whole, other, took, deleted, exited, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
 }
 
 /** what has to be the same; how far a call came when time ended it is not */
@@ -118,7 +122,7 @@ const timed = (p) => p.act === "abort" || p.timeoutMs < 10_000
 const key = (p, { ended, events, cancelled, put, gaveUp }, but) => {
   const cut = timed(p) && !ended.startsWith("ok")
   const how = cut ? ended.replace(/,"offsets":\[[^\]]*\]/, "") : ended
-  return `${but === "known" ? how.replace(',"execId":"e1"', "") : how} | ${cut ? "" : events.join()} | ${cancelled && but !== "known" ? "cancelled" : ""} | ${cut ? "" : put} | ${gaveUp ? "gave up" : ""}`
+  return `${but === "known" ? how.replace(',"execId":"e1"', "") : how} | ${cut ? "" : events.join()} | ${cancelled && !(but === "known" && ended === "reason") ? "cancelled" : ""} | ${cut ? "" : put} | ${gaveUp ? "gave up" : ""}`
 }
 const starts = (some, all) => some.every((one, i) => i >= all.length || one === all[i])
 
@@ -132,19 +136,29 @@ function truth(p) {
     size[stream] += length
     return `${stream} ${length} ${sum(chunk)}`
   })
-  const check = () => fill(0, 30_000 * Math.ceil(p.size / 30_000)).slice(0, p.size).reduce((all, byte) => (all * 31 + byte) >>> 0, 0)
   const results = {
     request: () => ({ status: 200, body: { ok: true } }),
     exec: () => ({ exitCode: p.code, signal: null, timedOut: false, durationMs: 5, execId: "e1", truncated: [false, false], stdout: sum(seen.stdout), stderr: sum(seen.stderr) }),
-    open: () => ({ size: p.size, check: check() }),
+    open: () => ({ size: p.size }),
     upload: () => ({ ok: true }),
   }
-  return { events, result: p.kind === "create" ? undefined : `ok ${JSON.stringify(results[p.kind]())}` }
+  const sent = p.kind === "upload" && `${p.source.chunks * p.source.size} ${sum(fill(0, p.source.chunks * p.source.size))}`
+  return { events, sent, result: p.kind === "create" ? undefined : `ok ${JSON.stringify(results[p.kind]())}` }
 }
 
 /** What is wrong whatever the pure code does. */
-function wrong(p, one, { events, result }) {
-  const { ended } = one
+function wrong(p, one, { events, sent, result }) {
+  const { ended, took } = one
+  const limit = Math.min(p.timeoutMs, p.act === "abort" && p.ms !== undefined ? p.ms : Infinity)
+  // timers may be a little early by this clock, and a create whose next poll would come too late ends at once
+  const polls = p.kind === "create" && p.queue > 0
+  if (took < limit - 3 && ((ended.includes('"code":"timeout"') && !polls) || (ended === "reason" && p.ms !== undefined))) return "too early"
+  if (limit < 10_000 && took > limit + 5000) return "too late"
+  if (one.other) return "other bytes"
+  if (p.kind === "exec" && ended.includes('"offsets"')) {
+    const handed = (stream) => one.events.filter((event) => event.startsWith(stream)).reduce((all, event) => all + Number(event.split(" ")[1]), 0)
+    if (JSON.parse(ended).offsets.join() !== [handed("stdout"), handed("stderr")].join()) return "other offsets"
+  }
   if (one.late > 0) return "a callback after the end"
   if (p.kind === "exec" && (one.events.length > events.length || !starts(one.events, events))) return "other output"
   if (p.kind === "request" && one.asked > 3) return "too many tries"
@@ -153,13 +167,14 @@ function wrong(p, one, { events, result }) {
   if (ended.startsWith("ok")) {
     if (result && ended !== result) return "another result"
     if (p.kind === "exec" && one.events.length !== events.length) return "output is missing"
-    if (p.kind === "upload" && !one.put.split(",").includes(String(p.source.chunks * p.source.size))) return "not the whole upload"
-    return
+    if (p.kind === "upload" && !one.put.split(",").includes(sent)) return "not the whole upload"
+    return p.kind === "create" && one.left < 0 ? "its sandbox is gone" : undefined
   }
   // what a create has heard of and made itself is given up; of an answer that was lost nobody knows
   const owned = p.key === undefined || p.replayed === "false"
   if (p.kind === "create" && one.events.length > 0 && owned && (one.left > 0 || one.line === "open")) return "a sandbox or a ticket is left"
-  if (p.kind === "exec" && ended === "reason" && one.events.length > 0 && !one.cancelled) return "the command was not cancelled"
+  if (p.kind === "create" && !owned && (one.deleted > 0 || one.line === "left")) return "a sandbox or a ticket of somebody else is gone"
+  if (p.kind === "exec" && ended === "reason" && one.events.length > 0 && !one.cancelled && !one.exited) return "the command was not cancelled"
   if (p.kind === "upload" && !p.source.bytes && !one.gaveUp) return "the source is still open"
 }
 
@@ -170,7 +185,7 @@ const rows = {
   /** so does the deadline, and the error names what the call was at */
   inTime(p, one) {
     const names = { request: "getHealth", create: "createSandbox", exec: "execCommand", open: "pullFiles", upload: one.whole ? "pushFiles" : "uploadTar" }
-    return p.timeoutMs < 10_000 && one.ended.includes('"code":"timeout"') && one.ended.includes(`"operation":"${names[p.kind]}"`)
+    return p.timeoutMs < 10_000 && one.ended.startsWith(`{"code":"timeout","status":0,"retryable":true,"operation":"${names[p.kind]}"`) && !one.cancelled
   },
   /** the addon knows the command's id a moment earlier, so it has something to cancel and an error names it */
   known: (p, one, pure) => p.kind === "exec" && timed(p) && pure.some((other) => key(p, other) === key(p, one, "known")),
@@ -178,7 +193,9 @@ const rows = {
   kept(p, one, pure) {
     if (p.cuts.length === 0 && !p.troubles.some(({ cut }) => cut !== undefined)) return false
     if (p.kind === "open") return (one.ended === "ok undefined" || one.ended === "reason") && pure.every(({ ended }) => ended.includes("network_error"))
-    return p.kind === "exec" && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked || (one.ended.startsWith("ok") && !other.ended.startsWith("ok")))
+    const own = p.ms === undefined && one.events.length > p.at && one.ended === { throw: "thrown", reject: "thrown", abort: "reason" }[p.act]
+    const sound = own || one.ended.startsWith("ok") || pure.some((other) => key(p, { ...other, events: [], cancelled: false }) === key(p, { ...one, events: [], cancelled: false }))
+    return p.kind === "exec" && sound && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked || (one.ended.startsWith("ok") && !other.ended.startsWith("ok")))
   },
   /** time was over between a failure and the next try, so the failure comes out */
   lastFailure(p, one) {
@@ -193,8 +210,7 @@ const rows = {
 const moments = [0, -1000, 1000, 0, 3, -3, 10, -10, 30, 100, 300, 0]
 const at = (p, n) => {
   const shift = n < runs ? 0 : moments[(n - runs) % moments.length]
-  if (p.act === "abort" && p.ms !== undefined) return { ...p, ms: Math.max(0, p.ms + shift) }
-  return p.timeoutMs < 10_000 ? { ...p, timeoutMs: Math.max(1, p.timeoutMs + shift) } : p
+  return { ...p, ms: p.ms === undefined ? undefined : Math.max(0, p.ms + shift), timeoutMs: p.timeoutMs < 10_000 ? Math.max(1, p.timeoutMs + shift) : p.timeoutMs }
 }
 
 async function compare(seed) {
