@@ -260,9 +260,11 @@ export class Engine {
   }
 
   /** a call that opens a stream */
-  async open(args: object, options: Pick<RunOptions, "signal">, wrap: (problem: Problem) => unknown): Promise<ReadableStream<Uint8Array>> {
+  async open(args: { operation?: string; timeoutMs?: number | null; endsInMs?: number }, options: Pick<RunOptions, "signal">, wrap: (problem: Problem) => unknown): Promise<ReadableStream<Uint8Array>> {
+    const { operation = "", timeoutMs, endsInMs = Infinity } = args
+    const until = performance.now() + Math.min(timeoutMs ?? Infinity, endsInMs)
     const [id] = await this.run("open", args, options)
-    return this.stream(this.session.reading(id)!, options.signal, wrap)
+    return this.stream(this.session.reading(id)!, options.signal, wrap, operation, until - performance.now())
   }
 
   private async run(method: string, args: object, options: RequestOptions): Promise<[number, Output]> {
@@ -328,14 +330,15 @@ export class Engine {
     await this.call("request", { operation: "cancelExec", path: { id: sandbox, execId }, query: {} }).catch(() => {})
   }
 
-  /** the bytes of a stream the crate opened; holds the process while somebody waits for them */
-  private stream(reading: Reading, signal: AbortSignal | undefined, wrap: (problem: Problem) => unknown): ReadableStream<Uint8Array> {
+  /** the bytes of a stream the crate opened, for `left` ms; holds the process while somebody waits for them */
+  private stream(reading: Reading, signal: AbortSignal | undefined, wrap: (problem: Problem) => unknown, operation: string, left: number): ReadableStream<Uint8Array> {
     let open = true
     let heard: (() => void) | undefined
     const close = () => {
       if (!open) return
       open = false
       heard?.()
+      over()
       reading.close()
     }
     let controller: ReadableByteStreamController
@@ -344,13 +347,14 @@ export class Engine {
       close()
       controller.error(signal!.reason)
     }
-    const broke = {
-      by: (output: Output) => {
+    const broke: Broke = {
+      by: (problem) => {
         if (!open) return
         close()
-        controller.error(wrap(failure(output).problem))
+        controller.error(wrap(problem))
       },
     }
+    const over = atEnd(broke, operation, left)
     const ahead = new Ahead(this.bridge, broke)
     return new ReadableStream({
       type: "bytes",
@@ -363,7 +367,7 @@ export class Engine {
       pull: async () => {
         const output = await ahead.next()
         if (!open) return
-        if (output[0] === 1) broke.by(output)
+        if (output[0] === 1) broke.by(failure(output).problem)
         else if (output[1] === undefined) {
           close()
           controller.close()
@@ -378,6 +382,21 @@ export class Engine {
   }
 }
 
+interface Broke {
+  by(problem: Problem): void
+}
+
+/** ends a stream when its time is over, also while nobody asks for more. The timer keeps neither the stream nor the process, and what comes back stops it */
+function atEnd(broke: Broke, operation: string, left: number): () => void {
+  // more than a timer can wait
+  if (left >= 2 ** 31) return () => {}
+  const stream = new WeakRef(broke)
+  const timer = setTimeout(() => stream.deref()?.by({ code: "timeout", class: "transient", status: 0, retryable: true, retryAfterMs: null, operation, message: `${operation}: the deadline passed` }), Math.max(0, left))
+  if (typeof timer === "number") (globalThis as unknown as { Deno: { unrefTimer(id: number): void } }).Deno.unrefTimer(timer)
+  else timer.unref()
+  return () => clearTimeout(timer)
+}
+
 /**
  * The next chunk of a stream, asked for before somebody reads it, so that a stream nobody reads for a
  * while still breaks at once. The addon's answer finds it here: it must not keep the stream itself alive.
@@ -385,9 +404,9 @@ export class Engine {
 class Ahead {
   private come: Output | undefined
   private wanted: ((output: Output) => void) | undefined
-  private readonly broke: WeakRef<{ by(output: Output): void }>
+  private readonly broke: WeakRef<Broke>
 
-  constructor(private readonly bridge: Bridge, broke: { by(output: Output): void }) {
+  constructor(private readonly bridge: Bridge, broke: Broke) {
     this.broke = new WeakRef(broke)
   }
 
@@ -400,7 +419,7 @@ class Ahead {
         this.wanted = undefined
       } else {
         this.come = output
-        if (output[0] === 1) this.broke.deref()?.by(output)
+        if (output[0] === 1) this.broke.deref()?.by(failure(output).problem)
       }
     }
     const id = this.bridge.add({ callbacks: NONE, end })

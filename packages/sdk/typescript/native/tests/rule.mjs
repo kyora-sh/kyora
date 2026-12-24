@@ -203,6 +203,7 @@ export const rows = {
   "a patched checkServerIdentity": [() => counted(on("tls"), "checkServerIdentity"), { on: /node/, secure: true, orders: ["before", "new"] }],
   "tls.DEFAULT_MIN_VERSION": [() => void (on("tls").DEFAULT_MIN_VERSION = "TLSv1.3"), { on: /node/, secure: true, orders: ["before", "new"] }],
   "tls.DEFAULT_ECDH_CURVE": [() => void (on("tls").DEFAULT_ECDH_CURVE = "prime256v1"), { on: /node/, secure: true, orders: ["before", "new"] }],
+  "FIPS mode": [() => void (on("crypto").getFips = () => 1), { on: /node/, secure: true, orders: ["before", "new"] }],
   "--cert": [null, { on: /deno/, secure: true, flags: ["--cert", "CA"], tries: 1 }],
   "--unsafely-ignore-certificate-errors": [null, { on: /deno/, secure: true, flags: ["--unsafely-ignore-certificate-errors"], tries: 1 }],
   "DENO_CERT": [null, { on: /deno/, secure: true, env: { DENO_CERT: "CA" } }],

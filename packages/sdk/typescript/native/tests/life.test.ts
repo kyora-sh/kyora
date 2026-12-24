@@ -27,11 +27,11 @@ describe.each(runtimes)("%s", (runtime) => {
     expect(await program(runtime, name, 60_000)).toEqual(fine)
   }, 70_000)
 
-  test.each([["sources", "native"], ["sources", "pure"], ["late", "native"], ["late", "pure"], ["context", "native"], ["context", "pure"], ["refused", "native"], ["refused", "pure"], ["heads", "native"], ["heads", "pure"], ["shared", "native"], ["shared", "pure"]])("%s with the %s engine", async (name, engine) => {
+  test.each([["sources", "native"], ["sources", "pure"], ["late", "native"], ["late", "pure"], ["context", "native"], ["context", "pure"], ["refused", "native"], ["refused", "pure"], ["heads", "native"], ["heads", "pure"], ["shared", "native"], ["shared", "pure"], ["time", "native"], ["time", "pure"]])("%s with the %s engine", async (name, engine) => {
     expect(await program(runtime, name, 30_000, engine)).toEqual(fine)
   }, 40_000)
 
-  test.concurrent.each(["idle", "answered", "aborted", "read", "cancelled", "small", "large", "stalled", "early"])("a program ends: %s", async (name) => {
+  test.concurrent.each(["idle", "answered", "aborted", "read", "cancelled", "small", "large", "stalled", "paused", "early"])("a program ends: %s", async (name) => {
     expect(await program(runtime, name, 30_000)).toEqual(fine)
   }, 40_000)
 

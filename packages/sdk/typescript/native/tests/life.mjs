@@ -82,6 +82,10 @@ const alive = {
     await reader.read()
     reader.read().catch(() => {})
   },
+  paused: async (made) => {
+    globalThis.kept = (await client(made, "/loud").open({ timeoutMs: 60_000 })).getReader()
+    await globalThis.kept.read()
+  },
   read: async (made) => void (await drain(await client(made).open())),
   /** ends in the middle of a part, so the upload is still to be aborted */
   owed: async (made) => {
@@ -359,6 +363,20 @@ const cases = {
     const call = engine.call("request", { operation: "pushFiles", path: { id: "sb" }, query: {} }, { text: true, callbacks: { source } }).catch(({ problem }) => problem?.status)
     const status = await call
     if (status !== 413 || cancelled !== 1) throw new Error(`${status}, given up ${cancelled} times`)
+  },
+  /** time is over for a stream while nobody reads it, with a chunk that waits or without */
+  async time(engine, made) {
+    const ways = ["loud", "stall"].map((way) => `${way}-time-${engine}${process.pid}`)
+    for (const way of ways) {
+      const reader = (await client(made, `/${way}`).open({ timeoutMs: 400 })).getReader()
+      await reader.read()
+      const begun = performance.now()
+      const error = await Promise.race([reader.closed.then(() => "the end", (error) => error), wait(5000)])
+      const took = performance.now() - begun
+      const next = await reader.read().catch((error) => error)
+      if (error?.code !== "timeout" || error.message !== "pullFiles: the deadline passed" || next !== error || took > 2000) throw new Error(`${way}: ${error} after ${took} ms, then ${next}`)
+    }
+    await over(ways)
   },
   /** one signal for many calls: no warning, and all of them end */
   async shared(engine, made) {
