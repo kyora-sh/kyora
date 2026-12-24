@@ -120,6 +120,8 @@ export const rows = {
   "undici 8 on an older fetch, bundled": [wrapped(true), { on: /node(22|24)/, libraries: true }],
   "undici 6, which Node 26 does not ask": [mocked("undici6"), { on: /node26/, libraries: true, addon: ["before", "new", "used"] }],
   "undici 6 with a time limit": [dispatching("undici6", ({ Agent }) => new Agent({ headersTimeout: 1000 })), { on: /node(20|22|24)/, libraries: true }],
+  "undici 6 with redirections": [dispatching("undici6", ({ Agent }) => new Agent({ maxRedirections: 2 })), { on: /node(20|22|24)/, libraries: true }],
+  "a class of its own over undici's Agent": [dispatching("undici7", ({ Agent }) => new (class Own extends Agent {})()), { on: /node/, libraries: true }],
   "undici 7 interceptors": [dispatching("undici7", ({ Agent }) => new Agent().compose((dispatch) => (options, handler) => (seen++, dispatch(options, handler)))), { on: /node/, libraries: true }],
   "a patched dispatcher": [async () => { await used(); for (const version of [1, 2]) { const one = globalThis[Symbol.for(`undici.globalDispatcher.${version}`)]; if (one) counted(one, "dispatch") } }, { on: /node/ }],
   "a patched dispatcher class": [async () => {

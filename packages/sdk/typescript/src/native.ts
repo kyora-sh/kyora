@@ -85,7 +85,7 @@ class Transport extends PureTransport {
     return this.#checked
   }
 
-  /** objects can be stored in an encoding that the crate can't read: from now on they come through `fetch` */
+  /** objects can be stored with an encoding, which is for `fetch` to read: from now on they come through it */
   encoded(): void {
     this.#encoded = true
   }
@@ -206,7 +206,7 @@ const engineOf = (transport: PureTransport, options: CallOptions): Engine | unde
  * Runs a call on the engine, or as `other` does it when the crate can't read the arguments: the
  * TypeScript code then says what is wrong with them, or sends them. So it does when the crate has no
  * TLS with the server, because the runtime may have been told to trust it or have older ciphers, and
- * for a GET whose answer has an encoding that the crate can't read.
+ * for a GET whose answer has an encoding that it leaves to `fetch`.
  */
 async function through<O extends WaitOptions, T>(from: PureTransport, engine: Engine, operation: string, options: O, run: () => Promise<T>, other: (options: O) => Promise<T>, way: Way = {}): Promise<T> {
   const transport = from as Transport

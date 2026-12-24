@@ -7,6 +7,7 @@ const text = (status, body, headers = {}) => ({ status, headers, body })
 const zlib = process.getBuiltinModule("node:zlib")
 const encoded = (name, how, words = "hello ".repeat(50)) => ({ status: 200, headers: { "content-type": "application/json", "content-encoding": name }, steps: [zlib[`${how}Sync`](words)] })
 const lines = (...frames) => ({ status: 200, steps: frames.map((frame) => (typeof frame === "string" ? frame : `${JSON.stringify(frame)}\n`)) })
+const joined = { status: 200, headers: { "content-encoding": "gzip" }, steps: [Buffer.concat(["one", "two"].map((one) => zlib.gzipSync(one)))] }
 const refuse = { status: 0, refuse: true }
 const hang = { status: 200, wait: Infinity }
 const cut = (body, status = 200) => ({ status, headers: { "content-type": "application/json" }, steps: [body, "cut"] })
@@ -46,7 +47,7 @@ const tar = (name = "a.txt", size = 5) => {
  * "words": why a connection broke, in the runtime's words; "again": Deno's and Bun's `fetch` ask once more by themselves;
  * "pure": such a call always goes through `fetch`; "key": a random one; "cause", "archive", "type": other words;
  * "edge": a millisecond decides whether another attempt fits into the window;
- * "twice": the addon can't read the encoding, so `fetch` asks once more; "unread": that isn't done with a write, which fails;
+ * "twice": the addon leaves the encoding to `fetch`, which asks once more; "unread": that isn't done with a write, which fails;
  * "token": the addon never shows it; "reason": Node 20 and 22 write a new stack into the caller's own reason
  */
 export const cases = {
@@ -218,7 +219,9 @@ export const cases = {
   "put, refused": [[json(507, { error: "full" })], (k) => k.storage.objects.put("b", "k", "x")],
   "put, a type that can't be": [[json(200, { etag: "e" })], (k) => k.storage.objects.put("b", "k", "x", { contentType: "a\nb" }), "pure"],
   "get": [[text(200, "hello")], async (k) => k.storage.objects.get("b", "k")],
-  "get, stored with gzip": [[encoded("gzip", "gzip")], (k) => k.storage.objects.get("b", "k")],
+  "get, stored with gzip": [[encoded("gzip", "gzip")], (k) => k.storage.objects.get("b", "k"), "twice"],
+  "get, stored as two that were gzipped each": [[joined], (k) => k.storage.objects.get("b", "k"), "twice"],
+  "get a stream, stored as two that were gzipped each": [[joined], async (k) => read(await k.storage.objects.getStream("b", "k")), "twice"],
   "get, stored with br": [[encoded("br", "brotliCompress")], (k) => k.storage.objects.get("b", "k"), "twice"],
   "get, stored with GZIP": [[encoded("GZIP", "gzip")], (k) => k.storage.objects.get("b", "k"), "twice"],
   "get, stored with deflate": [[encoded("deflate", "deflate")], (k) => k.storage.objects.get("b", "k"), "twice"],

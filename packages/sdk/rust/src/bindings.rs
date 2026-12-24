@@ -387,8 +387,8 @@ impl Client {
         client
     }
     /// The caller has another way to send a call. One ends at once and as `Reason::Fallback` when there
-    /// is no TLS with the server, as long as nothing of it can have been sent. An answer in an encoding
-    /// that is not decoded here is a `Reason::Encoded`, not data.
+    /// is no TLS with the server, as long as nothing of it can have been sent. An object with any
+    /// encoding is a `Reason::Encoded`, not data, and so is another answer that is not decoded here.
     pub fn with_fallback(mut self) -> Self {
         self.sent = Some(Default::default());
         self

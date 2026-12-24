@@ -32,8 +32,11 @@ class Fake {
   settled(call: number) {
     if (this.settles) queueMicrotask(() => this.post([call, 2, undefined, undefined, undefined]))
   }
-  /** what the crate heard of the source */
+  /** what the crate heard of its questions */
   heard: string[] = []
+  done() {
+    this.heard.push("done")
+  }
   failed() {
     this.heard.push("failed")
   }
@@ -132,6 +135,32 @@ test.each(["the server", "its source"])("an upload whose abort came while it was
   addon.post([id, 2, undefined, undefined, undefined])
   if (broken) expect(await call).toBe("broken")
   else expect(await call).toMatchObject({ problem: { status: 403 } })
+})
+
+test.each([["wants no more", 3], ["closes it", 7]])("a source is given up at once, not at the call's end: the crate %s", async (_, kind) => {
+  const { engine, addon } = await load()
+  let cancelled = 0
+  const source = new ReadableStream({ cancel: () => void cancelled++ }).getReader()
+  const call = engine.call("upload", {}, { callbacks: { source } })
+  const [id] = addon.starts
+  addon.post([id, 6, 1, id, undefined])
+  addon.post([id, kind, 1, undefined, undefined])
+  await Bun.sleep(1)
+  expect([cancelled, addon.heard]).toEqual([1, kind === 3 ? ["failed"] : ["done", "failed"]])
+  addon.post([id, 11, 200, "{}", undefined])
+  await call
+})
+
+test.each([true, false])("a report in whose callback the caller aborts is not taken for heard: %p", async (aborts) => {
+  const { engine, addon } = await load()
+  const abort = new AbortController()
+  const report = () => void (aborts && abort.abort("enough"))
+  const call = engine.call("create", {}, { signal: abort.signal, callbacks: { report } }).catch((error: unknown) => error)
+  const [id] = addon.starts
+  addon.post([id, 4, 1, "{}", undefined])
+  expect(addon.heard).toEqual([aborts ? "failed" : "done"])
+  addon.post([id, 1, '{"code":"cancelled","status":0}', undefined, undefined])
+  await call
 })
 
 test.each(["the call ends", "the caller aborts", "the crate has enough", "the source ends with the abort"])("data that breaks off is not taken for its end: %s", async (how) => {

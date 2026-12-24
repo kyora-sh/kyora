@@ -912,13 +912,16 @@ fn a_compressed_answer_comes_decoded_and_never_short() {
 fn a_host_with_a_fallback_hears_of_an_encoding_before_the_first_byte() {
     let object = json!({"operation": "getObject", "path": {"name": "b", "objectKey": "k"}});
     let bucket = json!({"operation": "createBucket", "body": {"name": "b"}});
-    for encoding in ["br", "deflate", "GZIP", "x-gzip", "gzip, br", "aws-chunked"] {
+    for encoding in ["gzip", "br", "deflate", "GZIP", "x-gzip", "gzip, br"] {
         for (method, args) in [
             ("request", object.clone()),
             ("open", object.clone()),
             ("download", json!({"sandbox": "s", "paths": ["a"]})),
             ("request", bucket.clone()),
         ] {
+            if encoding == "gzip" && args["operation"] != "getObject" {
+                continue;
+            }
             let (test, served) = direct_with(json!({"fallback": true}));
             let _call = test.start(method, args, Given::Nothing);
             // the body never comes
