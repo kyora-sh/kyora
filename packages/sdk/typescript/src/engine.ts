@@ -278,7 +278,7 @@ export class Engine {
   }
 
   /** cancels the command after an abort that came when the crate was through with the call and had not done it */
-  private async stop({ sandbox, cancelOnAbort }: { sandbox?: string; cancelOnAbort?: boolean }, { stopped, execId }: { stopped?: unknown; execId?: unknown }): Promise<void> {
+  private async stop({ sandbox, cancelOnAbort }: { sandbox?: string; cancelOnAbort?: boolean }, { stopped, execId }: Record<string, unknown>): Promise<void> {
     if (stopped || cancelOnAbort === false || !execId) return
     await this.call("request", { operation: "cancelExec", path: { id: sandbox, execId }, query: {} }).catch(() => {})
   }
