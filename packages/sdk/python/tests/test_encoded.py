@@ -1,32 +1,39 @@
 """Objects that are stored in an encoding of their own"""
 
 import asyncio
-import gc
 import gzip
 import random
+import sys
+import time
 import zlib
 
 import httpx
 import pytest
 from fakes import sandbox
 
-from kyora import Kyora, KyoraError
-from kyora._encoded import PIECE, decoded, decoded_whole
+from kyora import AsyncKyora, Kyora, KyoraError
+from kyora._encoded import PIECE, Chain, Decoded, decoded_whole
+from kyora._http import INF
 
 pytestmark = pytest.mark.anyio
 DATA = b"".join(b"line %d of the object\n" % number for number in range(20_000))
 FLIPPED = bytes(each ^ 1 for each in range(256))
 OBJECT = {"name": "b", "objectKey": "k"}
+GZIPPED = [(b"content-encoding", b"gzip")]
 
 
 class StandIn:
-    """what httpx finds for `br` when a module for it is installed"""
+    """what httpx finds for `br` when a module for it is installed. The last byte comes at the end"""
+
+    held = b""
 
     def decode(self, data):
-        return data.translate(FLIPPED)
+        data = self.held + data.translate(FLIPPED)
+        self.held = data[-1:]
+        return data[:-1]
 
     def flush(self):
-        return b""
+        return self.held
 
 
 @pytest.fixture(autouse=True)
@@ -169,19 +176,25 @@ async def test_an_empty_one_is_empty(client, encoding, way):
 
 @pytest.mark.parametrize("size", [1, 7])
 def test_members_are_found_however_the_pieces_fall(size):
-    async def pieces():
-        for at in range(0, len(stored), size):
-            yield stored[at : at + size]
-
-    async def whole():
-        return b"".join([piece async for piece in decoded([(b"content-encoding", b"gzip")], pieces())])
-
     joined = [gzip.compress(b"a"), bytes(9), gzip.compress(b""), gzip.compress(b"bc")]
     stored = b"".join([*joined, b"\x1f and more", gzip.compress(b"d")])
-    assert asyncio.run(whole()) == b"abc"
+    chain = Chain(GZIPPED)
+    read = [chain.decode(stored[at : at + size]) for at in range(0, len(stored), size)]
+    assert b"".join([*read, chain.flush()]) == b"abc"
 
 
-def test_other_tasks_have_their_turns_while_a_large_one_is_decoded():
+class InOneChunk:
+    """a stream that gives all it has at once"""
+
+    def __init__(self, data):
+        self.chunks = [data, None]
+
+    async def read(self):
+        return self.chunks.pop(0)
+
+
+@pytest.mark.parametrize("way", ["object", "stream"])
+async def test_a_large_one_is_decoded_in_pieces_with_turns_for_other_tasks(way):
     turns = 0
 
     async def other():
@@ -190,15 +203,52 @@ def test_other_tasks_have_their_turns_while_a_large_one_is_decoded():
             turns += 1
             await asyncio.sleep(0)
 
-    async def main():
-        task = asyncio.create_task(other())
-        assert len(await decoded_whole([(b"content-encoding", b"gzip")], stored)) == len(data)
-        task.cancel()
-
     data = random.Random(0).randbytes(1 << 20)
     stored = gzip.compress(data)
-    asyncio.run(main())
+    task = asyncio.create_task(other())
+    if way == "object":
+        pieces = [await decoded_whole(GZIPPED, stored, INF)]
+    else:
+        stream = Decoded(InOneChunk(stored), GZIPPED)
+        pieces = []
+        while (piece := await stream.read()) is not None:
+            pieces.append(piece)
+        assert max(map(len, pieces)) < 2 * PIECE
+    task.cancel()
+    assert b"".join(pieces) == data
     assert turns >= len(stored) // PIECE
+
+
+async def test_the_deadline_holds_while_an_object_is_decoded(client, monkeypatch):
+    class Slow(StandIn):
+        def decode(self, data):
+            time.sleep(0.1)
+            return super().decode(data)
+
+    monkeypatch.setitem(httpx._decoders.SUPPORTED_DECODERS, "br", Slow)
+    kyora, _ = client(lambda r, i: answer("br", flipped(DATA)))
+    with pytest.raises(KyoraError) as caught:
+        await kyora.storage.objects.get("b", "k", timeout=0.3)
+    assert caught.value.code == "timeout"
+
+
+@pytest.mark.parametrize("name", ["identity", "gzip", "module", "several", "several, the other way round"])
+def test_a_stream_begun_on_one_loop_is_read_on_by_another(serve, name):
+    encoding, stored = READABLE[name]
+    kyora = AsyncKyora(token="kyora_test", base_url=serve(lambda r, i: answer(encoding, stored)).url)
+
+    async def begin():
+        stream = await kyora.storage.objects.get_stream("b", "k")
+        return stream, await anext(stream)
+
+    async def rest():
+        read = b"".join([chunk async for chunk in stream])
+        await kyora.aclose()
+        return read
+
+    stream, begun = asyncio.run(begin())
+    assert len(begun) < len(DATA)
+    assert begun + asyncio.run(rest()) == DATA
 
 
 @pytest.mark.parametrize("name", ["identity", "gzip", "deflate", "bare deflate", "module", "several"])
@@ -232,7 +282,6 @@ async def test_a_forgotten_encoded_stream_is_let_go(client, name):
     assert await anext(stream)
     del stream
     for _ in range(100):
-        gc.collect()
         if sent.stream.closed:
             break
         await asyncio.sleep(0.02)
@@ -250,6 +299,13 @@ async def test_a_stream_that_cannot_be_decoded_is_let_go_at_once(client):
             break
         await asyncio.sleep(0.02)
     assert sent.stream.closed
+
+
+async def test_the_loop_goes_on_looking_after_other_generators(client):
+    hooks = sys.get_asyncgen_hooks()
+    kyora, _ = client(lambda r, i: answer(*READABLE["module"]))
+    assert await read(kyora, "stream") == DATA
+    assert sys.get_asyncgen_hooks() == hooks
 
 
 async def test_json_that_was_deflated_unasked_is_read(either):

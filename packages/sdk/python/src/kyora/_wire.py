@@ -182,10 +182,13 @@ class Wire:
     async def _whole(
         self, operation: str, parts: RequestParts | None, options: Mapping[str, Any] | None
     ) -> tuple[int, list[tuple[bytes, bytes]], bytes]:
+        until = end_of(options or {})  # type: ignore[arg-type]
         status, headers, body = await self._request("request", operation, parts, options)
         if body and is_encoded(headers):
             try:
-                body = await decoded_whole(headers, body)
+                body = await decoded_whole(headers, body, until)
+            except TimeoutError:
+                raise timeout_error(operation) from None
             except Failed as failed:
                 raise error(failed, operation, self.base_url) from None
         return status, headers, body

@@ -4,8 +4,12 @@ others in one it didn't ask for. What can be read depends on the modules that ht
 from __future__ import annotations
 
 import asyncio
+import sys
+import time
+import types
 import zlib
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncIterator, Generator, Iterable
+from typing import Any
 
 import httpx
 
@@ -29,25 +33,11 @@ def broke_off(caught: Exception) -> Failed:
     return Failed(fields, None)
 
 
-class Stored(AsyncIterator[bytes]):
-    """a stream's chunks as they were sent"""
-
-    def __init__(self, stream: Stream) -> None:
-        self._stream = stream
-
-    async def __anext__(self) -> bytes:
-        chunk = await self._stream.read()
-        if chunk is None:
-            raise StopAsyncIteration
-        return chunk
-
-
-class Inflated(AsyncIterator[bytes]):
+class Inflate:
     """Undoes deflate, with or without zlib's frame, or gzip with all of its members. Data that ends too early
     is an error, never a short file. What follows its end is left out, as httpx does."""
 
-    def __init__(self, source: AsyncIterator[bytes], encoding: str) -> None:
-        self._source = source
+    def __init__(self, encoding: str) -> None:
         self._more = encoding == "gzip"
         """another member can follow"""
         self._framed = encoding == "gzip"
@@ -56,24 +46,23 @@ class Inflated(AsyncIterator[bytes]):
         self._begun = False
         self._rest = b""
 
-    async def __anext__(self) -> bytes:
-        async for data in self._source:
-            if piece := b"".join(self._decode(data)):
-                return piece
-        if self._begun and not self._zlib.eof:
-            raise httpx.DecodingError("unexpected end of the compressed data")
-        raise StopAsyncIteration
-
-    def _decode(self, data: bytes) -> Iterator[bytes]:
+    def decode(self, data: bytes) -> bytes:
         self._begun = True
+        read = []
         while data:
             if self._zlib.eof:
                 data = self._next_member(data)
                 if not data:
-                    return
+                    break
                 self._zlib = zlib.decompressobj(GZIP)
-            yield self._inflate(data)
+            read.append(self._inflate(data))
             data = self._zlib.unused_data
+        return b"".join(read)
+
+    def flush(self) -> bytes:
+        if self._begun and not self._zlib.eof:
+            raise httpx.DecodingError("unexpected end of the compressed data")
+        return b""
 
     def _next_member(self, data: bytes) -> bytes:
         """what follows the end from its next member on. There can be zeros before it"""
@@ -96,34 +85,97 @@ class Inflated(AsyncIterator[bytes]):
         return self._inflate(data)
 
 
-class Pieces(httpx.AsyncByteStream):
-    def __init__(self, source: AsyncIterator[bytes]) -> None:
-        self._source = source
+@types.coroutine
+def wanted() -> Generator[None, bytes | None, bytes | None]:
+    return (yield)
+
+
+class Fed(httpx.AsyncByteStream):
+    """a body whose pieces are sent into the coroutine that reads it, None at the end"""
 
     def __aiter__(self) -> AsyncIterator[bytes]:
-        return self._source
+        return self
+
+    async def __anext__(self) -> bytes:
+        data = await wanted()
+        if data is None:
+            raise StopAsyncIteration
+        return data
 
 
-def decoded(headers: Pairs, source: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
-    """the data itself, the encoding that was applied last undone first; one that httpx doesn't know stays"""
-    for encoding in reversed(httpx.Headers(list(headers)).get_list("content-encoding", split_commas=True)):
-        encoding = encoding.strip().lower()
-        if encoding in ("gzip", "deflate"):
-            source = Inflated(source, encoding)
-        else:
-            source = httpx.Response(200, headers={"content-encoding": encoding}, stream=Pieces(source)).aiter_bytes()
-    return source
+class ByHttpx:
+    """Undoes an encoding as httpx does, with the modules it finds; one it doesn't know stays. The generator of
+    httpx is driven by hand and hidden from the event loop, which would close it at its own end: a stream can
+    be begun on one loop and read on another."""
+
+    def __init__(self, encoding: str) -> None:
+        self._chunks = httpx.Response(200, headers={"content-encoding": encoding}, stream=Fed()).aiter_bytes()
+        self._step: Any = None
+
+    def decode(self, data: bytes) -> bytes:
+        return self._send(data)
+
+    def flush(self) -> bytes:
+        return self._send(None)
+
+    def _send(self, data: bytes | None) -> bytes:
+        read: list[bytes] = []
+        hooks = sys.get_asyncgen_hooks()
+        sys.set_asyncgen_hooks(None, None)
+        try:
+            if self._step is None:
+                self._next(None, read)
+            self._next(data, read)
+        except StopAsyncIteration:
+            pass
+        finally:
+            sys.set_asyncgen_hooks(*hooks)
+        return b"".join(read)
+
+    def _next(self, data: bytes | None, read: list[bytes]) -> None:
+        """goes on until the generator wants its next piece"""
+        while True:
+            self._step = self._step or self._chunks.__anext__()
+            try:
+                self._step.send(data)
+                return
+            except StopIteration as chunk:
+                read.append(chunk.value)
+            self._step = data = None
 
 
-async def decoded_whole(headers: Pairs, body: bytes) -> bytes:
-    async def pieces() -> AsyncIterator[bytes]:
+class Chain:
+    """undoes the encodings of an answer, the one that was applied last first"""
+
+    def __init__(self, headers: Pairs) -> None:
+        names = httpx.Headers(list(headers)).get_list("content-encoding", split_commas=True)
+        encodings = [name.strip().lower() for name in reversed(names)]
+        self._decoders = [Inflate(name) if name in ("gzip", "deflate") else ByHttpx(name) for name in encodings]
+
+    def decode(self, data: bytes) -> bytes:
+        for decoder in self._decoders:
+            data = decoder.decode(data) if data else b""
+        return data
+
+    def flush(self) -> bytes:
+        data = b""
+        for decoder in self._decoders:
+            data = (decoder.decode(data) if data else b"") + decoder.flush()
+        return data
+
+
+async def decoded_whole(headers: Pairs, body: bytes, until: float) -> bytes:
+    """TimeoutError when it takes longer than `until`"""
+    chain = Chain(headers)
+    read = []
+    try:
         for start in range(0, len(body), PIECE):
-            yield body[start : start + PIECE]
             # a large one leaves the loop's other tasks their turns
             await asyncio.sleep(0)
-
-    try:
-        return b"".join([piece async for piece in decoded(headers, pieces())])
+            if time.time() >= until:
+                raise TimeoutError
+            read.append(chain.decode(body[start : start + PIECE]))
+        return b"".join([*read, chain.flush()])
     except httpx.DecodingError as error:
         raise broke_off(error) from None
 
@@ -133,15 +185,27 @@ class Decoded:
 
     def __init__(self, stream: Stream, headers: Pairs) -> None:
         self._stream = stream
-        self._chunks = decoded(headers, Stored(stream))
+        self._chain = Chain(headers)
+        self._held = memoryview(b"")
+        self._ended = False
 
     async def read(self) -> bytes | None:
-        try:
-            async for chunk in self._chunks:
-                return chunk
-        except httpx.DecodingError as error:
-            self.close()
-            raise broke_off(error) from None
+        while not self._ended:
+            if self._held:
+                await asyncio.sleep(0)
+            else:
+                chunk = await self._stream.read()
+                self._ended = chunk is None
+                self._held = memoryview(chunk or b"")
+            data, self._held = bytes(self._held[:PIECE]), self._held[PIECE:]
+            try:
+                piece = self._chain.flush() if self._ended else self._chain.decode(data)
+            except httpx.DecodingError as error:
+                self._ended = True
+                self.close()
+                raise broke_off(error) from None
+            if piece:
+                return piece
         return None
 
     def close(self) -> None:
