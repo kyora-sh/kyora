@@ -23,6 +23,7 @@ import {
   pomVersion,
   publishOutcome,
   publishedCommit,
+  pypiFiles,
   pypiProgress,
   pypiRelease,
   pypiTag,
@@ -104,7 +105,8 @@ test("the CLI's packages publish platforms first, a version from before the nati
   expect(cliTag("0.9.0")).toBe("cli-v0.9.0")
 })
 
-const workflow = async (name: string) => Bun.YAML.parse(await Bun.file(join(import.meta.dir, "../workflows", name)).text()) as { on: Record<string, unknown>; jobs: Record<string, { if?: string; needs?: string | string[]; steps?: Array<{ id?: string; if?: string; run?: string }> }> }
+type Jobs = Record<string, { if?: string; needs?: string | string[]; uses?: string; with?: Record<string, unknown>; steps?: Array<{ id?: string; if?: string; run?: string; with?: Record<string, unknown> }> }>
+const workflow = async (name: string) => Bun.YAML.parse(await Bun.file(join(import.meta.dir, "../workflows", name)).text()) as { on: Record<string, unknown> & { workflow_call?: { inputs: Record<string, unknown> } }; jobs: Jobs }
 
 test("the CLI publishes only with KYORA_PUBLISH_CLI, and only from the release pull request's merge", async () => {
   const { on, jobs } = await workflow("release.yml")
@@ -113,8 +115,87 @@ test("the CLI publishes only with KYORA_PUBLISH_CLI, and only from the release p
   const runs = Object.entries(jobs).flatMap(([job, { steps = [] }]) => steps.filter((step) => step.run?.includes("release.ts cli-")).map((step) => [job, step] as const))
   expect(runs.map(([job, step]) => [job, step.run!.split(" ").at(2)])).toEqual([["preflight", "cli-preflight"], ["cli", "cli-publish"]])
   expect(runs[0]![1].if).toBe(`${gate} && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore: release (#')`)
-  for (const job of ["cli-build", "cli"]) expect(jobs[job]!.if).toBe(`${gate} && needs.preflight.outputs.cli == '1'`)
+  for (const job of ["cli-build", "cli"]) expect(jobs[job]!.if).toEndWith(` && ${gate} && needs.preflight.outputs.cli == '1'`)
   expect(Object.keys((await workflow("cli-build.yml")).on)).toEqual(["workflow_call"])
+})
+
+const named = (jobs: Jobs, job: string): string[] => [jobs[job]!.needs ?? []].flat()
+const before = (jobs: Jobs, job: string): string[] => named(jobs, job).flatMap((name) => [name, ...before(jobs, name)])
+
+type Push = { outputs: Record<string, Record<string, string>>; off?: string; failed?: string; cancelledAfter?: string }
+
+/**
+ * The jobs of a push to main that run, by GitHub's rules: a job whose if has no status function (success, cancelled and so on)
+ * also needs every job before it in the chain, not only the ones it names, to have run and succeeded.
+ */
+function jobsRun(jobs: Jobs, { outputs, off, failed, cancelledAfter }: Push): string[] {
+  const ended: Record<string, { result: string; outputs: Record<string, string> }> = {}
+  const vars = Object.fromEntries(["NPM", "CRATES", "PYPI", "MAVEN", "GO", "CLI"].map((name) => [`KYORA_PUBLISH_${name}`, String(name !== off)]))
+  const github = { repository: "kyora-sh/kyora", ref: "refs/heads/main" }
+  let cancelled = false
+  for (const [job, { if: condition = "success()" }] of Object.entries(jobs)) {
+    const success = () => !cancelled && before(jobs, job).every((name) => ended[name]!.result === "success")
+    const expression = condition.replace(/\.([\w-]+)/g, '["$1"]')
+    const holds = new Function("needs", "vars", "github", "success", "cancelled", `return ${/\b(success|cancelled|always|failure)\(\)/.test(condition) ? "" : "success() && "}(${expression})`)
+    const runs = holds(Object.fromEntries(named(jobs, job).map((name) => [name, ended[name]])), vars, github, success, () => cancelled)
+    ended[job] = { result: runs ? (job === failed ? "failure" : "success") : "skipped", outputs: (runs && outputs[job]) || {} }
+    if (job === cancelledAfter) cancelled = true
+  }
+  return Object.keys(ended).filter((job) => ended[job]!.result !== "skipped")
+}
+
+const due = (names: string[]) => ({ version: { pending: "false" }, "pypi-plan": { commit: "" }, preflight: Object.fromEntries(["npm", "cli", "crates", "go", "pypi", "maven"].map((name) => [name, names.includes(name) ? "1" : "0"])) })
+const everything = due(["npm", "cli", "crates", "go", "pypi", "maven"])
+const withWheels = { ...everything, "pypi-plan": { commit: sha } }
+
+test("each kind of release runs its own jobs, and builds the Python wheels only when there are some to build", async () => {
+  const { jobs } = await workflow("release.yml")
+  const ready = ["version", "pypi-plan", "preflight"]
+  const sdks = ["crates", "go", "pypi", "maven"]
+  const kinds: Array<[string, Push, string[]]> = [
+    ["changesets are pending", { outputs: { version: { pending: "true" } } }, ["version"]],
+    ["nothing is due", { outputs: due([]) }, ready],
+    ["npm alone", { outputs: due(["npm"]) }, [...ready, "npm"]],
+    ["the CLI alone", { outputs: due(["cli"]) }, [...ready, "cli-build", "cli"]],
+    ["the SDKs", { outputs: due(["npm", ...sdks]) }, [...ready, "npm", ...sdks]],
+    ["everything", { outputs: everything }, [...ready, "npm", "cli-build", "cli", ...sdks]],
+    ["everything, with wheels", { outputs: withWheels }, ["version", "pypi-plan", "pypi-wheels", "preflight", "npm", "cli-build", "cli", ...sdks]],
+    ["the rest after npm is out", { outputs: due(["crates", "maven"]) }, [...ready, "crates", "maven"]],
+    ["PyPI is off", { outputs: everything, off: "PYPI" }, ["version", "preflight", "npm", "cli-build", "cli", "crates", "go", "maven"]],
+    ["npm is off", { outputs: everything, off: "NPM" }, [...ready, "cli-build", "cli", ...sdks]],
+    ["version fails", { outputs: everything, failed: "version" }, ["version"]],
+    ["the plan fails", { outputs: { ...everything, "pypi-plan": {} }, failed: "pypi-plan" }, [...ready, "npm", "cli-build", "cli", ...sdks]],
+    ["preflight fails", { outputs: withWheels, failed: "preflight" }, ["version", "pypi-plan", "pypi-wheels", "preflight"]],
+    ["npm fails", { outputs: everything, failed: "npm" }, [...ready, "npm", "cli-build", "cli"]],
+    ["the CLI's build fails", { outputs: everything, failed: "cli-build" }, [...ready, "npm", "cli-build", ...sdks]],
+    ["cancelled during the wheels", { outputs: withWheels, cancelledAfter: "pypi-wheels" }, ["version", "pypi-plan", "pypi-wheels"]],
+    ["cancelled during preflight", { outputs: everything, cancelledAfter: "preflight" }, ready],
+  ]
+  for (const [kind, push, expected] of kinds) expect([kind, ...jobsRun(jobs, push)]).toEqual([kind, ...expected])
+})
+
+test("every job behind the wheels runs when they are skipped, and only when preflight succeeded", async () => {
+  const { jobs } = await workflow("release.yml")
+  const behind = Object.keys(jobs).filter((job) => before(jobs, job).includes("pypi-wheels") && job !== "preflight")
+  expect(behind).toContain("npm")
+  const wheelsSkipped = jobsRun(jobs, { outputs: everything })
+  const preflightFailed = jobsRun(jobs, { outputs: withWheels, failed: "preflight" })
+  for (const job of behind) {
+    expect(wheelsSkipped).toContain(job)
+    expect(preflightFailed).not.toContain(job)
+    expect(jobs[job]!.if).toStartWith("!cancelled() && needs.preflight.result == 'success' && ")
+  }
+})
+
+test("a job names every job it reads from, a called workflow has the inputs it is given, and the wheels reach both jobs that check them", async () => {
+  const { jobs } = await workflow("release.yml")
+  for (const [name, job] of Object.entries(jobs)) {
+    const reads = [...JSON.stringify(job).matchAll(/\bneeds\.([\w-]+)/g)].map((match) => match[1]!)
+    expect(named(jobs, name)).toEqual(expect.arrayContaining(reads))
+    if (job.uses) expect(Object.keys((await workflow(job.uses.split("/").at(-1)!)).on.workflow_call!.inputs)).toEqual(expect.arrayContaining(Object.keys(job.with!)))
+  }
+  const download = expect.objectContaining({ if: "needs.pypi-plan.outputs.commit != ''", with: { pattern: "python-wheels-*", "merge-multiple": true, path: "dist/python-wheels" } })
+  for (const job of ["preflight", "pypi"]) expect(jobs[job]!.steps).toContainEqual(download)
 })
 
 const root = join(import.meta.dir, "../..")
@@ -284,6 +365,15 @@ test("an upload interrupted after the wheel is not published: the sdist is rebui
   expect(pypiProgress("1.2.3", false, release)).toEqual({ uploaded: ["kyora-1.2.3-py3-none-any.whl"], missing: ["kyora-1.2.3.tar.gz"], published: false, partial: true })
   expect(sourceCommit(release.projectUrls)).toBe(sha)
   expect(pypiProgress("1.2.3", false, pypiRelease(pypiJson(["kyora-1.2.3.tar.gz"])))).toMatchObject({ missing: ["kyora-1.2.3-py3-none-any.whl"], published: false, partial: true })
+})
+
+test("with a list of wheels a version publishes one for each Python on each platform, and the sdist", () => {
+  const wheels = { pythons: [{ tag: "cp315-abi3.abi3t" }, { tag: "cp310-abi3" }], platforms: [{ tag: "win_arm64" }, { tag: "musllinux_1_2_x86_64" }] }
+  const files = ["cp310-abi3-musllinux_1_2_x86_64", "cp310-abi3-win_arm64", "cp315-abi3.abi3t-musllinux_1_2_x86_64", "cp315-abi3.abi3t-win_arm64"].map(tags => `kyora-1.2.3-${tags}.whl`)
+  expect(pypiFiles("1.2.3", wheels)).toEqual([...files, "kyora-1.2.3.tar.gz"])
+  expect(pypiFiles("1.2.3")).toEqual(["kyora-1.2.3-py3-none-any.whl", "kyora-1.2.3.tar.gz"])
+  expect(pypiProgress("1.2.3", false, pypiRelease(pypiJson(files)), wheels)).toEqual({ uploaded: files, missing: ["kyora-1.2.3.tar.gz"], published: false, partial: true })
+  expect(pypiProgress("1.2.3", false, pypiRelease(pypiJson([...files, "kyora-1.2.3.tar.gz"])), wheels)).toMatchObject({ missing: [], published: true })
 })
 
 test("a version is published only with both files on PyPI, or once tagged", () => {

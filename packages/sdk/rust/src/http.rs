@@ -795,7 +795,7 @@ impl Client {
         let http = &self.http;
         #[cfg(feature = "bindings")]
         let http = match &self.heads {
-            Some(heads) if request.method() == reqwest::Method::HEAD => heads,
+            Some(heads) if request.method() == reqwest::Method::HEAD || op == "getObject" => heads,
             _ => http,
         };
         let answer = http.execute(request).await;
