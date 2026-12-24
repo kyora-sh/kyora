@@ -19,7 +19,7 @@ export function plan(seed) {
   const act = pick("none", "none", "abort", "abort", "deadline", "throw", "reject", "stop")
   const stalls = troubles.some((one) => one.stall !== undefined)
   const source = kind === "upload" ? { chunks: below(6), size: pick(1, 700, 70_000), end: pick("close", "close", "error", "stall"), lag: below(3), bytes: next() < 0.3 } : undefined
-  return {
+  const made = {
     seed, kind, troubles, act, source,
     /** the event at which the program acts; an abort may also come after some ms */
     at: below(6),
@@ -42,6 +42,11 @@ export function plan(seed) {
     /** four tries fit into the long one */
     windowMs: next() < 0.15 ? 60 : 6000,
   }
+  // the caller's own code aborts: in a callback that goes on after the deadline, or while the body is made into JSON
+  const own = next()
+  if (kind === "exec" && own < 0.15) return { ...made, act: "overtime", at: below(3), ms: undefined, timeoutMs: 20 + below(120) }
+  if ((kind === "exec" || kind === "create") && own > 0.95) return { ...made, act: "body", ms: undefined }
+  return made
 }
 
 /** byte `at` of everything that is sent */

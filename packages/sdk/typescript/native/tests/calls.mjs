@@ -7,6 +7,7 @@ export function pure({ Kyora }, baseUrl, config = {}) {
     exec: (request, options) => kyora.exec.run("sb", request, options),
     open: (options) => kyora.files.downloadTar("sb", ["a"], options),
     upload: (archive, options) => kyora.files.uploadTar("sb", archive, options),
+    head: (options) => kyora.storage.objects.head("b", "k", options),
   }
 }
 
@@ -20,6 +21,11 @@ export function native({ Engine, addon }, baseUrl, config = {}) {
     async request(options = {}) {
       const [, status, body] = await engine.call("request", { operation: "getHealth", path: {}, query: {}, ...bounds(options) }, { signal: options.signal, text: true })
       return { status, body: json(body) }
+    },
+    async head(options = {}) {
+      const [, , , heads] = await engine.call("request", { operation: "headObject", path: { name: "b", objectKey: "k" }, query: {}, ...bounds(options) }, { signal: options.signal, heads: true })
+      const headers = new Headers(JSON.parse(heads))
+      return { size: Number(headers.get("content-length")), etag: headers.get("etag"), contentType: headers.get("content-type"), lastModified: headers.get("last-modified") }
     },
     async create(spec, options = {}) {
       const report = ({ type, replayed, body }) => (type === "replayed" ? options.onReplayed?.(replayed ?? null) : type === "queued" ? options.onQueued?.(JSON.parse(body)) : undefined)

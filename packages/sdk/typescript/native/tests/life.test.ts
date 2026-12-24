@@ -22,7 +22,7 @@ describe.each(runtimes)("%s", (runtime) => {
     expect(await program(runtime, name, 60_000)).toEqual(fine)
   }, 70_000)
 
-  test.each([["sources", "native"], ["sources", "pure"], ["late", "native"], ["late", "pure"], ["context", "native"], ["context", "pure"], ["refused", "native"], ["refused", "pure"]])("%s with the %s engine", async (name, engine) => {
+  test.each([["sources", "native"], ["sources", "pure"], ["late", "native"], ["late", "pure"], ["context", "native"], ["context", "pure"], ["refused", "native"], ["refused", "pure"], ["heads", "native"], ["heads", "pure"]])("%s with the %s engine", async (name, engine) => {
     expect(await run(runtime, folder, ["life.mjs", engine, name], { BASE: server.url }, 30_000)).toEqual(fine)
   }, 40_000)
 
@@ -42,6 +42,18 @@ describe.each(runtimes)("%s", (runtime) => {
     const before = server.undone.length
     expect(await program(runtime, name, 30_000)).toEqual(fine)
     expect(server.undone.slice(before)).toEqual([last])
+  }, 40_000)
+
+  test.each(["native", "pure"])("an abort in the caller's code after the deadline stops the command, with the %s engine", async (engine) => {
+    const before = server.undone.length
+    expect(await run(runtime, folder, ["life.mjs", engine, "overtime"], { BASE: server.url }, 30_000)).toEqual(fine)
+    expect(server.undone.slice(before)).toEqual(["waits", "blocks"].map((how) => `POST /few-overtime-${how}/v1/sandboxes/sb/execs/e1/cancel`))
+  }, 40_000)
+
+  test.each(["native", "pure"])("nothing is sent after an abort out of the body, with the %s engine", async (engine) => {
+    const before = server.asked.length
+    expect(await run(runtime, folder, ["life.mjs", engine, "serialized"], { BASE: server.url }, 30_000)).toEqual(fine)
+    expect(server.asked.slice(before)).toEqual([])
   }, 40_000)
 
   test("only a sandbox or a place in line that the call made itself is given up", async () => {

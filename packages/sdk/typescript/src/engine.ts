@@ -1,7 +1,7 @@
 import type { AsyncResource } from "node:async_hooks"
 
 interface NativeSession {
-  start(call: number, method: string, args: string, given: Uint8Array | number | undefined, text: boolean, last: boolean): string | null
+  start(call: number, method: string, args: string, given: Uint8Array | number | undefined, wants: number, last: boolean): string | null
   reading(call: number): Reading | null
 }
 
@@ -57,6 +57,8 @@ export interface RunOptions {
   callbacks?: Callbacks
   /** the body of the answer comes as text */
   text?: boolean
+  /** the answer comes with its headers, as pairs in JSON */
+  heads?: boolean
 }
 
 interface Running {
@@ -194,6 +196,7 @@ export class Engine {
   private readonly session: NativeSession
 
   constructor(addon: Addon, config: object, roots?: Uint8Array) {
+    if (!hooks) throw new TypeError("no node:async_hooks, so callbacks would lose their context")
     let bridge = bridges.get(addon)
     if (!bridge) bridges.set(addon, (bridge = new Bridge(addon)))
     this.bridge = bridge
@@ -220,15 +223,17 @@ export class Engine {
     const last = PLAIN.has(method) && !callbacks.source
     let id = 0
     try {
-      if (signal?.aborted) throw signal.reason
       const given = JSON.stringify(args)
+      // the caller's own code may have run in there
+      if (signal?.aborted) throw signal.reason
       id = bridge.add(running)
-      const wrong = this.session.start(id, method, given, callbacks.source ? id : options.given, options.text === true, last)
+      const wants = (options.text ? 1 : 0) | (options.heads ? 2 : 0)
+      const wrong = this.session.start(id, method, given, callbacks.source ? id : options.given, wants, last)
       if (wrong !== null) throw new Failure(JSON.parse(wrong) as Problem)
     } catch (error) {
       if (running === bridge.running.get(id)) bridge.running.delete(id)
       callbacks.source?.cancel().catch(() => {})
-      throw error
+      throw signal?.aborted ? signal.reason : error
     }
     bridge.hold()
     const abort = signal && (() => bridge.native.cancel(id))
@@ -242,8 +247,17 @@ export class Engine {
     } else bridge.native.settled(id)
     if (output[0] !== 1) return [id, output]
     if (running.raised) throw running.raised.error
-    if (signal?.aborted) throw signal.reason
+    if (signal?.aborted) {
+      if (method === "exec") await this.stop(args, failure(output).problem)
+      throw signal.reason
+    }
     throw failure(output)
+  }
+
+  /** stops a command that the crate had left at the deadline when the caller's code, which still ran, aborted */
+  private async stop({ sandbox, cancelOnAbort }: { sandbox?: string; cancelOnAbort?: boolean }, { code, execId }: Problem): Promise<void> {
+    if (code === "cancelled" || cancelOnAbort === false || !execId) return
+    await this.call("request", { operation: "cancelExec", path: { id: sandbox, execId }, query: {} }).catch(() => {})
   }
 
   /** the bytes of a stream the crate opened; holds the process while somebody waits for them */

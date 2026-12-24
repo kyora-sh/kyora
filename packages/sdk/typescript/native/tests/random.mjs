@@ -43,17 +43,19 @@ async function once(p, engine, turn) {
     events.push(what)
     const now = happened++ === p.at
     if (now && p.act === "abort" && p.ms === undefined) abort.abort(own.reason)
+    if (now && p.act === "overtime") return wait(p.timeoutMs + 30).then(() => abort.abort(own.reason))
     if (now && p.act === "throw") throw own.thrown
     if (now && p.act === "reject") return Promise.reject(own.thrown)
     if (p.lag !== undefined) return p.lag ? wait(p.lag) : Promise.resolve()
   }
   if (p.act === "abort" && p.ms !== undefined) setTimeout(() => abort.abort(own.reason), p.ms)
   const options = { signal: abort.signal, timeoutMs: p.timeoutMs }
+  const body = p.act === "body" ? { env: { toJSON: () => abort.abort(own.reason) } } : {}
   const run = {
     request: () => calls.request(options),
-    create: () => calls.create({}, { ...options, idempotencyKey: p.key, onReplayed: (replayed) => void event(`replayed ${replayed}`)?.catch(() => {}), onQueued: ({ position }) => void event(`queued ${position}`)?.catch(() => {}) }),
+    create: () => calls.create(body, { ...options, idempotencyKey: p.key, onReplayed: (replayed) => void event(`replayed ${replayed}`)?.catch(() => {}), onQueued: ({ position }) => void event(`queued ${position}`)?.catch(() => {}) }),
     async exec() {
-      const { stdout, stderr, truncated, ...exit } = await calls.exec({ cmd: ["x"] }, { ...options, idleMs: 100, reattachWindowMs: p.windowMs, onOutput: (stream, chunk) => event(`${stream} ${chunk.length} ${sum(chunk)}`) })
+      const { stdout, stderr, truncated, ...exit } = await calls.exec({ cmd: ["x"], ...body }, { ...options, idleMs: 100, reattachWindowMs: p.windowMs, onOutput: (stream, chunk) => event(`${stream} ${chunk.length} ${sum(chunk)}`) })
       return { ...exit, key: undefined, truncated: [truncated.stdout, truncated.stderr], stdout: sum(stdout), stderr: sum(stderr) }
     },
     async open() {
@@ -163,6 +165,8 @@ function wrong(p, one, { events, sent, result }) {
     if (JSON.parse(ended).offsets.join() !== [handed("stdout"), handed("stderr")].join()) return "other offsets"
   }
   if (one.late > 0) return "a callback after the end"
+  if (p.act === "body" && (ended !== "reason" || one.asked > 0)) return "sent after an abort"
+  if (p.kind === "exec" && one.cancelled && p.act !== "abort" && p.act !== "overtime") return "a cancel nobody asked for"
   if (p.kind === "exec" && (one.events.length > events.length || !starts(one.events, events))) return "other output"
   if (p.kind === "request" && one.asked > 3) return "too many tries"
   if (ended === "HANGS") return "no end"
