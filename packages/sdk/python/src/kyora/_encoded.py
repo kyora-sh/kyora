@@ -195,27 +195,20 @@ async def decoded_whole(headers: Pairs, body: bytes, until: float) -> bytes:
 
 class Pieces:
     """A `Stream` whose large chunks come in pieces, with turns for the loop's other tasks between them. None
-    comes after `until`, and a second reader is refused while one reads."""
+    comes after `until`."""
 
     def __init__(self, stream: Stream, operation: str, until: float = INF) -> None:
         self._stream = stream
         self._operation = operation
         self._until = until
         self._held = memoryview(b"")
-        self._reading = False
 
     async def read(self) -> bytes | None:
-        if self._reading:
-            raise in_use()
-        self._reading = True
-        try:
-            piece = await self._next()
-            if piece is not None and time.time() >= self._until:
-                self.close()
-                raise too_late(self._operation)
-            return piece
-        finally:
-            self._reading = False
+        piece = await self._next()
+        if piece is not None and time.time() >= self._until:
+            self.close()
+            raise too_late(self._operation)
+        return piece
 
     async def _next(self) -> bytes | None:
         if self._held:

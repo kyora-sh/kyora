@@ -14,6 +14,7 @@ import pytest
 from fakes import sandbox
 
 from kyora import AsyncKyora, Kyora, KyoraError
+from kyora._client import ByteStream
 from kyora._encoded import PIECE, Chain, Decoded, Pieces, decoded_whole
 from kyora._engine import Failed
 from kyora._http import INF
@@ -225,35 +226,39 @@ class InOneChunk:
         self.closed = True
 
 
-@pytest.mark.parametrize("headers", [[], [(b"content-encoding", b"identity")]], ids=["as it is", "decoded"])
-@pytest.mark.parametrize("first", ["waits for data", "has its data", "waits for its turn", "was cancelled"])
-async def test_a_stream_has_one_reader_at_a_time(headers, first):
+@pytest.mark.parametrize(
+    ("way", "first"),
+    [
+        *[(way, first) for way in ("as it is", "decoded") for first in ("waits for data", "has its data", "cancelled")],
+        ("decoded", "waits for its turn"),
+    ],
+)
+async def test_a_download_has_one_reader_at_a_time(way, first):
     data, source = random.Random(0).randbytes(4 * PIECE), asyncio.Queue()
-    given = SimpleNamespace(read=source.get)
-    stream = Decoded(given, headers, "getObject") if headers else Pieces(given, "getObject")
+    given = SimpleNamespace(read=source.get, close=lambda: source.put_nowait(None))
+    decoded = Decoded(given, [(b"content-encoding", b"identity")], "getObject")
+    stream = ByteStream(given if way == "as it is" else decoded, SimpleNamespace(base_url=""), "getObject")
     source.put_nowait(data[: 2 * PIECE])
-    pieces = [await stream.read()]
-    if first != "waits for its turn":
-        pieces.append(await stream.read())
-    reading = asyncio.ensure_future(stream.read())
+    read = await anext(stream)
+    while first != "waits for its turn" and len(read) < 2 * PIECE:
+        read += await anext(stream)
+    reading = asyncio.ensure_future(anext(stream))
     await asyncio.sleep(0)
-    if first == "was cancelled":
+    if first == "cancelled":
         reading.cancel()
         await asyncio.wait([reading])
+        assert [chunk async for chunk in stream] == []
+        return
     if first != "waits for data":
         source.put_nowait(data[2 * PIECE :])
-    if first != "was cancelled":
-        for _ in range(2):
-            with pytest.raises(Failed) as caught:
-                await stream.read()
-            assert caught.value.data["message"] == "the stream is being read already"
-        if first == "waits for data":
-            source.put_nowait(data[2 * PIECE :])
-        pieces.append(await reading)
+    for _ in range(2):
+        with pytest.raises(KyoraError, match="the stream is being read already"):
+            await anext(stream)
+    if first == "waits for data":
+        source.put_nowait(data[2 * PIECE :])
     source.put_nowait(None)
-    while piece := await stream.read():
-        pieces.append(piece)
-    assert b"".join(pieces) == data
+    read += await reading
+    assert read + b"".join([chunk async for chunk in stream]) == data
 
 
 async def test_a_read_that_waits_for_its_turn_gets_nothing_of_a_closed_stream():
@@ -364,11 +369,11 @@ async def test_a_slow_reader_gets_nothing_more_of_a_chunk_after_the_deadline(cli
     monkeypatch.setattr("kyora._encoded.PIECE", 100)
     kyora, _ = client(lambda r, i: answer("br", flipped(DATA)))
     if way == "stream":
-        chunks = await kyora.storage.objects.get_stream("b", "k", timeout=0.5)
+        chunks = await kyora.storage.objects.get_stream("b", "k", timeout=2)
     else:
-        chunks = (await kyora.call("getObject", path=OBJECT, timeout=0.5)).aiter_bytes()
+        chunks = (await kyora.call("getObject", path=OBJECT, timeout=2)).aiter_bytes()
     assert await anext(chunks)
-    time.sleep(0.6) if held else await asyncio.sleep(0.6)
+    time.sleep(2.1) if held else await asyncio.sleep(2.1)
     with pytest.raises(KyoraError) as caught:
         await anext(chunks)
     assert caught.value.code == "timeout"
