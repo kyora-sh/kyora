@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 
 from ._engine import Failed, Stream
-from ._http import INF, timeout_error
+from ._http import INF
 
 Pairs = Iterable[tuple[bytes, bytes]]
 """headers as the native module gives them, their names in lowercase"""
@@ -31,6 +31,11 @@ def broke_off(caught: Exception) -> Failed:
     reason = {"kind": "brokeOff", "detail": str(caught) or type(caught).__name__}
     fields = {"code": "network_error", "class": "transient", "status": 0, "retryable": True, "reason": reason}
     return Failed(fields, None)
+
+
+def too_late(operation: str) -> Failed:
+    message = f"{operation}: the deadline passed"
+    return Failed({"code": "timeout", "class": "transient", "status": 0, "retryable": True, "message": message}, None)
 
 
 class Inflate:
@@ -195,7 +200,7 @@ class Pieces:
     async def read(self) -> bytes | None:
         if self._held:
             if time.time() >= self._until:
-                raise timeout_error(self._operation)
+                raise too_late(self._operation)
             await asyncio.sleep(0)
         else:
             chunk = await self._stream.read()

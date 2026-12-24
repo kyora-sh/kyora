@@ -1,4 +1,7 @@
 import asyncio
+import contextlib
+import gc
+import weakref
 
 import httpx
 import pytest
@@ -358,6 +361,14 @@ async def test_a_source_is_not_asked_again_after_its_end(client):
     assert [r.body for r in requests] == [b"onetwo"]
 
 
+class Parts(httpx.AsyncByteStream):
+    def __init__(self, body):
+        self.body = body
+
+    def __aiter__(self):
+        return self.body()
+
+
 def ending(how):
     """an answer whose body ends in an error"""
     if how == "damaged":
@@ -382,7 +393,7 @@ async def test_an_error_that_ended_a_download_comes_again_at_every_read(either, 
     assert [chunk async for chunk in stream] == []
 
 
-async def test_an_error_of_the_callers_own_client_comes_again_too(in_memory):
+async def test_after_an_error_of_the_callers_own_client_a_download_stays_broken(in_memory):
     class Mine(Exception):
         pass
 
@@ -392,9 +403,52 @@ async def test_an_error_of_the_callers_own_client_comes_again_too(in_memory):
 
     kyora, _ = in_memory(lambda r, i: httpx.Response(200, content=body()))
     stream = await kyora.storage.objects.get_stream("b", "k")
-    for _ in range(3):
-        with pytest.raises(Mine):
-            [chunk async for chunk in stream]
+    with pytest.raises(Mine):
+        [chunk async for chunk in stream]
+    for _ in range(2):
+        with pytest.raises(KyoraError, match="the answer broke off \\(Mine\\)"):
+            await anext(stream)
+
+
+async def test_a_second_reader_is_refused_and_the_first_reads_on(client):
+    go = asyncio.Event()
+
+    async def body():
+        yield b"some"
+        await go.wait()
+        yield b" more"
+
+    kyora, _ = client(lambda r, i: httpx.Response(200, stream=Parts(body)))
+    stream = await kyora.storage.objects.get_stream("b", "k")
+    assert await anext(stream) == b"some"
+    first = asyncio.ensure_future(anext(stream))
+    await asyncio.sleep(0)
+    with pytest.raises(KyoraError, match="is being read already"):
+        await anext(stream)
+    go.set()
+    assert await first + b"".join([chunk async for chunk in stream]) == b" more"
+
+
+@pytest.mark.parametrize("how", ["deadline", "broken", "damaged", "their own"])
+async def test_a_download_that_ended_in_an_error_leaves_nothing_behind(in_memory, how):
+    async def body():
+        yield b"some"
+        raise ValueError
+
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, content=body()) if how == "their own" else ending(how))
+    stream = await kyora.storage.objects.get_stream("b", "k", timeout=0.5 if how == "deadline" else None)
+    gc.collect()
+    gc.disable()
+    try:
+        for _ in range(3):
+            with contextlib.suppress(KyoraError, ValueError):
+                [chunk async for chunk in stream]
+        left = weakref.ref(stream)
+        del stream
+        await asyncio.sleep(0)
+        assert left() is None
+    finally:
+        gc.enable()
 
 
 def test_an_error_that_ended_a_blocking_download_comes_again(serve):

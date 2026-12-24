@@ -15,7 +15,7 @@ from pydantic import BaseModel, TypeAdapter
 from typing_extensions import Unpack
 
 from . import _exec, _http, _native
-from ._encoded import Decoded
+from ._encoded import Decoded, broke_off
 from ._engine import Engine, Failed, Stream, millis
 from ._errors import ArgumentError, ArgumentTypeError, KyoraError, make_error
 from ._exec import Exec
@@ -601,7 +601,7 @@ class ByteStream:
         self._transport = transport
         self._operation = operation
         self._closed = False
-        self._broken: Exception | None = None
+        self._broken: Failed | None = None
 
     def __aiter__(self) -> ByteStream:
         return self
@@ -609,17 +609,18 @@ class ByteStream:
     async def __anext__(self) -> bytes:
         if self._closed:
             raise StopAsyncIteration
+        if self._broken is not None:
+            raise error(self._broken, self._operation, self._transport.base_url)
         try:
-            if self._broken is not None:
-                raise self._broken
             chunk = await self._stream.read()
         except Failed as failed:
-            # its traceback leads back here
-            self._broken = failed.with_traceback(None)
+            # a second reader is refused, and the first one reads on
+            if failed.kind != "internal":
+                self._broken = Failed(failed.data, failed.body)
             raise error(failed, self._operation, self._transport.base_url) from None
         except Exception as caught:
             self._stream.close()
-            self._broken = caught
+            self._broken = broke_off(caught)
             raise
         except BaseException:
             self._stream.close()

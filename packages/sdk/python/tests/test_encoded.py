@@ -14,6 +14,7 @@ from fakes import sandbox
 
 from kyora import AsyncKyora, Kyora, KyoraError
 from kyora._encoded import PIECE, Chain, Decoded, decoded_whole
+from kyora._engine import Failed
 from kyora._http import INF
 
 pytestmark = pytest.mark.anyio
@@ -244,9 +245,9 @@ async def test_a_held_piece_stays_back_after_the_deadline(monkeypatch):
     stream = Decoded(InOneChunk(bytes(2 * PIECE)), [(b"content-encoding", b"identity")], "getObject", until)
     assert await stream.read() == bytes(PIECE)
     monkeypatch.setattr("kyora._encoded.time", SimpleNamespace(time=lambda: until))
-    with pytest.raises(KyoraError) as caught:
+    with pytest.raises(Failed) as caught:
         await stream.read()
-    assert caught.value.code == "timeout"
+    assert caught.value.data["code"] == "timeout"
 
 
 @pytest.mark.parametrize("way", ["stream", "call"])
