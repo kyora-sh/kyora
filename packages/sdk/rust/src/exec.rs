@@ -421,7 +421,7 @@ impl Command {
             .await
     }
 
-    /// `decoded`: the output of this frame, if it was looked at before
+    /// `decoded`: the output of this frame, if it came as base64 and was looked at before
     fn handle(&mut self, v: Value, decoded: Option<Vec<u8>>) -> Result<Option<ExecEvent>> {
         let kind = v["type"].as_str().unwrap_or_default();
         let result = &mut self.result;
@@ -558,7 +558,7 @@ struct Frames {
     response: reqwest::Response,
     lines: Lines,
     ahead: Option<Value>,
-    /// the output of the frame ahead
+    /// the output of the frame ahead, if it came as base64
     decoded: Option<Vec<u8>>,
     armed: bool,
     machine: Instant,
@@ -597,7 +597,6 @@ impl Frames {
     /// whether the next frame is there already and is sound output
     fn more(&mut self) -> bool {
         self.ahead = self.here().unwrap_or_default();
-        self.decoded = None;
         let Some(frame) = &self.ahead else {
             return false;
         };
