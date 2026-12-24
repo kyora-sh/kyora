@@ -13,6 +13,7 @@ use crate::{
     exec::Start,
     http::{BodyKind, Cleanup, ResponseMode, operation, read, sealed},
     sandbox::{Audience, CREATE, Model, Place, Wait, look},
+    transfer::AfterCancel,
 };
 use bytes::Bytes;
 use futures::{
@@ -364,10 +365,17 @@ pub struct Bindings<'a>(&'a Client);
 
 impl Client {
     pub fn with_setup(config: ClientOptions, setup: Setup) -> Result<Self> {
-        let mut client = Self::build(config, setup.http)?;
+        let mut client = Self::build(config, sealed(setup.http)?)?;
         client.heads = setup.heads.map(sealed).transpose()?;
         client.fetch = setup.fetch;
         client.limits = setup.limits;
+        Ok(client)
+    }
+    /// a client of its own, with its own cleanups, over the connections of this one
+    pub fn beside(&self, config: ClientOptions, limits: Limits) -> Result<Self> {
+        let mut client = Self::build(config, self.http.clone())?;
+        client.heads = self.heads.clone();
+        client.limits = limits;
         Ok(client)
     }
     /// the same client for one call, which sends and counts its cleanups on its own
@@ -409,21 +417,14 @@ impl Bindings<'_> {
         self.0.deleted(id, input, options).await
     }
     /// Uploads, and hands the last answer out as it came. A cancel comes out at once: the abort of
-    /// an upload in parts goes on without the call.
+    /// an upload in parts goes on without the call. One that comes during the abort changes nothing.
     pub async fn upload(
         self,
         to: Destination<'_>,
         data: Upload,
         options: UploadOptions,
     ) -> Result<Bytes> {
-        let cancel = options.call.cancel.clone();
-        let upload = to.upload::<Box<RawValue>>(self.0, data, options);
-        let answer = tokio::select! {
-            // first, so that an answer which came with the cancel is seen and gets its abort
-            biased;
-            result = upload => result?,
-            _ = cancel.cancelled() => return Err(Error::cancelled()),
-        };
+        let answer: Box<RawValue> = to.upload(self.0, data, options, AfterCancel::Leave).await?;
         Ok(Bytes::copy_from_slice(answer.get().as_bytes()))
     }
     /// `seconds` is the wait in the body, which gives the call more time
@@ -561,6 +562,10 @@ impl Bindings<'_> {
 }
 
 impl Error {
+    /// whether the call has cancelled its command
+    pub fn stopped(&self) -> bool {
+        self.notes.as_ref().is_some_and(|notes| notes.stopped)
+    }
     /// what the message is made of, for callers that word it themselves
     pub fn reason(&self) -> Option<&Reason> {
         self.notes.as_ref()?.reason.as_ref()

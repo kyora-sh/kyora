@@ -598,6 +598,7 @@ fn only_a_cancel_stops_a_command() {
             }
         };
         assert_eq!(stops, usize::from(way == "cancelled"), "{way}");
+        assert_eq!(problem.data["stopped"] == true, stops == 1, "{way}");
         assert!(batch.next().is_none());
         match way {
             "failed" => assert_eq!(problem.kind(), "failed"),
@@ -776,9 +777,13 @@ fn served(listener: TcpListener, answer: &'static str) -> Receiver<(Vec<String>,
 
 /// a session with the crate's own client, and the server of its one request
 fn direct() -> (Test, Receiver<(Vec<String>, TcpStream)>) {
+    direct_and(false)
+}
+
+fn direct_and(shared: bool) -> (Test, Receiver<(Vec<String>, TcpStream)>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let test = Test::new(json!({"baseUrl": url, "fetch": false}));
+    let test = Test::new(json!({"baseUrl": url, "fetch": false, "shared": shared}));
     (test, served(listener, ""))
 }
 
@@ -899,8 +904,12 @@ fn a_compressed_answer_comes_decoded_and_never_short() {
 
 #[test]
 fn an_answer_without_a_body_has_nothing_to_decode() {
-    for (operation, length) in [("headObject", "5"), ("getObject", "0")] {
-        let (test, served) = direct();
+    for (operation, length, shared) in [
+        ("headObject", "5", false),
+        ("headObject", "5", true),
+        ("getObject", "0", false),
+    ] {
+        let (test, served) = direct_and(shared);
         let object = json!({"operation": operation, "path": {"name": "b", "objectKey": "k"}});
         let _call = test.start("request", object, Given::Nothing);
         let (head, mut socket) = served.recv().unwrap();
@@ -918,6 +927,79 @@ fn an_answer_without_a_body_has_nothing_to_decode() {
             assert!(!head.iter().any(asks), "{head:?}");
         }
     }
+}
+
+/// a server that keeps its connections: the number of the one that a request came on, and its token
+fn kept() -> (String, Receiver<(usize, String)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (sender, seen) = channel();
+    std::thread::spawn(move || {
+        for (number, socket) in listener.incoming().enumerate() {
+            let (mut socket, sender) = (socket.unwrap(), sender.clone());
+            std::thread::spawn(move || {
+                let mut token = String::new();
+                let lines = BufReader::new(socket.try_clone().unwrap()).lines();
+                for line in lines.map_while(Result::ok) {
+                    if let Some((_, given)) = line.split_once("Bearer ") {
+                        token = given.into();
+                    }
+                    if line.is_empty() {
+                        let _ = sender.send((number, token.clone()));
+                        let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
+                        socket.write_all(answer).unwrap();
+                    }
+                }
+            });
+        }
+    });
+    (url, seen)
+}
+
+#[test]
+fn sessions_share_their_connections_only_when_they_are_told_to() {
+    for shared in [true, false] {
+        let (url, seen) = kept();
+        let mut last = 0;
+        let mut ask = |token: &str, roots: bool| {
+            let config = json!({"baseUrl": url, "token": token, "shared": shared, "fetch": false, "builtInRoots": roots});
+            let test = Test::new(config);
+            let _call = test.start("request", me(), Given::Nothing);
+            assert!(matches!(
+                test.ended(),
+                Ok(Output::Answer { status: 200, .. })
+            ));
+            let (number, carried) = seen.recv().unwrap();
+            assert_eq!(carried, token);
+            let new = number > last;
+            last = last.max(number);
+            test.session.close(test.host.clone());
+            test.until("settled");
+            new
+        };
+        ask("first", true);
+        // a connection may not be back yet when the next session needs one
+        let new = (0..20).filter(|n| ask(&format!("t{n}"), true)).count();
+        assert_eq!(new == 20, !shared, "{new}");
+        assert!(ask("other", false));
+    }
+}
+
+#[test]
+fn a_session_that_shares_keeps_its_own_limits() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let refusal = r#"{"error":"invalid_request","message":"not kyora_test"}"#;
+    let head = format!(
+        "HTTP/1.1 400 X\r\ncontent-length: {}\r\n\r\n",
+        refusal.len()
+    );
+    let _served = served(listener, (head + refusal).leak());
+    let test = Test::new(json!({"baseUrl": url, "shared": true, "fetch": false}));
+    let _call = test.start("create", json!({"body": {}}), Given::Nothing);
+    // the word for a token is one of them
+    let said = test.ended().err().unwrap().data["message"].to_string();
+    assert!(said.contains("not [token]"), "{said}");
 }
 
 #[test]
