@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { copyFile, mkdtemp } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { certificates, door, proxy, serving } from "./fronts.js"
-import { cleared, prepare } from "./programs.js"
+import { cleared, prepare, surroundings } from "./programs.js"
 import { handovers } from "./handover.mjs"
 import { rows } from "./rule.mjs"
 
@@ -57,7 +57,10 @@ const answer: Parameters<typeof serving>[0] = async (request, response) => {
   const [, way = "", ...rest] = request.url!.split("/")
   const path = rest.join("/")
   const json = (status: number, body: unknown, headers = {}) => response.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(body))
-  if (way === "v1") return path === "me" ? undefined : json(200, { from: request.headers["accept-encoding"] === "gzip,deflate" ? "addon" : "fetch" })
+  const from = request.headers["accept-encoding"] === "gzip,deflate" ? "addon" : "fetch"
+  if (way === "v1") return path === "me" ? undefined : json(200, { from })
+  // msw 3 doesn't see a request on a connection that was there before it
+  if (way === "closing") return path === "v1/me" ? undefined : json(200, { from }, { connection: "close" })
   let size = 0
   let sum = 0
   for await (const chunk of request) for (const byte of ((size += chunk.length), chunk)) sum = (sum * 31 + byte) >>> 0
@@ -92,7 +95,7 @@ async function one(runtime: string, engine: string, order: string, name: string,
   const which = version(runtime)
   const start = which.startsWith("node") ? flags : which.startsWith("deno") ? ["run", "--no-prompt", ...(how.only ?? ["-A"]), ...flags] : ["run"]
   const env: Record<string, string> = {
-    PATH: process.env.PATH!, HOME: process.env.HOME ?? "", KYORA_VMS_URL: "http://127.0.0.1:9", NO_COLOR: "1",
+    ...surroundings(), NO_COLOR: "1",
     BASE: server.url(how.host ? "kyora.test" : how.localhost ? "localhost" : undefined), LIBRARIES: libraries ?? "", CA: tls.ca, PROXY: away.url,
     ...Object.fromEntries(Object.entries(how.env ?? {}).map(([key, value]) => [key, given(value)])), ...(how.forget ? { FORGET: "1" } : {}),
   }
@@ -171,7 +174,7 @@ describe.each(runtimes)("%s", (runtime) => {
   const prompts = async (engine: string, permissions: string[], reply: string) => {
     const server = await door(plain)
     const command = [runtime, "run", ...permissions, "asking.mjs", engine, server.url()].join(" ")
-    const child = Bun.spawn(["script", "-qec", command, "/dev/null"], { cwd: folder, env: { PATH: process.env.PATH!, HOME: process.env.HOME ?? "", TERM: "dumb", KYORA_VMS_URL: "http://127.0.0.1:9" }, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+    const child = Bun.spawn(["script", "-qec", command, "/dev/null"], { cwd: folder, env: { ...surroundings(), TERM: "dumb" }, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
     const timer = setTimeout(() => child.kill("SIGKILL"), 10_000)
     let said = ""
     let answered = 0
@@ -206,4 +209,29 @@ describe.each(runtimes)("%s", (runtime) => {
     }))
     expect(wrong).toEqual([])
   }, 120_000)
+
+  /** Node's oldest version is too old for this vitest and msw 3 */
+  const runners = which.startsWith("deno") ? [] : which === "node20" ? ["jest"] : ["jest", "vitest"]
+  test.concurrent.each(libraries ? runners : [])("what somebody's tests put in front of fetch still is: %s", async (runner) => {
+    const notes = await Promise.all(["pure", "native"].map(async (engine) => {
+      const project = join(folder, `${which}-${runner}-${engine}`)
+      const out = join(project, "notes")
+      await mkdir(project)
+      await symlink(join(libraries!, "node_modules"), join(project, "node_modules"), "junction")
+      await Bun.write(join(project, "package.json"), JSON.stringify({ type: "module", jest: { testMatch: ["**/*.test.mjs"], transform: {} } }))
+      await copyFile(join(folder, "runner.test.mjs"), join(project, "runner.test.mjs"))
+      const program = runner === "jest" ? ["--experimental-vm-modules", "node_modules/jest/bin/jest.js", "--no-cache"] : ["node_modules/vitest/vitest.mjs", "run", "--globals"]
+      const env = { ...surroundings(), HOME: folder, NO_COLOR: "1", BASE: `http://127.0.0.1:${plain.port}/closing`, ENGINE: engine, RUNNER: runner, OUT: out, MSW: which === "node20" ? "msw2" : "msw2,msw3" }
+      const child = Bun.spawn([runtime, ...program], { cwd: project, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+      const timer = setTimeout(() => child.kill("SIGKILL"), 60_000)
+      const said = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+      clearTimeout(timer)
+      if (child.exitCode !== 0) throw new Error(said.join("\n"))
+      return Object.fromEntries((await Bun.file(out).text()).trim().split("\n").map((line) => line.split(": ")))
+    }))
+    const [pure, native] = notes
+    if (process.env.KYORA_TEST_SHOW) console.log(which, runner, JSON.stringify({ pure, native }))
+    expect(pure).toMatchObject({ "a stub": "a double", "a spy": "a double", "fake timers after": "timeout", "fake timers before": "timeout", msw2: "a double", ...(/node2[02]/.test(which) ? {} : { msw3: "a double" }) })
+    expect(Object.fromEntries(Object.entries(native!).map(([what, who]) => [what, who === "addon" ? "fetch" : who]))).toEqual(pure!)
+  }, 70_000)
 })

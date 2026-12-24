@@ -28,6 +28,12 @@ export async function bundle(entry: string, outdir: string, name: string, plugin
   if (!built.success) throw new AggregateError(built.logs)
 }
 
+/** this environment without what the addon stands back for, and with the SDK's default server out of reach */
+export const surroundings = (): Record<string, string> => ({
+  ...(Object.fromEntries(Object.entries(process.env).filter(([name]) => !/proxy$|^(node|deno|otel|ssl)_/i.test(name))) as Record<string, string>),
+  KYORA_VMS_URL: "http://127.0.0.1:9",
+})
+
 /** puts the addon where its package will be */
 export async function install(folder: string): Promise<void> {
   const addon = process.env.KYORA_NODE_ADDON ?? join(root, "target/debug", library)
@@ -69,7 +75,7 @@ export async function run(runtime: string, folder: string, program: string[], en
   const name = runtime.replace(/.*[\\/]/, "")
   const collects = program.some((word) => COLLECT.includes(word))
   const flags = name.startsWith("node") ? (collects ? ["--expose-gc"] : []) : name.startsWith("deno") ? ["run", "-A", ...(collects ? ["--v8-flags=--expose-gc"] : [])] : ["run"]
-  const child = Bun.spawn([runtime, ...flags, ...program], { cwd: folder, env: { ...process.env, KYORA_VMS_URL: "http://127.0.0.1:9", ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  const child = Bun.spawn([runtime, ...flags, ...program], { cwd: folder, env: { ...surroundings(), ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   let alive = false
   const timer = setTimeout(() => {
     alive = true

@@ -371,7 +371,18 @@ jobs:
             runtimes="$runtimes,$RUNNER_TEMP/$runtime/node_modules/.bin/${runtime%@*}"
           done
           echo "KYORA_TEST_RUNTIMES=$runtimes" >> "$GITHUB_ENV"
+      - name: What stands in front of fetch in other people's programs
+        if: matrix.os == 'linux'
+        run: |
+          mkdir "$RUNNER_TEMP/libraries"
+          cp packages/sdk/typescript/native/tests/libraries/package.json "$RUNNER_TEMP/libraries"
+          npm install --ignore-scripts --no-audit --no-fund --before=2026-12-24 --prefix "$RUNNER_TEMP/libraries"
+          echo "KYORA_TEST_LIBRARIES=$RUNNER_TEMP/libraries" >> "$GITHUB_ENV"
       - run: bun run test:native
+        working-directory: packages/sdk/typescript
+      - name: The package's tests on the addon
+        if: matrix.os == 'linux'
+        run: KYORA_TEST_NATIVE="$GITHUB_WORKSPACE/target/debug/libkyora_node.so" bun test src
         working-directory: packages/sdk/typescript
 
   java-sdk:
@@ -444,6 +455,10 @@ jobs:
           - sdk: typescript-workerd-no-node
             adapter: bun ../typescript/conformance/workerd-adapter.ts no_nodejs_compat no_nodejs_compat_v2
             cases: "!environment-{invalid,token}*"
+          - sdk: typescript-native
+            adapter: bun ../typescript/conformance/native-adapter.ts node
+          - sdk: typescript-native-deno
+            adapter: bun ../typescript/conformance/native-adapter.ts deno
           - sdk: python
             adapter: uv run --directory ../python --locked conformance/adapter.py
           - sdk: python-sync
@@ -465,14 +480,24 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test
         working-directory: packages/sdk/conformance
-      - if: startsWith(matrix.sdk, 'rust')
+      - if: startsWith(matrix.sdk, 'rust') || startsWith(matrix.sdk, 'typescript-native')
         run: rustup show
-      - if: startsWith(matrix.sdk, 'rust')
+      - if: startsWith(matrix.sdk, 'rust') || startsWith(matrix.sdk, 'typescript-native')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: matrix.sdk == 'rust'
         run: cargo build --locked -p kyora --example sdk-conformance
       - if: startsWith(matrix.sdk, 'rust-bindings')
         run: cargo build --locked -p kyora-bindings --example bindings-conformance
+      - if: startsWith(matrix.sdk, 'typescript-native')
+        run: cargo build --locked -p kyora-node
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.sdk == 'typescript-native'
+        with:
+          node-version: 26
+      - if: matrix.sdk == 'typescript-native-deno'
+        run: |
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/deno" deno@2.9.10
+          echo "$RUNNER_TEMP/deno/node_modules/.bin" >> "$GITHUB_PATH"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: matrix.sdk == 'java'
         with:
