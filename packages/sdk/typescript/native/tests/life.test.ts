@@ -14,7 +14,12 @@ afterAll(async () => {
   await cleared(folder)
 })
 
-const program = (runtime: string, name: string, ms: number) => run(runtime, folder, ["life.mjs", "native", name], { BASE: server.url }, ms)
+const program = async (runtime: string, name: string, ms: number, engine = "native") => {
+  const ended = await run(runtime, folder, ["life.mjs", engine, name], { BASE: server.url }, ms)
+  if (engine === "native") expect(server.fetched).toEqual([])
+  server.fetched.length = 0
+  return ended
+}
 const fine = { alive: false, code: 0, signal: null, stdout: "done\n", stderr: "" }
 
 describe.each(runtimes)("%s", (runtime) => {
@@ -23,7 +28,7 @@ describe.each(runtimes)("%s", (runtime) => {
   }, 70_000)
 
   test.each([["sources", "native"], ["sources", "pure"], ["late", "native"], ["late", "pure"], ["context", "native"], ["context", "pure"], ["refused", "native"], ["refused", "pure"]])("%s with the %s engine", async (name, engine) => {
-    expect(await run(runtime, folder, ["life.mjs", engine, name], { BASE: server.url }, 30_000)).toEqual(fine)
+    expect(await program(runtime, name, 30_000, engine)).toEqual(fine)
   }, 40_000)
 
   test.concurrent.each(["idle", "answered", "aborted", "read", "cancelled", "small", "large", "stalled"])("a program ends: %s", async (name) => {

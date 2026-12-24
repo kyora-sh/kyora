@@ -1,7 +1,7 @@
 // random.mjs <first seed> <seeds> [runs] [more runs]: the same random cases on both engines, each some times. one that
 // ends differently is repeated, because an abort or a deadline may win once and lose the next time; what the pure code
 // never does is told
-import { native, pure } from "./calls.mjs"
+import { calls as make, load } from "./calls.mjs"
 import { fill, plan, sum } from "./plan.mjs"
 
 const base = process.env.BASE
@@ -9,25 +9,21 @@ const [first, count, runs = 1, again = 12] = process.argv.slice(2).map(Number)
 const retry = { maxAttempts: 3, baseDelayMs: 2, maxDelayMs: 8 }
 const runtime = globalThis.Bun ? "bun" : globalThis.Deno ? "deno" : `node${process.versions.node.split(".")[0]}`
 const wait = (ms) => new Promise((after) => setTimeout(after, ms))
-const engines = {
-  pure: [pure, await import("./pure.mjs")],
-  native: [native, { ...(await import("./engine.mjs")), addon: process.getBuiltinModule("node:module").createRequire(import.meta.url)("./kyora.node") }],
-}
+const engines = { pure: await load("pure"), native: await load("native") }
 
 function told(error, own) {
   for (const [name, one] of Object.entries(own)) if (error === one) return name
-  const { code, status, retryable, retryAfterMs, operation, execId, offsets } = error?.problem ?? error ?? {}
+  const { name, class: sort, code, status, retryable, retryAfterMs, operation, execId, offsets } = error ?? {}
   // whose words are the engine's own
   if (error instanceof TypeError) return "TypeError"
   if (code === undefined) return `${error?.name}: ${error?.message}`
-  return JSON.stringify({ code, status, retryable, retryAfterMs: retryAfterMs ?? undefined, operation, execId: execId ?? undefined, offsets: offsets && [offsets.stdout, offsets.stderr] })
+  return JSON.stringify({ code, status, retryable, retryAfterMs: retryAfterMs ?? undefined, operation, execId: execId ?? undefined, offsets: offsets && [offsets.stdout, offsets.stderr], name, class: sort })
 }
 
 async function once(p, engine, turn) {
   // Bun and Deno ask again by themselves when a connection closes before the answer's headers are through
   const way = `/${p.seed}-${engine}-${turn}${runtime.startsWith("node") ? "" : "-late"}`
-  const [make, made] = engines[engine]
-  const calls = make(made, base + way, { retry })
+  const calls = make(engines[engine], base + way, { retry })
   const abort = new AbortController()
   const own = { reason: { why: "enough" }, thrown: new Error("thrown"), broken: new Error("the source broke") }
   const events = []
@@ -113,8 +109,8 @@ async function once(p, engine, turn) {
     await wait(25)
     now = await state().catch(state)
   }
-  const { asked, left, line, cancelled, put, deleted, exited } = now
-  return { ended, events, late, gaveUp, whole, other, took, deleted, exited, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
+  const { asked, left, line, cancelled, put, deleted, exited, fetched } = now
+  return { ended, events, late, gaveUp, whole, other, took, deleted, exited, fetched, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
 }
 
 /** what has to be the same; how far a call came when time ended it is not */
@@ -150,6 +146,7 @@ function truth(p) {
 /** What is wrong whatever the pure code does. */
 function wrong(p, one, { events, sent, result }) {
   const { ended, took } = one
+  if (one.fetched) return "went without the addon"
   const limit = Math.min(p.timeoutMs, p.act === "abort" && p.ms !== undefined ? p.ms : Infinity)
   // timers may be a little early by this clock, and a create whose next poll would come too late ends at once
   const polls = p.kind === "create" && p.queue > 0

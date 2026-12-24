@@ -1,15 +1,13 @@
 // life.mjs <engine> <case>: a program of its own for each case, against the server at BASE
 import { AsyncLocalStorage } from "node:async_hooks"
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads"
-import { native, pure } from "./calls.mjs"
+import { calls, load } from "./calls.mjs"
 
-const require = process.getBuiltinModule("node:module").createRequire(import.meta.url)
 const base = process.env.BASE
 const never = new Promise(() => {})
 const wait = (ms) => new Promise((after) => setTimeout(after, ms))
 const collect = globalThis.gc ?? (() => Bun.gc(true))
-const load = async (engine) => (engine === "pure" ? { ...(await import("./pure.mjs")) } : { ...(await import("./engine.mjs")), addon: require("./kyora.node") })
-const client = (made, way = "") => (made.Kyora ? pure : native)(made, base + way)
+const client = (made, way = "") => calls(made, base + way)
 
 async function drain(stream) {
   let size = 0
@@ -146,7 +144,7 @@ const cases = {
       seen.push("out")
     }
     const call = client(made, "/few").exec({ cmd: ["x"] }, { timeoutMs: 1000, onOutput })
-    seen.push(await call.then(() => "a result", (error) => (error.problem ?? error).code))
+    seen.push(await call.then(() => "a result", (error) => error.code))
     await wait(500)
     if (seen.join() !== `${"in,out,".repeat(5)}timeout`) throw new Error(seen.join())
   },
@@ -180,10 +178,9 @@ const cases = {
   },
   /** the package twice, once with the same addon and once with an addon of its own */
   async copies(engine, made) {
-    const { Engine } = await import("./engine.mjs?copy")
-    const other = require("./other.node")
-    if (Engine === made.Engine || other.Bridge === made.addon.Bridge) throw new Error("not a copy")
-    const clients = [made, { Engine, addon: made.addon }, { Engine, addon: other }].map((made) => client(made))
+    const all = [made, ...(await Promise.all([load(engine, ".", "?copy"), load(engine, "./other")]))]
+    if (new Set(all.map(({ Kyora }) => Kyora)).size !== 3) throw new Error("not a copy")
+    const clients = all.map((made) => client(made))
     await Promise.all(Array.from({ length: 60 }, async (_, i) => {
       const kyora = clients[i % 3]
       await Promise.all([kyora.request(), kyora.exec({ cmd: ["x"] }, { onOutput() {} }), kyora.open().then(drain)])

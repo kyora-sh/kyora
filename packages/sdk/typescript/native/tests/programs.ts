@@ -1,22 +1,51 @@
 import { existsSync } from "node:fs"
-import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { serve, type Asked, type Handler, type Reply, type Step } from "./server.js"
+import type { BunPlugin } from "bun"
+import { isFetched, serve, type Asked, type Handler, type Reply, type Step } from "./server.js"
 
 const root = resolve(import.meta.dir, "../../../../..")
 const library = { darwin: "libkyora_node.dylib", win32: "kyora_node.dll" }[process.platform as string] ?? "libkyora_node.so"
 
-/** a folder with the programs, both engines as bundles and the addon twice */
-export async function prepare(): Promise<string> {
+/** what the package for this machine will be called */
+const NAME = `@kyora-sh/sdk-${process.platform}-${process.arch}`
+const source = (name: string) => resolve(import.meta.dir, "../../src", name)
+
+/** the public classes find the addon as they do in a program; on Bun, where they would not look for it, they are told */
+const told: BunPlugin = {
+  name: "told",
+  setup(build) {
+    build.onLoad({ filter: /[\\/]src[\\/]addon\.ts$/ }, () => ({
+      loader: "ts",
+      contents: `export const load = () => process.getBuiltinModule("node:module").createRequire(import.meta.url)("${NAME}")`,
+    }))
+  },
+}
+
+export async function bundle(entry: string, outdir: string, name: string, plugins: BunPlugin[] = []): Promise<void> {
+  const built = await Bun.build({ entrypoints: [entry], target: "node", naming: `${name}.mjs`, outdir, plugins })
+  if (!built.success) throw new AggregateError(built.logs)
+}
+
+/** puts the addon where its package will be */
+export async function install(folder: string): Promise<void> {
   const addon = process.env.KYORA_NODE_ADDON ?? join(root, "target/debug", library)
   if (!existsSync(addon)) throw new Error(`no addon at ${addon}: cargo build -p kyora-node`)
+  const home = join(folder, "node_modules", NAME)
+  await mkdir(home, { recursive: true })
+  await copyFile(addon, join(home, "kyora.node"))
+  await writeFile(join(home, "package.json"), JSON.stringify({ name: NAME, main: "kyora.node" }))
+}
+
+/** a folder with the programs, the public classes without and with the addon, and in `other` all of that once more */
+export async function prepare(): Promise<string> {
   const folder = await mkdtemp(join(tmpdir(), "kyora-node-"))
-  for (const [name, entry] of [["engine", "engine.ts"], ["pure", "index.ts"]]) {
-    const built = await Bun.build({ entrypoints: [resolve(import.meta.dir, "../../src", entry!)], target: "node", naming: `${name}.mjs`, outdir: folder })
-    if (!built.success) throw new AggregateError(built.logs)
-  }
-  for (const name of ["kyora.node", "other.node"]) await copyFile(addon, join(folder, name))
+  const other = join(folder, "other")
+  await Promise.all([
+    bundle(source("index.ts"), folder, "pure"),
+    ...[folder, other].flatMap((at) => [install(at), bundle(source("native.ts"), at, "native"), bundle(source("native.ts"), at, "told", [told])]),
+  ])
   for (const name of await readdir(import.meta.dir)) if (name.endsWith(".mjs")) await copyFile(join(import.meta.dir, name), join(folder, name))
   return folder
 }
@@ -72,8 +101,10 @@ function* watched(steps: Iterable<Step>, over: () => void): Generator<Step> {
 }
 
 /** the first part of the path says how the server behaves, in words with a dash between them */
-const handler = (undone: string[], over: string[]): Handler => ({
-  answer({ method, url }: Asked): Reply {
+const handler = (undone: string[], over: string[], fetched: string[]): Handler => ({
+  answer(asked: Asked): Reply {
+    const { method, url } = asked
+    if (isFetched(asked)) fetched.push(`${method} ${url.pathname}`)
     if (url.pathname === "/over") return { status: 200, headers: json, body: JSON.stringify(over) }
     const [, first = "", ...rest] = url.pathname.startsWith("/v1/") ? ["", "", ...url.pathname.split("/").slice(1)] : url.pathname.split("/")
     const path = rest.join("/")
@@ -104,9 +135,10 @@ const handler = (undone: string[], over: string[]): Handler => ({
   },
 })
 
-/** `undone` has every delete and cancel that got its answer, `over` the first part of the path of every stream that is through */
+/** `undone` has every delete and cancel that got its answer, `over` the first part of the path of every stream that is through, `fetched` what the SDK sent without the addon */
 export async function local() {
   const undone: string[] = []
   const over: string[] = []
-  return { ...(await serve(handler(undone, over))), undone, over }
+  const fetched: string[] = []
+  return { ...(await serve(handler(undone, over, fetched))), undone, over, fetched }
 }

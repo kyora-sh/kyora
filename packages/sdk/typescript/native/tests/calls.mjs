@@ -1,5 +1,5 @@
-/** the calls the tests make, through the public classes */
-export function pure({ Kyora }, baseUrl, config = {}) {
+/** the calls the tests make, and which classes make them */
+export function calls({ Kyora }, baseUrl, config = {}) {
   const kyora = new Kyora({ baseUrl, token: "a-token-for-tests", ...config })
   return {
     request: (options = {}) => kyora.transport.jsonWithStatus("getHealth", {}, options),
@@ -10,44 +10,4 @@ export function pure({ Kyora }, baseUrl, config = {}) {
   }
 }
 
-const json = (value) => (value === undefined || value === "" ? undefined : JSON.parse(value))
-
-/** the same calls through the addon */
-export function native({ Engine, addon }, baseUrl, config = {}) {
-  const engine = new Engine(addon, { baseUrl, token: "a-token-for-tests", userAgent: "tests", timeoutMs: 30_000, builtInRoots: true, shared: true, ...config })
-  const bounds = ({ timeoutMs, deadline, retry, headers }) => ({ timeoutMs, endsInMs: deadline === undefined ? undefined : deadline - Date.now(), retry, headers })
-  return {
-    async request(options = {}) {
-      const [, status, body] = await engine.call("request", { operation: "getHealth", path: {}, query: {}, ...bounds(options) }, { signal: options.signal, text: true })
-      return { status, body: json(body) }
-    },
-    async create(spec, options = {}) {
-      const report = ({ type, replayed, body }) => (type === "replayed" ? options.onReplayed?.(replayed ?? null) : type === "queued" ? options.onQueued?.(JSON.parse(body)) : undefined)
-      const args = { body: spec, seconds: spec.wait, idempotencyKey: options.idempotencyKey, report: true, ...bounds(options) }
-      const [, body] = await engine.call("create", args, { signal: options.signal, callbacks: { report }, text: true })
-      return json(body)
-    },
-    async exec(request, options = {}) {
-      const { signal, onOutput, maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort } = options
-      const key = request.key ?? `sdk-${crypto.randomUUID()}`
-      const run = { body: { ...request, resumable: true, key }, key, stdin: 0 }
-      const callbacks = onOutput && { output: (stderr, chunk) => onOutput(stderr ? "stderr" : "stdout", chunk) }
-      // as in the public class: only the client's own retries, and no headers
-      const { timeoutMs, endsInMs } = bounds(options)
-      const args = { sandbox: "sb", run, output: onOutput && "handed", maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort, timeoutMs, endsInMs }
-      const [, exit, stdout, stderr] = await engine.call("exec", args, { signal, callbacks })
-      const { exit: { code, signal: ended, timedOut, durationMs }, truncated, execId, key: ran } = JSON.parse(exit)
-      return { exitCode: code, signal: ended, timedOut: timedOut === true, durationMs, stdout, stderr, truncated, execId, key: ran }
-    },
-    open: (options = {}) => engine.open({ operation: "pullFiles", path: { id: "sb" }, query: { path: ["a"] }, ...bounds(options) }, { signal: options.signal }, (problem) => ({ problem })),
-    async upload(archive, options = {}) {
-      const given = archive instanceof Uint8Array ? { given: archive } : { callbacks: { source: archive.getReader() } }
-      const answer = engine.call("upload", { sandbox: "sb", ...bounds(options) }, { signal: options.signal, text: true, ...given })
-      const [, body] = await answer.catch((error) => {
-        if (error.problem?.code === "timeout" && error.problem.reason?.kind === "source") error.problem.operation = "uploadTar"
-        throw error
-      })
-      return json(body)
-    },
-  }
-}
+export const load = (engine, from = ".", copy = "") => import(`${from}/${engine === "pure" ? "pure" : globalThis.Bun ? "told" : "native"}.mjs${copy}`)

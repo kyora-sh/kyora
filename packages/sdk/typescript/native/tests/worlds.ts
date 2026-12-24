@@ -1,5 +1,5 @@
 import { fill, plan, sum } from "./plan.mjs"
-import { serve, type Asked, type Handler, type Reply, type Step } from "./server.js"
+import { isFetched, serve, type Asked, type Handler, type Reply, type Step } from "./server.js"
 
 interface World {
   plan: ReturnType<typeof plan>
@@ -14,6 +14,8 @@ interface World {
   put: string[]
   /** the exit of the command went out */
   exited: boolean
+  /** the SDK sent something without the addon */
+  fetched: boolean
   /** a refused connection closes after the answer's headers */
   late: boolean
 }
@@ -45,7 +47,7 @@ export function handler(): Handler {
   const worlds = new Map<string, World>()
   const world = (name: string) => {
     let made = worlds.get(name)
-    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, put: [], exited: false, late: name.endsWith("-late") }))
+    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, put: [], exited: false, fetched: false, late: name.endsWith("-late") }))
     return made
   }
   const troubled = (w: World, sound: Reply): Reply => {
@@ -79,12 +81,14 @@ export function handler(): Handler {
       const w = world(url.pathname.split("/")[1]!)
       if (method === "PUT" && w.plan.early) return { status: 413, headers: { ...json, connection: "close" }, body: '{"error":"too large","code":"too_large"}' }
     },
-    answer({ url, method, headers, body, whole }: Asked): Reply {
+    answer(asked: Asked): Reply {
+      const { url, method, headers, body, whole } = asked
       const [, name = "", ...rest] = url.pathname.split("/")
       const path = rest.join("/")
       const w = world(name)
+      if (isFetched(asked)) w.fetched = true
       if (path === "state") {
-        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, deleted: w.deleted, exited: w.exited, line: w.line, cancelled: w.cancels > 0, put: w.put }) }
+        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, deleted: w.deleted, exited: w.exited, fetched: w.fetched, line: w.line, cancelled: w.cancels > 0, put: w.put }) }
       }
       if (path === "v1/health") return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })
       if (path === "v1/sandboxes") {
