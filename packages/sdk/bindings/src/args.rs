@@ -225,6 +225,10 @@ pub(crate) struct Config {
     /// outlive them.
     #[serde(default)]
     pub shared: bool,
+    /// Until the server has answered once, a certificate that isn't trusted ends a call at once with the
+    /// reason "untrusted". Nothing was sent then, so the host can send it another way.
+    #[serde(default)]
+    pub tell_untrusted: bool,
     /// the host sends the requests
     #[serde(default)]
     pub fetch: bool,

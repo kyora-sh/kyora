@@ -54,7 +54,7 @@ export type Output = [kind: number, a: unknown, b: unknown, c: unknown]
 export interface Callbacks {
   report?: (event: { type: string; id?: string; body?: string; replayed?: boolean | null }) => unknown
   output?: (stderr: boolean, chunk: Uint8Array) => unknown
-  source?: ReadableStreamDefaultReader<Uint8Array>
+  source?: { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> }
 }
 
 export interface RunOptions {
@@ -78,6 +78,8 @@ interface Running {
   end(output: Output): void
 }
 
+/** a source gave something else; the error for it is made where the caller waits, so that its stack shows them */
+const NO_BYTES = Symbol("no bytes")
 const NONE: Callbacks = Object.freeze({})
 /** these leave nothing behind when they end */
 const PLAIN = new Set(["request", "delete"])
@@ -157,7 +159,7 @@ class Bridge {
         const read = source!.read().then(({ done, value }) => {
           if (running.pull !== ask) return this.native.failed(id, ask)
           running.pull = undefined
-          if (!done && !ArrayBuffer.isView(value)) throw new TypeError("a source has to give its bytes as Uint8Array")
+          if (!done && !ArrayBuffer.isView(value)) throw NO_BYTES
           this.native.chunk(id, ask, done ? null : value)
         })
         // an abort before that is what the caller hears of
@@ -252,6 +254,7 @@ export class Engine {
     const failed = failure(output)
     if (running.raised) {
       const { error } = running.raised
+      if (error === NO_BYTES) throw new TypeError("a source has to give its bytes as Uint8Array")
       if (error instanceof KyoraError && typeof failed.problem.sandboxId === "string") error.sandboxId = failed.problem.sandboxId
       throw error
     }

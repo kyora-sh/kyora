@@ -24,6 +24,29 @@ const OWN = deno
         setTimeout: /^function setTimeout\(callback, after, [^)]*\) \{\s+validateFunction\(callback, 'callback'\);/,
       }
 
+type Below = [module: string, name: string, own: RegExp]
+/** what Node's `fetch` calls in Node's public modules, where anybody can put something else */
+const CONNECTS: Below[] = [
+  ["node:dns", "lookup", /^function lookup\(hostname, options, callback\) \{\s+let hints = 0;/],
+  ["node:net", "connect", /^function connect\(\.\.\.args\) \{\s+const normalized = normalizeArgs\(args\);/],
+  ["node:net", "Socket", /^function Socket\(options\) \{\s+if \(!\(this instanceof Socket\)\) return new Socket\(options\);/],
+]
+const SECURES: Below[] = [
+  ["node:tls", "connect", /^function connect\(\.\.\.args\) \{\s+args = normalizeConnectArgs\(args\);/],
+  ["node:tls", "createSecureContext", /^function createSecureContext\(options\) \{\s+(if \(!options\) options = kEmptyObject|options \|\|= kEmptyObject);/],
+  ["node:tls", "checkServerIdentity", /^function checkServerIdentity\(hostname, cert\) \{\s+const subject = cert\.subject;/],
+]
+const SOCKET = /^function\(\.\.\.args\) \{\s+let normalized;/
+
+/** functions that were looked at and are the runtime's own */
+const known = new WeakSet()
+function isOwn(value: any, own: RegExp): boolean {
+  if (known.has(value)) return true
+  if (!own.test(text(value))) return false
+  known.add(value)
+  return true
+}
+
 const SETTINGS = deno || here.Bun
   ? ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NODE_EXTRA_CA_CERTS", "DENO_CERT", "DENO_TLS_CA_STORE", "OTEL_DENO"]
   : ["NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "NODE_DEBUG"]
@@ -36,7 +59,9 @@ function unset(): boolean {
   if (started !== undefined) return started
   if (deno && SETTINGS.some((name) => deno.permissions.querySync({ name: "env", variable: name }).state !== "granted")) return (started = false)
   const { env = {}, execArgv = [] } = here.process ?? {}
-  return (started = !SETTINGS.some((name) => env[name]) && ![...execArgv, ...(env.NODE_OPTIONS ?? "").split(/\s+/)].some((flag) => FLAG.test(flag)))
+  // Deno would ask for the permission to read it
+  const flags = deno ? execArgv : [...execArgv, ...(env.NODE_OPTIONS ?? "").split(/\s+/)]
+  return (started = !SETTINGS.some((name) => env[name]) && !flags.some((flag: string) => FLAG.test(flag)))
 }
 
 /** where Node's `fetch` tells tracers of its requests */
@@ -55,7 +80,7 @@ function untouched(dispatcher: Loose): boolean {
   const made = text(dispatcher.constructor)
   if (made.includes('__name(this, "Dispatcher1Wrapper")')) return true
   const kept = Object.getOwnPropertySymbols(dispatcher).map((symbol) => [symbol.description, dispatcher[symbol]] as const)
-  const plain = kept.every(([name, value]) => (name === "options" ? Object.values(value).every((option) => option == null) : name === "factory" ? text(value).startsWith("function defaultFactory(") : true))
+  const plain = kept.every(([name, value]) => (name === "options" ? Object.values(value).every((option) => option == null || option === Infinity) : name === "factory" ? text(value).startsWith("function defaultFactory(") : true))
   return made.includes('__name(this, "Agent")') && plain && kept.some(([name]) => name === "options")
 }
 
@@ -69,14 +94,28 @@ function dispatchers(scope: Loose): boolean {
   })
 }
 
-let tls: Loose | null | undefined
+const modules = new Map<string, Loose | undefined>()
+function module(name: string): Loose | undefined {
+  if (!modules.has(name)) modules.set(name, builtin(name))
+  return modules.get(name)
+}
+const untouchedBelow = (functions: Below[]): boolean => functions.every(([from, name, own]) => isOwn(module(from)?.[name], own))
+
+/** Whether requests may go to the server. Deno also holds the address that a name leads to against what is denied, which can't be asked for, so nothing may be. */
+function connects(): boolean {
+  if (!deno) return Boolean(here.Bun) || (untouchedBelow(CONNECTS) && isOwn(module("node:net")!.Socket.prototype.connect, SOCKET))
+  const { state, partial } = deno.permissions.querySync({ name: "net" })
+  return state === "granted" && !partial
+}
+
 let certificates: unknown
-/** whether servers are checked against the certificates that Node comes with */
+/** whether servers are checked as Node does it when nothing is set */
 function trusted(): boolean {
-  if (deno) return true
-  if (here.process?.env.NODE_TLS_REJECT_UNAUTHORIZED) return false
-  tls ??= builtin("node:tls") ?? null
-  if (!tls?.getCACertificates) return true
+  if (deno || here.Bun) return true
+  const tls = module("node:tls")!
+  if (here.process.env.NODE_TLS_REJECT_UNAUTHORIZED || !untouchedBelow(SECURES)) return false
+  if (tls.DEFAULT_MIN_VERSION !== "TLSv1.2" || tls.DEFAULT_MAX_VERSION !== "TLSv1.3" || tls.DEFAULT_CIPHERS !== module("node:crypto")!.constants.defaultCipherList) return false
+  if (!tls.getCACertificates) return true
   const now = tls.getCACertificates("default")
   if (now === certificates) return true
   const own = tls.getCACertificates("bundled")
@@ -85,19 +124,13 @@ function trusted(): boolean {
   return true
 }
 
-let timer: unknown
-/** whether waits are real */
-function timed(): boolean {
-  if (here.setTimeout === timer) return true
-  if (!OWN.setTimeout.test(text(here.setTimeout))) return false
-  timer = here.setTimeout
-  return true
-}
-
 /** whether this is the runtime's own `fetch` */
 export const own = (fetch: unknown): boolean => OWN.fetch.test(text(fetch))
 
 /** whether a request of the runtime's own `fetch` would go straight to the server now */
 export function plain(baseUrl: string): boolean {
-  return unset() && timed() && !channels.some((channel) => channel.hasSubscribers) && dispatchers(main) && (main === here || (dispatchers(here) && main.Uint8Array === here.Uint8Array)) && (baseUrl.startsWith("http:") || trusted())
+  if (!unset() || !isOwn(here.setTimeout, OWN.setTimeout) || !connects()) return false
+  if (channels.some((channel) => channel.hasSubscribers) || !dispatchers(main)) return false
+  if (main !== here && (!dispatchers(here) || main.Uint8Array !== here.Uint8Array)) return false
+  return /^http:/i.test(baseUrl) || trusted()
 }

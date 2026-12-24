@@ -1,0 +1,223 @@
+// same.mjs: one table of calls, each made with the TypeScript code and with the addon; prints what a caller sees of both
+import { load } from "./calls.mjs"
+
+const json = (status, body, headers = {}) => ({ status, headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) })
+const text = (status, body, headers = {}) => ({ status, headers, body })
+const lines = (...frames) => ({ status: 200, steps: frames.map((frame) => (typeof frame === "string" ? frame : `${JSON.stringify(frame)}\n`)) })
+const refuse = { status: 0, refuse: true }
+const hang = { status: 200, wait: Infinity }
+const cut = (body, status = 200) => ({ status, headers: { "content-type": "application/json" }, steps: [body, "cut"] })
+const no = json(404, { error: "not_found", message: "no such thing", hint: "look elsewhere" })
+const sandbox = { id: "sb_1", status: "running" }
+const ticket = { status: "queued", ticket: "q_1", position: 2 }
+const started = { type: "started", id: "e1", resumable: true }
+const attached = { type: "attached", id: "e1" }
+const out = (words, type = "stdout") => ({ type, b64: btoa(words) })
+const exit = { type: "exit", code: 0, signal: null, durationMs: 5 }
+const words = (...all) => new ReadableStream({ start: (c) => (all.forEach((one) => c.enqueue(typeof one === "string" ? new TextEncoder().encode(one) : one)), c.close()) })
+const broken = (error) => new ReadableStream({ start: (c) => c.enqueue(new Uint8Array(3)), pull: (c) => c.error(error) })
+const read = async (stream) => new Response(stream).text()
+const big = new Uint8Array(65 << 20)
+const parts = { uploadId: "u_1", partSize: 32 << 20, maxPartBytes: 32 << 20 }
+const own = new Error("the caller's own")
+const after = (ms, reason) => {
+  const abort = new AbortController()
+  setTimeout(() => abort.abort(reason), ms)
+  return abort.signal
+}
+/** a tar archive with one file */
+const tar = (name = "a.txt", size = 5) => {
+  const header = new Uint8Array(512)
+  const put = (at, words) => header.set(new TextEncoder().encode(words), at)
+  put(0, name), put(100, "0000644\0"), put(108, "0000000\0"), put(116, "0000000\0"), put(124, `${size.toString(8).padStart(11, "0")}\0`), put(136, "00000000017\0"), put(148, "        "), put(156, "0"), put(257, "ustar\x0000")
+  put(148, `${header.reduce((all, byte) => all + byte, 0).toString(8).padStart(6, "0")}\0 `)
+  return new Uint8Array([...header, ...new TextEncoder().encode("hello".padEnd(512, "\0")), ...new Uint8Array(1024)])
+}
+
+/**
+ * name: [what the server answers in turn (the last one again and again), the call, what is known to differ]
+ * "words": why a connection broke, in the runtime's words; "again": Deno's and Bun's `fetch` ask once more by themselves;
+ * "pure": such a call always goes through `fetch`; "key": a random one; "cause", "archive", "type": other words;
+ * "edge": whether the last attempt still fits into the window is a matter of a millisecond;
+ * "token": the addon never shows it; "reason": Node 20 and 22 write a new stack into the caller's own reason
+ */
+export const cases = {
+  "a plain answer": [[json(200, { ok: true })], (k) => k.health()],
+  "an answer without a body": [[text(204, "")], (k) => k.me()],
+  "an empty answer": [[text(200, "")], (k) => k.me()],
+  "null": [[text(200, "null")], (k) => k.me()],
+  "not JSON": [[text(200, "<html>")], (k) => k.me()],
+  "JSON behind a byte order mark": [[text(200, '\ufeff{"id":"x"}')], (k) => k.me()],
+  "numbers, big and small": [[text(200, '{"a":12345678901234567890,"b":1e400,"c":0.1,"d":-0,"__proto__":1}')], (k) => k.me()],
+  "words outside ASCII": [[text(200, '{"a":"\\ud83d\\ude00 \\ud800","b":"é"}')], (k) => k.me()],
+  "404": [[no], (k) => k.sandboxes.get("sb_1")],
+  "a refusal without JSON": [[text(400, "<html>no</html>")], (k) => k.me()],
+  "a refusal without a body": [[text(403, "")], (k) => k.me()],
+  "a refusal that is a list": [[text(400, "[1,2]")], (k) => k.me()],
+  "a refusal with its own class": [[json(409, { error: "taken", class: "conflict", retryable: false, details: { a: [1] } })], (k) => k.ports.release("x")],
+  "a refusal with the token": [[json(400, { error: "bad", message: "Bearer a-token-for-tests" })], (k) => k.me(), "token"],
+  "429 for too long": [[json(429, { error: "rate_limited" }, { "retry-after": "3600" })], (k) => k.me()],
+  "429 and a date": [[json(429, { error: "rate_limited" }, { "retry-after": "Wed, 21 Oct 2015 07:28:00 GMT" })], (k) => k.me()],
+  "503 until tries are spent": [[json(503, { error: "node_offline" })], (k) => k.me()],
+  "503 and then an answer": [[json(503, { error: "node_offline" }), json(200, { id: "x" })], (k) => k.me()],
+  "500 on a call that isn't asked again": [[json(500, { error: "internal" })], (k) => k.tokens.create({ name: "a", scopes: [] })],
+  "a redirect": [[text(302, "", { location: "http://elsewhere.test/x?token=abc" })], (k) => k.me()],
+  "no connection": [[refuse], (k) => k.me(), "words again"],
+  "an answer that breaks off": [[cut('{"id":')], (k) => k.me(), "words"],
+  "a refusal that breaks off": [[cut('{"error":', 400)], (k) => k.me(), "words"],
+  "a time limit": [[hang], (k) => k.me({ timeoutMs: 200 })],
+  "a time limit in the body": [[{ status: 200, steps: ["{", "stall"] }], (k) => k.me({ timeoutMs: 200 })],
+  "a time limit in a refusal": [[{ status: 400, steps: ["{", "stall"] }], (k) => k.me({ timeoutMs: 200 })],
+  "a deadline that has passed": [[json(200, {})], (k) => k.me({ deadline: Date.now() - 5 })],
+  "a time limit of nothing": [[json(200, {})], (k) => k.me({ timeoutMs: 0 })],
+  "no time limit": [[json(200, { id: "x" })], (k) => k.me({ timeoutMs: Infinity })],
+  "a time limit that is no number": [[json(200, { id: "x" })], (k) => k.me({ timeoutMs: NaN }), "pure"],
+  "an abort": [[hang], (k) => k.me({ signal: after(100, own) })],
+  "an abort without a reason": [[hang], (k) => k.me({ signal: after(100) }), "reason"],
+  "an abort with words": [[hang], (k) => k.me({ signal: after(100, "enough") })],
+  "aborted before": [[json(200, {})], (k) => k.me({ signal: AbortSignal.abort(own) })],
+  "AbortSignal.timeout": [[hang], (k) => k.me({ signal: AbortSignal.timeout(100) }), "reason"],
+  "a signal that is none": [[json(200, { id: "x" })], (k) => k.me({ signal: {} }), "pure"],
+  "own headers": [[json(200, { id: "x" })], (k) => k.me({ headers: { "x-one": "1", "X-Two": "a  b" } })],
+  "a header name that can't be": [[json(200, { id: "x" })], (k) => k.me({ headers: { "a b": "1" } }), "pure"],
+  "a header value that can't be": [[json(200, { id: "x" })], (k) => k.me({ headers: { a: "1\n2" } }), "pure"],
+  "a header outside Latin 1": [[json(200, { id: "x" })], (k) => k.me({ headers: { a: "ü€" } }), "pure"],
+  "a header the SDK sets": [[json(200, { id: "x" })], (k) => k.me({ headers: { accept: "a/b", "x-one": "1" } }), "pure"],
+  "own tries": [[json(503, { error: "x" })], (k) => k.me({ retry: { maxAttempts: 2, baseDelayMs: 1 } })],
+  "no tries": [[json(503, { error: "x" })], (k) => k.me({ retry: false })],
+  "none of anything": [[json(503, { error: "x" })], (k) => k.me({ retry: { maxAttempts: 0 } })],
+  "tries that are no number": [[json(503, { error: "x" })], (k) => k.me({ retry: { maxAttempts: "2" } }), "pure"],
+  "dots": [[json(200, {})], (k) => k.sandboxes.get("..")],
+  "an empty id": [[json(200, {})], (k) => k.sandboxes.get("")],
+  "no id": [[json(200, sandbox)], (k) => k.sandboxes.get(undefined)],
+  "an id that is a number": [[json(200, sandbox)], (k) => k.sandboxes.get(7)],
+  "an id with all sorts": [[json(200, sandbox)], (k) => k.sandboxes.get("a b/c?d#e%2f;é'()*!~")],
+  "a query with all sorts": [[json(200, { objects: [], prefixes: [], cursor: null })], (k) => k.storage.objects.list("b", { prefix: "a b+c&d=é'()*!~", limit: 3 })],
+  "a list, page by page": [[json(200, { sandboxes: [sandbox], nextCursor: "c" }), json(200, { sandboxes: [sandbox], nextCursor: null })], async (k) => { const all = []; for await (const one of k.sandboxes.iterate()) all.push(one); return all }],
+  "a body with all sorts": [[json(201, { id: "t" })], (k) => k.tokens.create({ name: "é\ud83d\ude00\ud800", scopes: ["a"], when: new Date(0), no: undefined, list: [undefined, NaN], toJSON: undefined })],
+  "a body that goes in circles": [[json(201, { id: "t" })], (k) => { const body = { name: "a" }; body.self = body; return k.tokens.create(body) }],
+  "a body with a BigInt": [[json(201, { id: "t" })], (k) => k.tokens.create({ name: 1n })],
+  "any operation": [[json(201, { name: "b" })], (k) => k.call("createBucket", { body: { name: "b" } })],
+  "an operation that isn't there": [[json(200, {})], (k) => k.call("nothing", {})],
+  "a path without its part": [[json(200, {})], (k) => k.call("getSandbox", { path: {} })],
+  "HEAD": [[text(200, "", { etag: '"x"', "content-type": "text/plain" })], (k) => k.storage.objects.head("b", "k"), "pure"],
+
+  "delete": [[text(204, "")], (k) => k.sandboxes.delete("sb_1")],
+  "delete what isn't there": [[no], (k) => k.sandboxes.delete("sb_1")],
+  "delete again and it's gone": [[json(503, { error: "x" }), no], (k) => k.sandboxes.delete("sb_1")],
+  "a delete that is refused": [[json(409, { error: "busy" })], (k) => k.snapshots.delete("sn_1")],
+
+  "create": [[json(201, sandbox)], (k) => k.sandboxes.create({ image: "node" }), "key"],
+  "create with a key": [[json(201, sandbox, { "idempotent-replayed": "true" })], (k, note) => k.sandboxes.create({}, { idempotencyKey: "mine", onReplayed: note("replayed") })],
+  "create with a key in a header": [[json(201, sandbox)], (k) => k.sandboxes.create({}, { headers: { "Idempotency-Key": "mine" } })],
+  "create with an empty key": [[json(201, sandbox)], (k) => k.sandboxes.create({}, { idempotencyKey: "" }), "key"],
+  "create with a key that can't be": [[json(201, sandbox)], (k) => k.sandboxes.create({}, { idempotencyKey: "a\nb" })],
+  "create in line": [[json(202, ticket), json(202, { ...ticket, position: 1 }), json(201, sandbox)], (k, note) => k.sandboxes.create({ wait: 60 }, { idempotencyKey: "mine", onQueued: note("queued"), onReplayed: note("replayed") })],
+  "create, and what comes is neither": [[json(201, { what: "this" })], (k) => k.sandboxes.create({}, { idempotencyKey: "mine" })],
+  "create, and what comes isn't JSON": [[text(201, "<html>")], (k) => k.sandboxes.create({}, { idempotencyKey: "mine" }), "cause"],
+  "create, refused": [[json(402, { error: "no_credit" })], (k) => k.sandboxes.create({}, { idempotencyKey: "mine" })],
+  "create, refused in line": [[json(202, ticket), json(503, { error: "no_capacity", retryable: false }), text(204, "")], (k) => k.sandboxes.create({ wait: 60 }, { idempotencyKey: "mine" })],
+  "create, too long in line": [[json(202, ticket), hang], (k) => k.sandboxes.create({ wait: 60 }, { idempotencyKey: "mine", timeoutMs: 1200 }), "undone"],
+  "create, aborted": [[hang], (k) => k.sandboxes.create({}, { idempotencyKey: "mine", signal: after(100, own) })],
+  "create, too late": [[hang], (k) => k.sandboxes.create({}, { idempotencyKey: "mine", timeoutMs: 200 })],
+  "create, and onQueued throws": [[json(202, ticket), text(204, "")], (k) => k.sandboxes.create({ wait: 60 }, { idempotencyKey: "mine", onQueued: () => { throw own } }), "undone"],
+  "create, waited for": [[json(200, { ...sandbox, status: "starting" }), json(200, sandbox)], (k) => k.sandboxes.waitUntilRunning("sb_1", { intervalMs: 5 })],
+  "a region of the client's": [[json(201, sandbox)], (k) => k.sandboxes.create({ image: "a" }, { idempotencyKey: "mine" }), "", { region: "us" }],
+  "restore": [[json(202, { ...sandbox, status: "starting" }, { "idempotent-replayed": "false" }), json(200, { ...sandbox, status: "failed" }), text(204, "")], (k) => k.snapshots.restore("sn_1", {}, { idempotencyKey: "mine", intervalMs: 5 }), "undone"],
+
+  "exec": [[lines(started, out("a"), out("b", "stderr"), out("c"), exit)], (k, note) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { onOutput: note("output") })],
+  "exec without a key": [[lines(started, exit)], (k) => k.exec.run("sb_1", { cmd: ["x"], stdin: "é" }), "key"],
+  "exec, ended by a signal": [[lines(started, { ...exit, code: null, signal: "KILL", timedOut: true })], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" })],
+  "exec, more than is kept": [[lines(started, out("abcdef"), exit)], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { maxOutputBytes: 4 })],
+  "exec, all kept": [[lines(started, out("abcdef"), exit)], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { maxOutputBytes: Infinity })],
+  "exec, 404": [[no], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" })],
+  "exec, refused": [[json(400, { error: "invalid_request", message: "cmd" })], (k) => k.exec.run("sb_1", { cmd: [], key: "k" })],
+  "exec, its own error": [[lines(started, { type: "error", message: "no such file" })], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" })],
+  "exec, attached again": [[{ ...lines(started, out("ab")) }, lines(attached, out("c"), exit)], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" })],
+  "exec, never named": [[lines({ type: "stdout", b64: btoa("a") })], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { reattachWindowMs: 900 }), "edge"],
+  "exec, lost for good": [[lines(started, out("a")), no], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { reattachWindowMs: 900 }), "edge"],
+  "exec, let go of": [[lines(started, { type: "detached", reason: "slow" }), json(503, { error: "x" })], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { reattachWindowMs: 900 }), "edge"],
+  "exec, silent": [[lines(started, "stall")], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { idleMs: 100, reattachWindowMs: 500 }), "edge"],
+  "exec, garbled": [[lines(started, '{"type":"stdout","b64":"***"}\n'), lines(attached, exit)], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" })],
+  "exec, too late": [[lines(started, out("a"), "stall")], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { timeoutMs: 250 })],
+  "exec, aborted": [[lines(started, out("a"), "stall"), json(200, { cancelled: true, running: false })], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { signal: after(250, own) }), "undone"],
+  "exec, aborted and left running": [[lines(started, out("a"), "stall")], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { signal: after(250, own), cancelOnAbort: false })],
+  "exec, onOutput throws": [[lines(started, out("a"), exit)], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { onOutput: () => { throw own } })],
+  "attach": [[lines(attached, out("c"), exit)], (k) => k.exec.attach("sb_1", "e1", { from: { stdout: 2, stderr: 1 } })],
+  "attach, 404": [[no], (k) => k.exec.attach("sb_1", "e1")],
+  "attach, 401": [[json(401, { error: "unauthorized" })], (k) => k.exec.attach("sb_1", "e1")],
+
+  "upload": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array([1, 2]), { dest: "/a b" })],
+  "upload a stream": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", words("one", "two"), { contentType: "application/zstd" })],
+  "upload nothing": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array())],
+  "upload a stream of nothing": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", words())],
+  "upload, 413": [[json(413, { error: "too_large" })], (k) => k.files.uploadTar("sb_1", new Uint8Array(9))],
+  "upload, not JSON": [[text(200, "ok")], (k) => k.files.uploadTar("sb_1", new Uint8Array(9)), "cause"],
+  "upload, and the source breaks": [[json(200, {})], (k) => k.files.uploadTar("sb_1", broken(own))],
+  "upload, and the source hangs": [[json(200, {})], (k) => k.files.uploadTar("sb_1", new ReadableStream({}), { timeoutMs: 200 })],
+  "upload, and the source gives words": [[json(200, {})], (k) => k.files.uploadTar("sb_1", new ReadableStream({ pull: (c) => c.enqueue("words") })), "type"],
+  "upload a stream that is in use": [[json(200, {})], (k) => { const stream = words("a"); stream.getReader(); return k.files.uploadTar("sb_1", stream) }],
+  "upload what is no data": [[json(200, {})], (k) => k.files.uploadTar("sb_1", { length: 1 })],
+  "upload words": [[json(200, {})], (k) => k.files.uploadTar("sb_1", "words")],
+  "upload in parts, no id": [[json(201, { partSize: 1 }), text(204, "")], (k) => k.files.uploadTar("sb_1", big)],
+  "upload in parts, sizes that can't be": [[json(201, { ...parts, partSize: 1024 }), text(204, "")], (k) => k.files.uploadTar("sb_1", big), "undone"],
+  "upload in parts, a part is refused": [[json(201, parts), json(400, { error: "bad_part" })], (k) => k.files.uploadTar("sb_1", big), "undone parts"],
+  "download": [[{ status: 200, steps: [tar()] }], (k) => k.files.download("sb_1", ["/a", "b c"])],
+  "download, cut": [[{ status: 200, steps: [tar().subarray(0, 700)] }], (k) => k.files.download("sb_1", ["/a"]), "archive"],
+  "download, no archive": [[{ status: 200, steps: ["x".repeat(1024)] }], (k) => k.files.download("sb_1", ["/a"]), "archive"],
+  "download, 404": [[no], (k) => k.files.download("sb_1", ["/a"])],
+  "download a stream": [[{ status: 200, steps: ["abc", "def"] }], async (k) => read(await k.files.downloadTar("sb_1", ["/a"]))],
+  "download a stream that breaks": [[{ status: 200, steps: ["abc", { wait: 60 }, "cut"] }], async (k) => read(await k.files.downloadTar("sb_1", ["/a"])), "words"],
+  "download a stream, too late": [[{ status: 200, steps: ["abc", "stall"] }], async (k) => read(await k.files.downloadTar("sb_1", ["/a"], { timeoutMs: 250 }))],
+  "download a stream, 404": [[no], (k) => k.files.downloadTar("sb_1", ["/a"])],
+  "read": [[{ status: 200, steps: [tar("a")] }], (k) => k.files.read("sb_1", "/a")],
+  "read what isn't there": [[no], (k) => k.files.read("sb_1", "/a")],
+
+  "put": [[json(200, { etag: "e" })], (k) => k.storage.objects.put("b", "d/k", "words", { contentType: "text/plain" })],
+  "put bytes": [[json(200, { etag: "e" })], (k) => k.storage.objects.put("b", "k", new Uint8Array(3))],
+  "put a stream": [[json(200, { etag: "e" })], (k) => k.storage.objects.put("b", "k", words("a", "b"))],
+  "put, refused": [[json(507, { error: "full" })], (k) => k.storage.objects.put("b", "k", "x")],
+  "put, a type that can't be": [[json(200, { etag: "e" })], (k) => k.storage.objects.put("b", "k", "x", { contentType: "a\nb" }), "pure"],
+  "get": [[text(200, "hello")], async (k) => k.storage.objects.get("b", "k")],
+  "get, 404": [[no], (k) => k.storage.objects.get("b", "k")],
+  "get a stream": [[text(200, "hello")], async (k) => read(await k.storage.objects.getStream("b", "k"))],
+}
+
+const plainly = (value) => (value instanceof Uint8Array ? { bytes: [...value.subarray(0, 40)], size: value.length } : value)
+
+/** all that can be told of an error, its causes too */
+function told(error, depth = 0) {
+  if (!(error instanceof Error)) return { thrown: plainly(error), type: typeof error }
+  if (error === own) return "the caller's own error"
+  const about = { class: error.constructor.name }
+  for (const name of Object.getOwnPropertyNames(error).sort()) if (!/^(stack|line|column|originalLine|originalColumn|sourceURL)$/.test(name)) about[name] = name === "cause" ? depth < 3 && error.cause !== undefined && told(error.cause, depth + 1) : plainly(error[name])
+  return { ...about, name: error.name, shown: Object.keys(error).sort().join(), ...(depth === 0 ? { asker: /\basks\b/.test(error.stack) } : {}) }
+}
+
+async function once(engine, at, run, config) {
+  const { Kyora } = engine
+  const kyora = new Kyora({ baseUrl: `${process.env.BASE}/${at}`, token: "a-token-for-tests", retry: { maxAttempts: 3, baseDelayMs: 2, maxDelayMs: 5 }, ...config })
+  const events = []
+  const note = (what) => (...args) => void events.push([what, ...args.map(plainly)])
+  async function asks() {
+    return await run(kyora, note)
+  }
+  const ended = await asks().then((value) => ({ value: value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plainly(v)])) : plainly(value), nothing: value === undefined }), (error) => ({ error: told(error) }))
+  return { ...ended, events }
+}
+
+if (process.env.BASE) {
+  const engines = { pure: await load("pure"), native: await load("native") }
+  const seen = {}
+  const left = Object.entries(cases).map((one, index) => [...one, index])
+  const next = async () => {
+    const [name, [, run, , config], index] = left.shift()
+    const all = await Promise.all(Object.entries(engines).map(async ([engine, made]) => [engine, await once(made, `${index}-${engine}`, run, config)]))
+    seen[name] = Object.fromEntries(all)
+    if (left.length) await next()
+  }
+  await Promise.all(Array.from({ length: 8 }, next))
+  // a cleanup that nobody waits for may still be on its way
+  await new Promise((after) => setTimeout(after, 400))
+  console.log(JSON.stringify(seen, (_, value) => (value === undefined ? "undefined" : typeof value === "number" && !Number.isFinite(value) ? String(value) : value)))
+}

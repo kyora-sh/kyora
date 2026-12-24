@@ -93,6 +93,10 @@ impl Session {
                 }
                 None => self.settings.client(config.client(), limits)?,
             };
+            let client = match config.tell_untrusted {
+                true => client.telling_untrusted(),
+                false => client,
+            };
             Ok(Connected {
                 client,
                 scope: Arc::new(scope),

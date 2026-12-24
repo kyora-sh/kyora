@@ -72,6 +72,7 @@ fn describe(reason: &Reason, body: &mut Option<Bytes>) -> Value {
             json!({"kind": "refused"})
         }
         Reason::Unreachable(detail) => json!({"kind": "unreachable", "detail": detail}),
+        Reason::Untrusted(detail) => json!({"kind": "untrusted", "detail": detail}),
         Reason::BrokeOff(detail) => json!({"kind": "brokeOff", "detail": detail}),
         Reason::RefusalTimeout => json!({"kind": "refusalTimeout"}),
         Reason::Redirect => json!({"kind": "redirect"}),

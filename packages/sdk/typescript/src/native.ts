@@ -1,10 +1,10 @@
 import { load } from "./addon.js"
 import * as pure from "./client.js"
-import { Engine, Failure, Unstarted, type Output } from "./engine.js"
+import { Engine, Failure, Unstarted, type Callbacks, type Output } from "./engine.js"
 import { Exec as PureExec, type ByteOffsets, type ExecOptions, type ExecRequest, type ExecResult } from "./exec.js"
 import { OPERATIONS, type OperationId } from "./generated/operations.js"
 import type { CreateSandboxRequest, PushFilesResponse, PutObjectResponse, Sandbox } from "./generated/schemas.js"
-import { callerKey, endOf, parseJson, randomKey, Transport as PureTransport, type CallOptions, type RequestParts, type RetryOptions, type TransportConfig, type WaitOptions } from "./http.js"
+import { callerKey, DEFAULT_TIMEOUTS, endOf, parseJson, randomKey, Transport as PureTransport, type CallOptions, type RequestParts, type RetryOptions, type TransportConfig, type WaitOptions } from "./http.js"
 import { own, plain } from "./plain.js"
 import { callError, execError } from "./problems.js"
 import type { TarEntry } from "./tar.js"
@@ -33,6 +33,7 @@ function tries(retry: RetryOptions | false | undefined): object | false | undefi
 /** null is no limit for the crate, and nothing is the client's own */
 function limits({ timeoutMs, deadline }: WaitOptions): object {
   const left = deadline === undefined ? Infinity : Number(deadline) - Date.now()
+  if (left <= 0 || Number(timeoutMs) <= 0) unfit()
   return { timeoutMs: timeoutMs === Infinity ? null : finite(timeoutMs), endsInMs: left === Infinity ? undefined : finite(left) }
 }
 
@@ -58,22 +59,42 @@ class Transport extends PureTransport {
   readonly #token: string | undefined
   #engine: Engine | null | undefined
   #made: TransportConfig
+  #doubtful: boolean
 
   constructor(config: TransportConfig, token: string | undefined) {
     super(config, token)
     this.#token = token
     this.#made = { ...config }
+    this.#doubtful = !config.baseUrl.toLowerCase().startsWith("http:")
     if (!own(config.fetch) || !VALUE.test(config.userAgent) || !/^https?:\/\/[^@?#\\\s]+$/i.test(config.baseUrl)) this.#engine = null
   }
 
-  /** the caller has a `fetch` of their own */
+  /** all calls go through `fetch` from now on */
   detour(): void {
     this.#engine = null
   }
 
+  /** the server has not shown a certificate yet that the crate trusts */
+  get doubtful(): boolean {
+    return this.#doubtful
+  }
+
+  /** the server has answered the crate */
+  answered(): void {
+    this.#doubtful = false
+  }
+
   /** what runs a call now, nothing when it has to go through `fetch` */
-  engine({ signal, headers }: CallOptions): Engine | undefined {
-    if (this.#engine === null || !plain(this.config.baseUrl)) return undefined
+  engine(options: CallOptions): Engine | undefined {
+    try {
+      return this.#engine === null ? undefined : this.#usable(options)
+    } catch {
+      return undefined
+    }
+  }
+
+  #usable({ signal, headers }: CallOptions): Engine | undefined {
+    if (!plain(this.config.baseUrl)) return undefined
     if (!sendable(headers) || (signal !== undefined && !(signal instanceof AbortSignal))) return undefined
     const { baseUrl, fetch, timeoutMs, retry, userAgent } = this.config
     const made = this.#made
@@ -85,42 +106,52 @@ class Transport extends PureTransport {
     const addon = load()
     const { baseUrl, timeoutMs, retry, userAgent } = this.config
     try {
-      return addon ? new Engine(addon, { baseUrl, token: this.#token, userAgent, timeoutMs: timeoutMs === Infinity ? null : finite(timeoutMs), retry: tries(retry), builtInRoots: true, shared: true }) : null
+      return addon ? new Engine(addon, { baseUrl, token: this.#token, userAgent, timeoutMs: timeoutMs === Infinity ? null : finite(timeoutMs), retry: tries(retry), builtInRoots: true, tellUntrusted: this.#doubtful, shared: true }) : null
     } catch {
       return null
     }
   }
 
-  #request<T>(operation: OperationId, parts: RequestParts, options: CallOptions, text: boolean, answer: (status: number, body: any) => T, other: () => Promise<T>): Promise<T> {
-    return through(this, operation, options, async (engine) => {
+  #request<T>(engine: Engine, operation: OperationId, parts: RequestParts, options: CallOptions, text: boolean, answer: (status: number, body: any) => T, other: (options: CallOptions) => Promise<T>): Promise<T> {
+    return through(this, engine, operation, options, async () => {
       const { given, ...args } = request(operation, parts)
       const [, status, body] = await engine.call("request", { ...args, ...bounds(options) }, { signal: options.signal, given, text })
       return answer(status as number, body)
-    }, other)
+    }, other, { limitMs: this.config.timeoutMs })
   }
 
   override json<T>(operation: OperationId, parts: RequestParts = {}, options: CallOptions = {}): Promise<T> {
-    return this.#request(operation, parts, options, true, (status, body) => parseJson<T>(operation, status, body), () => super.json(operation, parts, options))
+    const engine = this.engine(options)
+    if (!engine) return super.json(operation, parts, options)
+    return this.#request(engine, operation, parts, options, true, (status, body) => parseJson<T>(operation, status, body), (options) => super.json(operation, parts, options))
   }
 
   override jsonWithStatus<T>(operation: OperationId, parts: RequestParts, options: CallOptions): Promise<{ status: number; body: T }> {
-    return this.#request(operation, parts, options, true, (status, body) => ({ status, body: parseJson<T>(operation, status, body) }), () => super.jsonWithStatus(operation, parts, options))
+    const engine = this.engine(options)
+    if (!engine) return super.jsonWithStatus(operation, parts, options)
+    return this.#request(engine, operation, parts, options, true, (status, body) => ({ status, body: parseJson<T>(operation, status, body) }), (options) => super.jsonWithStatus(operation, parts, options))
   }
 
   override bytes(operation: OperationId, parts: RequestParts, options: CallOptions): Promise<Uint8Array> {
-    return this.#request<Uint8Array>(operation, parts, options, false, (_, body) => body, () => super.bytes(operation, parts, options))
+    const engine = this.engine(options)
+    if (!engine) return super.bytes(operation, parts, options)
+    return this.#request<Uint8Array>(engine, operation, parts, options, false, (_, body) => body, (options) => super.bytes(operation, parts, options))
   }
 
   override deleted(operation: OperationId, path: Record<string, string>, options: CallOptions): Promise<boolean> {
-    return through(this, operation, options, async (engine) => {
+    const engine = this.engine(options)
+    if (!engine) return super.deleted(operation, path, options)
+    return through(this, engine, operation, options, async () => {
       const [, there] = await engine.call("delete", { ...request(operation, { path }), ...bounds(options) }, options)
       return there === 1
-    }, () => super.deleted(operation, path, options))
+    }, (options) => super.deleted(operation, path, options), { limitMs: this.config.timeoutMs })
   }
 
   override stream(operation: OperationId, parts: RequestParts, options: CallOptions): Promise<ReadableStream<Uint8Array>> {
+    const engine = this.engine(options)
+    if (!engine) return super.stream(operation, parts, options)
     const { baseUrl } = this.config
-    return through(this, operation, options, (engine) => engine.open({ ...request(operation, parts), ...bounds(options) }, options, (problem) => callError(new Failure(problem), operation, baseUrl)), () => super.stream(operation, parts, options))
+    return through(this, engine, operation, options, () => engine.open({ ...request(operation, parts), ...bounds(options) }, options, (problem) => callError(new Failure(problem), operation, baseUrl)), (options) => super.stream(operation, parts, options))
   }
 }
 
@@ -134,42 +165,106 @@ function request(operation: OperationId, { path, query, body, contentType, idemp
   return body instanceof Uint8Array && VALUE.test(contentType ?? "") ? { ...args, contentType, given: body } : unfit()
 }
 
-/**
- * Runs a call through the addon, or through `other` when something is in front of `fetch` or the crate
- * can't read the arguments: the TypeScript code then says what is wrong with them, or sends them.
- */
-async function through<T>(
-  transport: PureTransport,
-  operation: string,
-  options: CallOptions,
-  run: (engine: Engine) => Promise<T>,
-  other: () => Promise<T>,
-  told: (error: unknown) => unknown = (error) => callError(error, operation, transport.config.baseUrl),
-): Promise<T> {
-  const engine = transport instanceof Transport ? transport.engine(options) : undefined
-  if (engine) {
-    try {
-      return await run(engine)
-    } catch (error) {
-      const unsent = error instanceof Unstarted || (error instanceof Failure && error.problem.code === "caller_error" && error.problem.status === 0)
-      if (!unsent) throw told(error)
-    }
-  }
-  return other()
+interface Way {
+  /** the time a call has when its options don't say */
+  limitMs?: number
+  told?: (error: unknown) => unknown
 }
 
-/** an archive or an object: bytes at once, or the reader of a stream */
-async function upload<T>(transport: PureTransport, operation: string, to: object, contentType: string | undefined, data: Uint8Array | ReadableStream<Uint8Array>, options: CallOptions, other: () => Promise<T>): Promise<T> {
-  let source: ReadableStreamDefaultReader<Uint8Array> | undefined
-  return through(transport, operation, options, async (engine) => {
+/** what runs a call now: only this file's transports have it. A public method asks first and else calls the one it overrides at once, so that a stack has no more lines than without the addon */
+const engineOf = (transport: PureTransport, options: CallOptions): Engine | undefined => (transport instanceof Transport ? transport.engine(options) : undefined)
+
+/**
+ * Runs a call on the engine, or as `other` does it when the crate can't read the arguments: the
+ * TypeScript code then says what is wrong with them, or sends them. So it does when the crate doesn't
+ * trust the server's certificate, because the runtime may have been told to.
+ */
+async function through<O extends WaitOptions, T>(from: PureTransport, engine: Engine, operation: string, options: O, run: () => Promise<T>, other: (options: O) => Promise<T>, way: Way = {}): Promise<T> {
+  const transport = from as Transport
+  const { limitMs, told = (error) => callError(error, operation, transport.config.baseUrl) } = way
+  const until = transport.doubtful ? endOf(options, limitMs) : Infinity
+  try {
+    const answer = await run()
+    transport.answered()
+    return answer
+  } catch (error) {
+    if (untrusted(error)) {
+      transport.detour()
+      return other(until === Infinity ? options : { ...options, deadline: until })
+    }
+    const unsent = error instanceof Unstarted || (error instanceof Failure && error.problem.code === "caller_error" && error.problem.status === 0)
+    if (!unsent) throw told(error)
+  }
+  return other(options)
+}
+
+const untrusted = (error: unknown): boolean => error instanceof Failure && error.problem.reason?.kind === "untrusted"
+
+type Read = ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>
+
+/** a source that can still go to the TypeScript code with all that was read, so it isn't cancelled before its call is over */
+class Kept {
+  readonly #reads: Read[] = []
+  #unwanted = false
+
+  constructor(readonly reader: ReadableStreamDefaultReader<Uint8Array>) {}
+
+  read(): Read {
+    const next = this.reader.read()
+    this.#reads.push(next)
+    return next
+  }
+
+  async cancel(): Promise<void> {
+    this.#unwanted = true
+  }
+
+  over(): void {
+    if (this.#unwanted) this.reader.cancel().catch(() => {})
+  }
+
+  rest(): ReadableStream<Uint8Array> {
+    return new ReadableStream({
+      pull: async (controller) => {
+        const { done, value } = await (this.#reads.shift() ?? this.reader.read())
+        if (done) controller.close()
+        else controller.enqueue(value)
+      },
+      cancel: (reason) => this.reader.cancel(reason),
+    }, { highWaterMark: 0 })
+  }
+}
+
+type Data = Uint8Array | ReadableStream<Uint8Array>
+
+/** an archive or an object: bytes at once, or a stream */
+function upload<O extends CallOptions, T>(transport: PureTransport, engine: Engine, operation: string, to: object, contentType: string | undefined, data: Data, options: O, other: (data: Data, options: O) => Promise<T>): Promise<T> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let rest: ReadableStream<Uint8Array> | undefined
+  return through(transport, engine, operation, options, async () => {
     if (contentType !== undefined && !VALUE.test(contentType)) unfit()
     const args = { ...to, contentType, ...bounds(options) }
-    if (!(data instanceof Uint8Array)) source = data.getReader()
-    const [, body] = await engine.call("upload", args, { signal: options.signal, text: true, ...(source ? { callbacks: { source } } : { given: data as Uint8Array }) })
-    return (JSON.parse(body as string) ?? undefined) as T
-  }, () => {
-    source?.releaseLock()
-    return other()
+    const run = async (given: { given: Uint8Array } | { callbacks: Callbacks }) => {
+      const [, body] = await engine.call("upload", args, { signal: options.signal, text: true, ...given })
+      return (JSON.parse(body as string) ?? undefined) as T
+    }
+    if (data instanceof Uint8Array) return run({ given: data })
+    if (typeof data?.getReader !== "function") unfit()
+    reader = data.getReader()
+    if (!(transport as Transport).doubtful) return run({ callbacks: { source: reader } })
+    const kept = new Kept(reader)
+    try {
+      return await run({ callbacks: { source: kept } })
+    } catch (error) {
+      if (untrusted(error)) rest = kept.rest()
+      throw error
+    } finally {
+      if (!rest) kept.over()
+    }
+  }, (options) => {
+    if (rest) return other(rest, options)
+    reader?.releaseLock()
+    return other(data, options)
   })
 }
 
@@ -181,9 +276,11 @@ export class Sandboxes extends pure.Sandboxes {
     this.#kyora = kyora
   }
 
-  override async create(spec: CreateSandboxRequest = {}, options: pure.CreateOptions = {}): Promise<Sandbox> {
+  override create(spec: CreateSandboxRequest = {}, options: pure.CreateOptions = {}): Promise<Sandbox> {
     const { transport, region } = this.#kyora
-    return through(transport, "createSandbox", options, async (engine) => {
+    const engine = engineOf(transport, options)
+    if (!engine) return super.create(spec, options)
+    return through(transport, engine, "createSandbox", options, async () => {
       const { signal, onQueued, onReplayed } = options
       const idempotencyKey = callerKey("createSandbox", options.idempotencyKey, options.headers)
       const body = region !== undefined && spec.region === undefined ? { ...spec, region } : spec
@@ -195,7 +292,7 @@ export class Sandboxes extends pure.Sandboxes {
       const told = onQueued || onReplayed ? { report } : undefined
       const [, made] = await engine.call("create", { body, seconds: spec.wait || undefined, idempotencyKey, report: told !== undefined, ...bounds(options) }, { signal, callbacks: told, text: true })
       return JSON.parse(made as string) as Sandbox
-    }, () => super.create(spec, options))
+    }, (options) => super.create(spec, options), { limitMs: spec?.wait ? spec.wait * 1000 + DEFAULT_TIMEOUTS.queueGraceMs : DEFAULT_TIMEOUTS.createMs })
   }
 }
 
@@ -207,23 +304,28 @@ export class Exec extends PureExec {
     this.#transport = transport
   }
 
-  override async run(sandbox: string, request: ExecRequest, options: ExecOptions = {}): Promise<ExecResult> {
+  override run(sandbox: string, request: ExecRequest, options: ExecOptions = {}): Promise<ExecResult> {
+    const engine = engineOf(this.#transport, options)
+    if (!engine) return super.run(sandbox, request, options)
     const start = () => {
       const key = request.key === "" ? unfit() : (request.key ?? randomKey("sdk-"))
       return { run: { body: { ...request, resumable: true, key }, key, stdin: request.stdin ? new TextEncoder().encode(request.stdin).length : 0 } }
     }
-    return this.#drive(sandbox, start, options, false, () => super.run(sandbox, request, options))
+    return this.#drive(engine, sandbox, start, options, false, (options) => super.run(sandbox, request, options))
   }
 
-  override async attach(sandbox: string, execId: string, options: ExecOptions & { from?: ByteOffsets } = {}): Promise<ExecResult> {
-    return this.#drive(sandbox, () => ({ attach: execId, from: options.from }), options, true, () => super.attach(sandbox, execId, options))
+  override attach(sandbox: string, execId: string, options: ExecOptions & { from?: ByteOffsets } = {}): Promise<ExecResult> {
+    const engine = engineOf(this.#transport, options)
+    if (!engine) return super.attach(sandbox, execId, options)
+    return this.#drive(engine, sandbox, () => ({ attach: execId, from: options.from }), options, true, (options) => super.attach(sandbox, execId, options))
   }
 
-  #drive(sandbox: string, command: () => object, options: ExecOptions, attached: boolean, other: () => Promise<ExecResult>): Promise<ExecResult> {
-    const { signal, onOutput, maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort } = options
-    const until = endOf(options)
+  #drive<O extends ExecOptions>(engine: Engine, sandbox: string, command: () => object, options: O, attached: boolean, other: (options: O) => Promise<ExecResult>): Promise<ExecResult> {
     const { baseUrl } = this.#transport.config
-    return through(this.#transport, "execCommand", { signal }, async (engine) => {
+    let until = Infinity
+    return through(this.#transport, engine, "execCommand", options, async () => {
+      const { signal, onOutput, maxOutputBytes, reattachWindowMs, idleMs, cancelOnAbort } = options
+      until = endOf(options)
       const args = {
         sandbox, ...command(), ...limits(options),
         maxOutputBytes: finite(maxOutputBytes), reattachWindowMs: finite(reattachWindowMs), idleMs: finite(idleMs),
@@ -231,7 +333,7 @@ export class Exec extends PureExec {
       }
       const callbacks = onOutput && { output: (stderr: boolean, chunk: Uint8Array) => onOutput(stderr ? "stderr" : "stdout", chunk) }
       return exited(await engine.call("exec", args, { signal, callbacks }))
-    }, other, (error) => execError(error, sandbox, baseUrl, attached, Date.now() >= until))
+    }, other, { told: (error) => execError(error, sandbox, baseUrl, attached, Date.now() >= until) })
   }
 }
 
@@ -258,16 +360,20 @@ export class Files extends pure.Files {
     this.#transport = transport
   }
 
-  override async uploadTar(sandbox: string, archive: Uint8Array | ReadableStream<Uint8Array>, options: pure.UploadOptions & { contentType?: "application/x-tar" | "application/zstd" } = {}): Promise<PushFilesResponse> {
+  override uploadTar(sandbox: string, archive: Uint8Array | ReadableStream<Uint8Array>, options: pure.UploadOptions & { contentType?: "application/x-tar" | "application/zstd" } = {}): Promise<PushFilesResponse> {
+    const engine = engineOf(this.#transport, options)
+    if (!engine) return super.uploadTar(sandbox, archive, options)
     const { dest, contentType = "application/x-tar" } = options
-    return upload(this.#transport, "uploadTar", { sandbox, dest }, contentType, archive, options, () => super.uploadTar(sandbox, archive, options))
+    return upload(this.#transport, engine, "uploadTar", { sandbox, dest }, contentType, archive, options, (archive, options) => super.uploadTar(sandbox, archive, options))
   }
 
-  override async download(sandbox: string, paths: readonly string[], options: CallOptions = {}): Promise<TarEntry[]> {
-    return through(this.#transport, "pullFiles", options, async (engine) => {
+  override download(sandbox: string, paths: readonly string[], options: CallOptions = {}): Promise<TarEntry[]> {
+    const engine = engineOf(this.#transport, options)
+    if (!engine) return super.download(sandbox, paths, options)
+    return through(this.#transport, engine, "pullFiles", options, async () => {
       const [, entries] = await engine.call("download", { sandbox, paths, ...bounds(options) }, options)
       return (entries as Entry[]).map(({ name, kind: type, mode, size, mtime, linkname, data }) => ({ name, type, mode, size, mtime, linkname, data }))
-    }, () => super.download(sandbox, paths, options))
+    }, (options) => super.download(sandbox, paths, options))
   }
 }
 
@@ -279,9 +385,11 @@ export class Objects extends pure.Objects {
     this.#transport = transport
   }
 
-  override async put(bucket: string, key: string, data: Uint8Array | string | ReadableStream<Uint8Array>, options: pure.PutObjectOptions = {}): Promise<PutObjectResponse> {
+  override put(bucket: string, key: string, data: Uint8Array | string | ReadableStream<Uint8Array>, options: pure.PutObjectOptions = {}): Promise<PutObjectResponse> {
+    const engine = engineOf(this.#transport, options)
+    if (!engine) return super.put(bucket, key, data, options)
     const { contentType, ...rest } = options
-    return upload(this.#transport, "putObject", { bucket, key }, contentType, typeof data === "string" ? new TextEncoder().encode(data) : data, rest, () => super.put(bucket, key, data, options))
+    return upload(this.#transport, engine, "putObject", { bucket, key }, contentType, typeof data === "string" ? new TextEncoder().encode(data) : data, rest, (data, rest) => super.put(bucket, key, data, contentType === undefined ? rest : { ...rest, contentType }))
   }
 }
 

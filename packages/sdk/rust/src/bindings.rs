@@ -384,6 +384,12 @@ impl Client {
         client.running = cleanups;
         client
     }
+    /// Until the server has answered once, a certificate that isn't trusted ends a call at once and
+    /// as `Reason::Untrusted`: nothing was sent, so the caller can send it another way.
+    pub fn telling_untrusted(mut self) -> Self {
+        self.answered = Some(Default::default());
+        self
+    }
     pub fn bindings(&self) -> Bindings<'_> {
         Bindings(self)
     }
@@ -624,6 +630,18 @@ pub(crate) fn broken(error: &reqwest::Error) -> Broken {
         next = cause.source();
     }
     Broken::Lost(detail)
+}
+
+/// what is wrong with the server's certificate, when that is why there is no connection
+pub(crate) fn untrusted(error: &reqwest::Error) -> Option<String> {
+    match broken(error) {
+        Broken::Lost(detail)
+            if error.is_connect() && detail.starts_with("invalid peer certificate") =>
+        {
+            Some(detail)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn failed(error: &reqwest::Error) -> bool {
