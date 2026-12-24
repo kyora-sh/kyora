@@ -3,6 +3,7 @@
 import asyncio
 import gc
 import gzip
+import random
 import zlib
 
 import httpx
@@ -10,7 +11,7 @@ import pytest
 from fakes import sandbox
 
 from kyora import Kyora, KyoraError
-from kyora._encoded import decoded
+from kyora._encoded import PIECE, decoded, decoded_whole
 
 pytestmark = pytest.mark.anyio
 DATA = b"".join(b"line %d of the object\n" % number for number in range(20_000))
@@ -149,9 +150,11 @@ async def test_one_that_was_stored_cut_is_never_a_short_file(client, name, way):
 
 
 @pytest.mark.parametrize("way", ["object", "stream"])
-@pytest.mark.parametrize("encoding", ["gzip", "deflate"])
-async def test_data_that_does_not_fit_its_encoding_is_an_error(client, encoding, way):
-    kyora, _ = client(lambda r, i: answer(encoding, b"no such data"))
+@pytest.mark.parametrize(
+    ("encoding", "stored"), [("gzip", b"no such data"), ("gzip", bare(DATA)), ("deflate", b"no such data")]
+)
+async def test_data_that_does_not_fit_its_encoding_is_an_error(client, encoding, stored, way):
+    kyora, _ = client(lambda r, i: answer(encoding, stored))
     with pytest.raises(KyoraError, match="the answer broke off") as caught:
         await read(kyora, way)
     assert caught.value.code == "network_error"
@@ -173,8 +176,29 @@ def test_members_are_found_however_the_pieces_fall(size):
     async def whole():
         return b"".join([piece async for piece in decoded([(b"content-encoding", b"gzip")], pieces())])
 
-    stored = b"".join([gzip.compress(b"a"), bytes(9), gzip.compress(b""), gzip.compress(b"bc"), b"\x1f and more"])
+    joined = [gzip.compress(b"a"), bytes(9), gzip.compress(b""), gzip.compress(b"bc")]
+    stored = b"".join([*joined, b"\x1f and more", gzip.compress(b"d")])
     assert asyncio.run(whole()) == b"abc"
+
+
+def test_other_tasks_have_their_turns_while_a_large_one_is_decoded():
+    turns = 0
+
+    async def other():
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    async def main():
+        task = asyncio.create_task(other())
+        assert len(await decoded_whole([(b"content-encoding", b"gzip")], stored)) == len(data)
+        task.cancel()
+
+    data = random.Random(0).randbytes(1 << 20)
+    stored = gzip.compress(data)
+    asyncio.run(main())
+    assert turns >= len(stored) // PIECE
 
 
 @pytest.mark.parametrize("name", ["identity", "gzip", "deflate", "bare deflate", "module", "several"])
@@ -209,6 +233,19 @@ async def test_a_forgotten_encoded_stream_is_let_go(client, name):
     del stream
     for _ in range(100):
         gc.collect()
+        if sent.stream.closed:
+            break
+        await asyncio.sleep(0.02)
+    assert sent.stream.closed
+
+
+async def test_a_stream_that_cannot_be_decoded_is_let_go_at_once(client):
+    sent = answer("gzip", b"no such data" * 1000, asyncio.Event())
+    kyora, _ = client(lambda r, i: sent)
+    stream = await kyora.storage.objects.get_stream("b", "k")
+    with pytest.raises(KyoraError, match="the answer broke off"):
+        await anext(stream)
+    for _ in range(100):
         if sent.stream.closed:
             break
         await asyncio.sleep(0.02)
