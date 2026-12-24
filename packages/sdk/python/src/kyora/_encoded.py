@@ -27,7 +27,7 @@ def is_encoded(headers: Pairs) -> bool:
     return any(name == b"content-encoding" for name, _ in headers)
 
 
-def broke_off(caught: Exception) -> Failed:
+def broke_off(caught: BaseException) -> Failed:
     reason = {"kind": "brokeOff", "detail": str(caught) or type(caught).__name__}
     fields = {"code": "network_error", "class": "transient", "status": 0, "retryable": True, "reason": reason}
     return Failed(fields, None)

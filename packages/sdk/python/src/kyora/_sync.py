@@ -263,21 +263,24 @@ class Portal:
     def thread(self) -> threading.Thread:
         return self.side.thread
 
-    def run(self, coroutine: Coroutine[Any, Any, T], leave: Callable[[], Awaitable[None]] | None = None) -> T:
+    def run(self, coroutine: Coroutine[Any, Any, T], stream: Any = None) -> T:
+        """waits for a call, or for what `stream` has next"""
         try:
             side = self._here()
         except BaseException:
             coroutine.close()
             raise
-        run = Run(coroutine, leave=leave)
+        run = Run(coroutine, leave=getattr(stream, "aclose", None))
         try:
             if not side.submit(run):
                 raise RuntimeError("Event loop is closed")
             run.wait()
             if run.error is None:
                 return run.value
-        except BaseException:
+        except BaseException as caught:
             # what a signal handler raises, Ctrl-C mostly, cancels the call as cancelling its task would
+            if isinstance(stream, ByteStream):
+                stream._given_up(caught)
             self._give_up(run, side)
             raise
         try:
@@ -305,7 +308,7 @@ class Portal:
         """what an open stream has next"""
         if self.side is not side:
             raise RuntimeError("this stream was opened by the parent process and can only be read there")
-        return self.run(_next(stream), leave=getattr(stream, "aclose", None))
+        return self.run(_next(stream), stream)
 
     def release(self, closer: Callable[[], Awaitable[Any]], side: Side) -> None:
         """runs what closes a stream; a client that closes does that itself, and a fork's child has none"""

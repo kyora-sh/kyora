@@ -622,13 +622,17 @@ class ByteStream:
             raise error(failed, self._operation, self._transport.base_url) from None
         except BaseException as caught:
             self._stream.close()
-            self._broken = broke_off(caught)
+            self._given_up(caught)
             raise
         finally:
             self._reading = False
         if chunk is None:
             raise StopAsyncIteration
         return chunk
+
+    def _given_up(self, why: BaseException) -> None:
+        """a read did not come back in order, so what it had may be lost"""
+        self._broken = broke_off(why)
 
     async def aclose(self) -> None:
         self._closed = True

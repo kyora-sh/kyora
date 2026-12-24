@@ -276,6 +276,32 @@ def test_a_program_can_close_the_client_and_exit_inside_a_stream(sync, opens):
         raise SystemExit(0)
 
 
+@pytest.mark.parametrize("headers", [{}, {"content-encoding": "identity"}], ids=["as it is", "decoded"])
+def test_a_download_whose_read_was_interrupted_never_makes_a_short_file(serve, monkeypatch, headers):
+    from kyora import _sync
+
+    wait = _sync.Run.wait
+
+    def interrupted(run):
+        wait(run)
+        raise KeyboardInterrupt
+
+    url = serve(lambda r, i: httpx.Response(200, headers=headers, content=bytes(500_000))).url
+    with Kyora(token="kyora_test", base_url=url) as kyora:
+        stream = kyora.storage.objects.get_stream("b", "k")
+        assert next(stream)
+        with monkeypatch.context() as patched:
+            patched.setattr(_sync.Run, "wait", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                next(stream)
+        for _ in range(2):
+            with pytest.raises(KyoraError, match="the answer broke off") as caught:
+                list(stream)
+            assert caught.value.code == "network_error"
+        stream.close()
+        assert list(stream) == []
+
+
 @pytest.mark.parametrize("ends", ["at the limit", "at a second interrupt"])
 def test_an_interrupt_does_not_wait_for_a_cleanup_that_takes_too_long(ends, monkeypatch):
     import time
