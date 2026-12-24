@@ -1,11 +1,11 @@
-"""Answers in another encoding than gzip, which the Rust SDK hands on as they were sent. Which ones can be
-read depends on the modules that httpx finds."""
+"""Answers that the Rust SDK hands on as they were sent: objects in whatever encoding they are stored, and
+others in one it didn't ask for. What can be read depends on the modules that httpx finds."""
 
 from __future__ import annotations
 
 import asyncio
 import zlib
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Iterator
 
 import httpx
 
@@ -15,6 +15,8 @@ from ._http import INF
 Pairs = Iterable[tuple[bytes, bytes]]
 """headers as the native module gives them, their names in lowercase"""
 PIECE = 64 * 1024
+GZIP = zlib.MAX_WBITS | 16
+MAGIC = b"\x1f\x8b"
 
 
 def is_encoded(headers: Pairs) -> bool:
@@ -41,37 +43,57 @@ class Stored(AsyncIterator[bytes]):
 
 
 class Inflated(AsyncIterator[bytes]):
-    """Undoes gzip, or deflate with or without zlib's frame, as httpx does. But data that ends before its end
-    or goes on after it is an error, never a short file."""
+    """Undoes deflate, with or without zlib's frame, or gzip with all of its members. Data that ends too early
+    is an error, never a short file. What follows its end is left out, as httpx does."""
 
     def __init__(self, source: AsyncIterator[bytes], encoding: str) -> None:
         self._source = source
-        self._zlib = zlib.decompressobj(zlib.MAX_WBITS | (16 if encoding == "gzip" else 0))
-        self._bare = encoding == "deflate"
-        """it may still turn out to be without the frame"""
+        self._more = encoding == "gzip"
+        """another member can follow"""
+        self._framed = encoding == "gzip"
+        """deflate may still turn out to have no frame"""
+        self._zlib = zlib.decompressobj(GZIP if self._more else zlib.MAX_WBITS)
         self._begun = False
+        self._rest = b""
 
     async def __anext__(self) -> bytes:
         async for data in self._source:
-            if piece := self._decode(data):
+            if piece := b"".join(self._decode(data)):
                 return piece
         if self._begun and not self._zlib.eof:
             raise httpx.DecodingError("unexpected end of the compressed data")
         raise StopAsyncIteration
 
-    def _decode(self, data: bytes) -> bytes:
-        bare, self._bare = self._bare, False
+    def _decode(self, data: bytes) -> Iterator[bytes]:
         self._begun = True
+        while data:
+            if self._zlib.eof:
+                data = self._next_member(data)
+                if not data:
+                    return
+                self._zlib = zlib.decompressobj(GZIP)
+            yield self._inflate(data)
+            data = self._zlib.unused_data
+
+    def _next_member(self, data: bytes) -> bytes:
+        """what follows the end from its next member on. There can be zeros before it"""
+        if not self._more:
+            return b""
+        data = (self._rest + data).lstrip(b"\0")
+        # a piece can end in the middle of the magic number
+        self._rest = data if data == MAGIC[:1] else b""
+        self._more = data.startswith(MAGIC) or data == self._rest
+        return data if data.startswith(MAGIC) else b""
+
+    def _inflate(self, data: bytes) -> bytes:
+        framed, self._framed = self._framed, True
         try:
-            piece = self._zlib.decompress(data)
+            return self._zlib.decompress(data)
         except zlib.error as error:
-            if not bare:
+            if framed:
                 raise httpx.DecodingError(str(error)) from None
-            self._zlib = zlib.decompressobj(-zlib.MAX_WBITS)
-            return self._decode(data)
-        if self._zlib.unused_data:
-            raise httpx.DecodingError("extra bytes after the compressed data")
-        return piece
+        self._zlib = zlib.decompressobj(-zlib.MAX_WBITS)
+        return self._inflate(data)
 
 
 class Pieces(httpx.AsyncByteStream):

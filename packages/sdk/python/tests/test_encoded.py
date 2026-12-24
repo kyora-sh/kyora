@@ -10,6 +10,7 @@ import pytest
 from fakes import sandbox
 
 from kyora import Kyora, KyoraError
+from kyora._encoded import decoded
 
 pytestmark = pytest.mark.anyio
 DATA = b"".join(b"line %d of the object\n" % number for number in range(20_000))
@@ -75,12 +76,17 @@ READABLE = {
     "several": ("gzip, br", flipped(gzip.compress(DATA))),
     "several, the other way round": ("br,gzip", gzip.compress(flipped(DATA))),
     "with an unknown one": ("aws-chunked, deflate", zlib.compress(DATA)),
+    "two members": ("gzip", gzip.compress(DATA[:300_000]) + gzip.compress(DATA[300_000:])),
+    "many members": ("GZIP", b"".join(gzip.compress(DATA[at : at + 700]) for at in range(0, len(DATA), 700))),
+    "zeros around members": ("gzip", gzip.compress(DATA[:9]) + bytes(20_000) + gzip.compress(DATA[9:]) + bytes(512)),
+    "rubbish after gzip": ("gzip", gzip.compress(DATA) + b"\x1frubbish" * 1000),
+    "rubbish after deflate": ("deflate", zlib.compress(DATA) + gzip.compress(DATA)),
 }
 AS_STORED = {
     "no module": ("zstd", flipped(DATA)),
     "unknown": ("x-gzip", gzip.compress(DATA)),
 }
-CUT = {name: READABLE[name] for name in ("gzip", "capitals", "deflate", "bare deflate", "several")}
+CUT = {name: READABLE[name] for name in ("gzip", "two members", "capitals", "deflate", "bare deflate", "several")}
 
 
 async def read(kyora, way):
@@ -132,9 +138,9 @@ async def test_one_that_was_stored_cut_is_never_a_short_file(client, name, way):
 
 
 @pytest.mark.parametrize("way", ["object", "stream"])
-@pytest.mark.parametrize("stored", [b"no such data", zlib.compress(DATA) + b"and more"])
-async def test_data_that_does_not_fit_its_encoding_is_an_error(client, stored, way):
-    kyora, _ = client(lambda r, i: answer("deflate", stored))
+@pytest.mark.parametrize("encoding", ["gzip", "deflate"])
+async def test_data_that_does_not_fit_its_encoding_is_an_error(client, encoding, way):
+    kyora, _ = client(lambda r, i: answer(encoding, b"no such data"))
     with pytest.raises(KyoraError, match="the answer broke off") as caught:
         await read(kyora, way)
     assert caught.value.code == "network_error"
@@ -145,6 +151,19 @@ async def test_data_that_does_not_fit_its_encoding_is_an_error(client, stored, w
 async def test_an_empty_one_is_empty(client, encoding, way):
     kyora, _ = client(lambda r, i: answer(encoding, b""))
     assert await read(kyora, way) == b""
+
+
+@pytest.mark.parametrize("size", [1, 7])
+def test_members_are_found_however_the_pieces_fall(size):
+    async def pieces():
+        for at in range(0, len(stored), size):
+            yield stored[at : at + size]
+
+    async def whole():
+        return b"".join([piece async for piece in decoded([(b"content-encoding", b"gzip")], pieces())])
+
+    stored = b"".join([gzip.compress(b"a"), bytes(9), gzip.compress(b""), gzip.compress(b"bc"), b"\x1f and more"])
+    assert asyncio.run(whole()) == b"abc"
 
 
 @pytest.mark.parametrize("name", ["identity", "gzip", "deflate", "bare deflate", "module", "several"])
