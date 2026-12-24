@@ -64,10 +64,10 @@ describe.each(runtimes)("%s", (runtime) => {
         const told = replies[0]!.status
         return void (Bun.deepEquals([code, status, retryable, once], differs === "unread" ? ["bad_response", told, false, 1] : [`http_${told}`, told, true, 3]) || wrong.push({ name, native: seen[name].native, once }))
       }
-      if (differs === "left" || differs.startsWith("by ")) {
+      if (/^(left )?by /.test(differs)) {
         const ways = ["by", ...(server.asked.get(`${index}-native`) ?? []).map((one) => (isFetched(one) ? "fetch" : "addon"))].join(" ")
         for (const { error } of [seen[name].pure, seen[name].native]) delete error?.asker
-        const right = differs === "left" ? ways === "by addon fetch fetch" && seen[name].native.error?.code === "x" : ways === differs && Bun.deepEquals(alike(seen[name].native, ""), alike(seen[name].pure, ""))
+        const right = differs.startsWith("left") ? differs === `left ${ways}: ${seen[name].native.error?.code}` : ways === differs && Bun.deepEquals(alike(seen[name].native, ""), alike(seen[name].pure, ""))
         return void (right || wrong.push({ name, ways, ...seen[name] }))
       }
       const [pure, native] = ["pure", "native"].map((engine) => {

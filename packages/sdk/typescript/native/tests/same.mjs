@@ -50,7 +50,7 @@ const tar = (name = "a.txt", size = 5) => {
  * "words": why a connection broke, in the runtime's words; "again": Deno's and Bun's `fetch` ask once more by themselves;
  * "pure": such a call always goes through `fetch`; "key": a random one; "cause", "archive", "type": other words;
  * "edge": a millisecond decides whether another attempt fits into the window;
- * "by ...": who makes the requests; "left": `fetch` has no more tries than the call had left; "twice": the addon leaves the encoding to `fetch`, which asks once more; "unread": that isn't done with a write, which fails, or with its refusal ("status"), which is judged by its status;
+ * "by ...": who makes the requests; "left by ...: code": `fetch` has no more tries and time than the call had left, so it ends with this code; "twice": the addon leaves the encoding to `fetch`, which asks once more; "unread": that isn't done with a write, which fails, or with its refusal ("status"), which is judged by its status;
  * "token": the addon never shows it; "reason": Node 20 and 22 write a new stack into the caller's own reason
  */
 export const cases = {
@@ -110,7 +110,9 @@ export const cases = {
   "JSON in gzip": [[encoded("gzip", "gzip", '{"id":"x"}')], (k) => k.me()],
   "JSON in br, after a refusal and with one more try": [[json(503, { error: "x" }), encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.me({ retry: { maxAttempts: 2, baseDelayMs: 1 } }), "by addon addon fetch"],
   "JSON in br, without another try": [[encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.me({ retry: false }), "by addon fetch"],
-  "JSON in br, and then the server is busy": [[encoded("br", "brotliCompress", '{"id":"x"}'), json(503, { error: "x" })], (k) => k.me(), "left"],
+  "JSON in br, and then the server is busy": [[encoded("br", "brotliCompress", '{"id":"x"}'), json(503, { error: "x" })], (k) => k.me(), "left by addon fetch fetch: x"],
+  "JSON in br, and then the server is busy, without another try": [[encoded("br", "brotliCompress", '{"id":"x"}'), json(503, { error: "x" })], (k) => k.me({ retry: false }), "left by addon fetch: x"],
+  "JSON in br, late, and then the server is slow": [[{ ...encoded("br", "brotliCompress", '{"id":"x"}'), wait: 500 }, { ...json(200, { id: "x" }), wait: 1000 }], (k) => k.me({ timeoutMs: 1250 }), "left by addon fetch: timeout"],
   "refused in br again and again": [[refusal("br", "brotliCompress", 503, '{"error":"x"}')], (k) => k.me(), "by addon addon addon fetch"],
   "a refusal in br": [[refusal("br", "brotliCompress", 404)], (k) => k.me(), "twice"],
   "a write that is refused in br": [[refusal("br", "brotliCompress", 503)], (k) => k.sandboxes.create({}), "status"],
