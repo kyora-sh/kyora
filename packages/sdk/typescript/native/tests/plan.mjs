@@ -50,6 +50,8 @@ export function plan(seed) {
     stored: kind === "object" ? pick(undefined, "gzip", "two", "br") : undefined,
     /** an object is read as a stream */
     streamed: kind === "open" || (kind === "object" && next() < 0.5),
+    /** a refusal is a page in an encoding that nobody has asked for, as something on the way may send it. A read goes to `fetch` for it */
+    page: /create|exec|upload/.test(kind) && next() < 0.3,
     /** the client's own limit, and how long a download waits before each piece */
     clientMs: undefined,
     pace: 0,

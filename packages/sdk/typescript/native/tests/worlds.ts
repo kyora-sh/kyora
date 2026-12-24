@@ -81,18 +81,22 @@ export function handler(): Handler {
     if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, tickets: 0, upload: "none", aborts: 0, undoing: 0, refused: 0, put: [], dest: [], exited: false, fetched: false, late: name.endsWith("-late") }))
     return made
   }
+  const refusal = ({ plan: { page } }: World, status: number, after: string | undefined, body: string): Reply => {
+    const headers = { ...json, ...(after ? { "retry-after": after } : {}), ...(page ? { "content-encoding": "br" } : {}) }
+    return { status, headers, ...(page ? { steps: [brotliCompressSync("<html>no</html>")] } : { body }) }
+  }
   const troubled = (w: World, sound: Reply): Reply => {
     const { cut: size, stall, status, after, refuse, wait } = w.plan.troubles[w.asked++] ?? {}
     const cut = refuse ? 0 : size
     if (refuse && !w.late) return { status: 0, refuse }
-    if (status) return { status, headers: { ...json, ...(after ? { "retry-after": after } : {}) }, body: '{"error":"no","code":"nope"}' }
+    if (status) return refusal(w, status, after, '{"error":"no","code":"nope"}')
     const whole = sound.steps ?? [sound.body ?? ""]
     if (cut !== undefined || stall !== undefined) return { ...sound, steps: broken(whole, cut ?? stall, cut === undefined ? "stall" : "cut") }
     return { ...sound, wait }
   }
   const undone = (w: World, body: string, undo: () => void): Reply => {
     w.undoneAt ??= Date.now()
-    if (w.refused++ < w.plan.busy) return { status: 429, headers: { ...json, "retry-after": "0" }, body: '{"error":"busy"}' }
+    if (w.refused++ < w.plan.busy) return refusal(w, 429, "0", '{"error":"busy"}')
     undo()
     w.undoing++
     return { status: 200, headers: json, body, wait: w.plan.undo, sent: () => void w.undoing-- }

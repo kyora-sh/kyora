@@ -125,8 +125,8 @@ async function once(p, engine, turn) {
   const { undoing } = await state().catch(state)
   await wait(60)
   let now = await state().catch(state)
-  // nobody waits until a source has heard of the end
-  for (let n = 0; n < 40 && !ended.startsWith("ok") && p.kind === "upload" && !gaveUp && !p.source.bytes; n++) {
+  // nobody waits until a source has heard of the end, or for an upload's cleanup after the deadline
+  for (let n = 0; n < 40 && !ended.startsWith("ok") && p.kind === "upload" && ((!gaveUp && !p.source.bytes) || now.upload === "open"); n++) {
     await wait(25)
     now = await state().catch(state)
   }
@@ -169,6 +169,7 @@ function truth(p) {
 /** What is wrong whatever the pure code does. */
 function wrong(p, one, { events, sent, result }) {
   const { ended, took } = one
+  if (rows.node20(p, one)) return
   if (one.fetched && !p.stored) return "went without the addon"
   if (p.stored && !one.fetched && ended.startsWith("ok")) return "the addon read what is for fetch"
   const limit = Math.min(p.timeoutMs, p.act === "abort" && p.ms !== undefined ? p.ms : Infinity)
@@ -215,6 +216,8 @@ function wrong(p, one, { events, sent, result }) {
 
 /** where the addon is known to differ from the pure code, and is meant to */
 const rows = {
+  /** Node 20's `fetch` sometimes never ends when it is stopped while it decodes, whoever asks */
+  node20: (p, one) => runtime === "node20" && p.stored !== undefined && timed(p) && one.ended === "HANGS",
   /** an abort in time ends the call with its reason. The pure code may have the sandbox or the exit already, or not hear of the abort while it works */
   aborted: (p, one, pure) => one.ended === "reason" && (p.ms !== undefined || ((p.kind === "create" || p.kind === "exec") && pure.some(({ ended }) => ended.startsWith("ok") || ended.includes('"timeout"')))),
   /** so does the deadline, and the error names what the call was at */

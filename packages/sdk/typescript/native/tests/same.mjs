@@ -7,7 +7,8 @@ const text = (status, body, headers = {}) => ({ status, headers, body })
 const zlib = process.getBuiltinModule("node:zlib")
 const encoded = (name, how, words = "hello ".repeat(50)) => ({ status: 200, headers: { "content-type": "application/json", "content-encoding": name }, steps: [zlib[`${how}Sync`](words)] })
 const lines = (...frames) => ({ status: 200, steps: frames.map((frame) => (typeof frame === "string" ? frame : `${JSON.stringify(frame)}\n`)) })
-const refusal = (name, how, status) => ({ ...encoded(name, how, '{"error":"x","message":"no","retryable":false}'), status })
+const refusal = (name, how, status, words = '{"error":"x","message":"no","retryable":false}') => ({ ...encoded(name, how, words), status })
+const page = (status) => refusal("br", "brotliCompress", status, "<html>no</html>")
 const joined = { status: 200, headers: { "content-encoding": "gzip" }, steps: [Buffer.concat(["one", "two"].map((one) => zlib.gzipSync(one)))] }
 const refuse = { status: 0, refuse: true }
 const hang = { status: 200, wait: Infinity }
@@ -48,7 +49,7 @@ const tar = (name = "a.txt", size = 5) => {
  * "words": why a connection broke, in the runtime's words; "again": Deno's and Bun's `fetch` ask once more by themselves;
  * "pure": such a call always goes through `fetch`; "key": a random one; "cause", "archive", "type": other words;
  * "edge": a millisecond decides whether another attempt fits into the window;
- * "back": `fetch` asks for objects then, and the addon for the rest; "twice": the addon leaves the encoding to `fetch`, which asks once more; "unread": that isn't done with a write, which fails;
+ * "back": `fetch` asks for objects then, and the addon for the rest; "twice": the addon leaves the encoding to `fetch`, which asks once more; "unread": that isn't done with a write, which fails, or with its refusal ("status"), which is judged by its status;
  * "token": the addon never shows it; "reason": Node 20 and 22 write a new stack into the caller's own reason
  */
 export const cases = {
@@ -107,9 +108,13 @@ export const cases = {
   "JSON in br": [[encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.me(), "twice"],
   "JSON in gzip": [[encoded("gzip", "gzip", '{"id":"x"}')], (k) => k.me()],
   "a refusal in br": [[refusal("br", "brotliCompress", 404)], (k) => k.me(), "twice"],
-  "a write that is refused in br": [[refusal("br", "brotliCompress", 503)], (k) => k.sandboxes.create({}), "unread"],
+  "a write that is refused in br": [[refusal("br", "brotliCompress", 503)], (k) => k.sandboxes.create({}), "status"],
+  "a delete that is answered in br": [[encoded("br", "brotliCompress")], (k) => k.sandboxes.delete("sb_1")],
+  "a delete of what isn't there, in br": [[refusal("br", "brotliCompress", 404)], (k) => k.sandboxes.delete("sb_1")],
+  "create, and a poll meets a page in br": [[json(202, ticket), page(502), json(200, { id: "sb_1" })], (k) => k.sandboxes.create({ wait: 60 }, { idempotencyKey: "mine" })],
+  "a command that meets a page in br when it attaches": [[lines(started, out("a"), { type: "detached", reason: "slow" }), page(503), lines({ type: "attached", id: "ex_1" }, out("b"), exit)], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" })],
   "a command that is answered in br": [[encoded("br", "brotliCompress")], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { reattachWindowMs: 1000 }), "unread"],
-  "a command that is refused in br": [[refusal("br", "brotliCompress", 503)], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { reattachWindowMs: 1000 }), "unread"],
+  "a command that is refused in br": [[refusal("br", "brotliCompress", 503)], (k) => k.exec.run("sb_1", { cmd: ["x"], key: "k" }, { reattachWindowMs: 1000 }), "status"],
   "attach, answered in br": [[encoded("br", "brotliCompress")], (k) => k.exec.attach("sb_1", "ex_1", { reattachWindowMs: 1000 }), "unread"],
   "a write that is answered in br": [[encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.tokens.create({ name: "a", scopes: [] }), "unread"],
   "dots": [[json(200, {})], (k) => k.sandboxes.get("..")],
@@ -194,6 +199,7 @@ export const cases = {
   "upload": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array([1, 2]), { dest: "/a b" })],
   "upload in parts to null": [[json(400, { error: "bad" })], (k) => k.files.uploadTar("sb_1", big, { dest: null })],
   "upload in parts to nothing": [[json(400, { error: "bad" })], (k) => k.files.uploadTar("sb_1", big, { dest: "" })],
+  "upload without options": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array(2), null).then(() => {}, () => "rejected")],
   "upload to null": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array(2), { dest: null })],
   "upload a stream": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", words("one", "two"), { contentType: "application/zstd" })],
   "upload nothing": [[json(200, { ok: true })], (k) => k.files.uploadTar("sb_1", new Uint8Array())],

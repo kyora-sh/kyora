@@ -427,8 +427,13 @@ impl Command {
             until: Instant::now() + limit,
             recover: !first || op == EXEC,
         };
-        self.client
-            .request(op, input, &call, mode, |r, _| async move { Ok(r) })
+        let client = &self.client;
+        client
+            .request(op, input, &call, mode, |r, _| async move {
+                #[cfg(feature = "bindings")]
+                client.decoded(op, &r)?;
+                Ok(r)
+            })
             .await
     }
 

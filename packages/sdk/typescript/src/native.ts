@@ -390,9 +390,10 @@ export class Files extends pure.Files {
   override uploadTar(sandbox: string, archive: Uint8Array | ReadableStream<Uint8Array>, options: pure.UploadOptions & { contentType?: "application/x-tar" | "application/zstd" } = {}): Promise<PushFilesResponse> {
     const transport = transportOf(this)
     const engine = engineOf(transport, options)
+    if (!engine) return super.uploadTar(sandbox, archive, options)
     const { dest, contentType = "application/x-tar" } = options
     // the TypeScript code writes null and "" down in the one way or the other, by the archive's size
-    if (!engine || (dest !== undefined && (typeof dest !== "string" || !dest))) return super.uploadTar(sandbox, archive, options)
+    if (dest !== undefined && (typeof dest !== "string" || !dest)) return super.uploadTar(sandbox, archive, options)
     return upload(transport, engine, "uploadTar", { sandbox, dest }, contentType, archive, options, (archive, options) => super.uploadTar(sandbox, archive, options))
   }
 

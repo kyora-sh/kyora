@@ -58,10 +58,11 @@ describe.each(runtimes)("%s", (runtime) => {
     const seen = JSON.parse(stdout)
     const wrong: unknown[] = []
     table.forEach(([name, [replies, , differs = ""]], index) => {
-      if (differs === "unread") {
+      if (differs === "unread" || differs === "status") {
         const { code, status, retryable } = seen[name].native.error
         const once = server.requests(`${index}-native`, "").length
-        return void (Bun.deepEquals([code, status, retryable, once], ["bad_response", replies[0]!.status, false, 1]) || wrong.push({ name, native: seen[name].native, once }))
+        const told = replies[0]!.status
+        return void (Bun.deepEquals([code, status, retryable, once], differs === "unread" ? ["bad_response", told, false, 1] : [`http_${told}`, told, true, 3]) || wrong.push({ name, native: seen[name].native, once }))
       }
       if (differs === "back") {
         const ways = (server.asked.get(`${index}-native`) ?? []).map(isFetched)

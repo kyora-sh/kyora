@@ -812,26 +812,29 @@ impl Client {
             .apply(self.config.retry.unwrap_or_default())
             .max_retry_after
     }
-    /// Refuses an answer that is still encoded, for a caller that has another way to ask for it: the
-    /// bytes would pass for the data, and a refusal would lose its code. What was decoded here has lost
-    /// the header.
+    /// The encoding of an answer that nobody has decoded, for a caller that has another way to ask for
+    /// it. What was decoded here has lost the header.
     #[cfg(feature = "bindings")]
-    fn decoded(&self, op: &'static str, response: &Response) -> Result<()> {
+    fn encoding(&self, response: &Response) -> Option<String> {
         // a HEAD has no body either
         let empty = response.content_length() == Some(0);
         if self.sent.is_none() || empty {
-            return Ok(());
+            return None;
         }
         let names = response.headers().get_all("content-encoding").iter();
         let names = names.map(|name| String::from_utf8_lossy(name.as_bytes()));
         let names: Vec<_> = names
             .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("identity"))
             .collect();
-        if names.is_empty() {
-            return Ok(());
-        }
-        let name = self.redact(&names.join(", "));
-        Err(Error::bad(op, response.status().as_u16()).because(Reason::Encoded(name)))
+        (!names.is_empty()).then(|| self.redact(&names.join(", ")))
+    }
+
+    /// Refuses an answer whose bytes would pass for the data although they are still encoded.
+    #[cfg(feature = "bindings")]
+    pub(crate) fn decoded(&self, op: &'static str, response: &Response) -> Result<()> {
+        self.encoding(response).map_or(Ok(()), |name| {
+            Err(Error::bad(op, response.status().as_u16()).because(Reason::Encoded(name)))
+        })
     }
     /// the one place that sends
     async fn execute(&self, op: &'static str, request: reqwest::Request) -> Result<Response> {
@@ -971,10 +974,6 @@ impl Client {
                         failure.map_or(e, |failure| failure())
                     })?;
                     let status = response.status();
-                    #[cfg(feature = "bindings")]
-                    if !status.is_redirection() {
-                        self.decoded(id, &response)?;
-                    }
                     if mode.accepts(status) {
                         return reader(response, attempt).await;
                     }
@@ -990,6 +989,8 @@ impl Client {
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_owned);
+                    #[cfg(feature = "bindings")]
+                    let encoding = self.encoding(&response);
                     let mut end = options
                         .deadline
                         .unwrap_or_else(|| Instant::now() + self.limits.error_body);
@@ -1006,14 +1007,17 @@ impl Client {
                     if body.as_ref().is_err_and(crate::bindings::failed) {
                         return Err(Error::failed());
                     }
-                    let mut error = Error::response(
-                        self,
-                        id,
-                        status.as_u16(),
-                        after.as_deref(),
-                        body.as_deref().unwrap_or_default(),
-                    );
+                    let words = body.as_deref().unwrap_or_default();
+                    // like an error page, it says no more than its status
+                    #[cfg(feature = "bindings")]
+                    let words = if encoding.is_some() { b"" } else { words };
+                    let mut error =
+                        Error::response(self, id, status.as_u16(), after.as_deref(), words);
                     error.incomplete_body = body.is_err();
+                    #[cfg(feature = "bindings")]
+                    if let Some(name) = encoding {
+                        error = error.unread(name);
+                    }
                     Err(error)
                 })
                 .await;
@@ -1134,6 +1138,8 @@ impl Client {
                 |r, _| async move { Ok(r) },
             )
             .await?;
+        #[cfg(feature = "bindings")]
+        self.decoded(id, &response)?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         Ok((status, headers, response_stream(id, response, call)))

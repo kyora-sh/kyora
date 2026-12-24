@@ -242,6 +242,13 @@ impl Error {
         self
     }
 
+    /// a refusal whose words nobody has decoded
+    #[cfg(feature = "bindings")]
+    pub(crate) fn unread(mut self, encoding: String) -> Self {
+        self.notes().reason = Some(Reason::Encoded(encoding));
+        self
+    }
+
     /// of a call that has cancelled its command
     #[cfg_attr(not(feature = "bindings"), allow(unused_mut))]
     pub(crate) fn stopping(mut self) -> Self {
