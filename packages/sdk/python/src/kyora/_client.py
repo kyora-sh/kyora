@@ -5,6 +5,7 @@ import inspect
 import json
 import math
 import os
+import re
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import IO, Any, Literal, TypeVar
@@ -526,6 +527,9 @@ class Snapshots:
         )
 
 
+LEADING_DOTS = re.compile(r"^(\./)+")
+
+
 class PartSource:
     """an archive's data for the native side, small chunks joined"""
 
@@ -560,9 +564,9 @@ class PartSource:
                 pass
 
 
-def _named(name: bytes) -> str:
-    """as tarfile reads names: one that isn't UTF-8 keeps its bytes, which os.fsencode gives back"""
-    return name.decode("utf-8", "surrogateescape")
+def _named(name: bytes, kind: str = "") -> str:
+    """as tarfile reads names: one that isn't UTF-8 keeps its bytes, a directory's has no slash at its end"""
+    return (name.rstrip(b"/") if kind == "dir" else name).decode("utf-8", "surrogateescape")
 
 
 def upload_data(archive: Archive) -> bytes | PartSource:
@@ -655,7 +659,7 @@ class Files:
         args = {"sandbox": sandbox, "paths": [str(path) for path in paths]}
         entries = await self._transport.run("download", "pullFiles", args, options)
         return [
-            TarEntry(_named(name.rstrip(b"/") if kind == "dir" else name), kind, mode, size, mtime, _named(link), data)
+            TarEntry(LEADING_DOTS.sub("", _named(name, kind)), kind, mode, size, mtime, _named(link), data)
             for name, kind, mode, size, mtime, link, data in entries
         ]
 

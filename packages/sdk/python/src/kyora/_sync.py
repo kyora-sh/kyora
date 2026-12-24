@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import signal
 import sys
 import threading
@@ -123,14 +124,17 @@ class Run(Generic[T]):
 
 def _new_loop() -> asyncio.AbstractEventLoop:
     """An event loop that leaves the program's signals alone. On Windows one that is made on the main thread
-    takes their wakeup socket, and gives it back only if it is closed there too."""
+    takes their wakeup socket, and gives it back only if it is closed there too. One that has been closed by
+    now can't be put back."""
     if sys.platform != "win32" or threading.current_thread() is not threading.main_thread():
         return asyncio.new_event_loop()
     wakeup = signal.set_wakeup_fd(-1)
     try:
         return asyncio.new_event_loop()
     finally:
-        signal.set_wakeup_fd(wakeup)
+        signal.set_wakeup_fd(-1)
+        with contextlib.suppress(ValueError, OSError):
+            signal.set_wakeup_fd(wakeup)
 
 
 class Side:

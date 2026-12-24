@@ -135,14 +135,12 @@ fn unpack(bytes: &[u8]) -> io::Result<Vec<Entry>> {
                 }
             }
         }
-        let path = item.path_bytes();
-        let mut name = &path[..];
-        while let Some(rest) = name.strip_prefix(b"./") {
-            name = rest;
-        }
+        let name = item.path_bytes();
         let linkname = item.link_name_bytes().unwrap_or_default();
         entries.push(Entry {
-            name: String::from_utf8_lossy(name).into_owned(),
+            name: String::from_utf8_lossy(&name)
+                .trim_start_matches("./")
+                .into(),
             kind,
             mode: item.header().mode()?,
             size: item.size(),
@@ -266,7 +264,7 @@ mod tests {
         header.set_cksum();
         tar.append(&header, io::empty())?;
         let entries = unpack(&tar.into_inner()?)?;
-        assert_eq!(entries[0].raw, [b"\xff".to_vec(), b"l\xfe".to_vec()]);
+        assert_eq!(entries[0].raw, [b"././\xff".to_vec(), b"l\xfe".to_vec()]);
         assert_eq!(entries[0].name, "\u{fffd}");
         Ok(())
     }

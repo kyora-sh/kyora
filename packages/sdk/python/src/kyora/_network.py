@@ -3,7 +3,6 @@ environment as httpx reads them."""
 
 from __future__ import annotations
 
-import binascii
 import ipaddress
 import os
 import re
@@ -14,10 +13,9 @@ from urllib.request import getproxies
 import certifi
 import httpx
 
+from ._errors import ArgumentError
+
 HASHED = re.compile(r"[0-9a-f]{8}\.\d+")
-TRUSTED = re.compile(rb"-----BEGIN TRUSTED CERTIFICATE-----(.+?)-----END TRUSTED CERTIFICATE-----", re.S)
-FOR_SERVERS = (b"\x06\x08+\x06\x01\x05\x05\x07\x03\x01", b"\x06\x04U\x1d%\x00")
-"""the ids of serverAuth and of any use, in DER"""
 
 
 def network_settings(base_url: str) -> dict[str, Any]:
@@ -85,30 +83,10 @@ def trusted_roots() -> bytes:
 
 
 def plain(pem: bytes) -> bytes:
-    """OpenSSL's trusted certificates as plain ones, without those that aren't trusted for servers"""
-
-    def replace(block: re.Match[bytes]) -> bytes:
-        certificate, *settings = elements(binascii.a2b_base64(block[1]))
-        uses = {tag: ids for tag, ids, _ in elements(settings[0][1])} if settings else {}
-        trusted, rejected = uses.get(0x30), uses.get(0xA0, b"")
-        if any(use in rejected for use in FOR_SERVERS):
-            return b""
-        if trusted is not None and not any(use in trusted for use in FOR_SERVERS):
-            return b""
-        encoded = binascii.b2a_base64(certificate[2])
-        return b"-----BEGIN CERTIFICATE-----\n" + encoded + b"-----END CERTIFICATE-----"
-
-    return TRUSTED.sub(replace, pem)
-
-
-def elements(der: bytes) -> list[tuple[int, bytes, bytes]]:
-    """the elements that follow each other in DER: the tag, the content and the whole of each"""
-    found = []
-    while der:
-        start, size = 2, der[1]
-        if size > 0x80:
-            start += size - 0x80
-            size = int.from_bytes(der[2:start], "big")
-        found.append((der[0], der[start : start + size], der[: start + size]))
-        der = der[start + size :]
-    return found
+    """refuses certificates with OpenSSL's trust settings: some may be distrusted, and Rust only gets roots"""
+    if b"BEGIN TRUSTED CERTIFICATE" in pem:
+        raise ArgumentError(
+            "SSL_CERT_FILE or SSL_CERT_DIR has certificates with OpenSSL's trust settings (BEGIN TRUSTED CERTIFICATE), "
+            "which this client can't follow; name plain ones (BEGIN CERTIFICATE) instead"
+        )
+    return pem

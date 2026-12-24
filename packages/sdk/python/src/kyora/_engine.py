@@ -211,7 +211,7 @@ class Call:
     """One native call. Its messages come on the loop that started it, in the context of its caller. With a
     deadline the caller's code runs in tasks of its own, so that the call can end without it: each report in
     one, a source or on_output in one from its start to its end, which keeps what it sets in its context.
-    Without one it runs in the caller's own task."""
+    Without one it runs in the caller's own task, only a source is closed in another."""
 
     def __init__(self, engine: Engine, until: float, hear: Hear | None, source: Source | None) -> None:
         self.engine = engine
@@ -242,6 +242,11 @@ class Call:
         self._worker: asyncio.Task[None] | None = None
         self._working: int | None = None
         """the question that the worker answers"""
+        self._stopped = False
+        """whether the worker was cancelled with its question, and not by the caller's code or the loop"""
+        self._spent = False
+        """whether the source has failed or was closed: a generator then says that it is at its end, which would
+        complete an upload with half of its data. So it isn't asked any more"""
 
     def __call__(self, *message: Any) -> None:
         """on the native thread; what a closed loop can't take is dropped, and Rust cleans up after it"""
@@ -312,14 +317,25 @@ class Call:
             self._worker.add_done_callback(self._worked)
 
     async def _work(self) -> None:
-        """answers what is asked of a source until its close, or of on_output until the call is over"""
+        """Answers what is asked of a source until its close, or of on_output until the call is over. A cancel
+        between two questions is their own, of a timeout around a yield for example: on_output ends its call,
+        a source gets it with the next chunk that is asked of it. Or it is the loop's, which ends and waits for
+        this task: then it cuts the source's close short."""
+        cancelled: tuple[Any, ...] | None = None
+        ends = False
         while True:
             try:
                 message = await self._questions.get()
-            except asyncio.CancelledError:
-                # the loop ends
+            except asyncio.CancelledError as error:
                 if self.source is not None:
-                    await self.source.close()
+                    if not self._stopped:
+                        cancelled = error.args
+                        ends = self.over or self._waiter is not None and self._waiter.cancelled()
+                    self._stopped = False
+                    continue
+                if not self.over:
+                    self.raised = error
+                    self.cancel()
                 raise
             if message is None:
                 return
@@ -327,10 +343,11 @@ class Call:
             self._working = number
             if number not in self._asked:
                 reply.failed()
-            elif kind == "close":
-                await self._close(reply, 0)
             else:
-                await self._answer(message)
+                if cancelled is not None and (ends or kind != "close"):
+                    cancel_again(cancelled)
+                    cancelled = None
+                await (self._close(reply, 0) if kind == "close" else self._answer(message))
             self._working = None
             self._forget(number)
             if kind == "close":
@@ -357,6 +374,7 @@ class Call:
 
             def stop() -> None:
                 if stopped is not self._worker or self._working == number:
+                    self._stopped = stopped is self._worker
                     stopped.cancel()
 
             stop()
@@ -375,6 +393,7 @@ class Call:
             self._questions.put_nowait(None)
 
     async def _close(self, reply: _native.Reply, source: int) -> None:
+        self._spent = self._spent or source == 0
         try:
             await (self.source.close() if source == 0 and self.source else self.engine.close_answer(source))
         finally:
@@ -386,7 +405,13 @@ class Call:
         try:
             if kind == "pull":
                 assert self.source is not None
-                reply.chunk(await self.source.chunk())
+                if self._spent:
+                    reply.failed()
+                    return
+                self._spent = True
+                chunk = await self.source.chunk()
+                self._spent = False
+                reply.chunk(chunk)
                 return
             assert self.hear is not None
             if kind == "report":
@@ -396,6 +421,7 @@ class Call:
                     await self.hear(*chunk)
             reply.done()
         except BaseException as error:
+            self._stopped = False
             # one that was withdrawn has nothing to say any more
             if message[1] in self._asked or not self.bounded:
                 self.raised = error
@@ -454,6 +480,9 @@ class Call:
         except asyncio.CancelledError:
             discard(message)
             raise
+        if isinstance(self.raised, asyncio.CancelledError):
+            discard(message)
+            raise self.raised
         if message[0] == "ended":
             return output
         failed = Failed(json.loads(output), message[2])
@@ -493,6 +522,15 @@ class Call:
             await self.settled()
         finally:
             self.native = None
+
+
+def cancel_again(args: tuple[Any, ...]) -> None:
+    """cancels this task as it was already, for the code that runs in it next"""
+    task = asyncio.current_task()
+    assert task is not None
+    if sys.version_info >= (3, 11):
+        task.uncancel()
+    task.cancel(*args)
 
 
 def discard(message: tuple[Any, ...]) -> None:

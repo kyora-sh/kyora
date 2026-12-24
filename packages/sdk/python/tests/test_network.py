@@ -172,54 +172,14 @@ async def test_a_socks_proxy_gets_names_in_any_spelling(environment, scheme):
     assert proxy_of("https://api.kyora.test") == "socks5h://proxy.test:1080"
 
 
-SERVERS = b"\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x01"
-MAIL = b"\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x04"
-
-
-def element(tag, content):
-    return bytes([tag, len(content)]) + content
-
-
 @pytest.mark.parametrize("variable", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
-@pytest.mark.parametrize(
-    "settings, trusted",
-    [
-        (b"", True),
-        (element(0x30, element(0x30, SERVERS)), True),
-        (element(0x30, element(0x30, MAIL + SERVERS) + element(0x0C, b"a name")), True),
-        (element(0x30, element(0x30, MAIL)), False),
-        (element(0x30, element(0xA0, SERVERS)), False),
-        (element(0x30, element(0xA0, MAIL)), True),
-        (element(0x30, element(0x30, SERVERS) + element(0xA0, SERVERS)), False),
-    ],
-    ids=["no settings", "servers", "mail and servers", "mail only", "not servers", "not mail", "both"],
-)
-async def test_a_certificate_is_trusted_for_what_openssl_trusts_it(
-    listen, environment, authority, tmp_path, variable, settings, trusted
-):
-    port = await listen(recorder([]), tls_of(authority, "localhost"))
-    der = ssl.PEM_cert_to_DER_cert(authority.cert_pem.bytes().decode()) + settings
-    pem = ssl.DER_cert_to_PEM_cert(der).replace(" CERTIFICATE-", " TRUSTED CERTIFICATE-")
-    (tmp_path / SUBJECT_HASH).write_text(pem)
+async def test_certificates_with_trust_settings_are_refused(environment, tmp_path, variable):
+    pem = "-----BEGIN %s-----\nMIIB\n-----END %s-----\n"
+    kinds = ["CERTIFICATE", "TRUSTED CERTIFICATE"]
+    (tmp_path / SUBJECT_HASH).write_text("".join(pem % (kind, kind) for kind in kinds))
     environment.setenv(variable, str(tmp_path / SUBJECT_HASH if variable == "SSL_CERT_FILE" else tmp_path))
-
-    def openssl():
-        import socket
-
-        context = ssl.create_default_context(cafile=str(tmp_path / SUBJECT_HASH))
-        try:
-            with socket.create_connection(("127.0.0.1", port)) as plain:
-                context.wrap_socket(plain, server_hostname="localhost").close()
-        except ssl.SSLCertVerificationError:
-            return False
-        return True
-
-    assert await asyncio.to_thread(openssl) == trusted
-    if trusted:
-        assert await get(AsyncKyora, f"https://localhost:{port}") == "sb_1"
-    else:
-        with pytest.raises(KyoraError, match="can't reach https://localhost"):
-            await get(AsyncKyora, f"https://localhost:{port}")
+    with pytest.raises(ValueError, match="OpenSSL's trust settings"):
+        AsyncKyora(token="kyora_test")
 
 
 @pytest.mark.parametrize(

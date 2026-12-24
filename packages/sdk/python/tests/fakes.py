@@ -174,6 +174,8 @@ class Connection(asyncio.StreamReaderProtocol):
             except httpx.TransportError:
                 writer.close()
                 return False
+            if writer.is_closing():
+                raise Gone
             if chunk:
                 writer.write(b"%x\r\n%s\r\n" % (len(chunk), chunk) if chunked else chunk)
                 await writer.drain()
