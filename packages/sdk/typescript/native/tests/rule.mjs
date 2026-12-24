@@ -160,6 +160,8 @@ export const rows = {
   "--use-openssl-ca": [null, { on: /node/, secure: true, flags: ["--use-openssl-ca"], env: { SSL_CERT_FILE: "CA" } }],
   "a flag in NODE_OPTIONS": [null, { on: /node/, secure: true, env: { NODE_OPTIONS: "--use-openssl-ca", SSL_CERT_FILE: "CA" } }],
   "--use-system-ca": [null, { on: /node(22|24|26)|node$/, flags: ["--use-system-ca"] }],
+  "SSL_CERT_FILE": [null, { on: /node/, env: { SSL_CERT_FILE: "CA" } }],
+  "SSL_CERT_DIR": [null, { on: /node/, env: { SSL_CERT_DIR: "/nowhere" } }],
   "NODE_USE_SYSTEM_CA": [null, { on: /node(24|26)|node$/, env: { NODE_USE_SYSTEM_CA: "1" } }],
   "--tls-min-v1.3": [null, { on: /node/, flags: ["--tls-min-v1.3"] }],
   "setDefaultCACertificates": [() => on("tls").setDefaultCACertificates([own()]), { on: /node(22|24|26)|node$/, secure: true, orders: ["before", "new"] }],

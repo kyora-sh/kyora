@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs"
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import type { BunPlugin } from "bun"
+import { SINGLE } from "./calls.mjs"
 import { isFetched, serve, type Asked, type Handler, type Reply, type Step } from "./server.js"
 
 const root = resolve(import.meta.dir, "../../../../..")
@@ -44,7 +45,7 @@ export async function install(folder: string): Promise<void> {
   await writeFile(join(home, "package.json"), JSON.stringify({ name: NAME, main: "kyora.node" }))
 }
 
-/** a folder with the programs, the public classes without and with the addon, and in `other` all of that once more */
+/** a folder with the programs, the public classes without and with the addon, in `other` all of that once more, and in `small` the classes whose uploads soon go up in parts */
 export async function prepare(): Promise<string> {
   const folder = await mkdtemp(join(tmpdir(), "kyora-node-"))
   const other = join(folder, "other")
@@ -53,6 +54,13 @@ export async function prepare(): Promise<string> {
     bundle(source("engine.ts"), folder, "engine"),
     ...[folder, other].flatMap((at) => [install(at), bundle(source("native.ts"), at, "native"), bundle(source("native.ts"), at, "told", [told])]),
   ])
+  await mkdir(join(folder, "small"))
+  for (const name of ["pure", "native", "told"]) {
+    const large = await readFile(join(folder, `${name}.mjs`), "utf8")
+    const small = large.replace(/(_BYTES = )64 \* 1024 \* 1024/g, `$1${SINGLE}`).replace("builtInRoots: true", `builtInRoots: true, limits: { singleUpload: ${SINGLE} }`)
+    if (!small.includes(`SINGLE_UPLOAD_BYTES = ${SINGLE}`) || (name !== "pure" && !small.includes("limits: {"))) throw new Error(`the uploads of ${name} are not small`)
+    await writeFile(join(folder, "small", `${name}.mjs`), small)
+  }
   for (const name of await readdir(import.meta.dir)) if (name.endsWith(".mjs")) await copyFile(join(import.meta.dir, name), join(folder, name))
   return folder
 }
@@ -108,15 +116,17 @@ function* watched(steps: Iterable<Step>, over: () => void): Generator<Step> {
 }
 
 /** the first part of the path says how the server behaves, in words with a dash between them */
-const handler = (asked: string[], undone: string[], over: string[], fetched: string[]): Handler => ({
+const handler = (asked: string[], undone: string[], over: string[], fetched: string[], deletes = new Map<string, number>()): Handler => ({
   answer(request: Asked): Reply {
     const { method, url } = request
-    if (url.pathname === "/asked") return { status: 200, headers: json, body: JSON.stringify(asked) }
+    const { searchParams } = url
+    if (url.pathname.startsWith("/deletes/")) return { status: 200, headers: json, body: String(deletes.get(url.pathname.slice("/deletes/".length)) ?? 0) }
     asked.push(`${method} ${url.pathname}`)
     if (isFetched(request)) fetched.push(`${method} ${url.pathname}`)
     if (url.pathname === "/over") return { status: 200, headers: json, body: JSON.stringify(over) }
     const [, first = "", ...rest] = url.pathname.startsWith("/v1/") ? ["", "", ...url.pathname.split("/").slice(1)] : url.pathname.split("/")
     const path = rest.join("/")
+    if (method === "DELETE") deletes.set(first, (deletes.get(first) ?? 0) + 1)
     const is = (word: string) => first.split("-").includes(word)
     const stream = (steps: Iterable<Step>): Reply => ({ status: 200, steps: watched(steps, () => over.push(first)) })
     if (path === "v1/health") {
@@ -126,6 +136,7 @@ const handler = (asked: string[], undone: string[], over: string[], fetched: str
     }
     if (path === "v1/sandboxes") {
       const headers: Record<string, string> = { ...json, ...(is("made") ? { "idempotent-replayed": "false" } : is("again") ? { "idempotent-replayed": "true" } : {}) }
+      if (is("restore")) return { status: 201, headers, body: '{"id":"sb","status":"restoring"}' }
       return is("line") || is("queue") ? { status: 202, headers, body: '{"status":"queued","ticket":"q1","position":1}' } : { status: 201, headers, body: '{"id":"sb","status":"running"}' }
     }
     if (method === "HEAD") return { status: 200, headers: { etag: '"\u00e9"', "content-type": "text/plain", "Content-Type": "text/html" }, body: "x".repeat(1234) }
@@ -140,6 +151,14 @@ const handler = (asked: string[], undone: string[], over: string[], fetched: str
       if (is("few")) return stream([started + few, "stall"])
       return stream([started, loud, line({ type: "exit", code: 0, signal: null, durationMs: 5 })])
     }
+    if (is("parts")) {
+      const part = Number(searchParams.get("partNumber") ?? path.match(/\/parts\/(\d+)$/)?.[1] ?? 0)
+      if (part === 2 && is("denied")) return { status: 403, headers: json, body: '{"error":"denied"}' }
+      if (part) return { status: 200, headers: json, body: JSON.stringify({ n: part, partNumber: part, etag: "e" }) }
+      if (path.endsWith("/uploads") || searchParams.has("uploads")) return { status: 201, headers: json, body: '{"uploadId":"u1","partSize":65536,"maxPartBytes":65536,"maxParts":9}' }
+      return { status: 403, headers: json, body: '{"error":"unfinished"}' }
+    }
+    if (path === "v1/sandboxes/sb" && method === "GET") return { status: 404, headers: json, body: '{"error":"not_found"}' }
     if (path.endsWith("/uploads")) return { status: 201, headers: json, body: '{"uploadId":"u1","partSize":8388608,"maxPartBytes":8388608}' }
     if (is("owed")) return { status: 200, wait: Infinity }
     if (method === "PUT") return { status: 200, headers: json, body: '{"ok":true}' }

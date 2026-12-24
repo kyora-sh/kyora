@@ -2,7 +2,7 @@ use crate::{
     ByteStream, CallOptions, Client, Error, Input, Result, STREAM_TIMEOUT, Upload, UploadOptions,
     error::Reason,
     http::{ResponseMode, read},
-    transfer::Destination,
+    transfer::{AfterCancel, Destination},
     wire::PushFilesResponse,
 };
 use bytes::Bytes;
@@ -177,7 +177,7 @@ impl Files<'_> {
         options: UploadOptions,
     ) -> Result<PushFilesResponse> {
         Destination::Files(sandbox)
-            .upload(self.0, archive.into(), options)
+            .upload(self.0, archive.into(), options, AfterCancel::Wait)
             .await
     }
     pub async fn download_tar(

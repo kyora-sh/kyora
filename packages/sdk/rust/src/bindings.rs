@@ -13,6 +13,7 @@ use crate::{
     exec::Start,
     http::{BodyKind, Cleanup, ResponseMode, operation, read, sealed},
     sandbox::{Audience, CREATE, Model, Place, Wait, look},
+    transfer::AfterCancel,
 };
 use bytes::Bytes;
 use futures::{
@@ -423,21 +424,14 @@ impl Bindings<'_> {
         self.0.deleted(id, input, options).await
     }
     /// Uploads, and hands the last answer out as it came. A cancel comes out at once: the abort of
-    /// an upload in parts goes on without the call.
+    /// an upload in parts goes on without the call. One that comes during the abort changes nothing.
     pub async fn upload(
         self,
         to: Destination<'_>,
         data: Upload,
         options: UploadOptions,
     ) -> Result<Bytes> {
-        let cancel = options.call.cancel.clone();
-        let upload = to.upload::<Box<RawValue>>(self.0, data, options);
-        let answer = tokio::select! {
-            // first, so that an answer which came with the cancel is seen and gets its abort
-            biased;
-            result = upload => result?,
-            _ = cancel.cancelled() => return Err(Error::cancelled()),
-        };
+        let answer: Box<RawValue> = to.upload(self.0, data, options, AfterCancel::Leave).await?;
         Ok(Bytes::copy_from_slice(answer.get().as_bytes()))
     }
     /// `seconds` is the wait in the body, which gives the call more time

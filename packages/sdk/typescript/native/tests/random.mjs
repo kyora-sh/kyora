@@ -1,7 +1,7 @@
 // random.mjs <first seed> <seeds> [runs] [more runs]: the same random cases on both engines, each some times. one that
 // ends differently is repeated, because an abort or a deadline may win once and lose the next time; what the pure code
 // never does is told
-import { calls as make, load } from "./calls.mjs"
+import { calls as make, load, small } from "./calls.mjs"
 import { fill, plan, sum } from "./plan.mjs"
 
 const base = process.env.BASE
@@ -19,6 +19,7 @@ process.on("unhandledRejection", (error) => {
   process.exit(1)
 })
 const engines = { pure: await load("pure"), native: await load("native") }
+const inParts = { pure: await small("pure"), native: await small("native") }
 
 function told(error, own) {
   for (const [name, one] of Object.entries(own)) if (error === one) return name
@@ -31,7 +32,7 @@ function told(error, own) {
 
 async function once(p, engine, turn) {
   const way = `/${p.seed}-${engine}-${turn}${asksAgain ? "-late" : ""}`
-  const calls = make(engines[engine], base + way, { retry })
+  const calls = make((p.kind === "upload" ? inParts : engines)[engine], base + way, { retry })
   const abort = new AbortController()
   const own = { reason: { why: "enough" }, thrown: new Error("thrown"), broken: new Error("the source broke") }
   const events = []
@@ -124,8 +125,8 @@ async function once(p, engine, turn) {
     await wait(25)
     now = await state().catch(state)
   }
-  const { asked, left, line, cancelled, tickets, put, deleted, exited, fetched, undoneAt } = now
-  return { ended, events, late, gaveUp, whole, other, took, unhandled, tickets, undoing, undoneAt, abortedAt, deleted, exited, fetched, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
+  const { asked, left, line, cancelled, tickets, upload, aborts, put, deleted, exited, fetched, undoneAt } = now
+  return { ended, events, late, gaveUp, whole, other, took, unhandled, tickets, upload, aborts, undoing, undoneAt, abortedAt, deleted, exited, fetched, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
 }
 
 /** what has to be the same; how far a call came when time ended it is not */
@@ -174,9 +175,11 @@ function wrong(p, one, { events, sent, result }) {
     if (JSON.parse(ended).offsets.join() !== [handed("stdout"), handed("stderr")].join()) return "other offsets"
   }
   if (one.late > 0) return "a callback after the end"
-  if (one.cancelled > 1 || one.tickets > 1) return "given up more than once"
-  if (one.undoing > 0) return "it ended before what it undoes"
-  if (p.kind === "create" && ended === "reason" && one.undoneAt < one.abortedAt - 5) return "an abort that came too late"
+  if (one.cancelled > 1 || one.tickets > 1 || one.aborts > 1) return "given up more than once"
+  // an upload is given up without the caller once that has aborted or its time is over
+  const waits = p.kind !== "upload" || (one.undoneAt < (one.abortedAt ?? Infinity) - 5 && took < p.timeoutMs - 5)
+  if (one.undoing > 0 && waits) return "it ended before what it undoes"
+  if ((p.kind === "create" || p.kind === "upload") && ended === "reason" && one.undoneAt < one.abortedAt - 5) return "an abort that came too late"
   // what onReplayed and onQueued give is the caller's own, and nobody handles it
   const acted = one.events.length > p.at
   const own = p.kind !== "create" ? 0 : p.gives === "rejection" ? one.events.length - (p.act === "throw" && acted ? 1 : 0) : p.act === "reject" && acted ? 1 : 0
@@ -210,7 +213,8 @@ const rows = {
   /** so does the deadline, and the error names what the call was at */
   inTime(p, one) {
     const names = { request: "getHealth", create: "createSandbox", exec: "execCommand", open: "pullFiles", upload: one.whole ? "pushFiles" : "uploadTar" }
-    return p.timeoutMs < 10_000 && one.ended.startsWith(`{"code":"timeout","status":0,"retryable":true,"operation":"${names[p.kind]}"`) && !one.cancelled
+    const inParts = p.kind === "upload" && one.upload !== "none" && /"operation":"(createUpload|uploadPart|completeUpload)"/.test(one.ended)
+    return p.timeoutMs < 10_000 && one.ended.startsWith('{"code":"timeout","status":0,"retryable":true,') && (inParts || one.ended.includes(`"operation":"${names[p.kind]}"`)) && !one.cancelled
   },
   /** the addon knows the command's id a moment earlier, so it has something to cancel and an error names it */
   known: (p, one, pure) => p.kind === "exec" && timed(p) && pure.some((other) => key(p, other) === key(p, one, "known")),
@@ -226,7 +230,9 @@ const rows = {
     // without the id it runs the command again, where the addon attaches to it
     const how = ({ ended }) => ended.replace(offsets, "").replace('"attachExec"', '"execCommand"')
     const named = ({ ended }) => ended.includes(id)
-    const sound = own || one.ended.startsWith("ok") || pure.some((other) => how(other) === how(one) || how(other) === how(one).replace(id, ""))
+    // the server refuses the addon that attaches, which ends the command for it
+    const refused = named(one) && one.ended.includes(`"status":${p.troubles[one.asked - 1]?.status},`)
+    const sound = own || refused || one.ended.startsWith("ok") || pure.some((other) => how(other) === how(one) || how(other) === how(one).replace(id, ""))
     return sound && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked || (named(one) && !named(other)) || (one.ended.startsWith("ok") && !other.ended.startsWith("ok")))
   },
   /** time was over between a failure and the next try, so the failure comes out */
@@ -256,7 +262,8 @@ async function compare(seed) {
     const longest = seen.pure.map((one) => one.events).sort((a, b) => b.length - a.length)[0]
     const most = Math.max(...seen.pure.map((one) => one.left))
     const open = seen.pure.some((one) => one.line === "open")
-    return seen.native.filter((one) => !known.has(key(p, one)) || !starts(one.events, longest) || wrong(p, one, real) || one.left > most || (one.line === "open" && !open))
+    const lying = seen.pure.some((one) => one.upload === "open")
+    return seen.native.filter((one) => !known.has(key(p, one)) || (one.upload === "open" && !lying) || !starts(one.events, longest) || wrong(p, one, real) || one.left > most || (one.line === "open" && !open))
   }
   if (different().length === 0) return
   for (let n = runs; n < runs + again; n++) await turn(n)

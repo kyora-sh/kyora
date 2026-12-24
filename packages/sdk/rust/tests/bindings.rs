@@ -1743,6 +1743,43 @@ async fn a_cancelled_upload_ends_at_once_and_its_abort_goes_on() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_cancel_while_a_failed_upload_is_aborted_leaves_its_error_as_it_is() {
+    let limit = Duration::from_secs(3);
+    let limits = Limits {
+        single_upload: PART,
+        cleanup: limit,
+        ..Default::default()
+    };
+    let start = json!({"uploadId":"u","partSize":PART,"maxPartBytes":PART,"maxParts":9});
+    for to in [Destination::Files("s"), Destination::Object("b", "k")] {
+        // the abort gets no answer
+        let answers = vec![json_answer(200, start.clone()), json_answer(403, json!({}))];
+        let (kyora, sent) = scripted(answers, limits);
+        let cancel = CancellationToken::new();
+        let options = UploadOptions {
+            call: CallOptions {
+                cancel: cancel.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let data = Upload::from(vec![0; PART + 1]);
+        let begun = Instant::now();
+        let stop = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            cancel.cancel();
+        };
+        let upload = kyora.bindings().upload(to, data, options);
+        let (result, ()) = ends(async { tokio::join!(upload, stop) }).await;
+        assert_eq!(result.unwrap_err().status, 403);
+        assert!(took(begun, limit));
+        let sent = targets(&sent);
+        assert_eq!(sent.len(), 3);
+        assert!(sent[2].starts_with("DELETE "));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_answer_that_ends_with_the_cancel_finishes_its_upload_or_aborts_it() {
     let limits = Limits {
         single_upload: PART,

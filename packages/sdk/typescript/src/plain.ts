@@ -61,14 +61,14 @@ function isOwn(value: any, own: RegExp): boolean {
 
 const SETTINGS = deno || here.Bun
   ? ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NODE_EXTRA_CA_CERTS", "DENO_CERT", "DENO_TLS_CA_STORE", "DENO_PERMISSION_BROKER_PATH", "DENO_AUDIT_PERMISSIONS", "OTEL_DENO", "OTEL_DENO_TRACING"]
-  : ["NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "NODE_DEBUG"]
+  : ["NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "NODE_DEBUG", "SSL_CERT_FILE", "SSL_CERT_DIR"]
 /** also flags of a later version, by what they are likely to be called */
 const FLAG = /^--?[^=]*(proxy|cert|ca(=|$)|tls|ssl|fips|dns|network|http|fetch|permission|config-file)/i
 /** about Node's own HTTP client and server, or without effect; AWS Lambda sets the first one */
 const HARMLESS = /^--(max[-_]http[-_]header[-_]size|insecure[-_]http[-_]parser|experimental[-_]fetch)(=|$)/
 
 let started: boolean | undefined
-/** whether the runtime was started without settings for its network */
+/** whether the runtime was started without settings for its network. Some builds of Node trust what is in SSL_CERT_FILE, and their list of authorities is the bundled one all the same */
 function unset(): boolean {
   if (started !== undefined) return started
   if (deno && SETTINGS.some((name) => deno.permissions.querySync({ name: "env", variable: name }).state !== "granted")) return (started = false)

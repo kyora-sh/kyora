@@ -54,6 +54,11 @@ export function plan(seed) {
   if (kind === "create" && own < 0.3) return { ...made, gives: pick("never", "rejection") }
   // no time to wait in line, and the abort comes while the ticket is given up
   if (kind === "create" && own < 0.45) return { ...made, act: "abort", ms: below(100), queue: pick(1, 3), timeoutMs: 20 + below(120), undo: 80 }
+  // an upload in parts that fails, and the abort comes while it is given up
+  if (kind === "upload" && own < 0.4) {
+    const fails = Object.assign(many(1 + below(4), () => ({})), { [1 + below(3)]: { status: pick(403, 409) } })
+    return { ...made, act: pick("abort", "abort", "none"), ms: below(150), troubles: pick(troubles, fails, fails), source: { ...source, chunks: 2 + below(4), size: 70_000, end: pick("close", "error") }, timeoutMs: 10_000, early: false, undo: pick(40, 80) }
+  }
   if ((kind === "exec" || kind === "create") && own > 0.95) return { ...made, act: "body", ms: undefined }
   return made
 }
