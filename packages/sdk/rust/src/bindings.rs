@@ -79,8 +79,10 @@ pub type Fetch =
 pub struct Setup {
     /// proxies and certificates
     pub http: reqwest::ClientBuilder,
-    /// Sends the HEAD requests instead of `http`. A client that decodes answers takes the length and
-    /// the encoding out of their headers, and a HEAD is asked for just these.
+    /// Sends the HEAD requests and those for an object instead of `http`, and decodes nothing. A client
+    /// that decodes answers takes the length and the encoding out of their headers, and a HEAD is asked
+    /// for just these. An object comes as it was stored, because a decoder can stop after the first part
+    /// of one that was put together.
     pub heads: Option<reqwest::ClientBuilder>,
     /// sends the requests instead of `http`
     pub fetch: Option<Fetch>,
