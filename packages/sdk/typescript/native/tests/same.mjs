@@ -38,7 +38,7 @@ const tar = (name = "a.txt", size = 5) => {
  * name: [what the server answers in turn (the last one again and again), the call, what is known to differ]
  * "words": why a connection broke, in the runtime's words; "again": Deno's and Bun's `fetch` ask once more by themselves;
  * "pure": such a call always goes through `fetch`; "key": a random one; "cause", "archive", "type": other words;
- * "edge": whether the last attempt still fits into the window is a matter of a millisecond;
+ * "edge": a millisecond decides whether another attempt fits into the window;
  * "token": the addon never shows it; "reason": Node 20 and 22 write a new stack into the caller's own reason
  */
 export const cases = {

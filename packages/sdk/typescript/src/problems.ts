@@ -114,6 +114,8 @@ function broken(why: Break, body: Uint8Array | undefined, baseUrl: string): stri
       return why.detail ?? ""
     default: {
       const operation = why.operation ?? "execCommand"
+      // the window was over before there was an answer: the only one without a reason
+      if (!why.reason && why.message?.endsWith("request or response interrupted")) return `${operation}: the deadline passed`
       const [message] = (why.reason?.kind === "refused" && body ? undefined : words(why.reason ?? { kind: "" }, operation, baseUrl)) ?? []
       return message ? `${operation}: ${message}` : (why.message ?? "")
     }

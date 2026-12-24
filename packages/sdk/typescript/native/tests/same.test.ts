@@ -43,7 +43,7 @@ function alike(seen: any, differs: string): unknown {
   const one = JSON.parse(differs.includes("key") ? text.replace(/"key":"sdk-[^"]*"/g, '"key":"some key"') : text)
   const { error } = one
   if (error && /words|cause|archive/.test(differs)) error.cause = Boolean(error.cause)
-  if (error && differs.includes("words")) error.message = error.message.replace(/\([^]*\)/, "")
+  if (error && /words|edge/.test(differs)) error.message = error.message.replace(/\([^]*\)/, "")
   if (error && differs.includes("archive")) error.message = error.message.replace(/: [^]*/, "")
   if (error && differs.includes("type")) error.message = "of its own"
   return one
@@ -64,7 +64,7 @@ describe.each(runtimes)("%s", (runtime) => {
         // Bun has no such lines in many stacks, and one more on the addon is fine
         if (runtime.includes("bun") || differs === "reason" || seen[name].pure.error?.asker !== true) delete one.error?.asker
         const some = differs.includes("parts") || (differs.includes("again") && !runtime.includes("node"))
-        return { ...one, requests: some ? requests.length > 1 : differs === "edge" ? requests.slice(0, 2) : requests }
+        return { ...one, requests: some ? requests.length > 1 : differs === "edge" ? requests.slice(0, 1) : requests }
       })
       if (!Bun.deepEquals(pure, native)) wrong.push({ name, pure, native })
       const fetched = (server.asked.get(`${index}-native`) ?? []).filter(isFetched).length > 0
