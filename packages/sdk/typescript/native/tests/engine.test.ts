@@ -86,13 +86,38 @@ test("a stream's time is the one from its call on, whatever the clock said when 
     const opened = engine.open({ operation: "getObject", ...limits }, {}, (problem) => problem)
     await Bun.sleep(after)
     addon.post([addon.starts[at], 12, 200, undefined, undefined])
-    const closed = (await opened).getReader().closed.then(() => "closed", (error) => error.code)
-    return await Promise.race([closed, Bun.sleep(150).then(() => "open")])
+    const reader = (await opened).getReader()
+    const ended = await Promise.race([reader.closed.then(() => "closed", (error) => error.code), Bun.sleep(150).then(() => "open")])
+    await reader.cancel().catch(() => {})
+    return ended
   }
   expect(await open({ timeoutMs: null }, 0)).toBe("open")
   expect(await open({ timeoutMs: 5000 }, 0)).toBe("open")
   expect(await open({ timeoutMs: 200 }, 150)).toBe("timeout")
   expect(await open({ timeoutMs: 50 }, 100)).toBe("timeout")
+})
+
+test("no timer is left of a stream that is over, or that never opened", async () => {
+  const { setTimeout, clearTimeout } = globalThis
+  const left = new Set<unknown>()
+  const set = (work: () => void, ms: number) => {
+    const timer = setTimeout(work, ms)
+    left.add(timer)
+    return timer
+  }
+  Object.assign(globalThis, { setTimeout: set, clearTimeout: (timer: Timer) => (left.delete(timer), clearTimeout(timer)) })
+  const { engine, addon } = await load().finally(() => Object.assign(globalThis, { setTimeout, clearTimeout }))
+  const opened = engine.open({ operation: "getObject", timeoutMs: 60_000 }, {}, (problem) => problem)
+  addon.post([addon.starts[0], 12, 200, undefined, undefined])
+  const stream = await opened
+  expect(left.size).toBe(1)
+  await stream.cancel()
+  expect(left.size).toBe(0)
+  const refused = engine.open({ operation: "getObject", timeoutMs: 60_000 }, {}, (problem) => problem)
+  expect(left.size).toBe(1)
+  addon.post([addon.starts[1], 1, '{"code":"not_found","status":404}', undefined, undefined])
+  expect(await refused.catch((error) => error.problem.status)).toBe(404)
+  expect(left.size).toBe(0)
 })
 
 test("a stream that nobody reads ends in time, whatever clock the caller has put in place since the call began", async () => {

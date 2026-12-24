@@ -509,7 +509,9 @@ describe("uploads that stall or fail early", () => {
     const started = Date.now()
     await expect(kyora.files.uploadTar("sb_1", new Uint8Array(65 * MiB), { timeoutMs: 200 })).rejects.toMatchObject({ code: "timeout" })
     expect(Date.now() - started).toBeLessThan(600)
-    await until(() => requests.at(-1)!.method === "DELETE")
-    expect(requests.at(-1)!.method).toBe("DELETE")
+    // a part that was on its way can still arrive behind it
+    const cleaned = () => requests.some(({ method }) => method === "DELETE")
+    await until(cleaned)
+    expect(cleaned()).toBe(true)
   })
 })

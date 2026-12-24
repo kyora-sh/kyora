@@ -77,7 +77,7 @@ export interface Ended {
 }
 
 /** Only these collect: Node 22 now and then fails to start a worker when it was given --expose-gc. */
-const COLLECT = ["collected", "clients", "dropped"]
+const COLLECT = ["collected", "clients", "dropped", "awaited"]
 
 /** a runtime's own name: the folders it lies in can have the name of another one */
 export const called = (runtime: string): string => runtime.replace(/.*[\\/]/, "").replace(/\.exe$/, "")

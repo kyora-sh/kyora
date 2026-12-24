@@ -23,7 +23,7 @@ const program = async (runtime: string, name: string, ms: number, engine = "nati
 const fine = { alive: false, code: 0, signal: null, stdout: "done\n", stderr: "" }
 
 describe.each(runtimes)("%s", (runtime) => {
-  test.each(["terminate", "collected", "copies", "exit", "clients", "dropped", "closed", "moved"])("%s", async (name) => {
+  test.each(["terminate", "collected", "copies", "exit", "clients", "dropped", "awaited", "closed", "moved"])("%s", async (name) => {
     expect(await program(runtime, name, 60_000)).toEqual(fine)
   }, 70_000)
 

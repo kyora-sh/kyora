@@ -400,13 +400,17 @@ interface Limited {
   stop(): void
 }
 
-/** The time of a call that opens a stream, from its begin on: it ends the stream also while nobody asks for more. The timer keeps neither the stream nor the process */
+/**
+ * The time of a call that opens a stream, from its begin on: it ends the stream also while nobody asks
+ * for more. The timer holds the stream, because who waits for nothing but its end is held by nobody
+ * else, but not the process.
+ */
 function limited(clock: Bridge["clock"], operation: string, limit: number): Limited {
-  let stream: WeakRef<Broke> | undefined
+  let stream: Broke | undefined
   let over = false
   const end = () => {
     over = true
-    stream?.deref()?.by({ code: "timeout", class: "transient", status: 0, retryable: true, retryAfterMs: null, operation, message: `${operation}: the deadline passed` })
+    stream?.by({ code: "timeout", class: "transient", status: 0, retryable: true, retryAfterMs: null, operation, message: `${operation}: the deadline passed` })
   }
   // more than a timer can wait
   const timer = limit < 2 ** 31 ? clock.setTimeout(end, Math.max(0, limit)) : undefined
@@ -414,7 +418,7 @@ function limited(clock: Bridge["clock"], operation: string, limit: number): Limi
   else timer?.unref()
   return {
     ends(opened) {
-      stream = new WeakRef(opened)
+      stream = opened
       if (over) end()
     },
     stop: () => clock.clearTimeout(timer),

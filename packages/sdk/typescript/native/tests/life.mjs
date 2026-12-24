@@ -124,13 +124,26 @@ const cases = {
     const [answer, exit, size] = await Promise.all(calls)
     if (answer.status !== 200 || exit.exitCode !== 0 || size === 0) throw new Error("a call was lost")
   },
-  /** a stream that nobody holds any more lets go of its connection, long before its deadline */
+  /** a stream without a deadline that nobody holds any more lets go of its connection */
   async dropped(engine, made) {
     const ways = ["stall", "loud"].map((way) => `${way}-dropped${process.pid}`)
-    for (const way of ways) await (async () => void (await client(made, `/${way}`).open({ timeoutMs: 60_000 })))()
+    for (const way of ways) await (async () => void (await client(made, `/${way}`).open()))()
     await over(ways, collect)
   },
-  /** so does one that is cancelled or aborted, before anything is collected */
+  /** who waits for nothing but a stream's end hears of its deadline, whatever is collected until then */
+  async awaited(engine, made) {
+    const ends = async () => {
+      const reader = (await client(made, "/stall").open({ timeoutMs: 300 })).getReader()
+      const error = await reader.closed.catch((error) => error)
+      return `${error.code} ${await reader.read().catch((again) => again === error)}`
+    }
+    const all = Promise.all(Array.from({ length: 5 }, ends))
+    const timer = setInterval(collect, 20)
+    const seen = await Promise.race([all, wait(5000).then(() => ["never"])])
+    clearInterval(timer)
+    if (seen.some((one) => one !== "timeout true")) throw new Error(seen.join())
+  },
+  /** a stream that is cancelled or aborted lets go before anything is collected */
   async closed(engine, made) {
     const ways = ["cancel", "abort"].map((how) => `stall-${how}${process.pid}`)
     const abort = new AbortController()
