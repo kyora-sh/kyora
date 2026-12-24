@@ -62,7 +62,8 @@ describe.each(runtimes)("%s", (runtime) => {
     expect(await run(runtime, folder, ["life.mjs", engine, "undoing"], { BASE: server.url }, 20_000)).toEqual(fine)
     const tickets = ["line", "queue", "queue-left", "queue-lost-slow", "queue-slow"].map((way) => `DELETE /${way}/v1/queue/q1`)
     const commands = ["stall", "stall-attached", "stall-busy"].map((way) => `POST /${way}/v1/sandboxes/sb/execs/e1/cancel`)
-    expect(server.undone.slice(before).sort()).toEqual([...tickets, "DELETE /v1/sandboxes/sb", ...commands].sort())
+    const undone = server.undone.slice(before).map((one) => one.replace(/-\d+\//, "/"))
+    expect(undone.sort()).toEqual([...tickets, "DELETE /v1/sandboxes/sb", ...commands].sort())
   }, 30_000)
 
   test.each(["native", "pure"])("nothing is sent after an abort out of the body, with the %s engine", async (engine) => {
