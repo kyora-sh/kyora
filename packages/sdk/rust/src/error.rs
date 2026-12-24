@@ -98,6 +98,8 @@ pub enum Reason {
     Dots(String),
     /// an answer that is not JSON, or not what was asked for
     Unreadable,
+    /// an answer whose encoding is none that is decoded here, by the name the server gives it
+    Encoded(String),
     /// JSON, but no sandbox, snapshot or ticket: what came
     Unexpected(bytes::Bytes),
     /// a sandbox or snapshot that ended while a call waited for it, as it was last seen
