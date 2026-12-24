@@ -382,7 +382,10 @@ jobs:
         working-directory: packages/sdk/typescript
       - name: The package's tests on the addon
         if: matrix.os == 'linux'
-        run: KYORA_TEST_NATIVE="$GITHUB_WORKSPACE/target/debug/libkyora_node.so" bun test src
+        # Bun takes a file for an addon only when its name ends in .node
+        run: |
+          cp "$GITHUB_WORKSPACE/target/debug/libkyora_node.so" "$RUNNER_TEMP/kyora.node"
+          KYORA_TEST_NATIVE="$RUNNER_TEMP/kyora.node" bun test src
         working-directory: packages/sdk/typescript
 
   java-sdk:
