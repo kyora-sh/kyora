@@ -96,6 +96,9 @@ test("names what is linked in, with every text once", async () => {
   expect(library.length).toBeGreaterThan(0)
   expect(linux).not.toMatch(/the choice not taken|^(builds|tests|elsewhere|app|std|core) \d/m)
 
+  const glibc = await thirdPartyLicenses(dir, "app", ["x86_64-unknown-linux-gnu"])
+  expect(glibc.match(/^(musl|libunwind) /gm)).toEqual(["libunwind "])
+
   const both = await thirdPartyLicenses(dir, "app", ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"])
   expect(both).not.toMatch(/^(musl|libunwind|addr2line) /m)
   expect(both.match(/^(one|elsewhere) .* \(.*$/gm)).toEqual(["elsewhere 1.0.0 (MIT), https://crates.io/crates/elsewhere", "one 1.0.0 (MIT), https://crates.io/crates/one"])
