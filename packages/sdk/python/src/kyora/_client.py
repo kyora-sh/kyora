@@ -535,12 +535,17 @@ class PartSource:
 
     def __init__(self, archive: Archive) -> None:
         self._done = False
+        self._given = 0
         if isinstance(archive, AsyncIterable):
             self._chunks = archive.__aiter__()
         elif hasattr(archive, "read"):
             self._chunks = _file_chunks(archive)  # type: ignore[arg-type]
         else:
             self._chunks = _iter_chunks(archive)  # type: ignore[arg-type]
+
+    @property
+    def unsent(self) -> bool:
+        return self._given <= SINGLE_UPLOAD_BYTES
 
     async def chunk(self) -> bytes | None:
         joined: list[bytes] = []
@@ -553,6 +558,7 @@ class PartSource:
                 break
             joined.append(chunk)
             size += len(chunk)
+        self._given += size
         return b"".join(joined) if size else None
 
     async def close(self) -> None:

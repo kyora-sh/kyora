@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextvars
+import functools
 import itertools
 import json
 import os
@@ -186,6 +187,11 @@ if not _before_waiting(_wait) and threading.current_thread() is not threading.ma
 class Source(Protocol):
     """what the native side reads chunk by chunk"""
 
+    @property
+    def unsent(self) -> bool:
+        """whether the native side only holds what it has so far, so that no time passes between two chunks"""
+        ...
+
     async def chunk(self) -> bytes | None: ...
 
     async def close(self) -> None: ...
@@ -322,7 +328,7 @@ class Call:
         between two questions is their own, of a timeout around a yield for example: on_output ends its call,
         a source gets it with the next chunk that is asked of it. Or it is the loop's, which ends and waits for
         this task, but not for the source's close."""
-        cancelled: Callable[[], None] | None = None
+        cancelled: Callable[[], object] | None = None
         while True:
             try:
                 message = await self._questions.get()
@@ -335,7 +341,7 @@ class Call:
                 if self._alone():
                     self._shut()
                     raise
-                cancelled = cancels_again(error.args)
+                cancelled = cancelled or cancels_again(error.args, self.source.unsent)
                 continue
             if message is None:
                 return
@@ -364,8 +370,12 @@ class Call:
         self._worker = self._working = None
         while not self._questions.empty():
             message = self._questions.get_nowait()
-            if message is not None:
-                message[2].failed()
+            if message is None:
+                continue
+            if message[0] == "close":
+                # the loop ends, and the worker was cancelled before its first step
+                self._shut()
+            message[2].failed()
 
     def _forget(self, number: int) -> asyncio.Task[None] | None:
         self._callers.discard(number)
@@ -510,6 +520,8 @@ class Call:
         try:
             await self._closed(limit)
         except asyncio.CancelledError:
+            if self._worker is None:
+                self._shut()
             discard(message)
             raise
         if isinstance(self.raised, asyncio.CancelledError):
@@ -556,13 +568,14 @@ class Call:
             self.native = None
 
 
-def cancels_again(args: tuple[Any, ...]) -> Callable[[], None] | None:
+def cancels_again(args: tuple[Any, ...], unsent: bool) -> Callable[[], object] | None:
     """Cancels this task once more, for the code that waits in it then, unless what has cancelled it has taken
-    that back: a timeout that was left. Python 3.10 can't tell, so there it stays with the one cancel."""
-    if sys.version_info < (3, 11):
-        return None
+    that back: a timeout that was left. Python 3.10 can't tell. There a timeout around each chunk is as good as
+    never over between two of them while nothing is sent, and most likely is after that."""
     task = asyncio.current_task()
     assert task is not None
+    if sys.version_info < (3, 11):
+        return functools.partial(task.cancel, *args) if unsent else None
     cancels = task.cancelling()
 
     def again() -> None:

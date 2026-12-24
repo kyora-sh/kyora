@@ -206,7 +206,9 @@ class Wire:
 
 
 class Chunks:
-    """an async iterable as the body of one request"""
+    """an async iterable as the body of one request, sent as it is read"""
+
+    unsent = False
 
     def __init__(self, body: Any) -> None:
         self._chunks = body.__aiter__()
