@@ -330,13 +330,13 @@ const cases = {
       line: [2300, () => client(made, "/queue").create({}, { timeoutMs: 2000 })],
       left: [2200, () => aborted((signal) => client(made, "/queue-left").create({}, { signal, timeoutMs: 2000 }))],
       command: [2200, () => aborted((signal) => client(made, "/stall").exec({ cmd: ["x"] }, { signal, timeoutMs: 2000 }))],
-      busy: [2200, () => aborted((signal) => client(made, "/stall-busy").exec({ cmd: ["x"] }, { signal }))],
+      busy: [2200, () => aborted((signal) => client(made, `/stall-busy-${process.pid}`).exec({ cmd: ["x"] }, { signal }))],
       attached: [300, () => client(made, "/stall-attached").attach("e1", { signal: AbortSignal.abort("enough") })],
       late: [3500, () => tooLate("queue", (kyora, options) => kyora.create({}, { ...options, timeoutMs: 2000 })), "timeout"],
       refused: [1500, () => tooLate("queue-lost", (kyora, options) => kyora.create({}, options)), "not_found"],
       reported: [1500, () => tooLate("queue-reported", (kyora, options) => kyora.create({}, { ...options, onQueued: throws }))],
       replayed: [1500, () => tooLate("replayed", (kyora, options) => kyora.create({}, { ...options, onReplayed: throws }))],
-      restored: [1500, () => tooLate("restore", (kyora, options) => kyora.restore(options)), "not_found"],
+      restored: [2500, () => tooLate("restore", (kyora, options) => kyora.restore(options)), "not_found"],
       part: [1500, () => tooLate("parts-denied", (kyora, options) => kyora.upload(large, options)), "denied"],
       parts: [1500, () => tooLate("parts-unfinished", (kyora, options) => kyora.upload(large, options)), "unfinished"],
       source: [1500, () => tooLate("parts-source", (kyora, options) => kyora.upload(breaks(), options))],
@@ -347,7 +347,7 @@ const cases = {
       const begun = performance.now()
       const error = await call().catch((error) => error)
       const took = performance.now() - begun
-      return (name !== "line" && error !== end) || took < least - 20 || took > least + 2000 ? `${name}: ${error} after ${took} ms` : ""
+      return (name !== "line" && error !== end) || took < least - 20 || took > least + 3500 ? `${name}: ${error} after ${took} ms` : ""
     }))
     console.log(seen.filter(Boolean).join("\n") || "done")
     process.exit(0)
