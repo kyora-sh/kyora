@@ -1,6 +1,6 @@
 /** the calls the tests make, through the public classes */
 export function pure({ Kyora }, baseUrl, config = {}) {
-  const kyora = new Kyora({ baseUrl, token: "t", ...config })
+  const kyora = new Kyora({ baseUrl, token: "a-token-for-tests", ...config })
   return {
     request: (options) => kyora.transport.jsonWithStatus("getHealth", {}, options),
     create: (spec, options) => kyora.sandboxes.create(spec, options),
@@ -14,7 +14,7 @@ const json = (value) => (value === undefined || value === "" ? undefined : JSON.
 
 /** the same calls through the addon */
 export function native({ Engine, addon }, baseUrl, config = {}) {
-  const engine = new Engine(addon, { baseUrl, token: "t", userAgent: "tests", timeoutMs: 30_000, builtInRoots: true, shared: true, ...config })
+  const engine = new Engine(addon, { baseUrl, token: "a-token-for-tests", userAgent: "tests", timeoutMs: 30_000, builtInRoots: true, shared: true, ...config })
   const bounds = ({ timeoutMs, deadline, retry, headers }) => ({ timeoutMs, endsInMs: deadline === undefined ? undefined : deadline - Date.now(), retry, headers })
   return {
     async request(options = {}) {
