@@ -813,7 +813,7 @@ impl Client {
             .max_retry_after
     }
     /// Refuses an answer that is still encoded, for a caller that has another way to ask for it: the
-    /// bytes would pass for the data. What was decoded here has lost the header; objects never are.
+    /// bytes would pass for the data. What was decoded here has lost the header.
     #[cfg(feature = "bindings")]
     pub(crate) fn decoded(&self, op: &'static str, response: &Response) -> Result<()> {
         // a HEAD has no body either
@@ -841,9 +841,7 @@ impl Client {
         let http = &self.http;
         #[cfg(feature = "bindings")]
         let http = match &self.heads {
-            Some(heads) if request.method() == reqwest::Method::HEAD => heads,
-            // a decoder can stop after the first part of an object that was put together
-            Some(heads) if self.sent.is_some() && op == "getObject" => heads,
+            Some(heads) if request.method() == reqwest::Method::HEAD || op == "getObject" => heads,
             _ => http,
         };
         #[cfg(feature = "bindings")]
