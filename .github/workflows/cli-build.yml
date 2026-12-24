@@ -36,6 +36,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
       - run: rustup show && rustup target add ${{ matrix.target }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
@@ -49,6 +52,7 @@ jobs:
       - if: runner.os == 'Windows' || matrix.target == 'aarch64-apple-darwin'
         run: cargo test -p kyora-cli -p kyora-switch --locked --target ${{ matrix.target }}
       - run: cargo build -p kyora-cli --release --locked --target ${{ matrix.target }}
+      - run: bun .github/scripts/licenses.ts kyora-cli ${{ matrix.target }} target/${{ matrix.target }}/release/LICENSE-THIRD-PARTY
       - name: Archive
         shell: bash
         run: |
@@ -56,10 +60,10 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/dist"
           if [ "$RUNNER_OS" = Windows ]; then
             ./kyora.exe --version
-            7z a "$GITHUB_WORKSPACE/dist/kyora-${{ matrix.target }}.zip" kyora.exe
+            7z a "$GITHUB_WORKSPACE/dist/kyora-${{ matrix.target }}.zip" kyora.exe LICENSE-THIRD-PARTY
           else
             ./kyora --version
-            tar -czf "$GITHUB_WORKSPACE/dist/kyora-${{ matrix.target }}.tar.gz" kyora
+            tar -czf "$GITHUB_WORKSPACE/dist/kyora-${{ matrix.target }}.tar.gz" kyora LICENSE-THIRD-PARTY
           fi
       - if: runner.os == 'Linux'
         run: |

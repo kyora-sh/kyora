@@ -1,0 +1,101 @@
+import { $ } from "bun"
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { mkdtemp, realpath, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { allowed, thirdPartyLicenses } from "./licenses"
+
+test.each([
+  ["MIT", true],
+  ["MIT/Apache-2.0", true],
+  ["GPL-3.0-only OR MIT", true],
+  ["MIT OR GPL-3.0-only", true],
+  ["GPL-3.0-only AND MIT", false],
+  ["MIT AND GPL-3.0-only", false],
+  ["(MIT OR GPL-3.0-only) AND Unicode-3.0", true],
+  ["(MIT OR Apache-2.0) AND GPL-3.0-only", false],
+  ["MIT OR Apache-2.0 AND GPL-3.0-only", true],
+  ["(MIT OR Apache-2.0) AND (GPL-3.0-only OR ISC)", true],
+  ["Apache-2.0 WITH LLVM-exception", true],
+  ["MIT WITH LLVM-exception", false],
+  ["GPL-2.0-only WITH Classpath-exception-2.0", false],
+  ["mit", false],
+  ["MIT Apache-2.0", false],
+  ["(MIT", false],
+  ["MIT)", false],
+  ["MIT AND", false],
+  ["", false],
+])("%p: %p", (expression, expected) => {
+  expect(allowed(expression)).toBe(expected)
+})
+
+let root: string
+beforeAll(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), "kyora-licenses-")))
+})
+afterAll(() => rm(root, { recursive: true, force: true }))
+
+type Crate = { license?: string; files?: Record<string, string> }
+
+/** a package `app` that depends on `crates`, and on `others` as `more` of its manifest says, which cargo finds in a folder instead of on crates.io */
+async function app(name: string, crates: Record<string, Crate>, others: Record<string, Crate> = {}, more = "") {
+  const dir = join(root, name)
+  const write = (files: Record<string, string>) => Promise.all(Object.entries(files).map(([file, text]) => Bun.write(join(dir, file), text)))
+  await write({
+    ".cargo/config.toml": '[source.crates-io]\nreplace-with = "folder"\n[source.folder]\ndirectory = "vendor"\n',
+    "Cargo.toml": `[package]\nname = "app"\nedition = "2021"\n[dependencies]\n${Object.keys(crates).map((crate) => `${crate} = "1"\n`).join("")}${more}`,
+    "src/lib.rs": "",
+  })
+  for (const [crate, { license, files = { LICENSE: `the text of ${crate}` } }] of Object.entries({ ...crates, ...others })) {
+    await write(
+      Object.fromEntries(
+        Object.entries({
+          "Cargo.toml": `[package]\nname = "${crate}"\nversion = "1.0.0"\nedition = "2021"\n${license ? `license = "${license}"\n` : ""}`,
+          ".cargo-checksum.json": JSON.stringify({ files: {}, package: "0".repeat(64) }),
+          "src/lib.rs": "",
+          ...files,
+        }).map(([file, text]) => [`vendor/${crate}/${file}`, text]),
+      ),
+    )
+  }
+  await $`cargo generate-lockfile --offline`.cwd(dir).quiet()
+  return dir
+}
+
+test("names what is linked in, with every text once", async () => {
+  const dir = await app(
+    "good",
+    {
+      one: { license: "MIT", files: { "LICENSE-MIT": "\nshared text\n", "NOTICE.txt": "the notice of one" } },
+      two: { license: "ISC OR GPL-3.0-only", files: { "license-isc": "shared text\r\n", "c/LICENSE": "the text of the C code", "c/COPYING": "the choice not taken", "d/LICENSES/ISC.txt": "the text in a folder", "src/license.rs": "code" } },
+      three: { license: "Unlicense OR MIT", files: { COPYING: "the text of three" } },
+    },
+    {
+      builds: { license: "GPL-3.0-only" },
+      tests: { license: "GPL-3.0-only" },
+      elsewhere: { license: "MIT" },
+    },
+    '[build-dependencies]\nbuilds = "1"\n[dev-dependencies]\ntests = "1"\n[target.\'cfg(windows)\'.dependencies]\nelsewhere = "1"\n',
+  )
+  const linux = await thirdPartyLicenses(dir, "app", ["x86_64-unknown-linux-musl"])
+  expect(linux).toStartWith("Software of others in app for x86_64-unknown-linux-musl, and its licenses\n\naddr2line ")
+  expect(linux).toContain("\none 1.0.0 (MIT), https://crates.io/crates/one\n")
+  expect(linux).toContain("\none 1.0.0: LICENSE-MIT\ntwo 1.0.0: license-isc\n")
+  expect(linux.split("shared text")).toHaveLength(2)
+  for (const part of ["the notice of one", "the text of the C code", "the text in a folder", "the text of three", "\nhashbrown ", "\nRust's standard library (", "\nmusl (MIT)", "\nlibunwind (", "Copyright © 2005-2020 Rich Felker"]) expect(linux).toContain(part)
+  expect(linux).not.toMatch(/the choice not taken|^(builds|tests|elsewhere|app|std|core) \d/m)
+
+  const both = await thirdPartyLicenses(dir, "app", ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"])
+  expect(both).not.toMatch(/^(musl|libunwind|addr2line) /m)
+  expect(both.match(/^(one|elsewhere) .* \(.*$/gm)).toEqual(["elsewhere 1.0.0 (MIT), https://crates.io/crates/elsewhere", "one 1.0.0 (MIT), https://crates.io/crates/one"])
+})
+
+test.each<[string, Crate, string]>([
+  ["a license that is not allowed", { license: "MIT AND GPL-3.0-only" }, "bad 1.0.0: the license MIT AND GPL-3.0-only is not allowed"],
+  ["no license", {}, "bad 1.0.0: the license it doesn't name is not allowed"],
+  ["no license text", { license: "MIT", files: {} }, "bad 1.0.0: has no license text"],
+  ["an empty license text", { license: "MIT", files: { LICENSE: "\n" } }, "bad 1.0.0: has no license text"],
+])("refuses a crate with %s", async (name, bad, message) => {
+  const dir = await app(name.replaceAll(" ", "-"), { bad, fine: { license: "MIT" } })
+  expect(thirdPartyLicenses(dir, "app", ["x86_64-unknown-linux-musl"])).rejects.toThrow(new Error(message))
+})

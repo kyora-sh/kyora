@@ -1,5 +1,5 @@
-"""One command run through the installed package, against a server of its own: `python smoke.py 3.14t`, with the version
-it has to run on."""
+"""One command run through the installed package, against a server of its own, and a look at the licenses it brings:
+`python smoke.py 3.14t x86_64-apple-darwin`, with the version it has to run on and the target it was built for."""
 
 import json
 import platform
@@ -7,7 +7,7 @@ import sys
 import sysconfig
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 
 import kyora
 from kyora import _native
@@ -42,6 +42,10 @@ class Handler(BaseHTTPRequestHandler):
 running = f"{sys.version_info[0]}.{sys.version_info[1]}{'t' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''}"
 assert running == sys.argv[1], f"this is Python {running}"
 assert _native.__version__ == version("kyora")
+assert "LICENSE-THIRD-PARTY" in (distribution("kyora").metadata.get_all("License-File") or [])
+licenses = distribution("kyora").read_text("licenses/LICENSE-THIRD-PARTY") or ""
+assert licenses.startswith(f"Software of others in kyora-python for {sys.argv[2]}, and its licenses\n"), licenses[:200]
+assert all(f"\n{name} " in licenses for name in ("pyo3", "reqwest", "ring", "Rust's standard library"))
 server = HTTPServer(("127.0.0.1", 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 chunks: list[tuple[str, bytes]] = []
