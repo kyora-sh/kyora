@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from ._encoded import Decoded, broke_off, decoded_whole, is_encoded
 from ._engine import CLOSED, Engine, Failed, Hear, Source, Stream
 from ._errors import ArgumentError
 from ._http import (
@@ -168,20 +169,31 @@ class Wire:
         self, operation: str, parts: RequestParts | None = None, options: Mapping[str, Any] | None = None
     ) -> JsonResponse:
         """a call whose answer is JSON (or None, on a 204)"""
-        status, _, body = await self._request("request", operation, parts, options)
+        status, _, body = await self._whole(operation, parts, options)
         return read_json(operation, status, body)
 
     async def read(
         self, operation: str, parts: RequestParts, options: Mapping[str, Any]
     ) -> tuple[int, httpx.Headers, bytes]:
         """a call whose answer is read whole"""
-        status, headers, body = await self._request("request", operation, parts, options)
+        status, headers, body = await self._whole(operation, parts, options)
         return status, httpx.Headers(headers), body
 
-    async def open(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> Stream:
+    async def _whole(
+        self, operation: str, parts: RequestParts | None, options: Mapping[str, Any] | None
+    ) -> tuple[int, list[tuple[bytes, bytes]], bytes]:
+        status, headers, body = await self._request("request", operation, parts, options)
+        if body and is_encoded(headers):
+            try:
+                body = await decoded_whole(headers, body)
+            except Failed as failed:
+                raise error(failed, operation, self.base_url) from None
+        return status, headers, body
+
+    async def open(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> Stream | Decoded:
         """a call whose answer the caller reads, and closes"""
-        _, _, stream = await self._request("open", operation, parts, options)
-        return stream
+        _, headers, stream = await self._request("open", operation, parts, options)
+        return Decoded(stream, headers) if is_encoded(headers) else stream
 
     async def send(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> httpx.Response:
         """`open`, or a HEAD's answer, as the httpx.Response that `call` hands out"""
@@ -278,9 +290,7 @@ async def read_whole(operation: str, response: httpx.Response) -> None:
     except (httpx.HTTPError, httpx.StreamError, OSError) as caught:
         if isinstance(response.stream, Body) and response.stream.expired:
             raise timeout_error(operation) from None
-        reason = {"kind": "brokeOff", "detail": str(caught) or type(caught).__name__}
-        broke = {"code": "network_error", "class": "transient", "status": 0, "retryable": True, "reason": reason}
-        raise error(Failed(broke, None), operation, "") from None
+        raise error(broke_off(caught), operation, "") from None
     finally:
         await response.aclose()
 

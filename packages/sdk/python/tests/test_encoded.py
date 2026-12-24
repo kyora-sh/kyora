@@ -1,0 +1,191 @@
+"""Objects that are stored in an encoding of their own"""
+
+import asyncio
+import gc
+import gzip
+import zlib
+
+import httpx
+import pytest
+from fakes import sandbox
+
+from kyora import Kyora, KyoraError
+
+pytestmark = pytest.mark.anyio
+DATA = b"".join(b"line %d of the object\n" % number for number in range(20_000))
+FLIPPED = bytes(each ^ 1 for each in range(256))
+OBJECT = {"name": "b", "objectKey": "k"}
+
+
+class StandIn:
+    """what httpx finds for `br` when a module for it is installed"""
+
+    def decode(self, data):
+        return data.translate(FLIPPED)
+
+    def flush(self):
+        return b""
+
+
+@pytest.fixture(autouse=True)
+def installed(monkeypatch):
+    monkeypatch.setitem(httpx._decoders.SUPPORTED_DECODERS, "br", StandIn)
+    monkeypatch.delitem(httpx._decoders.SUPPORTED_DECODERS, "zstd", raising=False)
+
+
+def bare(data):
+    """deflate without zlib's frame"""
+    packer = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    return packer.compress(data) + packer.flush()
+
+
+def flipped(data):
+    return data.translate(FLIPPED)
+
+
+class Sent(httpx.AsyncByteStream):
+    """a body in small pieces; before the second half it waits for `go`"""
+
+    def __init__(self, body, go=None):
+        self.body = body
+        self.go = go
+        self.closed = False
+
+    async def __aiter__(self):
+        for start in range(0, len(self.body), 5000):
+            if self.go is not None and start >= len(self.body) // 2:
+                await self.go.wait()
+            yield self.body[start : start + 5000]
+
+    async def aclose(self):
+        self.closed = True
+
+
+def answer(encoding, body, go=None):
+    return httpx.Response(200, headers={"content-encoding": encoding}, stream=Sent(body, go))
+
+
+READABLE = {
+    "identity": ("identity", DATA),
+    "gzip": ("gzip", gzip.compress(DATA)),
+    "capitals": ("GZIP", gzip.compress(DATA)),
+    "deflate": ("deflate", zlib.compress(DATA)),
+    "bare deflate": ("Deflate", bare(DATA)),
+    "module": ("br", flipped(DATA)),
+    "several": ("gzip, br", flipped(gzip.compress(DATA))),
+    "several, the other way round": ("br,gzip", gzip.compress(flipped(DATA))),
+    "with an unknown one": ("aws-chunked, deflate", zlib.compress(DATA)),
+}
+AS_STORED = {
+    "no module": ("zstd", flipped(DATA)),
+    "unknown": ("x-gzip", gzip.compress(DATA)),
+}
+CUT = {name: READABLE[name] for name in ("gzip", "capitals", "deflate", "bare deflate", "several")}
+
+
+async def read(kyora, way):
+    if way == "object":
+        return await kyora.storage.objects.get("b", "k")
+    if way == "call":
+        return await (await kyora.call("getObject", path=OBJECT)).aread()
+    opened = kyora.storage.objects.get_stream("b", "k") if way == "stream" else kyora.files.download_tar("sb_1", ["a"])
+    async with await opened as stream:
+        return b"".join([chunk async for chunk in stream])
+
+
+def read_blocking(kyora, way):
+    if way == "object":
+        return kyora.storage.objects.get("b", "k")
+    if way == "call":
+        return kyora.call("getObject", path=OBJECT).read()
+    opened = kyora.storage.objects.get_stream("b", "k") if way == "stream" else kyora.files.download_tar("sb_1", ["a"])
+    with opened as stream:
+        return b"".join(stream)
+
+
+@pytest.mark.parametrize("way", ["object", "stream", "tar", "call"])
+@pytest.mark.parametrize("name", [*READABLE, *AS_STORED])
+async def test_an_encoded_object_is_read_as_httpx_reads_it(either, name, way):
+    encoding, stored = {**READABLE, **AS_STORED}[name]
+    kyora, requests = either(lambda r, i: answer(encoding, stored))
+    assert await read(kyora, way) == (DATA if name in READABLE else stored)
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("way", ["object", "stream", "tar", "call"])
+def test_the_blocking_client_reads_them_too(serve, way):
+    answers = {**READABLE, **AS_STORED}
+    waiting = list(answers.values())
+    with Kyora(token="kyora_test", base_url=serve(lambda r, i: answer(*waiting[i])).url) as kyora:
+        for name, (_, stored) in answers.items():
+            assert read_blocking(kyora, way) == (DATA if name in READABLE else stored), name
+
+
+@pytest.mark.parametrize("way", ["object", "stream", "tar"])
+@pytest.mark.parametrize("name", CUT)
+async def test_one_that_was_stored_cut_is_never_a_short_file(client, name, way):
+    encoding, stored = CUT[name]
+    kyora, _ = client(lambda r, i: answer(encoding, stored[: len(stored) // 2]))
+    with pytest.raises(KyoraError, match="the answer broke off") as caught:
+        await read(kyora, way)
+    assert (caught.value.code, caught.value.retryable) == ("network_error", True)
+
+
+@pytest.mark.parametrize("way", ["object", "stream"])
+@pytest.mark.parametrize("stored", [b"no such data", zlib.compress(DATA) + b"and more"])
+async def test_data_that_does_not_fit_its_encoding_is_an_error(client, stored, way):
+    kyora, _ = client(lambda r, i: answer("deflate", stored))
+    with pytest.raises(KyoraError, match="the answer broke off") as caught:
+        await read(kyora, way)
+    assert caught.value.code == "network_error"
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "br"])
+@pytest.mark.parametrize("way", ["object", "stream"])
+async def test_an_empty_one_is_empty(client, encoding, way):
+    kyora, _ = client(lambda r, i: answer(encoding, b""))
+    assert await read(kyora, way) == b""
+
+
+@pytest.mark.parametrize("name", ["identity", "gzip", "deflate", "bare deflate", "module", "several"])
+async def test_a_stream_decodes_each_piece_as_it_comes(either, name):
+    go = asyncio.Event()
+    encoding, stored = READABLE[name]
+    kyora, _ = either(lambda r, i: answer(encoding, stored, go))
+    async with await kyora.storage.objects.get_stream("b", "k") as stream:
+        begun = await asyncio.wait_for(anext(stream), 10)
+        assert begun and DATA.startswith(begun)
+        go.set()
+        assert begun + b"".join([chunk async for chunk in stream]) == DATA
+
+
+@pytest.mark.parametrize("name", ["identity", "deflate", "module", "several"])
+async def test_the_deadline_holds_while_an_encoded_stream_is_read(client, name):
+    encoding, stored = READABLE[name]
+    kyora, _ = client(lambda r, i: answer(encoding, stored, asyncio.Event()))
+    async with await kyora.storage.objects.get_stream("b", "k", timeout=0.2) as stream:
+        with pytest.raises(KyoraError) as caught:
+            [chunk async for chunk in stream]
+    assert caught.value.code == "timeout"
+
+
+@pytest.mark.parametrize("name", ["identity", "deflate", "module", "several"])
+async def test_a_forgotten_encoded_stream_is_let_go(client, name):
+    encoding, stored = READABLE[name]
+    sent = answer(encoding, stored, asyncio.Event())
+    kyora, _ = client(lambda r, i: sent)
+    stream = await kyora.storage.objects.get_stream("b", "k")
+    assert await anext(stream)
+    del stream
+    for _ in range(100):
+        gc.collect()
+        if sent.stream.closed:
+            break
+        await asyncio.sleep(0.02)
+    assert sent.stream.closed
+
+
+async def test_json_that_was_deflated_unasked_is_read(either):
+    body = zlib.compress(httpx.Response(200, json=sandbox("sb_1")).content)
+    kyora, _ = either(lambda r, i: answer("deflate", body))
+    assert (await kyora.sandboxes.get("sb_1")).id == "sb_1"
