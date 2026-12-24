@@ -924,17 +924,25 @@ fn a_host_with_a_fallback_hears_of_an_encoding_before_the_first_byte() {
             if encoding == "gzip" && args["operation"] != "getObject" {
                 continue;
             }
-            let (test, served) = direct_with(json!({"fallback": true}));
+            let (test, served) =
+                direct_with(json!({"fallback": true, "retry": {"baseDelayMs": 1}}));
             let _call = test.start(method, args, Given::Nothing);
-            // the body never comes
             let (_, mut socket) = served.recv().unwrap();
+            let attempt = if method == "open" { 2 } else { 1 };
+            if attempt == 2 {
+                let busy = b"HTTP/1.1 503 Busy\r\ncontent-length: 0\r\n\r\n";
+                socket.write_all(busy).unwrap();
+                let lines = BufReader::new(&socket).lines().map_while(Result::ok);
+                assert!(lines.take_while(|line| !line.is_empty()).count() > 0);
+            }
+            // the body never comes
             socket.write_all(answer_head(encoding).as_bytes()).unwrap();
             let Err(problem) = test.ended() else {
                 panic!("{method} {encoding}")
             };
             assert_eq!(problem.data["code"], "bad_response");
             assert_eq!(problem.data["status"], 200);
-            let reason = json!({"kind": "encoded", "name": encoding});
+            let reason = json!({"kind": "encoded", "name": encoding, "attempt": attempt});
             assert_eq!(problem.data["reason"], reason);
         }
     }
