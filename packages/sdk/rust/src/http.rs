@@ -3,8 +3,8 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
 };
-use bytes::Bytes;
-use futures::{Stream, TryStreamExt};
+use bytes::{Bytes, BytesMut};
+use futures::{Stream, StreamExt, TryStreamExt};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use reqwest::{
     Response, Url,
@@ -21,6 +21,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    task::{Poll, ready},
     time::Duration,
 };
 use tokio::time::{Instant, sleep, sleep_until};
@@ -641,18 +642,61 @@ pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> 
         .map_err(|e| Error::interrupted(op, &e, true))
 }
 
+/// a piece of this size goes on as it is
+const LARGE_PIECE: usize = 64 * 1024;
+const JOINED_PIECES: usize = 256 * 1024;
+
+/// Joins small pieces that are there at the same moment, as those of a decoder are. It never waits for
+/// another one, and what can't be joined comes next.
+fn joined<E>(
+    mut pieces: impl Stream<Item = std::result::Result<Bytes, E>> + Unpin,
+) -> impl Stream<Item = std::result::Result<Bytes, E>> {
+    let mut held = None;
+    futures::stream::poll_fn(move |cx| {
+        let first = match held.take() {
+            Some(held) => held,
+            None => ready!(pieces.poll_next_unpin(cx)),
+        };
+        let first = match first {
+            Some(Ok(first)) if first.len() < LARGE_PIECE => first,
+            other => return Poll::Ready(other),
+        };
+        let mut all = BytesMut::new();
+        while let Poll::Ready(next) = pieces.poll_next_unpin(cx) {
+            let size = first.len().max(all.len());
+            match next {
+                Some(Ok(next))
+                    if next.len() < LARGE_PIECE && size + next.len() <= JOINED_PIECES =>
+                {
+                    if all.is_empty() {
+                        all.extend_from_slice(&first);
+                    }
+                    all.extend_from_slice(&next);
+                }
+                other => {
+                    held = Some(other);
+                    break;
+                }
+            }
+        }
+        let piece = if all.is_empty() { first } else { all.freeze() };
+        Poll::Ready(Some(Ok(piece)))
+    })
+}
+
 // observe failures during a reader pause while keeping read-ahead bounded
 pub(crate) fn response_stream(
     id: &'static str,
-    mut response: Response,
+    response: Response,
     call: CallOptions,
 ) -> ByteStream {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let consumer = call.clone();
     let reader = tokio::spawn(async move {
+        let mut chunks = joined(response.bytes_stream());
         let pump = async {
-            while let Some(chunk) = response
-                .chunk()
+            while let Some(chunk) = chunks
+                .try_next()
                 .await
                 .map_err(|e| Error::interrupted(id, &e, true))?
             {
@@ -1220,6 +1264,45 @@ mod tests {
         assert_eq!(call.key(None, &conflict).unwrap_err().code, "caller_error");
         call.headers = conflict;
         assert_eq!(call.key(None, &input).unwrap_err().code, "caller_error");
+    }
+
+    #[test]
+    fn small_pieces_are_joined_when_they_are_there() {
+        use futures::{FutureExt, channel::mpsc::unbounded};
+        let piece = |size: usize, of: u8| Ok::<_, u8>(Bytes::from(vec![of; size]));
+        let (sender, pieces) = unbounded();
+        let send = |piece| sender.unbounded_send(piece).unwrap();
+        let mut pieces = joined(pieces);
+        let mut next = || pieces.next().now_or_never();
+        assert_eq!(next(), None);
+        // one alone goes out at once
+        send(piece(100, 1));
+        assert_eq!(next(), Some(Some(piece(100, 1))));
+        assert_eq!(next(), None);
+        // a large one is not copied, and an error comes once, after what was there before it
+        let large = Bytes::from(vec![3; LARGE_PIECE]);
+        let sent = [
+            piece(100, 1),
+            piece(50, 2),
+            Ok(large.clone()),
+            piece(7, 4),
+            Err(5),
+        ];
+        sent.into_iter().for_each(send);
+        let both = [vec![1; 100], vec![2; 50]].concat();
+        assert_eq!(next(), Some(Some(Ok(both.into()))));
+        let came = next().unwrap().unwrap().unwrap();
+        assert_eq!((came.as_ptr(), came.len()), (large.as_ptr(), large.len()));
+        assert_eq!(next(), Some(Some(piece(7, 4))));
+        assert_eq!(next(), Some(Some(Err(5))));
+        assert_eq!(next(), None);
+        for _ in 0..65 {
+            send(piece(4096, 6));
+        }
+        sender.close_channel();
+        assert_eq!(next(), Some(Some(piece(JOINED_PIECES, 6))));
+        assert_eq!(next(), Some(Some(piece(4096, 6))));
+        assert_eq!(next(), Some(None));
     }
 
     #[test]
