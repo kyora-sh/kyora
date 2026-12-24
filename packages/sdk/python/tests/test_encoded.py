@@ -76,17 +76,20 @@ READABLE = {
     "several": ("gzip, br", flipped(gzip.compress(DATA))),
     "several, the other way round": ("br,gzip", gzip.compress(flipped(DATA))),
     "with an unknown one": ("aws-chunked, deflate", zlib.compress(DATA)),
-    "two members": ("gzip", gzip.compress(DATA[:300_000]) + gzip.compress(DATA[300_000:])),
-    "many members": ("GZIP", b"".join(gzip.compress(DATA[at : at + 700]) for at in range(0, len(DATA), 700))),
-    "zeros around members": ("gzip", gzip.compress(DATA[:9]) + bytes(20_000) + gzip.compress(DATA[9:]) + bytes(512)),
-    "rubbish after gzip": ("gzip", gzip.compress(DATA) + b"\x1frubbish" * 1000),
     "rubbish after deflate": ("deflate", zlib.compress(DATA) + gzip.compress(DATA)),
 }
 AS_STORED = {
     "no module": ("zstd", flipped(DATA)),
     "unknown": ("x-gzip", gzip.compress(DATA)),
 }
-CUT = {name: READABLE[name] for name in ("gzip", "two members", "capitals", "deflate", "bare deflate", "several")}
+JOINED = {
+    "two members": ("gzip", gzip.compress(DATA[:300_000]) + gzip.compress(DATA[300_000:])),
+    "many members": ("GZIP", b"".join(gzip.compress(DATA[at : at + 700]) for at in range(0, len(DATA), 700))),
+    "zeros around members": ("gzip", gzip.compress(DATA[:9]) + bytes(20_000) + gzip.compress(DATA[9:]) + bytes(512)),
+    "rubbish after gzip": ("gzip", gzip.compress(DATA) + b"\x1frubbish" * 1000),
+}
+CUT = {name: READABLE[name] for name in ("gzip", "capitals", "deflate", "bare deflate", "several")}
+CUT["two members"] = JOINED["two members"]
 
 
 async def read(kyora, way):
@@ -116,6 +119,14 @@ async def test_an_encoded_object_is_read_as_httpx_reads_it(either, name, way):
     kyora, requests = either(lambda r, i: answer(encoding, stored))
     assert await read(kyora, way) == (DATA if name in READABLE else stored)
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("way", ["object", "stream"])
+@pytest.mark.parametrize("name", JOINED)
+async def test_all_that_was_joined_to_one_object_is_read(client, name, way):
+    encoding, stored = JOINED[name]
+    kyora, _ = client(lambda r, i: answer(encoding, stored))
+    assert await read(kyora, way) == DATA
 
 
 @pytest.mark.parametrize("way", ["object", "stream", "tar", "call"])
