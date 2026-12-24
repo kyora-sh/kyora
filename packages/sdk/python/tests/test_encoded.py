@@ -235,7 +235,8 @@ class InOneChunk:
 )
 async def test_a_download_has_one_reader_at_a_time(way, first):
     data, source = random.Random(0).randbytes(4 * PIECE), asyncio.Queue()
-    given = SimpleNamespace(read=source.get, close=lambda: source.put_nowait(None))
+    closed = []
+    given = SimpleNamespace(read=source.get, close=lambda: closed.append(True))
     decoded = Decoded(given, [(b"content-encoding", b"identity")], "getObject")
     stream = ByteStream(given if way == "as it is" else decoded, SimpleNamespace(base_url=""), "getObject")
     source.put_nowait(data[: 2 * PIECE])
@@ -247,6 +248,7 @@ async def test_a_download_has_one_reader_at_a_time(way, first):
     if first == "cancelled":
         reading.cancel()
         await asyncio.wait([reading])
+        assert closed
         with pytest.raises(KyoraError, match="the answer broke off"):
             await anext(stream)
         return
