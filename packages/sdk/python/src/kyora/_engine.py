@@ -238,14 +238,12 @@ class Call:
         self._own: tuple[Any, ...] | None = None
         """the question that the caller's own task answers"""
         self._settling: list[asyncio.Future[None]] = []
-        self._closes = asyncio.Event()
-        """set once the source is to be closed"""
+        self._closing: asyncio.Task[None] | None = None
+        """closes the source of a cancelled call or of a loop that ends, which don't wait for the native side to ask"""
         self._questions: asyncio.Queue[tuple[Any, ...] | None] = asyncio.Queue()
         self._worker: asyncio.Task[None] | None = None
         self._working: int | None = None
         """the question that the worker answers"""
-        self._stopped = False
-        """whether the worker was cancelled with its question, and not by the caller's code or the loop"""
         self._spent = False
         """whether the source has failed or was closed: a generator then says that it is at its end, which would
         complete an upload with half of its data. So it isn't asked any more"""
@@ -284,7 +282,6 @@ class Call:
         elif kind == "pull" and message[3] != 0:
             self._ask(message, self.engine.pull(self, message[2], message[3]))
         elif kind == "close":
-            self._closes.set()
             self._queue(message)
         elif kind in ("report", "output", "pull") and (self.bounded or self.over):
             if not self.over:
@@ -323,22 +320,21 @@ class Call:
         """Answers what is asked of a source until its close, or of on_output until the call is over. A cancel
         between two questions is their own, of a timeout around a yield for example: on_output ends its call,
         a source gets it with the next chunk that is asked of it. Or it is the loop's, which ends and waits for
-        this task: then it cuts the source's close short."""
-        cancelled: tuple[Any, ...] | None = None
-        ends = False
+        this task, but not for the source's close."""
+        cancelled: Callable[[], None] | None = None
         while True:
             try:
                 message = await self._questions.get()
             except asyncio.CancelledError as error:
-                stopped, self._stopped = self._stopped, False
                 if self.source is None:
-                    if not stopped and not self.over:
+                    if not self.over:
                         self.raised = error
                         self.cancel()
                     raise
-                if not stopped:
-                    cancelled = error.args
-                    ends = self.over or self._waiter is not None and self._waiter.cancelled()
+                if self.over or self._waiter is not None and self._waiter.cancelled():
+                    self._shut()
+                    raise
+                cancelled = cancels_again(error.args)
                 continue
             if message is None:
                 return
@@ -347,8 +343,8 @@ class Call:
             if number not in self._asked:
                 reply.failed()
             else:
-                if cancelled is not None and (ends or kind != "close"):
-                    cancel_again(cancelled)
+                if cancelled is not None and kind != "close":
+                    self.loop.call_soon(cancelled)
                     cancelled = None
                 await (self._close(reply, 0) if kind == "close" else self._answer(message))
             self._working = None
@@ -377,7 +373,6 @@ class Call:
 
             def stop() -> None:
                 if stopped is not self._worker or self._working == number:
-                    self._stopped = stopped is self._worker
                     stopped.cancel()
 
             stop()
@@ -396,11 +391,32 @@ class Call:
             self._questions.put_nowait(None)
 
     async def _close(self, reply: _native.Reply, source: int) -> None:
-        self._spent = self._spent or source == 0
         try:
-            await (self.source.close() if source == 0 and self.source else self.engine.close_answer(source))
+            if source != 0:
+                await self.engine.close_answer(source)
+            elif self._closing is not None:
+                await asyncio.wait({self._closing})
+            else:
+                await self._close_source()
         finally:
             reply.done()
+
+    async def _close_source(self) -> None:
+        assert self.source is not None
+        self._spent = True
+        task = asyncio.current_task()
+        assert task is not None
+        late = self.loop.call_later(CLEANUP_TIMEOUT, task.cancel)
+        try:
+            await self.source.close()
+        finally:
+            late.cancel()
+
+    def _shut(self) -> None:
+        """closes a source that isn't at work, in the background"""
+        if self.source is not None and self._closing is None:
+            self._spent = True
+            self._closing = self.engine.background(self._close_source())
 
     async def _answer(self, message: tuple[Any, ...]) -> None:
         """runs the caller's code for one question; what it raises is kept for the caller"""
@@ -419,12 +435,14 @@ class Call:
             assert self.hear is not None
             if kind == "report":
                 await self.hear(*rest)
+                if self.bounded:
+                    # where the task gets a cancel of its own, before the call goes on
+                    await asyncio.sleep(0)
             else:
                 while (chunk := rest[0].next()) is not None:
                     await self.hear(*chunk)
             reply.done()
         except BaseException as error:
-            self._stopped = False
             # one that was withdrawn has nothing to say any more
             if message[1] in self._asked or not self.bounded:
                 self.raised = error
@@ -467,6 +485,8 @@ class Call:
         except asyncio.CancelledError:
             self._end()
             self.cancel()
+            if self._worker is None:
+                self._shut()
             self.ending = self.engine.ends(self._leave())
             await asyncio.shield(self.ending)
             raise
@@ -507,11 +527,7 @@ class Call:
                 return message
 
     async def _leave(self) -> None:
-        """also until the close of a source has begun, which the end of the loop would leave out otherwise. With
-        a deadline the loop waits for the source's own task"""
         discard(await self._receive_end())
-        if self.source is not None and not self.bounded:
-            await asyncio.wait({asyncio.ensure_future(self._closes.wait())}, timeout=CLEANUP_TIMEOUT)
 
     async def settled(self) -> None:
         """waits until nothing runs in the background for this call; ask once it has ended"""
@@ -531,13 +547,21 @@ class Call:
             self.native = None
 
 
-def cancel_again(args: tuple[Any, ...]) -> None:
-    """cancels this task as it was already, for the code that runs in it next"""
+def cancels_again(args: tuple[Any, ...]) -> Callable[[], None] | None:
+    """Cancels this task once more, for the code that waits in it then, unless what has cancelled it has taken
+    that back: a timeout that was left. Python 3.10 can't tell, so there it stays with the one cancel."""
+    if sys.version_info < (3, 11):
+        return None
     task = asyncio.current_task()
     assert task is not None
-    if sys.version_info >= (3, 11):
-        task.uncancel()
-    task.cancel(*args)
+    cancels = task.cancelling()
+
+    def again() -> None:
+        if task.cancelling() >= cancels:
+            task.uncancel()
+            task.cancel(*args)
+
+    return again
 
 
 def discard(message: tuple[Any, ...]) -> None:
@@ -577,7 +601,7 @@ class Engine:
         self._session: _native.Session | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
         self._ending: set[asyncio.Task[Any]] = set()
-        self._answers: dict[int, tuple[httpx.Response, AsyncIterator[bytes]]] = {}
+        self._answers: dict[int, tuple[httpx.Response, AsyncIterator[bytes], _native.Reading | None]] = {}
         self._numbers = itertools.count(1)
         self.closed = False
 
@@ -650,22 +674,26 @@ class Engine:
                 call.native = None
 
     async def fetch(self, call: Call, reply: _native.Reply, request: tuple[Any, ...]) -> None:
-        """sends one request with the caller's own client"""
+        """Sends one request with the caller's own client. That one, or its transport, may keep the request, so
+        what the body is read from is closed here: with the answer, or at once if there is none."""
         assert self.client is not None
         method, url, headers, body = request
-        content = chunks(body) if isinstance(body, _native.Reading) else body
+        reading = body if isinstance(body, _native.Reading) else None
+        content = body if reading is None else chunks(reading)
         try:
             built = self.client.build_request(method, url, headers=httpx.Headers(headers), content=content)
             response = await self.client.send(built, stream=True, follow_redirects=False)
         except (httpx.HTTPError, OSError) as error:
             reply.lost(str(error) or type(error).__name__)
+            release(reading)
         except BaseException as error:
             if not isinstance(error, asyncio.CancelledError):
                 call.raised = error
             reply.failed()
+            release(reading)
         else:
             number = next(self._numbers)
-            self._answers[number] = (response, response.aiter_bytes())
+            self._answers[number] = (response, response.aiter_bytes(), reading)
             answered = response.headers.raw
             if "content-encoding" in response.headers and method != "HEAD":
                 # httpx decodes the body, so neither describes it any more
@@ -688,8 +716,11 @@ class Engine:
             reply.failed()
 
     async def close_answer(self, number: int) -> None:
-        response, _ = self._answers.pop(number)
-        await response.aclose()
+        response, _, reading = self._answers.pop(number)
+        try:
+            await response.aclose()
+        finally:
+            release(reading)
 
     async def close(self) -> None:
         """Waits for cleanups. What still runs ends, except over the caller's own client, which stays open."""
@@ -760,6 +791,11 @@ async def read(reading: _native.Reading, call: Call | None = None) -> bytes | No
             raise call.taken()
         raise Failed(json.loads(message[1]), message[2])
     return message[1]
+
+
+def release(reading: _native.Reading | None) -> None:
+    if reading is not None:
+        reading.close()
 
 
 async def chunks(reading: _native.Reading) -> AsyncIterator[bytes]:
