@@ -1139,8 +1139,8 @@ async fn output_ahead_of_a_broken_line_comes_once_and_in_order() {
     let frames = [
         started(),
         encoded("stdout", "YQ=="),
-        output("stdout", "b"),
         encoded("stderr", "Yw=="),
+        output("stdout", "b"),
         encoded("stdout", ""),
         encoded("stdout", "ZA=="),
         encoded("stdout", "*"),
@@ -1168,8 +1168,8 @@ async fn output_ahead_of_a_broken_line_comes_once_and_in_order() {
     let result = result.ok().unwrap();
     let expected = [
         (Stdio::Stdout, "a"),
-        (Stdio::Stdout, "b"),
         (Stdio::Stderr, "c"),
+        (Stdio::Stdout, "b"),
         (Stdio::Stdout, ""),
         (Stdio::Stdout, "d"),
         (Stdio::Stdout, "e"),
