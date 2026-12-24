@@ -15,7 +15,7 @@ const runtimes = (process.env.KYORA_TEST_RUNTIMES ?? "node,deno").split(",")
 const node20 = process.env.KYORA_TEST_NODE20
 
 const { version } = await Bun.file(join(import.meta.dir, "../../../package.json")).json()
-const works = { by: ["addon"], ok: true, exitCode: 7, stdout: "hello\n", chunks: ["stdout", "hello\n"], right: true }
+const works = { by: ["addon"], arch: suffix.split("-")[1], ok: true, exitCode: 7, stdout: "hello\n", chunks: ["stdout", "hello\n"], right: true }
 
 describe.skipIf(!packages)(`the package for ${suffix}`, () => {
   let folder: string

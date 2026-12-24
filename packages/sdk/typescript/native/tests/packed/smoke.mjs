@@ -22,6 +22,6 @@ const chunks = []
 const { exitCode, stdout } = await kyora.exec.run("sb", { cmd: ["true"] }, { onOutput: (stream, chunk) => chunks.push(stream, new TextDecoder().decode(chunk)) })
 const got = await kyora.storage.objects.get("b", "k")
 const right = got.length === object.length && got.every((byte, at) => byte === object[at])
-console.log(JSON.stringify({ by: [...by], ok, exitCode, stdout: new TextDecoder().decode(stdout), chunks, right }))
+console.log(JSON.stringify({ by: [...by], arch: process.arch, ok, exitCode, stdout: new TextDecoder().decode(stdout), chunks, right }))
 server.closeAllConnections()
 server.close()

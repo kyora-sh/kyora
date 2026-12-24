@@ -15,7 +15,7 @@ const bundlers = process.env.KYORA_TEST_BUNDLERS
 
 const { version } = await Bun.file(join(import.meta.dir, "../../../package.json")).json()
 const mine = NAME.slice(NAME.indexOf("/") + 1)
-const said = (by: "addon" | "fetch") => ({ code: 0, stderr: "", stdout: `${JSON.stringify({ by: [by], ok: true, exitCode: 7, stdout: "hello\n", chunks: ["stdout", "hello\n"], right: true })}\n` })
+const said = (by: "addon" | "fetch") => ({ code: 0, stderr: "", stdout: `${JSON.stringify({ by: [by], arch: process.arch, ok: true, exitCode: 7, stdout: "hello\n", chunks: ["stdout", "hello\n"], right: true })}\n` })
 
 async function run(cwd: string, command: string[], env: Record<string, string> = {}) {
   const child = Bun.spawn([Bun.which(command[0]!) ?? command[0]!, ...command.slice(1)], { cwd, env: { ...surroundings(), NO_COLOR: "1", ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
