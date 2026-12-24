@@ -101,6 +101,17 @@ test("names what is linked in, with every text once", async () => {
   expect(both.match(/^(one|elsewhere) .* \(.*$/gm)).toEqual(["elsewhere 1.0.0 (MIT), https://crates.io/crates/elsewhere", "one 1.0.0 (MIT), https://crates.io/crates/one"])
 })
 
+test("looks at a crate from a folder, also when crates.io has one of the same name and version", async () => {
+  const manifest = '[package]\nname = "same"\nversion = "1.0.0"\nedition = "2021"\n'
+  await Promise.all([Bun.write(join(root, "same/src/lib.rs"), ""), Bun.write(join(root, "same/LICENSE"), "the text of the folder"), Bun.write(join(root, "same/Cargo.toml"), `${manifest}license = "ISC"\n`)])
+  const dir = await app("folder", { same: { license: "MIT" } }, {}, 'other = { package = "same", path = "../same" }\n')
+  const text = await thirdPartyLicenses(dir, "app", ["x86_64-unknown-linux-musl"])
+  for (const part of ["\nsame 1.0.0 (MIT), ", "\nsame 1.0.0 (ISC), ", "the text of same", "the text of the folder"]) expect(text).toContain(part)
+
+  await Bun.write(join(root, "same/Cargo.toml"), `${manifest}license = "GPL-3.0-only"\n`)
+  await expect(thirdPartyLicenses(dir, "app", ["x86_64-unknown-linux-musl"])).rejects.toThrow(new Error("same 1.0.0: the license GPL-3.0-only is not allowed"))
+})
+
 test.each<[string, Crate, string]>([
   ["a license that is not allowed", { license: "MIT AND GPL-3.0-only" }, "bad 1.0.0: the license MIT AND GPL-3.0-only is not allowed"],
   ["no license", {}, "bad 1.0.0: the license it doesn't name is not allowed"],
@@ -109,5 +120,5 @@ test.each<[string, Crate, string]>([
   ["an empty license text", { license: "MIT", files: { LICENSE: "\n" } }, "bad 1.0.0: has no license text"],
 ])("refuses a crate with %s", async (name, bad, message) => {
   const dir = await app(name.replaceAll(" ", "-"), { bad, fine: { license: "MIT" } })
-  expect(thirdPartyLicenses(dir, "app", ["x86_64-unknown-linux-musl"])).rejects.toThrow(new Error(message))
+  await expect(thirdPartyLicenses(dir, "app", ["x86_64-unknown-linux-musl"])).rejects.toThrow(new Error(message))
 })

@@ -31,6 +31,7 @@ const DATA: Record<string, string> = {
 }
 
 type Text = { name: string; text: string }
+type Package = { id: string; name: string; version: string; source: string | null; license: string | null; repository: string | null; manifest_path: string }
 type Part = { name: string; license: string; about: string; texts: Text[] }
 
 /** whether an SPDX expression can be met with allowed licenses alone; one that can't be read is not */
@@ -67,7 +68,7 @@ export function allowed(expression: string): boolean {
 
 const CODE = /\.(rs|c|cc|h|hpp|s|py|js|ts|json|toml|ya?ml|sh)$/i
 
-/** the license and notice files of a crate, also those of the C code in its folders, and nothing when there are only notices; a COPYING beside a LICENSE is the choice not taken, as zstd's GPL */
+/** the license and notice files of a crate, also those of the C code in its folders, and nothing when there are only notices; a COPYING beside a LICENSE is left out, as in the crates we have it is the choice not taken, like zstd's GPL */
 export async function licenseFiles(dir: string): Promise<Text[]> {
   const entries = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile())
   const files = entries.map((entry) => relative(dir, join(entry.parentPath, entry.name)).replaceAll("\\", "/")).sort()
@@ -79,20 +80,22 @@ export async function licenseFiles(dir: string): Promise<Text[]> {
   return texts.length ? [...texts, ...(await read(named(/(^|\/)(copyright|notice)/i)))] : []
 }
 
-/** the crates that `crate` of the workspace at `root` links in, without those of the workspace itself */
-async function dependencies(root: string, crate: string, targets: string[], features: string[] = [], env = process.env): Promise<Part[]> {
+/** the crates that `crate` of the workspace at `root` links in, without those that are `own`: the workspace's members */
+async function dependencies(root: string, crate: string, targets: string[], features: string[] = [], env = process.env, own = (pkg: Package, members: string[]) => members.includes(pkg.id)): Promise<Part[]> {
   const found = new Map<string, Part>()
   for (const target of targets) {
-    const [tree, { packages }] = await Promise.all([
+    const [tree, { packages, workspace_members: members }] = await Promise.all([
       $`cargo tree --locked -p ${crate} ${features} --target ${target} -e normal --prefix none -f ${"{p}"}`.env(env).cwd(root).quiet().text(),
       $`cargo metadata --locked ${features} --format-version 1 --filter-platform ${target}`.env(env).cwd(root).quiet().json(),
     ])
-    for (const [id] of tree.matchAll(/^\S+ v\S+/gm)) {
-      const pkg = packages.find((each: { name: string; version: string }) => `${each.name} v${each.version}` === id)
-      if (!pkg) throw new Error(`cargo metadata has no ${id}`)
-      if (!pkg.source || found.has(id)) continue
-      const about = [pkg.repository ?? `https://crates.io/crates/${pkg.name}`, DATA[pkg.name]].filter(Boolean).join(", ")
-      found.set(id, { name: `${pkg.name} ${pkg.version}`, license: pkg.license ?? "", about, texts: await licenseFiles(dirname(pkg.manifest_path)) })
+    for (const [line] of tree.matchAll(/^\S+ v\S+/gm)) {
+      // more than one when they come from different sources
+      const same = (packages as Package[]).filter((pkg) => `${pkg.name} v${pkg.version}` === line)
+      if (!same.length) throw new Error(`cargo metadata has no ${line}`)
+      for (const pkg of same.filter((pkg) => !own(pkg, members) && !found.has(pkg.id))) {
+        const about = [pkg.repository ?? `https://crates.io/crates/${pkg.name}`, DATA[pkg.name]].filter(Boolean).join(", ")
+        found.set(pkg.id, { name: `${pkg.name} ${pkg.version}`, license: pkg.license ?? "", about, texts: await licenseFiles(dirname(pkg.manifest_path)) })
+      }
     }
   }
   return [...found.values()]
@@ -105,8 +108,8 @@ async function standardLibrary(root: string, targets: string[]): Promise<Part[]>
   const source = join(toolchain, "lib/rustlib/src/rust")
   const library = join(source, "library")
   if (!existsSync(join(library, "vendor"))) throw new Error("the toolchain lacks the standard library's source: rustup component add rust-src")
-  // stable cargo reads the library's manifests only with RUSTC_BOOTSTRAP
-  const crates = await dependencies(library, "std", targets, ["--features", "std/backtrace"], { ...process.env, RUSTC_BOOTSTRAP: "1" })
+  // stable cargo reads the library's manifests only with RUSTC_BOOTSTRAP; what has no source there is Rust's own, also outside the workspace
+  const crates = await dependencies(library, "std", targets, ["--features", "std/backtrace"], { ...process.env, RUSTC_BOOTSTRAP: "1" }, (pkg) => !pkg.source)
 
   const files = (await licenseFiles(source)).filter(({ name }) => !name.startsWith("library/vendor/"))
   const [libunwind, own] = [true, false].map((wanted) => files.filter(({ name }) => name.includes("/libunwind/") === wanted)) as [Text[], Text[]]
@@ -122,8 +125,8 @@ async function standardLibrary(root: string, targets: string[]): Promise<Part[]>
 
 /** the file's text for one crate of the workspace at `root`; a text that several parts share is there once */
 export async function thirdPartyLicenses(root: string, crate: string, targets: string[]): Promise<string> {
-  const all = [...(await dependencies(root, crate, targets)), ...(await standardLibrary(root, targets))]
-  const parts = [...new Map(all.map((part) => [part.name, part])).values()].sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1))
+  const key = ({ name }: Part) => name.toLowerCase()
+  const parts = [...(await dependencies(root, crate, targets)), ...(await standardLibrary(root, targets))].sort((a, b) => (key(a) < key(b) ? -1 : +(key(a) > key(b))))
   const problems = parts.flatMap(({ name, license, texts }) => [
     ...(allowed(license) ? [] : [`${name}: the license ${license || "it doesn't name"} is not allowed`]),
     ...(texts.length ? [] : [`${name}: has no license text`]),
@@ -138,7 +141,7 @@ export async function thirdPartyLicenses(root: string, crate: string, targets: s
   return [
     `Software of others in ${crate} for ${targets.join(" and ")}, and its licenses`,
     "",
-    ...parts.map(({ name, license, about }) => `${name} (${license}), ${about}`),
+    ...new Set(parts.map(({ name, license, about }) => `${name} (${license}), ${about}`)),
     ...[...shared].flatMap(([text, from]) => ["", line, ...new Set(from.map((each) => each.from)), line, "", text]),
     "",
   ].join("\n")
