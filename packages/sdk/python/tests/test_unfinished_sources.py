@@ -333,6 +333,27 @@ def test_a_source_is_closed_when_the_cancel_comes_after_the_answer(serve, monkey
     assert source.closes == ["begins", "ends"]
 
 
+async def test_a_source_is_closed_when_the_loop_ends_as_it_is_asked_for_a_chunk(client, monkeypatch):
+    """the task that is to ask it is cancelled before its first step, and the native side asks for the close too late"""
+    take = _engine.Call._take
+
+    def taken(self, asked):
+        if asked[0] != "close":
+            take(self, asked)
+        if asked[0] == "pull":
+            upload.cancel()
+            self._worker.cancel()
+
+    monkeypatch.setattr(_engine.Call, "_take", taken)
+    kyora, _ = client(lambda r, i: json(400, {"error": "invalid_request", "message": "no"}))
+    source = Own()
+    upload = asyncio.ensure_future(kyora.files.upload_tar("sb_1", source, timeout=20))
+    with pytest.raises(asyncio.CancelledError):
+        await upload
+    await kyora.aclose()
+    assert source.closes == ["begins", "ends"]
+
+
 async def test_a_source_is_closed_when_the_loop_ends_as_its_close_is_asked_for(client, monkeypatch):
     """then the task that is to close it is cancelled before its first step"""
     take = _engine.Call._take

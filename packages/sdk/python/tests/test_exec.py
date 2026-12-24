@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fakes import ID, error, hang, json, ndjson, released
 
-from kyora import ByteOffsets, ExecDetachedError, KyoraError, Retry
+from kyora import ByteOffsets, ExecDetachedError, KyoraError, Retry, _engine
 
 pytestmark = pytest.mark.anyio
 
@@ -350,6 +350,22 @@ async def test_on_output_that_cancels_its_task_ends_the_call(client, bound):
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(call, 10)
     assert seen == [b"x", b"x"] and requests[-1].url.path == f"/v1/sandboxes/sb_1/execs/{ID}/cancel"
+
+
+@pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
+async def test_on_output_that_cancels_its_task_on_the_last_chunk_ends_the_call(client, bound, monkeypatch):
+    answer = _engine.Call._answer
+
+    async def answered(self, message):
+        """the command's exit is there before the loop goes on"""
+        await answer(self, message)
+        time.sleep(0.2)
+
+    monkeypatch.setattr(_engine.Call, "_answer", answered)
+    kyora, _ = client(lambda r, i: ndjson([started(), {"type": "stdout", "data": "x"}, exit(0)]))
+    call = kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=lambda s, d: asyncio.current_task().cancel(), **bound)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.ensure_future(call)
 
 
 async def test_cancel_on_cancel_false_leaves_it_running(client):

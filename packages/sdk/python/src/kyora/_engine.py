@@ -368,6 +368,8 @@ class Call:
 
     def _worked(self, _: asyncio.Task[None]) -> None:
         self._worker = self._working = None
+        if self._alone():
+            self._shut()
         while not self._questions.empty():
             message = self._questions.get_nowait()
             if message is None:
@@ -454,12 +456,12 @@ class Call:
             assert self.hear is not None
             if kind == "report":
                 await self.hear(*rest)
-                if self.bounded:
-                    # where the task gets a cancel of its own, before the call goes on
-                    await asyncio.sleep(0)
             else:
                 while (chunk := rest[0].next()) is not None:
                     await self.hear(*chunk)
+            if self.bounded:
+                # where the task gets a cancel of its own, before the call goes on
+                await asyncio.sleep(0)
             reply.done()
         except BaseException as error:
             # one that was withdrawn has nothing to say any more
