@@ -227,7 +227,11 @@ impl Destination<'_> {
         let guard = guard.counted(client);
         let result = self.send_parts(client, &mut source, &session, &call).await;
         let left = after_cancel != AfterCancel::Wait && call.cancel.is_cancelled();
-        let until = if left { Some(Instant::now()) } else { call.deadline };
+        let until = if left {
+            Some(Instant::now())
+        } else {
+            call.deadline
+        };
         guard.finish(result.is_err(), until).await;
         result
     }

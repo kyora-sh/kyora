@@ -311,7 +311,7 @@ const cases = {
     const tooLate = async (name, call) => {
       const way = `/${name}-slow-${process.pid}`
       const abort = new AbortController()
-      const deletes = async () => (await (await fetch(`${base}/asked`)).json()).filter((one) => one.startsWith(`DELETE ${way}/`)).length
+      const deletes = async () => (await fetch(`${base}/deletes${way}`)).json()
       const before = await deletes()
       const watch = async () => ((await deletes()) > before ? abort.abort("too late") : wait(10).then(watch))
       watch()

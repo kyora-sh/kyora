@@ -77,14 +77,15 @@ function* watched(steps: Iterable<Step>, over: () => void): Generator<Step> {
 }
 
 /** the first part of the path says how the server behaves, in words with a dash between them */
-const handler = (asked: string[], undone: string[], over: string[]): Handler => ({
+const handler = (asked: string[], undone: string[], over: string[], deletes = new Map<string, number>()): Handler => ({
   answer({ method, url }: Asked): Reply {
     const { searchParams } = url
-    if (url.pathname === "/asked") return { status: 200, headers: json, body: JSON.stringify(asked) }
+    if (url.pathname.startsWith("/deletes/")) return { status: 200, headers: json, body: String(deletes.get(url.pathname.slice("/deletes/".length)) ?? 0) }
     asked.push(`${method} ${url.pathname}`)
     if (url.pathname === "/over") return { status: 200, headers: json, body: JSON.stringify(over) }
     const [, first = "", ...rest] = url.pathname.startsWith("/v1/") ? ["", "", ...url.pathname.split("/").slice(1)] : url.pathname.split("/")
     const path = rest.join("/")
+    if (method === "DELETE") deletes.set(first, (deletes.get(first) ?? 0) + 1)
     const is = (word: string) => first.split("-").includes(word)
     const stream = (steps: Iterable<Step>): Reply => ({ status: 200, steps: watched(steps, () => over.push(first)) })
     if (path === "v1/health") {

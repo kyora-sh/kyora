@@ -232,7 +232,9 @@ const rows = {
     // without the id it runs the command again, where the addon attaches to it
     const how = ({ ended }) => ended.replace(offsets, "").replace('"attachExec"', '"execCommand"')
     const named = ({ ended }) => ended.includes(id)
-    const sound = own || one.ended.startsWith("ok") || pure.some((other) => how(other) === how(one) || how(other) === how(one).replace(id, ""))
+    // the server refuses the addon that attaches, which ends the command for it
+    const refused = named(one) && one.ended.includes(`"status":${p.troubles[one.asked - 1]?.status},`)
+    const sound = own || refused || one.ended.startsWith("ok") || pure.some((other) => how(other) === how(one) || how(other) === how(one).replace(id, ""))
     return sound && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked || (named(one) && !named(other)) || (one.ended.startsWith("ok") && !other.ended.startsWith("ok")))
   },
   /** time was over between a failure and the next try, so the failure comes out */
