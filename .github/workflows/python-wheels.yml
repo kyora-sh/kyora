@@ -58,7 +58,7 @@ jobs:
           bun-version: 1.4.2
       - if: ${{ inputs.release }}
         run: bun ../../../.github/scripts/release.ts pypi-stamp
-      - run: rustup show && rustup target add ${{ matrix.target }}
+      - run: rustup show && rustup target add ${{ matrix.target }} && rustup component add rust-src
       - if: ${{ !inputs.release }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
