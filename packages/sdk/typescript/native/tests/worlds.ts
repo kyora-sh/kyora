@@ -10,7 +10,7 @@ interface World {
   deleted: number
   line: "none" | "open" | "left"
   cancels: number
-  /** the size of each upload that came whole */
+  /** the size of each upload that came whole, and a sum of its bytes */
   put: string[]
   /** the exit of the command went out */
   exited: boolean

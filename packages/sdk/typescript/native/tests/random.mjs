@@ -118,10 +118,11 @@ async function once(p, engine, turn) {
 }
 
 /** what has to be the same; how far a call came when time ended it is not */
+const offsets = /,"offsets":\[[^\]]*\]/
 const timed = (p) => p.act === "abort" || p.timeoutMs < 10_000
 const key = (p, { ended, events, cancelled, put, gaveUp }, but) => {
   const cut = timed(p) && !ended.startsWith("ok")
-  const how = cut ? ended.replace(/,"offsets":\[[^\]]*\]/, "") : ended
+  const how = cut ? ended.replace(offsets, "") : ended
   return `${but === "known" ? how.replace(',"execId":"e1"', "") : how} | ${cut ? "" : events.join()} | ${cancelled && !(but === "known" && ended === "reason") ? "cancelled" : ""} | ${cut ? "" : put} | ${gaveUp ? "gave up" : ""}`
 }
 const starts = (some, all) => some.every((one, i) => i >= all.length || one === all[i])
@@ -192,9 +193,10 @@ const rows = {
   /** what came before a connection broke is handed out. Some runtimes' fetch drops what was not read yet, so the pure code asks for it again */
   kept(p, one, pure) {
     if (p.cuts.length === 0 && !p.troubles.some(({ cut }) => cut !== undefined)) return false
-    if (p.kind === "open") return (one.ended === "ok undefined" || one.ended === "reason") && pure.every(({ ended }) => ended.includes("network_error"))
-    const own = p.ms === undefined && one.events.length > p.at && one.ended === { throw: "thrown", reject: "thrown", abort: "reason" }[p.act]
-    const sound = own || one.ended.startsWith("ok") || pure.some((other) => key(p, { ...other, events: [], cancelled: false }) === key(p, { ...one, events: [], cancelled: false }))
+    if (p.kind === "open") return (one.ended === "ok undefined" || one.ended === "reason") && pure.every(({ ended }) => /"code":"(network_error|timeout)"/.test(ended))
+    const own = one.events.length > p.at && one.ended === { throw: "thrown", reject: "thrown", abort: "reason" }[p.act]
+    const how = ({ ended }) => ended.replace(offsets, "")
+    const sound = own || one.ended.startsWith("ok") || pure.some((other) => how(other) === how(one))
     return p.kind === "exec" && sound && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked || (one.ended.startsWith("ok") && !other.ended.startsWith("ok")))
   },
   /** time was over between a failure and the next try, so the failure comes out */

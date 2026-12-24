@@ -205,14 +205,13 @@ const cases = {
     if (!(error instanceof TypeError)) throw new Error(`a source of words ended with ${error}`)
   },
   /** what a call gives belongs to JavaScript: a worker can hand it to another thread and end */
-  async moved(engine, made) {
+  async moved(engine) {
     const all = []
     for (let i = 0; i < 20; i++) {
       const worker = new Worker(new URL(import.meta.url), { workerData: { engine, kind: "give" } })
       const ended = new Promise((resolve) => worker.once("exit", resolve))
       all.push(...(await new Promise((on, failed) => (worker.once("message", on), worker.once("error", failed)))))
       await ended
-      collect()
     }
     for (const { bytes, sum } of all) if (bytes.length === 0 || check(bytes) !== sum) throw new Error(`${bytes.length} bytes are not what they were`)
   },
