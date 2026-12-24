@@ -1,0 +1,22 @@
+{
+  "name": "libraries",
+  "private": true,
+  "description": "what stands in front of fetch in other people's programs, for rule.test.ts",
+  "dependencies": {
+    "@opentelemetry/instrumentation": "0.203.0",
+    "@opentelemetry/instrumentation-net": "0.47.0",
+    "@opentelemetry/instrumentation-undici": "0.14.0",
+    "@opentelemetry/sdk-trace-node": "2.0.1",
+    "@sinonjs/fake-timers": "15.5.0",
+    "jest": "30.5.2",
+    "msw2": "npm:msw@2.15.0",
+    "msw3": "npm:msw@3.0.13",
+    "nock14": "npm:nock@14.0.17",
+    "nock15": "npm:nock@15.0.7",
+    "syswide-cas": "5.3.0",
+    "undici6": "npm:undici@6.29.2",
+    "undici7": "npm:undici@7.30.5",
+    "undici8": "npm:undici@8.14.1",
+    "vitest": "5.1.2"
+  }
+}

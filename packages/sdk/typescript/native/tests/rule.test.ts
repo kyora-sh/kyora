@@ -1,0 +1,166 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { copyFile, mkdtemp } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { certificates, door, proxy, serving } from "./fronts.js"
+import { cleared, prepare } from "./programs.js"
+import { handovers } from "./handover.mjs"
+import { rows } from "./rule.mjs"
+
+const runtimes = (process.env.KYORA_TEST_RUNTIMES ?? "node,bun").split(",")
+/** a folder with what libraries/package.json names; CI has it on Linux, and there no row may be left out */
+const libraries = process.env.KYORA_TEST_LIBRARIES
+const AT_ONCE = Number(process.env.KYORA_TEST_AT_ONCE ?? 8)
+
+interface How {
+  on?: RegExp
+  addon?: string[]
+  orders?: string[]
+  libraries?: boolean
+  flags?: string[]
+  only?: string[]
+  env?: Record<string, string>
+  bare?: boolean
+  secure?: boolean
+  tries?: number | "maybe"
+  host?: boolean
+  localhost?: boolean
+  forget?: boolean
+  delay?: number
+  program?: string
+}
+
+const table = Object.entries(rows as unknown as Record<string, [unknown, How]>)
+let folder: string
+let bare: string
+let tls: Awaited<ReturnType<typeof certificates>>
+let away: Awaited<ReturnType<typeof proxy>>
+let plain: Awaited<ReturnType<typeof serving>>
+let secure: Awaited<ReturnType<typeof serving>>
+
+beforeAll(async () => {
+  folder = await prepare()
+  bare = await mkdtemp(join(tmpdir(), "kyora-bare-"))
+  for (const name of ["pure.mjs", "native.mjs"]) await copyFile(join(folder, name), join(bare, name))
+  ;[tls, away] = await Promise.all([certificates(folder), proxy()])
+  ;[plain, secure] = await Promise.all([serving(answer), serving(answer, tls)])
+})
+afterAll(async () => {
+  for (const one of [away, plain, secure]) one?.close()
+  await Promise.all([cleared(folder), cleared(bare)])
+})
+
+/** what each program asked for, by the first part of its paths */
+const asked = new Map<string, string[]>()
+
+const answer: Parameters<typeof serving>[0] = async (request, response) => {
+  const [, way = "", ...rest] = request.url!.split("/")
+  const path = rest.join("/")
+  const json = (status: number, body: unknown, headers = {}) => response.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(body))
+  if (way === "v1") return path === "me" ? undefined : json(200, { from: request.headers["accept-encoding"] === "gzip,deflate" ? "addon" : "fetch" })
+  let size = 0
+  let sum = 0
+  for await (const chunk of request) for (const byte of ((size += chunk.length), chunk)) sum = (sum * 31 + byte) >>> 0
+  const all = asked.get(way) ?? []
+  asked.set(way, all)
+  all.push(`${request.method} ${path} ${size} ${request.headers["idempotency-key"] === "mine" ? "mine" : ""}${sum}`)
+  if (path.endsWith("/exec")) {
+    const line = (frame: object) => `${JSON.stringify(frame)}\n`
+    return response.end(line({ type: "started", id: "e1", resumable: true }) + line({ type: "stdout", b64: btoa("one") }) + line({ type: "stderr", b64: btoa("two") }) + line({ type: "exit", code: 0, signal: null, durationMs: 5 }))
+  }
+  if (path === "v1/sandboxes") return json(202, { status: "queued", ticket: "q1", position: 1 }, { "idempotent-replayed": "false" })
+  if (path.startsWith("v1/queue/")) return json(200, { id: "sb", status: "running" })
+  if (path.endsWith("/uploads")) return json(201, { uploadId: "u1", partSize: 32 << 20, maxPartBytes: 32 << 20 })
+  if (path.includes("/parts/")) return json(200, { n: Number(path.split("/").at(-1)), etag: `e${path.split("/").at(-1)}` })
+  if (request.method === "DELETE") return json(404, { error: "not_found" })
+  if (path.startsWith("v1/regions")) return json(503, { error: "node_offline" })
+  if (path.includes("/files") && request.method === "GET") return response.end(Buffer.alloc(200_000, 7))
+  if (path !== "v1/me") return json(200, { ok: true })
+}
+
+const version = (runtime: string) => {
+  const name = runtime.replace(/.*[\\/]/, "").replace(/\.exe$/, "")
+  const { stdout } = Bun.spawnSync([runtime, "--version"])
+  return name.startsWith("node") ? `node${/v(\d+)/.exec(stdout.toString())![1]}` : name
+}
+
+/** runs a program and tells what it said, and how many connections there were */
+async function one(runtime: string, engine: string, order: string, name: string, how: How) {
+  const server = await door(how.secure ? secure : plain, how.delay)
+  const given = (value: string) => ({ CA: tls.ca, PROXY: away.url })[value] ?? value
+  const flags = (how.flags ?? []).map(given)
+  const which = version(runtime)
+  const start = which.startsWith("node") ? flags : which.startsWith("deno") ? ["run", "--no-prompt", ...(how.only ?? ["-A"]), ...flags] : ["run"]
+  const env: Record<string, string> = {
+    PATH: process.env.PATH!, HOME: process.env.HOME ?? "", KYORA_VMS_URL: "http://127.0.0.1:9", NO_COLOR: "1",
+    BASE: server.url(how.host ? "kyora.test" : how.localhost ? "localhost" : undefined), LIBRARIES: libraries ?? "", CA: tls.ca, PROXY: away.url,
+    ...Object.fromEntries(Object.entries(how.env ?? {}).map(([key, value]) => [key, given(value)])), ...(how.forget ? { FORGET: "1" } : {}),
+  }
+  const child = Bun.spawn([runtime, ...start, how.program ?? "rule.mjs", engine, order, name, ...(how.bare ? [bare] : [])], { cwd: folder, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  const timer = setTimeout(() => child.kill("SIGKILL"), 25_000)
+  const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+  clearTimeout(timer)
+  server.close()
+  const { connections } = server.counted
+  try {
+    const said = JSON.parse(stdout) as { last?: string; seen: boolean; first?: string }
+    return { ...said, last: String(said.last), connections }
+  } catch {
+    return { last: `no answer: ${stdout}${stderr}`.slice(0, 600), seen: false, connections }
+  }
+}
+
+type Seen = Awaited<ReturnType<typeof one>>
+
+/** what is wrong with the native side of a row */
+function wrong(order: string, how: How, pure: Seen, native: Seen): string | undefined {
+  if (order === "used" && !how.secure && !how.host && native.first !== "addon") return "the first call went without the addon"
+  if (how.addon?.includes(order)) return native.last === "addon" && pure.last === "fetch" ? undefined : "the addon was not used"
+  if (native.last !== pure.last || native.seen !== pure.seen) return "another answer"
+  if (pure.last.startsWith("no answer")) return "the program failed"
+  const more = native.connections - pure.connections
+  if (how.secure && how.tries !== "maybe" && more !== (how.tries ?? 0)) return `${more} more connections`
+}
+
+describe.each(runtimes)("%s", (runtime) => {
+  const which = version(runtime)
+  if (which.startsWith("bun")) {
+    test("stays with its own fetch", async () => {
+      expect((await one(runtime, "native", "before", "nothing", {})).last).toBe("fetch")
+    })
+    return
+  }
+
+  test("whatever is in front of fetch still is", async () => {
+    if (process.env.CI && process.platform === "linux") expect(libraries).toBeString()
+    const fitting = table.filter(([, [, how]]) => (!how.on || how.on.test(which)) && (!how.libraries || libraries))
+    const jobs = fitting.flatMap(([name, [setup, how]]) => (how.orders ?? (setup ? ["before", "new", "used"] : ["before"])).map((order) => ({ name, order, how })))
+    const all: { what?: string }[] = []
+    await Promise.all(Array.from({ length: AT_ONCE }, async () => {
+      for (let job = jobs.shift(); job; job = jobs.shift()) {
+        const { name, order, how } = job
+        const [pure, native] = await Promise.all([one(runtime, "pure", order, name, how), one(runtime, "native", order, name, how)])
+        all.push({ name, order, pure, native, what: wrong(order, how, pure, native) } as object)
+      }
+    }))
+    if (process.env.KYORA_TEST_SHOW) await Bun.write(process.env.KYORA_TEST_SHOW, JSON.stringify(all))
+    expect(all.filter(({ what }) => what)).toEqual([])
+  }, 280_000)
+
+  /** the runtime trusts the server, the crate doesn't, and nothing tells of it before the first call */
+  const unforeseen: How = which.startsWith("deno") ? { flags: ["--cert", "CA"] } : { env: { NODE_EXTRA_CA_CERTS: "CA" }, forget: true }
+  const seesIt = !which.startsWith("deno") && which !== "node20"
+
+  test.concurrent.each(Object.keys(handovers))("a call that a certificate stops goes on as if nothing had been: %s", async (name) => {
+    const delay = (handovers as unknown as Record<string, { delay?: number }>)[name]!.delay
+    const [pure, native] = await Promise.all(["pure", "native"].map(async (engine) => {
+      const way = `${which}-${engine}-${name.replaceAll(" ", "-")}`
+      const { connections, last } = await one(runtime, engine, way, name, { ...unforeseen, secure: true, program: "handover.mjs", delay })
+      return { last, connections, asked: asked.get(way) }
+    }))
+    expect(pure!.last).not.toStartWith("no answer")
+    expect({ ...native, connections: 0 }).toEqual({ ...pure, connections: 0 })
+    // the crate has knocked once, in the first call
+    if (name === "two calls") expect(native!.connections - pure!.connections).toBe(seesIt ? 0 : 1)
+  }, 40_000)
+})

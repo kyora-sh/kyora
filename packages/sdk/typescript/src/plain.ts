@@ -73,6 +73,7 @@ const CHANNELS = [
 ]
 const DISPATCHERS = [1, 2, 3, 4, 5].map((version) => Symbol.for(`undici.globalDispatcher.${version}`))
 const channels: Loose[] = deno || here.Bun ? [] : CHANNELS.map((name) => builtin("node:diagnostics_channel")?.channel(name)).filter((channel) => channel !== undefined)
+const DISPATCH = /^dispatch\(opts, handler\) \{\s+if \((!handler \|\| typeof handler !== "object"|opts\.allowH2 !== false)\) \{/
 const seen: unknown[] = []
 
 /** whether it is the dispatcher Node makes for itself, with nothing set */
@@ -90,7 +91,7 @@ function dispatchers(scope: Loose): boolean {
     if (dispatcher === undefined) return true
     if (dispatcher !== seen[at] && !untouched(dispatcher)) return false
     seen[at] = dispatcher
-    return dispatcher.dispatch === Object.getPrototypeOf(dispatcher).dispatch
+    return isOwn(dispatcher.dispatch, DISPATCH)
   })
 }
 
