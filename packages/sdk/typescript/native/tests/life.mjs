@@ -1,4 +1,5 @@
 // life.mjs <engine> <case>: a program of its own for each case, against the server at BASE
+import { AsyncLocalStorage } from "node:async_hooks"
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads"
 import { native, pure } from "./calls.mjs"
 
@@ -45,6 +46,18 @@ const work = {
   unread: async (made) => { for (;;) (await client(made, "/loud").open()).getReader().read() },
   upload: (made) => client(made).upload(slow(1)),
   bytes: async (made) => { for (;;) await client(made).upload(new Uint8Array(200_000)) },
+}
+
+const check = (bytes) => bytes.reduce((all, byte) => (all * 31 + byte) >>> 0, 0)
+
+/** hands everything a client gives in bytes to the main thread, without a copy */
+async function give(made) {
+  const kyora = client(made)
+  const all = []
+  const { stdout, stderr } = await kyora.exec({ cmd: ["x"] }, { onOutput: (_, chunk) => void all.push(chunk) })
+  for await (const chunk of await kyora.open()) all.push(chunk)
+  const full = [stdout, stderr, ...all].filter((bytes) => bytes.length > 0)
+  parentPort.postMessage(full.map((bytes) => ({ bytes, sum: check(bytes) })), [...new Set(full.map(({ buffer }) => buffer))])
 }
 
 /** "ends": the program has nothing left to do; "stays": something holds it */
@@ -191,6 +204,52 @@ const cases = {
     const error = await Promise.race([answer, wait(3000).then(() => "nothing")])
     if (!(error instanceof TypeError)) throw new Error(`a source of words ended with ${error}`)
   },
+  /** what a call gives belongs to JavaScript: a worker can hand it to another thread and end */
+  async moved(engine, made) {
+    const all = []
+    for (let i = 0; i < 20; i++) {
+      const worker = new Worker(new URL(import.meta.url), { workerData: { engine, kind: "give" } })
+      const ended = new Promise((resolve) => worker.once("exit", resolve))
+      all.push(...(await new Promise((on, failed) => (worker.once("message", on), worker.once("error", failed)))))
+      await ended
+      collect()
+    }
+    for (const { bytes, sum } of all) if (bytes.length === 0 || check(bytes) !== sum) throw new Error(`${bytes.length} bytes are not what they were`)
+  },
+  /** a callback runs in the async context of its own call, not in that of the first client */
+  async context(engine, made) {
+    const store = new AsyncLocalStorage()
+    const seen = []
+    const kyora = store.run("first", () => client(made))
+    await store.run("first", () => kyora.request())
+    const note = (what) => void seen.push(`${what} ${store.getStore()}`)
+    const source = () => new ReadableStream({
+      pull(controller) {
+        note("pull")
+        controller.enqueue(new Uint8Array(1000))
+        controller.close()
+      },
+    }, { highWaterMark: 0 })
+    const open = new ReadableStream({ pull: () => never, cancel: () => note("cancel") }, { highWaterMark: 0 })
+    await Promise.all([
+      store.run("exec", () => kyora.exec({ cmd: ["x"] }, { onOutput: () => note("output") })),
+      store.run("create", () => client(made, "/given-made-sandbox").create({}, { onReplayed: () => note("replayed") })),
+      store.run("upload", () => kyora.upload(source())),
+      store.run("give up", () => client(made, "/hang").upload(open, { timeoutMs: 200 }).catch(() => {})),
+    ])
+    await wait(50)
+    const told = [...new Set(seen)].sort().join()
+    if (told !== "cancel give up,output exec,pull upload,replayed create") throw new Error(told)
+  },
+  /** a call that never starts lets go of its source too */
+  async refused(engine, made) {
+    let cancelled = 0
+    const source = () => new ReadableStream({ cancel: () => void cancelled++ })
+    const reason = await client(made).upload(source(), { signal: AbortSignal.abort("enough") }).catch((error) => error)
+    if (reason !== "enough") throw new Error(`the call ended with ${reason}`)
+    await wait(20)
+    if (cancelled !== 1) throw new Error("the source is still open")
+  },
   async exit(engine, made) {
     for (const kind of ["exec", "callback", "download", "upload", "report"]) work[kind](made).catch(() => {})
     await wait(Math.random() * 12)
@@ -208,6 +267,9 @@ if (isMainThread) {
 } else {
   const { engine, kind } = workerData
   const made = await load(engine)
-  work[kind](made).catch(() => {})
-  parentPort.postMessage("on")
+  if (kind === "give") await give(made)
+  else {
+    work[kind](made).catch(() => {})
+    parentPort.postMessage("on")
+  }
 }

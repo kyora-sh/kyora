@@ -1,3 +1,5 @@
+import { AsyncResource } from "node:async_hooks"
+
 interface NativeSession {
   start(call: number, method: string, args: string, given: Uint8Array | number | undefined, text: boolean, last: boolean): string | null
   reading(call: number): Reading | null
@@ -60,6 +62,8 @@ export interface RunOptions {
 interface Running {
   callbacks: Callbacks
   signal?: AbortSignal
+  /** the async context the call was made in, for the caller's code */
+  scope?: AsyncResource
   raised?: { error: unknown }
   /** the caller's callback that runs */
   busy?: Promise<void>
@@ -115,9 +119,9 @@ class Bridge {
       if (kind === 2) {
         this.running.delete(id)
         this.drop()
-      } else if (kind === 3) this.withdraw(running, messages[at + 2] as number)
+      } else if (kind === 3) inside(running, () => this.withdraw(running, messages[at + 2] as number))
       else if (kind === 1 || kind >= 10) running?.end([kind, messages[at + 2], messages[at + 3], messages[at + 4]])
-      else if (kind >= 4) this.answer(id, running, kind, messages[at + 2] as number, messages[at + 3], messages[at + 4])
+      else if (kind >= 4) inside(running, () => this.answer(id, running, kind, messages[at + 2] as number, messages[at + 3], messages[at + 4]))
     }
   }
 
@@ -161,6 +165,8 @@ class Bridge {
     }
   }
 }
+
+const inside = (running: Running | undefined, work: () => void): void => (running?.scope ? running.scope.runInAsyncScope(work) : work())
 
 const thenable = (value: unknown): value is PromiseLike<unknown> => typeof (value as PromiseLike<unknown> | null | undefined)?.then === "function"
 
@@ -208,15 +214,20 @@ export class Engine {
   private async run(method: string, args: object, options: RunOptions): Promise<[number, Output]> {
     const { bridge } = this
     const { signal, callbacks = NONE } = options
-    if (signal?.aborted) throw signal.reason
-    const running: Running = { callbacks, signal, end: () => {} }
+    const running: Running = { callbacks, signal, scope: callbacks === NONE ? undefined : new AsyncResource("KyoraCall"), end: () => {} }
     const ended = new Promise<Output>((resolve) => (running.end = resolve))
-    const id = bridge.add(running)
     const last = PLAIN.has(method) && !callbacks.source
-    const wrong = this.session.start(id, method, JSON.stringify(args), callbacks.source ? id : options.given, options.text === true, last)
-    if (wrong !== null) {
-      bridge.running.delete(id)
-      throw new Failure(JSON.parse(wrong) as Problem)
+    let id = 0
+    try {
+      if (signal?.aborted) throw signal.reason
+      const given = JSON.stringify(args)
+      id = bridge.add(running)
+      const wrong = this.session.start(id, method, given, callbacks.source ? id : options.given, options.text === true, last)
+      if (wrong !== null) throw new Failure(JSON.parse(wrong) as Problem)
+    } catch (error) {
+      if (running === bridge.running.get(id)) bridge.running.delete(id)
+      callbacks.source?.cancel().catch(() => {})
+      throw error
     }
     bridge.hold()
     const abort = signal && (() => bridge.native.cancel(id))

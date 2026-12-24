@@ -2,12 +2,15 @@
 
 use bytes::Bytes;
 use kyora_bindings::{Ask, Batch, Entry, Event, Output, Problem, Seen, Stdio};
-use napi::bindgen_prelude::{Either7, Uint8Array, Uint32Array, Undefined};
+use napi::{
+    Env,
+    bindgen_prelude::{Either7, ToNapiValue, TypeName, Uint8ArraySlice, Uint32Array, Undefined},
+    sys,
+};
 use napi_derive::napi;
 use serde_json::{Value, json};
 
-pub(crate) type Thing =
-    Either7<Undefined, f64, String, Uint8Array, Uint32Array, Vec<Uint8Array>, Vec<File>>;
+pub(crate) type Thing = Either7<Undefined, f64, String, Own, Uint32Array, Vec<Own>, Vec<File>>;
 pub(crate) type Things = Vec<Thing>;
 pub(crate) type Told = [Thing; 5];
 
@@ -16,7 +19,29 @@ const NOTHING: Thing = Either7::A(());
 /// chunks of this size on average go over one by one, because joining them would cost more
 const LARGE: usize = 4096;
 
-#[napi(object)]
+/// Bytes that JavaScript gets in memory of its own. It can hand them to another thread, where memory
+/// of the addon's would be gone as soon as this environment ends.
+pub struct Own(Bytes);
+
+impl TypeName for Own {
+    fn type_name() -> &'static str {
+        "Uint8Array"
+    }
+    fn value_type() -> napi::ValueType {
+        napi::ValueType::Object
+    }
+}
+
+#[allow(unsafe_code)]
+impl ToNapiValue for Own {
+    unsafe fn to_napi_value(env: sys::napi_env, own: Self) -> napi::Result<sys::napi_value> {
+        let array = Uint8ArraySlice::copy_from(&Env::from_raw(env), own.0)?;
+        // SAFETY: the same environment, which the caller answers for
+        unsafe { ToNapiValue::to_napi_value(env, array) }
+    }
+}
+
+#[napi(object, object_from_js = false)]
 pub struct File {
     pub name: String,
     pub kind: String,
@@ -24,7 +49,7 @@ pub struct File {
     pub size: f64,
     pub mtime: f64,
     pub linkname: String,
-    pub data: Uint8Array,
+    pub data: Own,
 }
 
 impl From<Entry> for File {
@@ -36,7 +61,7 @@ impl From<Entry> for File {
             size: entry.size as f64,
             mtime: entry.mtime as f64,
             linkname: entry.linkname,
-            data: entry.data.into(),
+            data: Own(entry.data.into()),
         }
     }
 }
@@ -50,7 +75,7 @@ fn text(value: Value) -> Thing {
 }
 
 fn data(bytes: Bytes) -> Thing {
-    Either7::D(Vec::from(bytes).into())
+    Either7::D(Own(bytes))
 }
 
 /// as `Response.text()` reads it: without a mark at the start, and what is no UTF-8 replaced
@@ -101,10 +126,9 @@ fn packed(batch: &Batch) -> (Thing, Thing) {
         chunks.push(chunk);
     }
     let packed = if total / chunks.len().max(1) >= LARGE {
-        let whole = chunks.into_iter().map(|chunk| Vec::from(chunk).into());
-        Either7::F(whole.collect())
+        Either7::F(chunks.into_iter().map(Own).collect())
     } else {
-        Either7::D(chunks.concat().into())
+        data(chunks.concat().into())
     };
     (packed, Either7::E(sizes.into()))
 }
@@ -150,10 +174,13 @@ pub(crate) fn ended(call: u32, ended: Result<Output, Problem>, as_text: bool) ->
             data: exit,
             stdout,
             stderr,
-        }) => {
-            let (stdout, stderr) = (Either7::D(stdout.into()), Either7::D(stderr.into()));
-            told(call, 15, text(exit), stdout, stderr)
-        }
+        }) => told(
+            call,
+            15,
+            text(exit),
+            data(stdout.into()),
+            data(stderr.into()),
+        ),
         Ok(Output::Entries(entries)) => {
             let files = entries.into_iter().map(File::from).collect();
             told(call, 16, Either7::G(files), NOTHING, NOTHING)

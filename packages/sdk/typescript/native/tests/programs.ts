@@ -33,7 +33,7 @@ export interface Ended {
 }
 
 /** Only these collect: Node 22 now and then fails to start a worker when it was given --expose-gc. */
-const COLLECT = ["collected", "clients", "dropped"]
+const COLLECT = ["collected", "clients", "dropped", "moved"]
 
 /** runs a program to its end, or for `ms` */
 export async function run(runtime: string, folder: string, program: string[], env: Record<string, string>, ms: number): Promise<Ended> {

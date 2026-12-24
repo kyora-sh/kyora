@@ -18,11 +18,11 @@ const program = (runtime: string, name: string, ms: number) => run(runtime, fold
 const fine = { alive: false, code: 0, signal: null, stdout: "done\n", stderr: "" }
 
 describe.each(runtimes)("%s", (runtime) => {
-  test.each(["terminate", "collected", "copies", "exit", "clients", "dropped", "closed"])("%s", async (name) => {
+  test.each(["terminate", "collected", "copies", "exit", "clients", "dropped", "closed", "moved"])("%s", async (name) => {
     expect(await program(runtime, name, 60_000)).toEqual(fine)
   }, 70_000)
 
-  test.each([["sources", "native"], ["sources", "pure"], ["late", "native"], ["late", "pure"]])("%s with the %s engine", async (name, engine) => {
+  test.each([["sources", "native"], ["sources", "pure"], ["late", "native"], ["late", "pure"], ["context", "native"], ["context", "pure"], ["refused", "native"], ["refused", "pure"]])("%s with the %s engine", async (name, engine) => {
     expect(await run(runtime, folder, ["life.mjs", engine, name], { BASE: server.url }, 30_000)).toEqual(fine)
   }, 40_000)
 
@@ -30,8 +30,8 @@ describe.each(runtimes)("%s", (runtime) => {
     expect(await program(runtime, name, 30_000)).toEqual(fine)
   }, 40_000)
 
-  test.concurrent.each(["asked", "pause", "line", "exec", "reading"])("a program goes on: %s", async (name) => {
-    expect(await program(runtime, name, 3000)).toMatchObject({ alive: true, stdout: "done\n", stderr: "" })
+  test.concurrent.each(["asked", "pause", "line", "exec", "reading", "callback", "source"])("a program goes on: %s", async (name) => {
+    expect(await program(runtime, name, 6000)).toMatchObject({ alive: true, stdout: "done\n", stderr: "" })
   }, 40_000)
 
   test.each([
