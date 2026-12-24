@@ -40,6 +40,7 @@ describe.skipIf(!packages)("an install of the SDK", () => {
     const dir = join(root, name.replace(/\W+/g, "-"))
     const env = {
       NPM_CONFIG_REGISTRY: registry.url,
+      PNPM_CONFIG_REGISTRY: registry.url,
       NPM_CONFIG_CACHE: join(dir, ".cache/npm"),
       NPM_CONFIG_UPDATE_NOTIFIER: "false",
       BUN_INSTALL_CACHE_DIR: join(dir, ".cache/bun"),
