@@ -54,7 +54,7 @@ def test_no_wheel_for_the_processor(backend: ModuleType, monkeypatch: pytest.Mon
     lines = stopped(backend).splitlines()
     assert lines[0] == "kyora 9.8.7 has no wheel for CPython 3.12.1 on riscv64 Linux, glibc 2.39."
     assert "  Linux x64, musl 1.2 and later" in lines
-    assert lines[-1] == "kyora 0.4.1 is the last version that runs here: pip install kyora==0.4.1"
+    assert lines[-1] == "kyora 0.4.2 is the last version that runs here: pip install kyora==0.4.2"
 
 
 @pytest.mark.parametrize(
