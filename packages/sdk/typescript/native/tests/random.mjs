@@ -26,7 +26,8 @@ function told(error, own) {
 const sum = (chunk) => chunk.reduce((all, byte) => (all * 31 + byte) >>> 0, chunk.length)
 
 async function once(p, engine, turn) {
-  const way = `/${p.seed}-${engine}-${turn}`
+  // Bun and Deno ask again by themselves when a connection closes before the answer's headers are through
+  const way = `/${p.seed}-${engine}-${turn}${runtime.startsWith("node") ? "" : "-late"}`
   const [make, made] = engines[engine]
   const calls = make(made, base + way, { retry })
   const abort = new AbortController()
@@ -102,7 +103,13 @@ async function once(p, engine, turn) {
   over = true
   await wait(60)
   const state = () => fetch(`${base}${way}/state`).then((answer) => answer.json())
-  const { asked, left, line, cancelled, put } = await state().catch(state)
+  let now = await state().catch(state)
+  // a cleanup that nobody waits for may still be on its way
+  for (let n = 0; n < 20 && p.kind === "create" && !ended.startsWith("ok") && (now.left > 0 || now.line === "open"); n++) {
+    await wait(25)
+    now = await state()
+  }
+  const { asked, left, line, cancelled, put } = now
   return { ended, events, late, gaveUp, whole, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
 }
 
@@ -115,42 +122,71 @@ const key = (p, { ended, events, cancelled, put, gaveUp }, but) => {
 }
 const starts = (some, all) => some.every((one, i) => i >= all.length || one === all[i])
 
-/** the output of a command from its start */
-function output(p) {
-  const seen = { stdout: 0, stderr: 0 }
-  return p.frames.map(([stream, size]) => {
-    const from = seen[stream]
-    seen[stream] += size
-    return `${stream} ${size} ${sum(fill(from, size))}`
+/** what the server has for the caller: the callbacks of a command, and what a call gives that goes well */
+function truth(p) {
+  const seen = { stdout: [], stderr: [] }
+  const size = { stdout: 0, stderr: 0 }
+  const events = p.frames.map(([stream, length]) => {
+    const chunk = fill(size[stream], length)
+    seen[stream].push(...chunk)
+    size[stream] += length
+    return `${stream} ${length} ${sum(chunk)}`
   })
+  const check = () => fill(0, 30_000 * Math.ceil(p.size / 30_000)).slice(0, p.size).reduce((all, byte) => (all * 31 + byte) >>> 0, 0)
+  const results = {
+    request: () => ({ status: 200, body: { ok: true } }),
+    exec: () => ({ exitCode: p.code, signal: null, timedOut: false, durationMs: 5, execId: "e1", truncated: [false, false], stdout: sum(seen.stdout), stderr: sum(seen.stderr) }),
+    open: () => ({ size: p.size, check: check() }),
+    upload: () => ({ ok: true }),
+  }
+  return { events, result: p.kind === "create" ? undefined : `ok ${JSON.stringify(results[p.kind]())}` }
 }
 
-/** what a create has heard of and made itself is given up when it fails; of an answer that was lost nobody knows */
-const cleared = (p, { events, left, line }) => p.kind !== "create" || events.length === 0 || (p.key !== undefined && p.replayed !== "false") || (left === 0 && line !== "open")
+/** What is wrong whatever the pure code does. */
+function wrong(p, one, { events, result }) {
+  const { ended } = one
+  if (one.late > 0) return "a callback after the end"
+  if (p.kind === "exec" && (one.events.length > events.length || !starts(one.events, events))) return "other output"
+  if (p.kind === "request" && one.asked > 3) return "too many tries"
+  if (ended === "HANGS") return "no end"
+  if (ended === "ok undefined" && p.act === "stop") return
+  if (ended.startsWith("ok")) {
+    if (result && ended !== result) return "another result"
+    if (p.kind === "exec" && one.events.length !== events.length) return "output is missing"
+    if (p.kind === "upload" && !one.put.split(",").includes(String(p.source.chunks * p.source.size))) return "not the whole upload"
+    return
+  }
+  // what a create has heard of and made itself is given up; of an answer that was lost nobody knows
+  const owned = p.key === undefined || p.replayed === "false"
+  if (p.kind === "create" && one.events.length > 0 && owned && (one.left > 0 || one.line === "open")) return "a sandbox or a ticket is left"
+  if (p.kind === "exec" && ended === "reason" && one.events.length > 0 && !one.cancelled) return "the command was not cancelled"
+  if (p.kind === "upload" && !p.source.bytes && !one.gaveUp) return "the source is still open"
+}
 
 /** where the addon is known to differ from the pure code, and is meant to */
 const rows = {
   /** an abort in time ends the call with its reason. The pure code may have the sandbox or the exit already, or not hear of the abort while it works */
-  aborted: (p, one) => p.act === "abort" && one.ended === "reason" && cleared(p, one) && (p.ms !== undefined || p.kind === "create" || p.kind === "exec"),
+  aborted: (p, one, pure) => one.ended === "reason" && (p.ms !== undefined || ((p.kind === "create" || p.kind === "exec") && pure.some(({ ended }) => ended.startsWith("ok") || ended.includes('"timeout"')))),
   /** so does the deadline, and the error names what the call was at */
   inTime(p, one) {
     const names = { request: "getHealth", create: "createSandbox", exec: "execCommand", open: "pullFiles", upload: one.whole ? "pushFiles" : "uploadTar" }
-    return p.timeoutMs < 10_000 && one.ended.includes('"code":"timeout"') && one.ended.includes(`"operation":"${names[p.kind]}"`) && cleared(p, one)
+    return p.timeoutMs < 10_000 && one.ended.includes('"code":"timeout"') && one.ended.includes(`"operation":"${names[p.kind]}"`)
   },
   /** the addon knows the command's id a moment earlier, so it has something to cancel and an error names it */
   known: (p, one, pure) => p.kind === "exec" && timed(p) && pure.some((other) => key(p, other) === key(p, one, "known")),
-  /** Bun and Deno ask again by themselves when a connection was closed before the answer */
-  runtimeAskedAgain: (p, one, pure) => !runtime.startsWith("node") && p.troubles.some(({ refuse }) => refuse) && pure.some((other) => other.asked > one.asked),
   /** what came before a connection broke is handed out. Some runtimes' fetch drops what was not read yet, so the pure code asks for it again */
   kept(p, one, pure) {
     if (p.cuts.length === 0 && !p.troubles.some(({ cut }) => cut !== undefined)) return false
-    if (p.kind === "open") return one.ended !== "HANGS" && !one.ended.includes("network_error") && pure.every(({ ended }) => ended.includes("network_error"))
+    if (p.kind === "open") return (one.ended === "ok undefined" || one.ended === "reason") && pure.every(({ ended }) => ended.includes("network_error"))
     return p.kind === "exec" && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked || (one.ended.startsWith("ok") && !other.ended.startsWith("ok")))
   },
   /** time was over between a failure and the next try, so the failure comes out */
-  lastFailure: (p, one) => p.timeoutMs < 10_000 && p.troubles.some(({ status, refuse, cut }) => (status >= 429 && one.ended.includes(`"status":${status},"retryable":true`)) || ((refuse || cut !== undefined) && one.ended.includes('"network_error"'))),
-  /** time was over while the source was read, which takes the pure code no time when nothing has to be waited for */
-  readingSource: (p, one, pure) => p.kind === "upload" && p.timeoutMs < 10_000 && one.ended.includes('"timeout"') && one.ended.includes('"uploadTar"') && pure.some(({ ended }) => ended.includes('"timeout"')),
+  lastFailure(p, one) {
+    const { status, refuse, cut } = p.troubles[one.asked - 1] ?? {}
+    return p.timeoutMs < 10_000 && one.ended.includes(status ? `"status":${status},"retryable":true` : '"network_error"') && (status !== undefined || refuse || cut !== undefined)
+  },
+  /** time was over when the source had just ended */
+  readingSource: (p, one) => p.kind === "upload" && p.timeoutMs < 10_000 && one.whole && one.ended.includes('"timeout"') && one.ended.includes('"uploadTar"'),
 }
 
 /** When a case is repeated the pure code has some ms more or less, from none at all to plenty: whatever it does then is fine. */
@@ -166,26 +202,24 @@ async function compare(seed) {
   const seen = { pure: [], native: [] }
   const turn = async (n) => Promise.all(Object.keys(seen).map(async (engine) => seen[engine].push(await once(engine === "pure" ? at(p, n) : p, engine, n))))
   for (let n = 0; n < runs; n++) await turn(n)
-  // these are wrong whatever the pure code does
-  const all = output(p)
-  const wrong = (one) => one.late > 0 || (p.kind === "exec" && (one.events.length > all.length || !starts(one.events, all)))
+  const real = truth(p)
   const different = () => {
     const known = new Set(seen.pure.map((one) => key(p, one)))
     const longest = seen.pure.map((one) => one.events).sort((a, b) => b.length - a.length)[0]
     const most = Math.max(...seen.pure.map((one) => one.left))
     const open = seen.pure.some((one) => one.line === "open")
-    return seen.native.filter((one) => !known.has(key(p, one)) || !starts(one.events, longest) || wrong(one) || one.left > most || (one.line === "open" && !open))
+    return seen.native.filter((one) => !known.has(key(p, one)) || !starts(one.events, longest) || wrong(p, one, real) || one.left > most || (one.line === "open" && !open))
   }
   if (different().length === 0) return
   for (let n = runs; n < runs + again; n++) await turn(n)
   const left = different().filter((one) => {
-    const row = !wrong(one) && Object.keys(rows).find((name) => rows[name](p, one, seen.pure))
-    if (row) met[row] = (met[row] ?? 0) + 1
+    const row = !wrong(p, one, real) && Object.keys(rows).find((name) => rows[name](p, one, seen.pure))
+    if (row) (met[row] ??= new Set()).add(seed)
     return !row
   })
   if (left.length === 0) return
   const short = (all) => [...new Set(all.map((one) => `${key(p, one)} left ${one.left} line ${one.line} late ${one.late} asked ${one.asked}`.slice(0, 700)))].slice(0, 6)
-  return { seed, runtime, times: `${left.length} of ${seen.native.length}`, plan: p, native: short(left), pure: short(seen.pure) }
+  return { seed, runtime, wrong: [...new Set(left.map((one) => wrong(p, one, real)))], times: `${left.length} of ${seen.native.length}`, plan: p, native: short(left), pure: short(seen.pure) }
 }
 
 const met = {}
@@ -197,4 +231,4 @@ await Promise.all(Array.from({ length: 16 }, async () => {
     if (found && ++bad) console.log(JSON.stringify(found))
   }
 }))
-console.log(`${count} cases, ${bad} different, known: ${JSON.stringify(met)}`)
+console.log(`${count} cases, ${bad} different, known: ${JSON.stringify(met, (_, one) => (one instanceof Set ? [...one] : one))}`)

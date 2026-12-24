@@ -12,6 +12,8 @@ interface World {
   cancels: number
   /** the size of each upload that came whole */
   put: number[]
+  /** a refused connection closes after the answer's headers */
+  late: boolean
 }
 
 const json = { "content-type": "application/json" }
@@ -36,17 +38,18 @@ function* pieces(size: number): Generator<Uint8Array> {
   for (let at = 0; at < size; at += 30_000) yield fill(at, Math.min(30_000, size - at))
 }
 
-/** the first part of the path is a world of its own: `<seed>-<engine>-<try>` */
+/** the first part of the path is a world of its own: `<seed>-<engine>-<try>`, with `-late` at the end or not */
 export function handler(): Handler {
   const worlds = new Map<string, World>()
   const world = (name: string) => {
     let made = worlds.get(name)
-    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, put: [] }))
+    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, put: [], late: name.endsWith("-late") }))
     return made
   }
   const troubled = (w: World, sound: Reply): Reply => {
-    const { cut, stall, status, after, refuse, wait } = w.plan.troubles[w.asked++] ?? {}
-    if (refuse) return { status: 0, refuse }
+    const { cut: size, stall, status, after, refuse, wait } = w.plan.troubles[w.asked++] ?? {}
+    const cut = refuse ? 0 : size
+    if (refuse && !w.late) return { status: 0, refuse }
     if (status) return { status, headers: { ...json, ...(after ? { "retry-after": after } : {}) }, body: '{"error":"no","code":"nope"}' }
     const whole = sound.steps ?? [sound.body ?? ""]
     if (cut !== undefined || stall !== undefined) return { ...sound, steps: broken(whole as Iterable<string>, cut ?? stall, cut === undefined ? "stall" : "cut") }
