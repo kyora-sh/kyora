@@ -1,5 +1,19 @@
 # @kyora-sh/sdk
 
+## 0.4.2
+
+### Patch Changes
+
+- 18c3c55: Rust: `objects().head()` gives the size of an object stored with `Content-Encoding: gzip` also in an app where another dependency turns on reqwest's `gzip`. It was 0 there. Downloads arrive as they are stored in such an app too, as in any other Rust app. Until now they were decoded there.
+- c655fd3: Rust: a call that is cancelled or runs out of time just as its answer arrives no longer loses what the answer names: a queue ticket, a sandbox, an upload or a command. The usual cleanup then applies to it, and a create that has its sandbox by then returns it.
+- 6937789: Rust: a download whose connection breaks hands out what came before, and then reports the error. An archive with a modification time that is infinite or not a number is a `bad_response`.
+- 90f753b: Rust: a create, restore or upload that is dropped outside of its Tokio runtime, for example on another thread, now takes back its queue ticket, its sandbox or its unfinished upload in that runtime, as long as that runtime still runs. Before, nothing took them back.
+- 3428198: Python: Ctrl-C in a blocking call raises `KeyboardInterrupt` as soon as the client's cleanup is done, and after 5 seconds at the latest. Before, it always took 5 seconds, also with nothing to clean up. A client closed right after it was made no longer fails with "Cannot close a running event loop".
+- f0c04ad: Rust and Java: `retry` and `headers` on a snapshot's create or restore apply only to the request that starts it, as in the other SDKs, and the polls after it use the client's retry settings. Before, one lost poll ended a restore made with `retry` off and deleted its sandbox.
+- 119b28a: Large uploads from a stream need less memory: one of 200 MiB held up to 256 MiB at once, now less than 100 MiB, which fits in a Cloudflare Worker. A stream that fails after its upload was aborted no longer causes an unhandled rejection.
+- 22c69cc: Works in Cloudflare Workers. Every request failed there with `network_error` ("Illegal invocation").
+- 8faf00e: A command whose output callback, or the reader of its stream, took longer than the idle time (60 seconds by default) was taken for silent: the SDK reattached to it, or gave up with `stream_lost` although it was still running. That time no longer counts.
+
 ## 0.4.1
 
 ### Patch Changes
