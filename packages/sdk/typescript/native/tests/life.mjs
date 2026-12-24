@@ -1,0 +1,154 @@
+// life.mjs <engine> <case>: a program of its own for each case, against the server at BASE
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads"
+import { native, pure } from "./calls.mjs"
+
+const require = process.getBuiltinModule("node:module").createRequire(import.meta.url)
+const base = process.env.BASE
+const never = new Promise(() => {})
+const wait = (ms) => new Promise((after) => setTimeout(after, ms))
+const collect = globalThis.gc ?? (() => Bun.gc(true))
+const load = async (engine) => (engine === "pure" ? { ...(await import("./pure.mjs")) } : { ...(await import("./engine.mjs")), addon: require("./kyora.node") })
+const client = (made, way = "") => (made.Kyora ? pure : native)(made, base + way)
+
+async function drain(stream) {
+  let size = 0
+  for await (const chunk of stream) size += chunk.length
+  return size
+}
+
+const slow = (ms) => new ReadableStream({
+  async pull(controller) {
+    await wait(ms)
+    controller.enqueue(new Uint8Array(1000))
+  },
+})
+
+/** what a worker does until it is ended */
+const work = {
+  request: async (made) => { for (;;) await Promise.all([1, 2, 3].map(() => client(made).request())) },
+  exec: (made) => client(made, "/loud").exec({ cmd: ["x"] }, { onOutput() {} }),
+  callback: (made) => client(made, "/loud").exec({ cmd: ["x"] }, { onOutput: () => wait(1) }),
+  report: async (made) => { for (;;) await client(made, "/line").create({}, { onQueued: () => {}, onReplayed: () => {} }) },
+  download: async (made) => { for (;;) await drain(await client(made).open()) },
+  unread: async (made) => { for (;;) (await client(made, "/loud").open()).getReader().read() },
+  upload: (made) => client(made).upload(slow(1)),
+  bytes: async (made) => { for (;;) await client(made).upload(new Uint8Array(200_000)) },
+}
+
+/** "ends": the program has nothing left to do; "stays": something holds it */
+const alive = {
+  idle: async (made) => void client(made),
+  answered: async (made) => void (await client(made).request()),
+  asked: async (made) => void client(made, "/hang").request().catch(() => {}),
+  pause: async (made) => void client(made, "/later").request().catch(() => {}),
+  aborted: async (made) => {
+    const abort = new AbortController()
+    const call = client(made, "/hang").request({ signal: abort.signal })
+    setTimeout(() => abort.abort("enough"), 20)
+    await call.catch(() => {})
+  },
+  line: async (made) => void client(made, "/queue").create({}).catch(() => {}),
+  exec: async (made) => void client(made, "/stall").exec({ cmd: ["x"] }).catch(() => {}),
+  callback: async (made) => void client(made).exec({ cmd: ["x"] }, { onOutput: () => never }).catch(() => {}),
+  source: async (made) => void client(made).upload(new ReadableStream({ pull: () => never })).catch(() => {}),
+  small: async (made) => void (globalThis.kept = await client(made).open()),
+  large: async (made) => void (globalThis.kept = await client(made, "/loud").open()),
+  stalled: async (made) => void (globalThis.kept = await client(made, "/stall").open()),
+  reading: async (made) => {
+    const reader = (await client(made, "/stall").open()).getReader()
+    await reader.read()
+    reader.read().catch(() => {})
+  },
+  read: async (made) => void (await drain(await client(made).open())),
+  /** ends in the middle of a part, so the upload is still to be aborted */
+  owed: async (made) => {
+    const abort = new AbortController()
+    const call = client(made, "/owed").upload(new Uint8Array(65 << 20), { signal: abort.signal })
+    setTimeout(() => abort.abort("enough"), 500)
+    await call.catch(() => {})
+  },
+  cancelled: async (made) => void (await (await client(made, "/loud").open()).cancel()),
+}
+
+const cases = {
+  /** workers that end in the middle of every kind of call, and the environment that is left goes on */
+  async terminate(engine, made) {
+    for (let round = 0; round < Number(process.env.ROUNDS ?? 3); round++) await Promise.all(Object.keys(work).map(async (kind) => {
+      const worker = new Worker(new URL(import.meta.url), { workerData: { engine, kind } })
+      await new Promise((on, failed) => (worker.once("message", on), worker.once("error", failed)))
+      await wait(Math.random() * 12)
+      await worker.terminate()
+    }))
+    await client(made).request()
+  },
+  /** a client goes with its last call, and not before */
+  async collected(engine, made) {
+    const calls = [client(made).request(), client(made).exec({ cmd: ["x"] }, { onOutput() {} }), client(made).open().then(drain)]
+    for (let i = 0; i < 20; i++) {
+      collect()
+      await wait(1)
+    }
+    const [answer, exit, size] = await Promise.all(calls)
+    if (answer.status !== 200 || exit.exitCode !== 0 || size === 0) throw new Error("a call was lost")
+  },
+  async clients(engine, made) {
+    const round = async () => {
+      for (let i = 0; i < 2000; i++) await client(made).request()
+      for (let i = 0; i < 5; i++) {
+        collect()
+        await wait(20)
+      }
+      return process.memoryUsage().rss / 1048576
+    }
+    await round()
+    const first = await round()
+    await round()
+    const last = await round()
+    if (last > first + 25) throw new Error(`${first.toFixed(0)} MB grew to ${last.toFixed(0)} MB`)
+  },
+  /** the package twice, once with the same addon and once with an addon of its own */
+  async copies(engine, made) {
+    const { Engine } = await import("./engine.mjs?copy")
+    const other = require("./other.node")
+    if (Engine === made.Engine || other.Bridge === made.addon.Bridge) throw new Error("not a copy")
+    const clients = [made, { Engine, addon: made.addon }, { Engine, addon: other }].map((made) => client(made))
+    await Promise.all(Array.from({ length: 60 }, async (_, i) => {
+      const kyora = clients[i % 3]
+      await Promise.all([kyora.request(), kyora.exec({ cmd: ["x"] }, { onOutput() {} }), kyora.open().then(drain)])
+    }))
+  },
+  /** a source is given up with its call, and one that yields no bytes fails it */
+  async sources(engine, made) {
+    let cancelled
+    const given = new Promise((resolve) => (cancelled = resolve))
+    const abort = new AbortController()
+    const call = client(made).upload(new ReadableStream({ pull: () => never, cancel: cancelled }), { signal: abort.signal })
+    setTimeout(() => abort.abort("enough"), 20)
+    const reason = await call.then(() => "nothing", (error) => error)
+    if (reason !== "enough") throw new Error(`the call ended with ${reason}`)
+    await Promise.race([given, wait(3000).then(() => Promise.reject(new Error("the source was not cancelled")))])
+    const words = new ReadableStream({ pull: (controller) => controller.enqueue("words") })
+    const answer = client(made).upload(words).then(() => "an answer", (error) => error)
+    const error = await Promise.race([answer, wait(3000).then(() => "nothing")])
+    if (!(error instanceof TypeError)) throw new Error(`a source of words ended with ${error}`)
+  },
+  async exit(engine, made) {
+    for (const kind of ["exec", "callback", "download", "upload", "report"]) work[kind](made).catch(() => {})
+    await wait(Math.random() * 12)
+    console.log("done")
+    process.exit(0)
+  },
+}
+
+if (isMainThread) {
+  const [engine, name] = process.argv.slice(2)
+  const made = await load(engine)
+  if (cases[name]) await cases[name](engine, made)
+  else await alive[name](made)
+  console.log("done")
+} else {
+  const { engine, kind } = workerData
+  const made = await load(engine)
+  work[kind](made).catch(() => {})
+  parentPort.postMessage("on")
+}

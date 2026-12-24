@@ -7,6 +7,8 @@ interface NativeSession {
 
 interface NativeBridge {
   session(config: string, roots?: Uint8Array): NativeSession
+  hold(held: boolean): void
+  take(): unknown[]
   cancel(call: number): void
   settled(call: number): void
   done(call: number, ask: number): void
@@ -62,13 +64,17 @@ interface Running {
   raised?: { error: unknown }
   /** the caller's callback that runs */
   busy?: Promise<void>
+  /** the question for the source's next chunk */
+  pull?: number
   end(output: Output): void
 }
 
 const NONE: Callbacks = Object.freeze({})
 /** these leave nothing behind when they end */
 const PLAIN = new Set(["request", "delete"])
-const { setInterval } = globalThis
+const { setInterval, clearInterval } = globalThis
+/** Deno can miss a call from another thread (denoland/deno#37377), so what is there is also fetched every so many ms */
+const FETCH_MS = "Deno" in globalThis ? 50 : 0
 
 /** One for each environment: it numbers the calls of all clients and gets what the crate says to them. */
 class Bridge {
@@ -76,10 +82,10 @@ class Bridge {
   readonly running = new Map<number, Running>()
   private last = 0
   private held = 0
-  private timer: { ref(): void; unref(): void } | undefined
+  private timer: ReturnType<typeof setInterval> | undefined
 
   constructor(addon: Addon) {
-    this.native = new addon.Bridge((messages) => this.receive(messages as (number | unknown)[]))
+    this.native = new addon.Bridge((messages) => this.receive(messages))
   }
 
   add(running: Running): number {
@@ -92,12 +98,14 @@ class Bridge {
   /** keeps the process alive until as many `drop`s */
   hold(): void {
     if (this.held++ > 0) return
-    this.timer ??= setInterval(() => {}, 2 ** 31 - 1) as unknown as { ref(): void; unref(): void }
-    this.timer.ref()
+    this.native.hold(true)
+    if (FETCH_MS) this.timer = setInterval(() => this.receive(this.native.take()), FETCH_MS)
   }
 
   drop(): void {
-    if (--this.held === 0) this.timer!.unref()
+    if (--this.held > 0) return
+    this.native.hold(false)
+    clearInterval(this.timer)
   }
 
   private receive(messages: unknown[]): void {
@@ -105,10 +113,20 @@ class Bridge {
       const id = messages[at] as number
       const kind = messages[at + 1] as number
       const running = this.running.get(id)
-      if (kind === 2) this.running.delete(id)
+      if (kind === 2) {
+        this.running.delete(id)
+        this.drop()
+      } else if (kind === 3) this.withdraw(running, messages[at + 2] as number)
       else if (kind === 1 || kind >= 10) running?.end([kind, messages[at + 2], messages[at + 3], messages[at + 4]])
       else if (kind >= 4) this.answer(id, running, kind, messages[at + 2] as number, messages[at + 3], messages[at + 4])
     }
+  }
+
+  /** nobody waits for the source any more, and a read that hangs would keep it open */
+  private withdraw(running: Running | undefined, ask: number): void {
+    if (running?.pull !== ask) return
+    running.pull = undefined
+    running.callbacks.source!.cancel().catch(() => {})
   }
 
   private answer(id: number, running: Running | undefined, kind: number, ask: number, what: unknown, sizes: unknown): void {
@@ -122,7 +140,16 @@ class Bridge {
       let waiting: unknown
       if (kind === 4) waiting = report?.(JSON.parse(what as string))
       else if (kind === 5) waiting = output && hand(output, what as Uint8Array | Uint8Array[], sizes as Uint32Array, 0, 0)
-      else if (kind === 6) return void source!.read().then(({ done, value }) => this.native.chunk(id, ask, done ? null : value), failed)
+      else if (kind === 6) {
+        running.pull = ask
+        const read = source!.read().then(({ done, value }) => {
+          if (running.pull !== ask) return this.native.failed(id, ask)
+          running.pull = undefined
+          if (!done && !ArrayBuffer.isView(value)) throw new TypeError("a source has to give its bytes as Uint8Array")
+          this.native.chunk(id, ask, done ? null : value)
+        })
+        return void read.catch(failed)
+      }
       else if (kind === 7) source!.cancel().catch(() => {})
       if (!thenable(waiting)) return this.native.done(id, ask)
       const busy = Promise.resolve(waiting).then(() => this.native.done(id, ask), failed)
@@ -195,16 +222,17 @@ export class Engine {
     const output = await ended
     if (abort) signal.removeEventListener("abort", abort)
     if (running.busy) await running.busy
-    if (last) bridge.running.delete(id)
-    else bridge.native.settled(id)
-    bridge.drop()
+    if (last) {
+      bridge.running.delete(id)
+      bridge.drop()
+    } else bridge.native.settled(id)
     if (output[0] !== 1) return [id, output]
     if (signal?.aborted) throw signal.reason
     if (running.raised) throw running.raised.error
     throw failure(output)
   }
 
-  /** the bytes of a stream the crate opened; holds the process until it has ended */
+  /** the bytes of a stream the crate opened; holds the process while somebody waits for them */
   private stream(reading: Reading, signal: AbortSignal | undefined, wrap: (problem: Problem) => unknown): ReadableStream<Uint8Array> {
     const { bridge } = this
     let open = true
@@ -213,7 +241,6 @@ export class Engine {
       open = false
       signal?.removeEventListener("abort", abort)
       reading.close()
-      bridge.drop()
     }
     let controller: ReadableByteStreamController
     const abort = () => {
@@ -221,7 +248,6 @@ export class Engine {
       close()
       controller.error(signal!.reason)
     }
-    bridge.hold()
     return new ReadableStream({
       type: "bytes",
       start: (made) => {
@@ -248,7 +274,13 @@ export class Engine {
   private next(reading: Reading): Promise<Output> {
     const { bridge } = this
     return new Promise((end) => {
-      const id = bridge.add({ callbacks: NONE, end: (output) => (bridge.running.delete(id), end(output)) })
+      const ended = (output: Output) => {
+        bridge.running.delete(id)
+        bridge.drop()
+        end(output)
+      }
+      const id = bridge.add({ callbacks: NONE, end: ended })
+      bridge.hold()
       reading.next(id)
     })
   }

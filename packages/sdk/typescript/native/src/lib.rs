@@ -202,6 +202,26 @@ impl Bridge {
         let line = self.line.clone();
         Ok(Session { id, session, line })
     }
+    /// whether the process has to stay alive for what runs here
+    #[allow(unsafe_code)]
+    #[napi]
+    pub fn hold(&self, env: Env, held: bool) -> napi::Result<()> {
+        let wake = self.line.wake.raw();
+        // SAFETY: this is the thread of the environment that made the function, and it lives as long as `line`
+        let status = unsafe {
+            if held {
+                napi::sys::napi_ref_threadsafe_function(env.raw(), wake)
+            } else {
+                napi::sys::napi_unref_threadsafe_function(env.raw(), wake)
+            }
+        };
+        napi::check_status!(status)
+    }
+    /// what `post` has not been given yet
+    #[napi]
+    pub fn take(&self) -> Things {
+        self.line.inbox.take()
+    }
     #[napi]
     pub fn cancel(&self, call: u32) {
         if let Some(started) = lock(&self.line.inbox.held).calls.get(&call) {
