@@ -1,5 +1,3 @@
-type Message = [call: number, kind: number, a: unknown, b: unknown, c: unknown]
-
 interface NativeSession {
   start(call: number, method: string, args: string, given: Uint8Array | number | undefined, text: boolean, last: boolean): string | null
   reading(call: number): Reading | null
@@ -238,7 +236,6 @@ export class Engine {
 
   /** the bytes of a stream the crate opened; holds the process while somebody waits for them */
   private stream(reading: Reading, signal: AbortSignal | undefined, wrap: (problem: Problem) => unknown): ReadableStream<Uint8Array> {
-    const { bridge } = this
     let open = true
     const close = () => {
       if (!open) return

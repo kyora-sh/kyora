@@ -79,10 +79,14 @@ async function once(p, engine, turn) {
           if (p.act === "abort" && p.ms === undefined && at === p.at) abort.abort(own.reason)
           if (at === p.words) controller.enqueue("words")
           else if (at < chunks) controller.enqueue(fill(size * at++, size))
-          // a source that has ended by itself can't be cancelled any more
-          else if (end === "close") (gaveUp = whole = true), controller.close()
-          else if (end === "error") (gaveUp = true), controller.error(own.broken)
-          else await new Promise(() => {})
+          else if (end === "stall") await new Promise(() => {})
+          else {
+            // a source that has ended by itself can't be cancelled any more
+            gaveUp = true
+            whole = end === "close"
+            if (whole) controller.close()
+            else controller.error(own.broken)
+          }
         },
         cancel() {
           gaveUp = true
