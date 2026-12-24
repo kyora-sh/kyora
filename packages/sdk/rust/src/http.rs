@@ -528,9 +528,9 @@ pub struct Client {
     pub(crate) fetch: Option<crate::bindings::Fetch>,
     #[cfg(feature = "bindings")]
     pub(crate) running: Cleanups,
-    /// whether the server has answered yet, for a client that tells of untrusted certificates
+    /// whether a request may have come to the server, for a client that tells of untrusted certificates
     #[cfg(feature = "bindings")]
-    pub(crate) answered: Option<Arc<AtomicBool>>,
+    pub(crate) sent: Option<Arc<AtomicBool>>,
 }
 
 impl fmt::Debug for Client {
@@ -756,7 +756,7 @@ impl Client {
             #[cfg(feature = "bindings")]
             running: Cleanups::default(),
             #[cfg(feature = "bindings")]
-            answered: None,
+            sent: None,
         })
     }
     pub(crate) fn redact(&self, value: &str) -> String {
@@ -805,15 +805,16 @@ impl Client {
         };
         let answer = http.execute(request).await;
         #[cfg(feature = "bindings")]
-        if let Some(answered) = &self.answered {
+        if let Some(sent) = &self.sent {
             match &answer {
-                Ok(_) => answered.store(true, Ordering::Relaxed),
-                Err(error) if !answered.load(Ordering::Relaxed) => {
-                    if let Some(detail) = crate::bindings::untrusted(error) {
+                Err(error) if error.is_connect() => {
+                    if let Some(detail) = crate::bindings::untrusted(error)
+                        && !sent.load(Ordering::Relaxed)
+                    {
                         return Err(Error::untrusted(op, detail));
                     }
                 }
-                Err(_) => {}
+                _ => sent.store(true, Ordering::Relaxed),
             }
         }
         answer.map_err(|e| Error::interrupted(op, &e, false))

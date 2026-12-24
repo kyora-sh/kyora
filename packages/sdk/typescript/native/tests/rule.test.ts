@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { copyFile, mkdir, mkdtemp, symlink } from "node:fs/promises"
+import { copyFile, cp, mkdir, mkdtemp, readdir, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { certificates, door, proxy, serving } from "./fronts.js"
-import { cleared, prepare, surroundings } from "./programs.js"
+import { cleared, prepare, run, surroundings } from "./programs.js"
 import { handovers } from "./handover.mjs"
 import { rows } from "./rule.mjs"
 
@@ -28,11 +28,13 @@ interface How {
   forget?: boolean
   delay?: number
   program?: string
+  project?: boolean
 }
 
 const table = Object.entries(rows as unknown as Record<string, [unknown, How]>)
 let folder: string
 let bare: string
+let project: string
 let tls: Awaited<ReturnType<typeof certificates>>
 let away: Awaited<ReturnType<typeof proxy>>
 let plain: Awaited<ReturnType<typeof serving>>
@@ -42,12 +44,19 @@ beforeAll(async () => {
   folder = await prepare()
   bare = await mkdtemp(join(tmpdir(), "kyora-bare-"))
   for (const name of ["pure.mjs", "native.mjs"]) await copyFile(join(folder, name), join(bare, name))
+  project = await mkdtemp(join(tmpdir(), "kyora-project-"))
+  await cp(folder, project, { recursive: true })
+  if (libraries) {
+    await copyFile(join(libraries, "package.json"), join(project, "package.json"))
+    const from = join(libraries, "node_modules")
+    for (const name of await readdir(from)) await symlink(join(from, name), join(project, "node_modules", name), "junction")
+  }
   ;[tls, away] = await Promise.all([certificates(folder), proxy()])
   ;[plain, secure] = await Promise.all([serving(answer), serving(answer, tls)])
 })
 afterAll(async () => {
   for (const one of [away, plain, secure]) one?.close()
-  await Promise.all([cleared(folder), cleared(bare)])
+  await Promise.all([folder, bare, project].map(cleared))
 })
 
 /** what each program asked for, by the first part of its paths */
@@ -61,6 +70,7 @@ const answer: Parameters<typeof serving>[0] = async (request, response) => {
   if (way === "v1") return path === "me" ? undefined : json(200, { from })
   // msw 3 doesn't see a request on a connection that was there before it
   if (way === "closing") return path === "v1/me" ? undefined : json(200, { from }, { connection: "close" })
+  if (way === "breaking") return request.socket.destroy()
   let size = 0
   let sum = 0
   for await (const chunk of request) for (const byte of ((size += chunk.length), chunk)) sum = (sum * 31 + byte) >>> 0
@@ -99,7 +109,7 @@ async function one(runtime: string, engine: string, order: string, name: string,
     BASE: server.url(how.host ? "kyora.test" : how.localhost ? "localhost" : undefined), LIBRARIES: libraries ?? "", CA: tls.ca, PROXY: away.url,
     ...Object.fromEntries(Object.entries(how.env ?? {}).map(([key, value]) => [key, given(value)])), ...(how.forget ? { FORGET: "1" } : {}),
   }
-  const child = Bun.spawn([runtime, ...start, how.program ?? "rule.mjs", engine, order, name, ...(how.bare ? [bare] : [])], { cwd: folder, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  const child = Bun.spawn([runtime, ...start, how.program ?? "rule.mjs", engine, order, name, ...(how.bare ? [bare] : [])], { cwd: how.project ? project : folder, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const timer = setTimeout(() => child.kill("SIGKILL"), 25_000)
   const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
   clearTimeout(timer)
@@ -170,6 +180,14 @@ describe.each(runtimes)("%s", (runtime) => {
     if (name === "two calls") expect(native!.connections - pure!.connections).toBe(seesIt ? 0 : 1)
   }, 40_000)
 
+  test("a call goes to fetch for another certificate only while nothing of it can have been sent", async () => {
+    const other = await serving(answer, await certificates(join(folder, `other-${which}`)))
+    const { stdout, stderr } = await run(runtime, folder, ["changing.mjs", String(secure.port), String(other.port), tls.ca], {}, 20_000)
+    other.close()
+    // the last one was sent and lost, and asks again twice
+    expect({ stdout, stderr }).toEqual({ stdout: "200 1,untrusted 1,200 1,network_error 3\n", stderr: "" })
+  }, 30_000)
+
   /** the permissions the program was asked for, with a terminal in front of somebody who answers `reply` */
   const prompts = async (engine: string, permissions: string[], reply: string) => {
     const server = await door(plain)
@@ -193,7 +211,7 @@ describe.each(runtimes)("%s", (runtime) => {
     server.close()
     return { asked: [...said.matchAll(/requests (\w+) access(?: to "([^"]*)")?/g)].map(([, kind, what]) => `${kind} ${kind === "net" ? "" : what ?? ""}`), said, end: /END .*/.exec(said)?.[0].trim() }
   }
-  const SETTINGS = "HTTP_PROXY,http_proxy,HTTPS_PROXY,https_proxy,ALL_PROXY,all_proxy,NODE_EXTRA_CA_CERTS,DENO_CERT,DENO_TLS_CA_STORE,OTEL_DENO"
+  const SETTINGS = "HTTP_PROXY,http_proxy,HTTPS_PROXY,https_proxy,ALL_PROXY,all_proxy,NODE_EXTRA_CA_CERTS,DENO_CERT,DENO_TLS_CA_STORE,DENO_PERMISSION_BROKER_PATH,DENO_AUDIT_PERMISSIONS,OTEL_DENO,OTEL_DENO_TRACING"
   const each = ["env", "ffi", "net", "read", "sys"].map((name) => `--allow-${name}`)
 
   test.if(which.startsWith("deno") && process.platform === "linux")("nobody is asked for a permission that the TypeScript code doesn't need", async () => {

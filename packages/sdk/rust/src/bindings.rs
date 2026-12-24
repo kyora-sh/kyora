@@ -382,12 +382,13 @@ impl Client {
         let mut client = self.clone();
         client.fetch = fetch;
         client.running = cleanups;
+        client.sent = client.sent.map(|_| Default::default());
         client
     }
-    /// Until the server has answered once, a certificate that isn't trusted ends a call at once and
-    /// as `Reason::Untrusted`: nothing was sent, so the caller can send it another way.
+    /// A certificate that isn't trusted ends a call at once and as `Reason::Untrusted`, as long as
+    /// nothing of the call can have been sent: the caller can send it another way.
     pub fn telling_untrusted(mut self) -> Self {
-        self.answered = Some(Default::default());
+        self.sent = Some(Default::default());
         self
     }
     pub fn bindings(&self) -> Bindings<'_> {

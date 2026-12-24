@@ -9,10 +9,22 @@ type Loose = Record<PropertyKey, any>
 const here = globalThis as Loose
 const deno = here.Deno as Loose | undefined
 const builtin = (name: string): Loose | undefined => here.process?.getBuiltinModule?.(name)
+/** what a script gives, nothing where none can run */
+function script(how: "runInThisContext" | "runInNewContext", source: string): any {
+  try {
+    return builtin("node:vm")?.[how](source)
+  } catch {}
+}
 /** a test runner can run this in a global of its own, while the runtime's `fetch` looks at the main one */
-const main: Loose = (!deno && builtin("node:vm")?.runInThisContext("globalThis")) || here
+const main: Loose = (!deno && script("runInThisContext", "globalThis")) || here
 
-const text = (value: unknown): string => (typeof value === "function" ? Function.prototype.toString.call(value) : "")
+/** out of a new context, because libraries replace the one here so that their wrappers look like the runtime's own functions */
+let toString: ((this: unknown) => string) | null | undefined
+function text(value: unknown): string {
+  if (typeof value !== "function") return ""
+  if (toString === undefined) toString = script("runInNewContext", "Function.prototype.toString") ?? null
+  return toString ? toString.call(value) : ""
+}
 
 /** how the runtime's own functions begin, as far as versions were looked at */
 const OWN = deno
@@ -48,10 +60,12 @@ function isOwn(value: any, own: RegExp): boolean {
 }
 
 const SETTINGS = deno || here.Bun
-  ? ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NODE_EXTRA_CA_CERTS", "DENO_CERT", "DENO_TLS_CA_STORE", "OTEL_DENO"]
+  ? ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NODE_EXTRA_CA_CERTS", "DENO_CERT", "DENO_TLS_CA_STORE", "DENO_PERMISSION_BROKER_PATH", "DENO_AUDIT_PERMISSIONS", "OTEL_DENO", "OTEL_DENO_TRACING"]
   : ["NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "NODE_DEBUG"]
 /** also flags of a later version, by what they are likely to be called */
 const FLAG = /^--?[^=]*(proxy|cert|ca(=|$)|tls|ssl|fips|dns|network|http|fetch|permission|config-file)/i
+/** about Node's own HTTP client and server, or without effect; AWS Lambda sets the first one */
+const HARMLESS = /^--(max[-_]http[-_]header[-_]size|insecure[-_]http[-_]parser|experimental[-_]fetch)(=|$)/
 
 let started: boolean | undefined
 /** whether the runtime was started without settings for its network */
@@ -61,7 +75,7 @@ function unset(): boolean {
   const { env = {}, execArgv = [] } = here.process ?? {}
   // they are not for Deno
   const flags = deno ? execArgv : [...execArgv, ...(env.NODE_OPTIONS ?? "").split(/\s+/)]
-  return (started = !SETTINGS.some((name) => env[name]) && !flags.some((flag: string) => FLAG.test(flag)))
+  return (started = !SETTINGS.some((name) => env[name]) && !flags.some((flag: string) => FLAG.test(flag) && !HARMLESS.test(flag)))
 }
 
 /** where Node's `fetch` tells tracers of its requests */
@@ -71,18 +85,21 @@ const CHANNELS = [
   "undici:proxy:connected",
   "net.client.socket",
 ]
-const DISPATCHERS = [1, 2, 3, 4, 5].map((version) => Symbol.for(`undici.globalDispatcher.${version}`))
+/** undici 8 as Node's `fetch` doesn't ask the first one, which is there for older copies of undici */
+const DISPATCHERS = [1, 2, 3, 4, 5].slice(/^8\./.test(here.process?.versions?.undici) ? 1 : 0).map((version) => Symbol.for(`undici.globalDispatcher.${version}`))
 const channels: Loose[] = deno || here.Bun ? [] : CHANNELS.map((name) => builtin("node:diagnostics_channel")?.channel(name)).filter((channel) => channel !== undefined)
-const DISPATCH = /^dispatch\(opts, handler\) \{\s+if \((!handler \|\| typeof handler !== "object"|opts\.allowH2 !== false)\) \{/
+const DISPATCH = /^dispatch ?\(opts, handler\) \{\s+if \(!handler \|\| typeof handler !== ["']object["']\) \{/
 const seen: unknown[] = []
 
-/** whether it is the dispatcher Node makes for itself, with nothing set */
+/** the class as Node has it, or as undici's own package, which puts one there when it is loaded */
+const AGENT = /^class (Agent )?extends DispatcherBase \{\s+(static \{\s+__name\(this, "Agent"\);|constructor \(\{ factory = defaultFactory,)/
+
+/** whether it is an agent with nothing set */
 function untouched(dispatcher: Loose): boolean {
-  const made = text(dispatcher.constructor)
-  if (made.includes('__name(this, "Dispatcher1Wrapper")')) return true
-  const kept = Object.getOwnPropertySymbols(dispatcher).map((symbol) => [symbol.description, dispatcher[symbol]] as const)
-  const plain = kept.every(([name, value]) => (name === "options" ? Object.values(value).every((option) => option == null || option === Infinity) : name === "factory" ? text(value).startsWith("function defaultFactory(") : true))
-  return made.includes('__name(this, "Agent")') && plain && kept.some(([name]) => name === "options")
+  if (!AGENT.test(text(dispatcher.constructor))) return false
+  const kept = new Map(Object.getOwnPropertySymbols(dispatcher).map((symbol) => [symbol.description, dispatcher[symbol]]))
+  const options = kept.get("options")
+  return options !== undefined && Object.values(options).every((option) => option == null || option === Infinity) && !kept.get("maxRedirections") && /^function defaultFactory ?\(/.test(text(kept.get("factory")))
 }
 
 function dispatchers(scope: Loose): boolean {

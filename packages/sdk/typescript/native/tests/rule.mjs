@@ -44,6 +44,26 @@ const traced = (name, file) => async () => {
   registerInstrumentations({ instrumentations: [new (await library(file))[name]()] })
   if (file.endsWith("net")) on("module").createRequire(import.meta.url)("net")
 }
+/** Sentry as people set it up, here with a transport that sends nothing */
+const sentry = (load) => async () => {
+  const Sentry = await load()
+  const transport = () => ({ send: async () => ({}), flush: async () => true })
+  Sentry.init({ dsn: "https://key@127.0.0.1/1", transport, tracesSampleRate: 1, beforeBreadcrumb: (crumb) => (crumb.category === "fetch" && seen++, crumb) })
+}
+/** undici 8 in front of an older `fetch`; a bundler can give its classes the names that Node's own have */
+const wrapped = (named) => async () => {
+  await used()
+  const { Dispatcher, ProxyAgent, Dispatcher1Wrapper } = await library("undici8")
+  const wrapper = new Dispatcher1Wrapper(new ProxyAgent(process.env.PROXY))
+  const bundled = new Function("Dispatcher", "inner", "__name", `return class Dispatcher1Wrapper extends Dispatcher {
+    static { __name(this, "Dispatcher1Wrapper") }
+    dispatch(opts, handler) {
+      if (opts.allowH2 !== false) { opts = { ...opts, allowH2: false } }
+      return inner.dispatch(opts, handler)
+    }
+  }`)
+  globalThis[Symbol.for("undici.globalDispatcher.1")] = named ? new (bundled(Dispatcher, wrapper, () => {}))() : wrapper
+}
 /** a call that the server never answers: only the double's clock ends it */
 const ticking = (clock) => async (kyora) => {
   const ended = kyora.me({ retry: false }).then(() => "an answer", (error) => error.code)
@@ -57,27 +77,34 @@ const used = async () => void (await (await fetch(`${process.env.BASE}/over`)).t
 
 /**
  * name: [what is set up, how it is run]. `on`: the runtimes that have it; `addon`: in these orders the addon runs the
- * call, else the TypeScript code; `secure`: over TLS, with a certificate of our own; `tries`: how often the addon meets it first
+ * call, else the TypeScript code; `project`: in a folder with the libraries as its dependencies; `secure`: over TLS, with a certificate of our own; `tries`: how often the addon meets it first
  */
 export const rows = {
   "nothing": [null, { addon: ["before"] }],
   "a server and a fetch of its own": [async () => { await import("node:http"); await used() }, { addon: ["before", "new", "used"] }],
   "harmless flags": [null, { addon: ["before"], on: /node/, flags: ["--max-old-space-size=4096", "--enable-source-maps"], env: { NODE_OPTIONS: "--no-deprecation --unhandled-rejections=strict" } }],
+  "the flags of AWS Lambda": [null, { addon: ["before"], on: /node/, flags: ["--expose-gc", "--max-http-header-size", "81920"] }],
+  "OTEL_DENO_TRACING": [null, { on: /deno/, env: { OTEL_DENO_TRACING: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9" } }],
+  "DENO_AUDIT_PERMISSIONS": [null, { on: /deno/, env: { DENO_AUDIT_PERMISSIONS: "audit.log" } }],
   "timers that are real again": [async () => { const { mock } = await import("node:test"); mock.timers.enable({ apis: ["setTimeout"] }); mock.timers.reset() }, { addon: ["before", "new", "used"] }],
   "no addon": [null, { bare: true }],
   "no getBuiltinModule": [() => void (process.getBuiltinModule = undefined), { orders: ["before"] }],
 
   "a fetch for this client": [() => ({ fetch: async () => double() }), { orders: ["before"] }],
   "fetch replaced": [() => void (globalThis.fetch = async () => double()), { addon: ["new", "used"] }],
+  "Sentry on Node": [sentry(() => library("@sentry/node")), { on: /node/, libraries: true, orders: ["before", "new"] }],
+  "Sentry on Deno": [sentry(() => import("@sentry/deno")), { on: /deno/, libraries: true, project: true, addon: ["used"] }],
+  "zone.js": [async () => { await library("zone.js/node"); return async (kyora) => (seen += Zone.__symbol__("fetch") in globalThis ? 1 : 0, (await kyora.health()).from) }, { on: /node/, libraries: true }],
+  "a wrapper that lies about its text": [() => { const { toString } = Function.prototype; const real = globalThis.fetch; globalThis.fetch = async () => double(); Function.prototype.toString = function () { return toString.call(this === globalThis.fetch ? real : this) } }, { addon: ["new", "used"] }],
   "fetch wrapped": [() => counted(globalThis, "fetch"), { addon: ["new", "used"] }],
   "msw 2": [msw("msw2"), { on: /node/, libraries: true, addon: ["new", "used"] }],
   "msw 3": [msw("msw3"), { on: /node(22|24|26)|node$/, libraries: true }],
   "nock 14": [nock("nock14"), { on: /node/, libraries: true, addon: ["new", "used"] }],
   "nock 15": [nock("nock15"), { on: /node(22|24|26)|node$/, libraries: true }],
-  "undici 6 MockAgent": [mocked("undici6"), { on: /node/, libraries: true }],
+  "undici 6 MockAgent": [mocked("undici6"), { on: /node(20|22|24)/, libraries: true }],
   "undici 7 MockAgent": [mocked("undici7"), { on: /node/, libraries: true }],
   "undici 8 MockAgent": [mocked("undici8"), { on: /node(22|24|26)|node$/, libraries: true }],
-  "undici 6 ProxyAgent": [dispatching("undici6", ({ ProxyAgent }) => new ProxyAgent(process.env.PROXY)), { on: /node/, libraries: true }],
+  "undici 6 ProxyAgent": [dispatching("undici6", ({ ProxyAgent }) => new ProxyAgent(process.env.PROXY)), { on: /node(20|22|24)/, libraries: true }],
   "undici 7 ProxyAgent": [dispatching("undici7", ({ ProxyAgent }) => new ProxyAgent(process.env.PROXY)), { on: /node/, libraries: true }],
   "undici 8 ProxyAgent": [dispatching("undici8", ({ ProxyAgent }) => new ProxyAgent(process.env.PROXY)), { on: /node(22|24|26)|node$/, libraries: true }],
   "undici 7 Agent with settings": [dispatching("undici7", ({ Agent }) => new Agent({ connect: { lookup } })), { on: /node/, libraries: true, host: true }],
@@ -87,6 +114,12 @@ export const rows = {
     const symbol = globalThis[two] ? two : one
     globalThis[symbol] = new globalThis[symbol].constructor({ connect: { lookup } })
   }, { on: /node/, host: true }],
+  "undici 6 without settings": [() => library("undici6").then(() => {}), { on: /node/, libraries: true, addon: ["before", "new", "used"] }],
+  "undici 7 without settings": [() => library("undici7").then(() => {}), { on: /node/, libraries: true, addon: ["before", "new", "used"] }],
+  "undici 8 on an older fetch": [wrapped(false), { on: /node(22|24)/, libraries: true }],
+  "undici 8 on an older fetch, bundled": [wrapped(true), { on: /node(22|24)/, libraries: true }],
+  "undici 6, which Node 26 does not ask": [mocked("undici6"), { on: /node26/, libraries: true, addon: ["before", "new", "used"] }],
+  "undici 6 with a time limit": [dispatching("undici6", ({ Agent }) => new Agent({ headersTimeout: 1000 })), { on: /node(20|22|24)/, libraries: true }],
   "undici 7 interceptors": [dispatching("undici7", ({ Agent }) => new Agent().compose((dispatch) => (options, handler) => (seen++, dispatch(options, handler)))), { on: /node/, libraries: true }],
   "a patched dispatcher": [async () => { await used(); for (const version of [1, 2]) { const one = globalThis[Symbol.for(`undici.globalDispatcher.${version}`)]; if (one) counted(one, "dispatch") } }, { on: /node/ }],
   "a patched dispatcher class": [async () => {

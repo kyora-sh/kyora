@@ -50,6 +50,7 @@ export async function prepare(): Promise<string> {
   const other = join(folder, "other")
   await Promise.all([
     bundle(source("index.ts"), folder, "pure"),
+    bundle(source("engine.ts"), folder, "engine"),
     ...[folder, other].flatMap((at) => [install(at), bundle(source("native.ts"), at, "native"), bundle(source("native.ts"), at, "told", [told])]),
   ])
   for (const name of await readdir(import.meta.dir)) if (name.endsWith(".mjs")) await copyFile(join(import.meta.dir, name), join(folder, name))

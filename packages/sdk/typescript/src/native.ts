@@ -60,29 +60,24 @@ class Transport extends PureTransport {
   readonly #token: string | undefined
   #engine: Engine | null | undefined
   #made: TransportConfig
-  #doubtful: boolean
+  readonly #checked: boolean
 
   constructor(config: TransportConfig, token: string | undefined) {
     super(config, token)
     this.#token = token
     this.#made = { ...config }
-    this.#doubtful = !config.baseUrl.toLowerCase().startsWith("http:")
+    this.#checked = !config.baseUrl.toLowerCase().startsWith("http:")
     if (!own(config.fetch) || !VALUE.test(config.userAgent) || !/^https?:\/\/[^@?#\\\s]+$/i.test(config.baseUrl)) this.#engine = null
+  }
+
+  /** the server shows a certificate, and the runtime may trust one that the crate doesn't */
+  get checked(): boolean {
+    return this.#checked
   }
 
   /** all calls go through `fetch` from now on */
   detour(): void {
     this.#engine = null
-  }
-
-  /** the server has not shown a certificate yet that the crate trusts */
-  get doubtful(): boolean {
-    return this.#doubtful
-  }
-
-  /** the server has answered the crate */
-  answered(): void {
-    this.#doubtful = false
   }
 
   /** what runs a call now, nothing when it has to go through `fetch` */
@@ -107,7 +102,7 @@ class Transport extends PureTransport {
     const addon = load()
     const { baseUrl, timeoutMs, retry, userAgent } = this.config
     try {
-      return addon ? new Engine(addon, { baseUrl, token: this.#token, userAgent, timeoutMs: timeoutMs === Infinity ? null : finite(timeoutMs), retry: tries(retry), builtInRoots: true, tellUntrusted: this.#doubtful, shared: true }) : null
+      return addon ? new Engine(addon, { baseUrl, token: this.#token, userAgent, timeoutMs: timeoutMs === Infinity ? null : finite(timeoutMs), retry: tries(retry), builtInRoots: true, tellUntrusted: this.#checked, shared: true }) : null
     } catch {
       return null
     }
@@ -199,11 +194,9 @@ const engineOf = (transport: PureTransport, options: CallOptions): Engine | unde
 async function through<O extends WaitOptions, T>(from: PureTransport, engine: Engine, operation: string, options: O, run: () => Promise<T>, other: (options: O) => Promise<T>, way: Way = {}): Promise<T> {
   const transport = from as Transport
   const { limitMs, told = (error) => callError(error, operation, transport.config.baseUrl) } = way
-  const until = transport.doubtful ? endOf(options, limitMs) : Infinity
+  const until = transport.checked ? endOf(options, limitMs) : Infinity
   try {
-    const answer = await run()
-    transport.answered()
-    return answer
+    return await run()
   } catch (error) {
     if (untrusted(error)) {
       transport.detour()
@@ -217,19 +210,27 @@ async function through<O extends WaitOptions, T>(from: PureTransport, engine: En
 
 const untrusted = (error: unknown): boolean => error instanceof Failure && error.problem.reason?.kind === "untrusted"
 
+/** more than this goes up in parts */
+const WHOLE_BYTES = 64 * 1024 * 1024
+
 type Read = ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>
 
 /** a source that can still go to the TypeScript code with all that was read, so it isn't cancelled before its call is over */
 class Kept {
-  readonly #reads: Read[] = []
+  #reads: Read[] = []
+  #size = 0
   #unwanted = false
 
   constructor(readonly reader: ReadableStreamDefaultReader<Uint8Array>) {}
 
-  read(): Read {
+  /** what doesn't fit into one request is asked for only when the server has answered the start of an upload in parts: nothing goes back then */
+  async read(): Read {
+    if (this.#size > WHOLE_BYTES) this.#reads = []
     const next = this.reader.read()
     this.#reads.push(next)
-    return next
+    const read = await next
+    this.#size += read.value?.byteLength ?? 0
+    return read
   }
 
   async cancel(): Promise<void> {
@@ -268,7 +269,7 @@ function upload<O extends CallOptions, T>(transport: PureTransport, engine: Engi
     if (data instanceof Uint8Array) return run({ given: data })
     if (typeof data?.getReader !== "function") unfit()
     reader = data.getReader()
-    if (!(transport as Transport).doubtful) return run({ callbacks: { source: reader } })
+    if (!(transport as Transport).checked) return run({ callbacks: { source: reader } })
     const kept = new Kept(reader)
     try {
       return await run({ callbacks: { source: kept } })
