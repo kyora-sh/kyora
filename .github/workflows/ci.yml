@@ -297,7 +297,7 @@ jobs:
       - id: diff
         run: |
           files=$(git diff --name-only HEAD^1 HEAD -- packages/sdk/python packages/sdk/bindings packages/sdk/rust \
-            Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/python-wheels.yml .github/scripts/licenses.ts)
+            Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/python-wheels.yml .github/scripts/licenses.ts .github/scripts/licenses.musl.txt)
           echo "$files"
           echo "changed=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 

@@ -24,6 +24,13 @@ test.each([
   ["(MIT", false],
   ["MIT)", false],
   ["MIT AND", false],
+  ["MIT OR", false],
+  ["MIT/", false],
+  ["MIT OR )", false],
+  ["MIT OR (", false],
+  ["MIT OR AND", false],
+  ["MIT OR (GPL-3.0-only", false],
+  ["MIT OR GPL-2.0-only WITH", false],
   ["", false],
 ])("%p: %p", (expression, expected) => {
   expect(allowed(expression)).toBe(expected)
@@ -45,6 +52,7 @@ async function app(name: string, crates: Record<string, Crate>, others: Record<s
     ".cargo/config.toml": '[source.crates-io]\nreplace-with = "folder"\n[source.folder]\ndirectory = "vendor"\n',
     "Cargo.toml": `[package]\nname = "app"\nedition = "2021"\n[dependencies]\n${Object.keys(crates).map((crate) => `${crate} = "1"\n`).join("")}${more}`,
     "src/lib.rs": "",
+    "rust-toolchain.toml": await Bun.file(join(import.meta.dir, "../../rust-toolchain.toml")).text(),
   })
   for (const [crate, { license, files = { LICENSE: `the text of ${crate}` } }] of Object.entries({ ...crates, ...others })) {
     await write(
@@ -68,7 +76,7 @@ test("names what is linked in, with every text once", async () => {
     {
       one: { license: "MIT", files: { "LICENSE-MIT": "\nshared text\n", "NOTICE.txt": "the notice of one" } },
       two: { license: "ISC OR GPL-3.0-only", files: { "license-isc": "shared text\r\n", "c/LICENSE": "the text of the C code", "c/COPYING": "the choice not taken", "d/LICENSES/ISC.txt": "the text in a folder", "src/license.rs": "code" } },
-      three: { license: "Unlicense OR MIT", files: { COPYING: "the text of three" } },
+      three: { license: "Unlicense OR MIT", files: { COPYING: "the text of three", COPYRIGHT: "the authors of three" } },
     },
     {
       builds: { license: "GPL-3.0-only" },
@@ -78,11 +86,14 @@ test("names what is linked in, with every text once", async () => {
     '[build-dependencies]\nbuilds = "1"\n[dev-dependencies]\ntests = "1"\n[target.\'cfg(windows)\'.dependencies]\nelsewhere = "1"\n',
   )
   const linux = await thirdPartyLicenses(dir, "app", ["x86_64-unknown-linux-musl"])
-  expect(linux).toStartWith("Software of others in app for x86_64-unknown-linux-musl, and its licenses\n\naddr2line ")
+  expect(linux).toStartWith("Software of others in app for x86_64-unknown-linux-musl, and its licenses\n\n")
   expect(linux).toContain("\none 1.0.0 (MIT), https://crates.io/crates/one\n")
   expect(linux).toContain("\none 1.0.0: LICENSE-MIT\ntwo 1.0.0: license-isc\n")
   expect(linux.split("shared text")).toHaveLength(2)
-  for (const part of ["the notice of one", "the text of the C code", "the text in a folder", "the text of three", "\nhashbrown ", "\nRust's standard library (", "\nmusl (MIT)", "\nlibunwind (", "Copyright © 2005-2020 Rich Felker"]) expect(linux).toContain(part)
+  for (const part of ["the notice of one", "the text of the C code", "the text in a folder", "the text of three", "the authors of three", "\nRust's standard library (", "\nmusl (MIT), https://musl.libc.org, with the notices of musl 1.2.5\n", "\nlibunwind (", "Valentin Ochs", "Nicholas J. Kain", "1999-2019, Arm Limited"]) expect(linux).toContain(part)
+  // the crates in the standard library change with Rust
+  const library = (linux.match(/^\S+ \d\S* \(/gm) ?? []).filter((line) => !/^(one|two|three) /.test(line))
+  expect(library.length).toBeGreaterThan(0)
   expect(linux).not.toMatch(/the choice not taken|^(builds|tests|elsewhere|app|std|core) \d/m)
 
   const both = await thirdPartyLicenses(dir, "app", ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"])
@@ -94,6 +105,7 @@ test.each<[string, Crate, string]>([
   ["a license that is not allowed", { license: "MIT AND GPL-3.0-only" }, "bad 1.0.0: the license MIT AND GPL-3.0-only is not allowed"],
   ["no license", {}, "bad 1.0.0: the license it doesn't name is not allowed"],
   ["no license text", { license: "MIT", files: {} }, "bad 1.0.0: has no license text"],
+  ["only a notice", { license: "MIT", files: { NOTICE: "a notice", COPYRIGHT: "the authors" } }, "bad 1.0.0: has no license text"],
   ["an empty license text", { license: "MIT", files: { LICENSE: "\n" } }, "bad 1.0.0: has no license text"],
 ])("refuses a crate with %s", async (name, bad, message) => {
   const dir = await app(name.replaceAll(" ", "-"), { bad, fine: { license: "MIT" } })

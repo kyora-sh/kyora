@@ -2,7 +2,8 @@
 //   bun .github/scripts/licenses.ts <crate> <target>[,<target>...] <file>
 // Reads Cargo.lock, the sources cargo has fetched and the Rust toolchain's own; it builds nothing. The crates are the
 // normal dependencies with the crate's default features, which is how all of them are built. A license that is not in
-// ALLOWED, or a crate that ships no license text, is an error.
+// ALLOWED, or a crate that ships no license text, is an error. licenses.musl.txt is the COPYRIGHT of the musl that Rust
+// links in for its musl targets: the toolchain has that library but not its notices.
 import { $ } from "bun"
 import { existsSync } from "node:fs"
 import { readdir } from "node:fs/promises"
@@ -35,7 +36,13 @@ type Part = { name: string; license: string; about: string; texts: Text[] }
 /** whether an SPDX expression can be met with allowed licenses alone; one that can't be read is not */
 export function allowed(expression: string): boolean {
   const tokens = expression.replaceAll("/", " OR ").match(/[()]|[^\s()]+/g) ?? []
+  let readable = true
   const next = (token: string) => tokens[0] === token && tokens.shift() !== undefined
+  const name = () => {
+    const token = tokens.shift() ?? ""
+    readable &&= !["", "(", ")", "AND", "OR", "WITH"].includes(token)
+    return token
+  }
   const either = (): boolean => {
     let met = all()
     while (next("OR")) met = all() || met
@@ -47,24 +54,29 @@ export function allowed(expression: string): boolean {
     return met
   }
   const one = (): boolean => {
-    if (next("(")) return [either(), next(")")].every(Boolean)
-    const license = tokens.shift()
-    return ALLOWED.has(next("WITH") ? `${license} WITH ${tokens.shift()}` : `${license}`)
+    if (next("(")) {
+      const met = either()
+      readable &&= next(")")
+      return met
+    }
+    const license = name()
+    return ALLOWED.has(next("WITH") ? `${license} WITH ${name()}` : license)
   }
-  return either() && tokens.length === 0
+  return either() && readable && tokens.length === 0
 }
 
 const CODE = /\.(rs|c|cc|h|hpp|s|py|js|ts|json|toml|ya?ml|sh)$/i
 
-/** the license and notice files of a crate, also those of the C code in its folders; a COPYING beside a LICENSE is the choice not taken, as zstd's GPL */
+/** the license and notice files of a crate, also those of the C code in its folders, and nothing when there are only notices; a COPYING beside a LICENSE is the choice not taken, as zstd's GPL */
 export async function licenseFiles(dir: string): Promise<Text[]> {
   const entries = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile())
   const files = entries.map((entry) => relative(dir, join(entry.parentPath, entry.name)).replaceAll("\\", "/")).sort()
   const named = (pattern: RegExp) => files.filter((file) => pattern.test(file) && !CODE.test(file))
-  const licenses = named(/(^|\/)((un)?licen[sc]e|copyright|notice)/i)
+  const read = async (names: string[]) => (await Promise.all(names.map(async (name) => ({ name, text: await Bun.file(join(dir, name)).text() })))).filter(({ text }) => text.trim())
+  const licenses = named(/(^|\/)(un)?licen[sc]e/i)
   const copying = named(/(^|\/)copying[^/]*$/i).filter((file) => !licenses.some((license) => dirname(license) === dirname(file)))
-  const texts = await Promise.all([...licenses, ...copying].map(async (name) => ({ name, text: await Bun.file(join(dir, name)).text() })))
-  return texts.filter(({ text }) => text.trim())
+  const texts = await read([...licenses, ...copying])
+  return texts.length ? [...texts, ...(await read(named(/(^|\/)(copyright|notice)/i)))] : []
 }
 
 /** the crates that `crate` of the workspace at `root` links in, without those of the workspace itself */
@@ -99,14 +111,11 @@ async function standardLibrary(root: string, targets: string[]): Promise<Part[]>
   const files = (await licenseFiles(source)).filter(({ name }) => !name.startsWith("library/vendor/"))
   const [libunwind, own] = [true, false].map((wanted) => files.filter(({ name }) => name.includes("/libunwind/") === wanted)) as [Text[], Text[]]
   const general = await Promise.all(["Apache-2.0", "Unicode-3.0"].map(async (name) => ({ name, text: await Bun.file(join(toolchain, `share/doc/rust/licenses/${name}.txt`)).text() })))
-  const linux: Part[] = [
-    { name: "libunwind", license: "Apache-2.0 WITH LLVM-exception", about: "https://github.com/llvm/llvm-project", texts: libunwind },
-    // the library's own math functions come from musl, and their license file has musl's
-    { name: "musl", license: "MIT", about: "https://musl.libc.org", texts: own.filter(({ text }) => text.includes("musl libc")) },
-  ]
+  const musl = [{ name: "COPYRIGHT", text: await Bun.file(join(import.meta.dir, "licenses.musl.txt")).text() }]
   return [
     { name: "Rust's standard library", license: "(MIT OR Apache-2.0) AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0", about: await rustc("--version"), texts: [...general, ...own] },
-    ...(targets.some((target) => target.includes("-linux-")) ? linux : []),
+    ...(targets.some((target) => target.includes("-linux-")) ? [{ name: "libunwind", license: "Apache-2.0 WITH LLVM-exception", about: "https://github.com/llvm/llvm-project", texts: libunwind }] : []),
+    ...(targets.some((target) => target.endsWith("-musl")) ? [{ name: "musl", license: "MIT", about: "https://musl.libc.org, with the notices of musl 1.2.5", texts: musl }] : []),
     ...crates,
   ]
 }
