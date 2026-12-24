@@ -3,12 +3,13 @@
 import asyncio
 import contextvars
 import sys
+import time
 
 import httpx
 import pytest
 from fakes import hang, json, sandbox
 
-from kyora import KyoraError, _engine
+from kyora import AsyncKyora, KyoraError, _engine
 
 pytestmark = pytest.mark.anyio
 
@@ -59,6 +60,48 @@ async def test_a_create_cancelled_as_it_returns_is_deleted_by_the_close(in_memor
     await kyora.aclose()
     assert kept.value.__traceback__ is not None
     assert [r.method for r in requests] == ["POST", "DELETE"]
+
+
+@pytest.mark.parametrize("ends", ["answer", "error", "deadline", "cancel"])
+async def test_a_streamed_body_is_let_go_of_with_its_request(ends):
+    """also when the transport has read only a part of it, and keeps the request"""
+    kept, closed, reads = [], [], asyncio.Event()
+
+    class Transport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            chunks = aiter(request.stream)
+            kept.append((request, chunks))
+            for _ in range(2):
+                await anext(chunks)
+            reads.set()
+            if ends == "answer":
+                return json(200, {"ok": True})
+            if ends == "error":
+                raise ZeroDivisionError
+            await hang()
+
+    async def body():
+        try:
+            for _ in range(40):
+                yield b"x"
+                await asyncio.sleep(0)
+        finally:
+            closed.append(True)
+
+    async with httpx.AsyncClient(transport=Transport()) as http:
+        kyora = AsyncKyora(token="kyora_test", base_url="https://kyora.test", http_client=http)
+        options = {"answer": {}, "error": {}, "deadline": {"timeout": 0.3}, "cancel": {"timeout": None}}[ends]
+        call = asyncio.ensure_future(kyora.call("pushFiles", path={"id": "sb_1"}, body=body(), **options))
+        await reads.wait()
+        began = time.monotonic()
+        if ends == "cancel":
+            call.cancel()
+        raised = (await asyncio.gather(call, return_exceptions=True))[0]
+        expected = {"answer": dict, "error": ZeroDivisionError, "cancel": asyncio.CancelledError}
+        assert isinstance(raised, expected.get(ends, KyoraError))
+        await kyora.aclose()
+        assert time.monotonic() - began < 3
+        assert closed == [True] and not kyora._engine._tasks
 
 
 async def test_a_stream_raises_what_the_transport_raises(in_memory):

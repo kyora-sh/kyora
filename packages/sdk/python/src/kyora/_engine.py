@@ -239,7 +239,8 @@ class Call:
         """the question that the caller's own task answers"""
         self._settling: list[asyncio.Future[None]] = []
         self._closing: asyncio.Task[None] | None = None
-        """closes the source of a cancelled call or of a loop that ends, which don't wait for the native side to ask"""
+        """closes the source, once: the worker as the native side asks for it, or a task of its own that a cancelled
+        call and a loop that ends don't wait for"""
         self._questions: asyncio.Queue[tuple[Any, ...] | None] = asyncio.Queue()
         self._worker: asyncio.Task[None] | None = None
         self._working: int | None = None
@@ -331,7 +332,7 @@ class Call:
                         self.raised = error
                         self.cancel()
                     raise
-                if self.over or self._waiter is not None and self._waiter.cancelled():
+                if self._alone():
                     self._shut()
                     raise
                 cancelled = cancels_again(error.args)
@@ -351,6 +352,13 @@ class Call:
             self._forget(number)
             if kind == "close":
                 return
+            if self._spent and self._alone():
+                self._shut()
+                return
+
+    def _alone(self) -> bool:
+        """whether the call or its loop ends, so that nothing waits for the source any more"""
+        return self.over or self._waiter is not None and self._waiter.cancelled()
 
     def _worked(self, _: asyncio.Task[None]) -> None:
         self._worker = self._working = None
@@ -397,6 +405,7 @@ class Call:
             elif self._closing is not None:
                 await asyncio.wait({self._closing})
             else:
+                self._closing = asyncio.current_task()
                 await self._close_source()
         finally:
             reply.done()

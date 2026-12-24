@@ -524,6 +524,22 @@ async def test_cancelling_during_on_queued_takes_the_create_out_of_line(client):
     assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/queue/q_7")
 
 
+@pytest.mark.parametrize("told", ["on_queued", "on_replayed"])
+@pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
+async def test_a_callback_that_cancels_its_task_ends_the_create(client, told, bound):
+    def handler(r, i):
+        if r.method == "POST":
+            return json(202, ticket("q_7"), {"idempotent-replayed": "false"})
+        return json(204) if r.method == "DELETE" else json(200, sandbox("sb_1"))
+
+    kyora, requests = client(handler)
+    callback = {told: lambda _: asyncio.current_task().cancel()}
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.ensure_future(kyora.sandboxes.create({"wait": 30}, **callback, **bound))
+    await kyora.aclose()
+    assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/queue/q_7")
+
+
 async def test_an_answer_that_comes_as_the_call_is_cancelled_is_closed(client):
     from fakes import Lines
 

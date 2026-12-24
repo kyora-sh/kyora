@@ -2,6 +2,7 @@ import asyncio
 import contextvars
 import gc
 import time
+import weakref
 
 import httpx
 import pytest
@@ -27,13 +28,26 @@ def handler(r, i):
     return json(200, sandbox("sb_1"))
 
 
+others = weakref.WeakSet()
+
+
+def calls():
+    return [each for each in gc.get_objects() if isinstance(each, _engine.Call) and each not in others]
+
+
+@pytest.fixture(autouse=True)
+def only_its_own():
+    """other tests may have left some: anyio never forgets a task whose scope was closed in another one"""
+    others.update(calls())
+
+
 async def left():
     """how many calls are still in memory, after a second at most"""
     for _ in range(50):
         # what the native threads dropped last is only released by the next native call
         _native.Session(b'{"baseUrl":"http://localhost","userAgent":"test","timeoutMs":null}', None)
         gc.collect()
-        count = sum(isinstance(each, _engine.Call) for each in gc.get_objects())
+        count = len(calls())
         if count == 0:
             break
         await asyncio.sleep(0.02)
