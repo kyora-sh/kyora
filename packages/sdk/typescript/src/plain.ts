@@ -15,8 +15,9 @@ function script(how: "runInThisContext" | "runInNewContext", source: string): an
     return builtin("node:vm")?.[how](source)
   } catch {}
 }
-/** a test runner can run this in a global of its own, while the runtime's `fetch` looks at the main one */
+/** a test runner can run this in a global of its own, with a copy of `process`, while the runtime's `fetch` looks at the main ones */
 const main: Loose = (!deno && script("runInThisContext", "globalThis")) || here
+const runtime: Loose = builtin("node:process") ?? here.process ?? {}
 
 /** out of a new context, because libraries replace the one here so that their wrappers look like the runtime's own functions */
 let toString: ((this: unknown) => string) | null | undefined
@@ -61,21 +62,25 @@ function isOwn(value: any, own: RegExp): boolean {
 
 const SETTINGS = deno || here.Bun
   ? ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NODE_EXTRA_CA_CERTS", "DENO_CERT", "DENO_TLS_CA_STORE", "DENO_PERMISSION_BROKER_PATH", "DENO_AUDIT_PERMISSIONS", "OTEL_DENO", "OTEL_DENO_TRACING"]
-  : ["NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "NODE_DEBUG", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+  : ["NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "NODE_DEBUG", "SSL_CERT_FILE", "SSL_CERT_DIR", "OPENSSL_CONF"]
 /** also flags of a later version, by what they are likely to be called */
 const FLAG = /^--?[^=]*(proxy|cert|ca(=|$)|tls|ssl|fips|dns|network|http|fetch|permission|config-file)/i
 /** about Node's own HTTP client and server, or without effect; AWS Lambda sets the first one */
 const HARMLESS = /^--(max[-_]http[-_]header[-_]size|insecure[-_]http[-_]parser|experimental[-_]fetch)(=|$)/
 
 let started: boolean | undefined
-/** whether the runtime was started without settings for its network. Some builds of Node trust what is in SSL_CERT_FILE, and their list of authorities is the bundled one all the same */
+/**
+ * Whether the runtime was started without settings for its network. A program can delete them before
+ * this looks, so what still shows them is asked for too, here and below. Some builds of Node trust what
+ * is in SSL_CERT_FILE, and their list of authorities is the bundled one all the same.
+ */
 function unset(): boolean {
   if (started !== undefined) return started
   if (deno && SETTINGS.some((name) => deno.permissions.querySync({ name: "env", variable: name }).state !== "granted")) return (started = false)
-  const { env = {}, execArgv = [] } = here.process ?? {}
+  const { env = {}, execArgv = [], permission } = runtime
   // they are not for Deno
   const flags = deno ? execArgv : [...execArgv, ...(env.NODE_OPTIONS ?? "").split(/\s+/)]
-  return (started = !SETTINGS.some((name) => env[name]) && !flags.some((flag: string) => FLAG.test(flag) && !HARMLESS.test(flag)))
+  return (started = permission === undefined && !SETTINGS.some((name) => env[name]) && !flags.some((flag: string) => FLAG.test(flag) && !HARMLESS.test(flag)))
 }
 
 /** where Node's `fetch` tells tracers of its requests */
@@ -120,10 +125,17 @@ function module(name: string): Loose | undefined {
 const untouchedBelow = (functions: Below[]): boolean => functions.every(([from, name, own]) => isOwn(module(from)?.[name], own))
 
 /** Whether requests may go to the server. Deno also holds the address that a name leads to against what is denied, which can't be asked for, so nothing may be. */
-function connects(): boolean {
-  if (!deno) return Boolean(here.Bun) || (untouchedBelow(CONNECTS) && isOwn(module("node:net")!.Socket.prototype.connect, SOCKET))
+function allowed(): boolean {
+  if (!deno) return true
   const { state, partial } = deno.permissions.querySync({ name: "net" })
   return state === "granted" && !partial
+}
+
+/** whether connections are made as Node does it when nothing is set */
+function connects(): boolean {
+  if (deno || here.Bun) return true
+  const net = module("node:net")!
+  return untouchedBelow(CONNECTS) && isOwn(net.Socket.prototype.connect, SOCKET) && net.getDefaultAutoSelectFamily() && module("node:dns")!.getDefaultResultOrder() === "verbatim"
 }
 
 let certificates: unknown
@@ -131,8 +143,10 @@ let certificates: unknown
 function trusted(): boolean {
   if (deno || here.Bun) return true
   const tls = module("node:tls")!
-  if (here.process.env.NODE_TLS_REJECT_UNAUTHORIZED || !untouchedBelow(SECURES)) return false
-  if (tls.DEFAULT_MIN_VERSION !== "TLSv1.2" || tls.DEFAULT_MAX_VERSION !== "TLSv1.3" || tls.DEFAULT_CIPHERS !== module("node:crypto")!.constants.defaultCipherList) return false
+  const crypto = module("node:crypto")!
+  if (runtime.env.NODE_TLS_REJECT_UNAUTHORIZED || !untouchedBelow(SECURES)) return false
+  if (tls.DEFAULT_MIN_VERSION !== "TLSv1.2" || tls.DEFAULT_MAX_VERSION !== "TLSv1.3" || tls.DEFAULT_ECDH_CURVE !== "auto") return false
+  if (tls.DEFAULT_CIPHERS !== crypto.constants.defaultCoreCipherList || crypto.getFips()) return false
   if (!tls.getCACertificates) return true
   const now = tls.getCACertificates("default")
   if (now === certificates) return true
@@ -146,10 +160,24 @@ function trusted(): boolean {
 /** whether this is the runtime's own `fetch` */
 export const own = (fetch: unknown): boolean => OWN.fetch.test(text(fetch))
 
-/** whether a request of the runtime's own `fetch` would go straight to the server now */
-export function plain(baseUrl: string): boolean {
+/** whether nothing is in front of `fetch` now */
+function clear(baseUrl: string): boolean {
   if (!unset() || !isOwn(here.setTimeout, OWN.setTimeout) || !connects()) return false
-  if (channels.some((channel) => channel.hasSubscribers) || !dispatchers(main)) return false
-  if (main !== here && (!dispatchers(here) || main.Uint8Array !== here.Uint8Array)) return false
+  if (channels.some((channel) => channel.hasSubscribers) || !dispatchers(main) || (main !== here && !dispatchers(here))) return false
   return /^http:/i.test(baseUrl) || trusted()
+}
+
+/** on the main global, because a test runner loads this file again and again in one process */
+const FRONT = Symbol.for("kyora.front")
+
+/**
+ * Whether a request of the runtime's own `fetch` would go straight to the server now. Once something was
+ * in front, no request does any more: `fetch` keeps its connections, also one that a mock has made.
+ */
+export function plain(baseUrl: string): boolean {
+  // where nothing can be added to the global, Node keeps the dispatcher to itself
+  if (main[FRONT] || !Object.isExtensible(main) || main.Uint8Array !== here.Uint8Array || !allowed()) return false
+  if (clear(baseUrl)) return true
+  main[FRONT] = true
+  return false
 }

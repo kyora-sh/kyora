@@ -831,9 +831,14 @@ impl Client {
 
     /// Refuses an answer whose bytes would pass for the data although they are still encoded.
     #[cfg(feature = "bindings")]
-    pub(crate) fn decoded(&self, op: &'static str, response: &Response) -> Result<()> {
+    pub(crate) fn decoded(
+        &self,
+        op: &'static str,
+        response: &Response,
+        attempt: u32,
+    ) -> Result<()> {
         self.encoding(response).map_or(Ok(()), |name| {
-            Err(Error::bad(op, response.status().as_u16()).because(Reason::Encoded(name)))
+            Err(Error::bad(op, response.status().as_u16()).because(Reason::Encoded(name, attempt)))
         })
     }
     /// the one place that sends
@@ -1016,7 +1021,7 @@ impl Client {
                     error.incomplete_body = body.is_err();
                     #[cfg(feature = "bindings")]
                     if let Some(name) = encoding {
-                        error = error.unread(name);
+                        error = error.unread(name, attempt);
                     }
                     Err(error)
                 })
@@ -1135,11 +1140,13 @@ impl Client {
                 input,
                 &call,
                 ResponseMode::Standard,
-                |r, _| async move { Ok(r) },
+                |r, _attempt| async move {
+                    #[cfg(feature = "bindings")]
+                    self.decoded(id, &r, _attempt)?;
+                    Ok(r)
+                },
             )
             .await?;
-        #[cfg(feature = "bindings")]
-        self.decoded(id, &response)?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         Ok((status, headers, response_stream(id, response, call)))

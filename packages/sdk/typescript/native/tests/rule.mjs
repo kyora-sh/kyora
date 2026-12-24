@@ -63,6 +63,22 @@ const wrapped = (named) => async () => {
   }`)
   globalThis[Symbol.for("undici.globalDispatcher.1")] = named ? new (bundled(Dispatcher, wrapper, () => {}))() : wrapper
 }
+/** connections go somewhere else for the first of three calls. The last one is made by another copy of the package */
+const outlived = async () => {
+  const net = on("net")
+  const { connect } = net
+  const { port } = new URL(process.env.PROXY)
+  net.connect = (options, ...rest) => connect({ ...options, host: "127.0.0.1", port }, ...rest)
+  return async (kyora, engine) => {
+    const who = async (client) => (await client.health()).from
+    const said = [await who(kyora)]
+    net.connect = connect
+    said.push(await who(kyora))
+    const { Kyora } = await import(`./${engine}.mjs?again`)
+    said.push(await who(new Kyora({ baseUrl: process.env.BASE, token: "a-token-for-tests", retry: false })))
+    return said.join()
+  }
+}
 /** a call that the server never answers: only the double's clock ends it */
 const ticking = (clock) => async (kyora) => {
   const ended = kyora.me({ retry: false }).then(() => "an answer", (error) => error.code)
@@ -76,7 +92,7 @@ const used = async () => void (await (await fetch(`${process.env.BASE}/over`)).t
 
 /**
  * name: [what is set up, how it is run]. `on`: the runtimes that have it; `addon`: in these orders the addon runs the
- * call, else the TypeScript code; `project`: in a folder with the libraries as its dependencies; `secure`: over TLS, with a certificate of our own; `tries`: how often the addon meets it first
+ * call, else the TypeScript code; `forget`: the program deletes the variables and flags it was started with; `project`: in a folder with the libraries as its dependencies; `secure`: over TLS, with a certificate of our own; `tries`: how often the addon meets it first
  */
 export const rows = {
   "nothing": [null, { addon: ["before"] }],
@@ -142,9 +158,17 @@ export const rows = {
   "a patched net.Socket": [() => counted(on("net"), "Socket"), { on: /node/, orders: ["before", "new"] }],
   "a patched socket.connect": [() => counted(on("net").Socket.prototype, "connect"), { on: /node/, orders: ["before", "new"] }],
 
+  "a mocked connection that outlives its mock": [outlived, { on: /node/, orders: ["before", "new"] }],
+  "a global that nothing can be added to": [() => void Object.preventExtensions(globalThis), { on: /node/, orders: ["before", "new"] }],
+  "a proxy that Node keeps to itself": [() => { Object.preventExtensions(globalThis); on("http").setGlobalProxyFromEnv({ http_proxy: process.env.PROXY }) }, { on: /node26/, orders: ["before", "new"] }],
+  "dns.setDefaultResultOrder": [() => on("dns").setDefaultResultOrder("ipv4first"), { on: /node/ }],
+  "net.setDefaultAutoSelectFamily": [() => on("net").setDefaultAutoSelectFamily(false), { on: /node/ }],
+
   "NODE_USE_ENV_PROXY": [null, { on: /node/, env: { NODE_USE_ENV_PROXY: "1", HTTP_PROXY: "PROXY" } }],
   "--use-env-proxy": [null, { on: /node(24|26)|node$/, flags: ["--use-env-proxy"], env: { HTTP_PROXY: "PROXY" } }],
   "a proxy in NODE_OPTIONS": [null, { on: /node(24|26)|node$/, env: { NODE_OPTIONS: "--use-env-proxy", HTTP_PROXY: "PROXY" } }],
+  "NODE_USE_ENV_PROXY, and no trace of it": [null, { on: /node(22|24|26)|node$/, env: { NODE_USE_ENV_PROXY: "1", HTTP_PROXY: "PROXY", NODE_NO_WARNINGS: "1" }, forget: true }],
+  "a proxy in NODE_OPTIONS, and no trace of it": [null, { on: /node(24|26)|node$/, env: { NODE_OPTIONS: "--use-env-proxy", HTTP_PROXY: "PROXY" }, forget: true }],
   "setGlobalProxyFromEnv": [() => void on("http").setGlobalProxyFromEnv({ http_proxy: process.env.PROXY }), { on: /node(24|26)|node$/ }],
   "HTTP_PROXY alone": [null, { on: /node/, env: { HTTP_PROXY: "PROXY" }, addon: ["before"] }],
   "HTTP_PROXY on Deno": [null, { on: /deno/, env: { HTTP_PROXY: "PROXY" } }],
@@ -161,6 +185,12 @@ export const rows = {
   "--use-openssl-ca": [null, { on: /node/, secure: true, flags: ["--use-openssl-ca"], env: { SSL_CERT_FILE: "CA" } }],
   "a flag in NODE_OPTIONS": [null, { on: /node/, env: { NODE_OPTIONS: "--dns-result-order=ipv4first" } }],
   "OpenSSL's certificates in NODE_OPTIONS": [null, { on: /node/, secure: true, env: { NODE_OPTIONS: "--use-openssl-ca", SSL_CERT_FILE: "CA" } }],
+  "--use-openssl-ca, and no trace of it": [null, { on: /node(22|24|26)|node$/, secure: true, flags: ["--use-openssl-ca"], forget: true }],
+  "--dns-result-order, and no trace of it": [null, { on: /node/, flags: ["--dns-result-order=ipv4first"], forget: true }],
+  "--no-network-family-autoselection, and no trace of it": [null, { on: /node/, flags: ["--no-network-family-autoselection"], forget: true }],
+  "--tls-cipher-list, and no trace of it": [null, { on: /node/, secure: true, env: { NODE_OPTIONS: "--tls-cipher-list=TLS_AES_256_GCM_SHA384" }, forget: true }],
+  "--tls-min-v1.3, and no trace of it": [null, { on: /node/, secure: true, flags: ["--tls-min-v1.3"], forget: true }],
+  "OPENSSL_CONF": [null, { on: /node/, env: { OPENSSL_CONF: "CONF" } }],
   "--use-system-ca": [null, { on: /node(22|24|26)|node$/, flags: ["--use-system-ca"] }],
   "SSL_CERT_FILE": [null, { on: /node/, env: { SSL_CERT_FILE: "CA" } }],
   "SSL_CERT_DIR": [null, { on: /node/, env: { SSL_CERT_DIR: "/nowhere" } }],
@@ -172,6 +202,7 @@ export const rows = {
   "a patched tls.connect": [() => { const { connect } = on("tls"); on("tls").connect = (options, ...rest) => (seen++, connect({ ...options, ca: own() }, ...rest)) }, { on: /node/, secure: true, orders: ["before", "new"] }],
   "a patched checkServerIdentity": [() => counted(on("tls"), "checkServerIdentity"), { on: /node/, secure: true, orders: ["before", "new"] }],
   "tls.DEFAULT_MIN_VERSION": [() => void (on("tls").DEFAULT_MIN_VERSION = "TLSv1.3"), { on: /node/, secure: true, orders: ["before", "new"] }],
+  "tls.DEFAULT_ECDH_CURVE": [() => void (on("tls").DEFAULT_ECDH_CURVE = "prime256v1"), { on: /node/, secure: true, orders: ["before", "new"] }],
   "--cert": [null, { on: /deno/, secure: true, flags: ["--cert", "CA"], tries: 1 }],
   "--unsafely-ignore-certificate-errors": [null, { on: /deno/, secure: true, flags: ["--unsafely-ignore-certificate-errors"], tries: 1 }],
   "DENO_CERT": [null, { on: /deno/, secure: true, env: { DENO_CERT: "CA" } }],
@@ -181,6 +212,7 @@ export const rows = {
   "fake timers of node:test": [async () => { const { mock } = await import("node:test"); mock.timers.enable({ apis: ["setTimeout", "Date"] }); return ticking(mock.timers) }, {}],
 
   "--permission": [null, { on: /node(24|26)|node$/, flags: ["--permission", "--allow-fs-read=*", "--allow-addons"], env: { NODE_NO_WARNINGS: "1" } }],
+  "--permission in NODE_OPTIONS, and no trace of it": [null, { on: /node(24|26)|node$/, env: { NODE_OPTIONS: "--permission --allow-fs-read=* --allow-addons", NODE_NO_WARNINGS: "1" }, forget: true }],
   "what it needs and no more": [null, { on: /deno/, only: ["--allow-ffi", "--allow-read", "--allow-net", "--allow-env"], addon: ["before"] }],
   "no ffi": [null, { on: /deno/, only: ["--allow-read", "--allow-net", "--allow-env"] }],
   "no read": [null, { on: /deno/, only: ["--allow-ffi", "--allow-net", "--allow-env"] }],
@@ -194,7 +226,10 @@ export const rows = {
 
 if (process.env.BASE) {
   const [engine, order, name, from] = process.argv.slice(2)
-  if (process.env.FORGET) delete process.env.NODE_EXTRA_CA_CERTS
+  if (process.env.FORGET) {
+    for (const name of Object.keys(process.env)) if (/^NODE_/.test(name)) delete process.env[name]
+    process.execArgv.length = 0
+  }
   const [setup] = rows[name]
   const base = process.env.BASE
   const answered = []
@@ -212,7 +247,7 @@ if (process.env.BASE) {
   if (order === "used") answered.push(await kyora.health().then((answer) => answer.from, () => "an error"))
   if (order !== "before") await set()
   seen = 0
-  const last = await call(kyora)
+  const last = await call(kyora, engine)
   const { setImmediate } = process.getBuiltinModule?.("node:timers") ?? globalThis
   for (let i = 0; i < 20; i++) await new Promise((after) => setImmediate(after))
   console.log(JSON.stringify({ last, seen: seen > 0, first: answered[0] }))

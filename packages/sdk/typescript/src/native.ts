@@ -37,6 +37,11 @@ const patient = ({ maxAttempts, baseDelayMs, maxDelayMs, maxRetryAfterMs }: Requ
 const RETRY = Object.keys(DEFAULT_RETRY) as (keyof RetryOptions)[]
 const alike = (one: TransportConfig["retry"], other: TransportConfig["retry"]): boolean => one === other || (one !== false && other !== false && RETRY.every((name) => one[name] === other[name]))
 
+/** what is left to a call that has made some requests, but once it may try in any case */
+function left(retry: TransportConfig["retry"], tried: CallOptions["retry"], made: number): CallOptions["retry"] {
+  return retry === false || tried === false ? tried : { ...tried, maxAttempts: Math.max(1, { ...retry, ...tried }.maxAttempts - made) }
+}
+
 /** null is no limit for the crate, and nothing is the client's own */
 function limits({ timeoutMs, deadline }: WaitOptions): object {
   const left = deadline === undefined ? Infinity : Number(deadline) - Date.now()
@@ -215,11 +220,15 @@ async function through<O extends WaitOptions, T>(from: PureTransport, engine: En
   try {
     return await run()
   } catch (error) {
-    const again = why(error) === "encoded" && OPERATIONS[operation as OperationId]?.method === "GET"
-    if (again || why(error) === "fallback") {
-      if (!again) transport.detour()
-      else if (operation === "getObject") transport.encoded()
-      return other(until === Infinity ? options : { ...options, deadline: until })
+    const timed = until === Infinity ? options : { ...options, deadline: until }
+    if (why(error) === "fallback") {
+      transport.detour()
+      return other(timed)
+    }
+    if (why(error) === "encoded" && OPERATIONS[operation as OperationId]?.method === "GET") {
+      if (operation === "getObject") transport.encoded()
+      const { attempt } = (error as Failure).problem.reason!
+      return other({ ...timed, retry: left(transport.config.retry, (options as CallOptions).retry, attempt!) })
     }
     const unsent = error instanceof Unstarted || (error instanceof Failure && error.problem.code === "caller_error" && error.problem.status === 0)
     if (!unsent) throw told(error)

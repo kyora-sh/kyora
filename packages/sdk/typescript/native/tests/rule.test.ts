@@ -52,6 +52,7 @@ beforeAll(async () => {
     const from = join(libraries, "node_modules")
     for (const name of await readdir(from)) await symlink(join(from, name), join(project, "node_modules", name), "junction")
   }
+  await Bun.write(join(folder, "openssl.cnf"), "nodejs_conf = conf\n[conf]\nssl_conf = ssl\n[ssl]\nsystem_default = own\n[own]\nGroups = P-256\n")
   ;[tls, away] = await Promise.all([certificates(folder), proxy()])
   ;[plain, secure] = await Promise.all([serving(answer), serving(answer, tls)])
 })
@@ -102,7 +103,7 @@ const version = (runtime: string) => {
 /** runs a program and tells what it said, and how many connections there were */
 async function one(runtime: string, engine: string, order: string, name: string, how: How) {
   const server = await door(how.secure ? secure : plain, how.delay)
-  const given = (value: string) => ({ CA: tls.ca, PROXY: away.url })[value] ?? value
+  const given = (value: string) => ({ CA: tls.ca, PROXY: away.url, CONF: join(folder, "openssl.cnf") })[value] ?? value
   const flags = (how.flags ?? []).map(given)
   const which = version(runtime)
   const start = which.startsWith("node") ? flags : which.startsWith("deno") ? ["run", "--no-prompt", ...(how.only ?? ["-A"]), ...flags] : ["run"]

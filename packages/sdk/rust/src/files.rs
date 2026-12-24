@@ -202,9 +202,9 @@ impl Files<'_> {
                 input,
                 &call.bounded(STREAM_TIMEOUT),
                 ResponseMode::Standard,
-                |r, _| async move {
+                |r, _attempt| async move {
                     #[cfg(feature = "bindings")]
-                    self.0.decoded("pullFiles", &r)?;
+                    self.0.decoded("pullFiles", &r, _attempt)?;
                     let status = r.status().as_u16();
                     let bytes = read("pullFiles", r).await?;
                     unpack(&bytes).map_err(|e| Error {

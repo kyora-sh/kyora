@@ -6,7 +6,8 @@ import { fill, plan, sum } from "./plan.mjs"
 
 const base = process.env.BASE
 const [first, count, runs = 1, again = 12] = process.argv.slice(2).map(Number)
-const retry = { maxAttempts: 3, baseDelayMs: 2, maxDelayMs: 8 }
+/** the addon's first try finds an object's encoding, before the troubles begin */
+const retry = (engine, p) => ({ maxAttempts: engine === "native" && p.stored ? 4 : 3, baseDelayMs: 2, maxDelayMs: 8 })
 const runtime = globalThis.Bun ? "bun" : globalThis.Deno ? "deno" : `node${process.versions.node.split(".")[0]}`
 /** Bun and Deno ask again by themselves when a connection closes before the answer's headers are through, so for them it closes after those */
 const asksAgain = !runtime.startsWith("node")
@@ -32,7 +33,7 @@ function told(error, own) {
 
 async function once(p, engine, turn) {
   const way = `/${p.seed}-${engine}-${turn}${asksAgain ? "-late" : ""}`
-  const calls = make((p.kind === "upload" ? inParts : engines)[engine], base + way, { retry, ...(p.clientMs ? { timeoutMs: p.clientMs } : {}) })
+  const calls = make((p.kind === "upload" ? inParts : engines)[engine], base + way, { retry: retry(engine, p), ...(p.clientMs ? { timeoutMs: p.clientMs } : {}) })
   const abort = new AbortController()
   const own = { reason: { why: "enough" }, thrown: new Error("thrown"), broken: new Error("the source broke") }
   const events = []

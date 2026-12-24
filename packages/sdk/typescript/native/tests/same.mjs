@@ -50,7 +50,7 @@ const tar = (name = "a.txt", size = 5) => {
  * "words": why a connection broke, in the runtime's words; "again": Deno's and Bun's `fetch` ask once more by themselves;
  * "pure": such a call always goes through `fetch`; "key": a random one; "cause", "archive", "type": other words;
  * "edge": a millisecond decides whether another attempt fits into the window;
- * "back": `fetch` asks for objects then, and the addon for the rest; "twice": the addon leaves the encoding to `fetch`, which asks once more; "unread": that isn't done with a write, which fails, or with its refusal ("status"), which is judged by its status;
+ * "by ...": who makes the requests; "left": `fetch` has no more tries than the call had left; "twice": the addon leaves the encoding to `fetch`, which asks once more; "unread": that isn't done with a write, which fails, or with its refusal ("status"), which is judged by its status;
  * "token": the addon never shows it; "reason": Node 20 and 22 write a new stack into the caller's own reason
  */
 export const cases = {
@@ -108,6 +108,10 @@ export const cases = {
   "a client without any time": [[json(200, {})], (k) => k.me(), "", { timeoutMs: 0 }],
   "JSON in br": [[encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.me(), "twice"],
   "JSON in gzip": [[encoded("gzip", "gzip", '{"id":"x"}')], (k) => k.me()],
+  "JSON in br, after a refusal and with one more try": [[json(503, { error: "x" }), encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.me({ retry: { maxAttempts: 2, baseDelayMs: 1 } }), "by addon addon fetch"],
+  "JSON in br, without another try": [[encoded("br", "brotliCompress", '{"id":"x"}')], (k) => k.me({ retry: false }), "by addon fetch"],
+  "JSON in br, and then the server is busy": [[encoded("br", "brotliCompress", '{"id":"x"}'), json(503, { error: "x" })], (k) => k.me(), "left"],
+  "refused in br again and again": [[refusal("br", "brotliCompress", 503, '{"error":"x"}')], (k) => k.me(), "by addon addon addon fetch"],
   "a refusal in br": [[refusal("br", "brotliCompress", 404)], (k) => k.me(), "twice"],
   "a write that is refused in br": [[refusal("br", "brotliCompress", 503)], (k) => k.sandboxes.create({}), "status"],
   "a delete that is answered in br": [[encoded("br", "brotliCompress")], (k) => k.sandboxes.delete("sb_1")],
@@ -245,7 +249,7 @@ export const cases = {
   "get, refused in gzip": [[refusal("gzip", "gzip", 404)], (k) => k.storage.objects.get("b", "k"), "twice"],
   "get, stored with gzip and slower than the client's time": [[{ ...encoded("gzip", "gzip"), steps: [...zlib.gzipSync("hello")].flatMap((byte) => [Uint8Array.of(byte), { wait: 30 }]) }], (k) => k.storage.objects.get("b", "k"), "twice", { timeoutMs: 300 }],
   "get, stored with br, again and as a stream": [[encoded("br", "brotliCompress")], async (k) => [await k.storage.objects.get("b", "k"), await read(await k.storage.objects.getStream("b", "k")), await k.storage.objects.get("b", "k")], "twice"],
-  "a small call after objects stored with br": [[encoded("br", "brotliCompress"), encoded("br", "brotliCompress"), json(200, { id: "x" })], async (k) => { for (const key of ["a", "b"]) await k.storage.objects.get("b", key); return k.me() }, "back"],
+  "a small call after objects stored with br": [[encoded("br", "brotliCompress"), encoded("br", "brotliCompress"), json(200, { id: "x" })], async (k) => { for (const key of ["a", "b"]) await k.storage.objects.get("b", key); return k.me() }, "by addon fetch fetch addon"],
   "get a stream, stored with br": [[encoded("br", "brotliCompress")], async (k) => read(await k.storage.objects.getStream("b", "k")), "twice"],
   "get, 404": [[no], (k) => k.storage.objects.get("b", "k")],
   "get a stream": [[text(200, "hello")], async (k) => read(await k.storage.objects.getStream("b", "k"))],

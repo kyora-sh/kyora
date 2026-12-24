@@ -429,9 +429,9 @@ impl Command {
         };
         let client = &self.client;
         client
-            .request(op, input, &call, mode, |r, _| async move {
+            .request(op, input, &call, mode, |r, _attempt| async move {
                 #[cfg(feature = "bindings")]
-                client.decoded(op, &r)?;
+                client.decoded(op, &r, _attempt)?;
                 Ok(r)
             })
             .await

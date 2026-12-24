@@ -34,7 +34,7 @@ export interface Problem {
   retryAfterMs: number | null
   operation: string | null
   message: string
-  reason?: { kind: string }
+  reason?: { kind: string; attempt?: number }
   body?: Uint8Array
   [detail: string]: unknown
 }

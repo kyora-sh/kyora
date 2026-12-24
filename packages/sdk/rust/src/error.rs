@@ -99,8 +99,8 @@ pub enum Reason {
     /// an answer that is not JSON, or not what was asked for
     Unreadable,
     /// an answer whose encoding is none that is decoded here, by the name the server gives it, for a
-    /// caller with a fallback
-    Encoded(String),
+    /// caller with a fallback, and how many requests the call had made by then
+    Encoded(String, u32),
     /// JSON, but no sandbox, snapshot or ticket: what came
     Unexpected(bytes::Bytes),
     /// a sandbox or snapshot that ended while a call waited for it, as it was last seen
@@ -244,8 +244,8 @@ impl Error {
 
     /// a refusal whose words nobody has decoded
     #[cfg(feature = "bindings")]
-    pub(crate) fn unread(mut self, encoding: String) -> Self {
-        self.notes().reason = Some(Reason::Encoded(encoding));
+    pub(crate) fn unread(mut self, encoding: String, attempt: u32) -> Self {
+        self.notes().reason = Some(Reason::Encoded(encoding, attempt));
         self
     }
 

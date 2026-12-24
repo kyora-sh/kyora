@@ -413,8 +413,8 @@ impl Bindings<'_> {
         });
         let mode = ResponseMode::Standard;
         self.0
-            .request(op.id, input, &call, mode, |response, _| async move {
-                self.0.decoded(op.id, &response)?;
+            .request(op.id, input, &call, mode, |response, attempt| async move {
+                self.0.decoded(op.id, &response, attempt)?;
                 Ok(Reply {
                     status: response.status().as_u16(),
                     headers: response.headers().clone(),
