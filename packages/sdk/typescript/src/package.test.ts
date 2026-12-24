@@ -18,5 +18,5 @@ test("the package has neither the addon nor what loads it", async () => {
   const built = await $`bun x tsc -p tsconfig.build.json --listFilesOnly`.cwd(root).text()
   const sources = built.split("\n").filter((file) => file.startsWith(root) && !file.includes("node_modules"))
   expect(sources).toContain(resolve(root, "src/index.ts"))
-  expect(sources.filter((file) => /engine|native/.test(file.slice(root.length)))).toEqual([])
+  expect(sources.filter((file) => /addon|engine|native|plain|problems/.test(file.slice(root.length)))).toEqual([])
 }, 60_000)

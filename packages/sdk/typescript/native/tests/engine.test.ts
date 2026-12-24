@@ -81,15 +81,17 @@ test.each([
   ["refused", {}, () => '{"code":"no"}'],
   ["thrown", {}, () => { throw new Error("no") }],
   ["not JSON", { size: 1n }, () => null],
-] as [string, object, () => string | null][])("a call that never starts leaves nothing behind: %s", async (_, args, wrong) => {
+] as [string, object, () => string | null][])("a call that never starts leaves nothing behind, and its source to the caller: %s", async (_, args, wrong) => {
   const { engine, addon } = await load()
   addon.wrong = wrong
   let cancelled = 0
   let reports = 0
-  const source = new ReadableStream({ cancel: () => void cancelled++ }).getReader()
+  const stream = new ReadableStream({ cancel: () => void cancelled++ })
+  const source = stream.getReader()
   const call = engine.call("upload", args, { callbacks: { source, report: () => void reports++ } })
-  expect(await call.then(() => "an answer", () => "an error")).toBe("an error")
-  expect(cancelled).toBe(1)
+  expect(await call.catch((error: { constructor: { name: string } }) => error.constructor.name)).toBe("Unstarted")
+  source.releaseLock()
+  expect([cancelled, stream.locked]).toEqual([0, false])
   addon.post([1, 4, 1, "{}", undefined])
   expect([reports, addon.holds]).toEqual([0, []])
 })

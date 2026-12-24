@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { KyoraError } from "./errors.js"
+import { until } from "./testing/entry.js"
 import { client, error, json, sandbox } from "./testing/fake.js"
 
 describe("retries", () => {
@@ -220,6 +221,7 @@ describe("the create queue", () => {
       return new Promise<Response>(() => {})
     })
     await expect(kyora.sandboxes.create({ wait: 60 }, { timeoutMs: 1_500 })).rejects.toMatchObject({ code: "timeout" })
+    await until(() => requests.at(-1)!.method === "DELETE")
     expect(requests.at(-1)!.method).toBe("DELETE")
     expect(requests.at(-1)!.url.pathname).toBe("/v1/queue/q_2")
   })
