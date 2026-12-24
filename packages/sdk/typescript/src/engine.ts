@@ -1,4 +1,4 @@
-import { AsyncResource } from "node:async_hooks"
+import type { AsyncResource } from "node:async_hooks"
 
 interface NativeSession {
   start(call: number, method: string, args: string, given: Uint8Array | number | undefined, text: boolean, last: boolean): string | null
@@ -76,6 +76,7 @@ const NONE: Callbacks = Object.freeze({})
 /** these leave nothing behind when they end */
 const PLAIN = new Set(["request", "delete"])
 const { setInterval, clearInterval } = globalThis
+const hooks = globalThis.process?.getBuiltinModule?.("node:async_hooks")
 /** Deno can miss a call from another thread (denoland/deno#37377), so what is there is also fetched every so many ms */
 const FETCH_MS = "Deno" in globalThis ? 50 : 0
 
@@ -214,7 +215,7 @@ export class Engine {
   private async run(method: string, args: object, options: RunOptions): Promise<[number, Output]> {
     const { bridge } = this
     const { signal, callbacks = NONE } = options
-    const running: Running = { callbacks, signal, scope: callbacks === NONE ? undefined : new AsyncResource("KyoraCall"), end: () => {} }
+    const running: Running = { callbacks, signal, scope: hooks && callbacks !== NONE ? new hooks.AsyncResource("KyoraCall") : undefined, end: () => {} }
     const ended = new Promise<Output>((resolve) => (running.end = resolve))
     const last = PLAIN.has(method) && !callbacks.source
     let id = 0

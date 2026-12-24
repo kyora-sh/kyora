@@ -9,6 +9,7 @@ class Fake {
   waiting: unknown[] = []
   closed = 0
   answer: unknown[] | undefined
+  wrong: () => string | null = () => null
   constructor(readonly post: (messages: unknown[]) => void) {
     Fake.last = this
   }
@@ -16,7 +17,7 @@ class Fake {
     const start = (call: number) => {
       this.starts.push(call)
       if (this.answer) this.waiting.push(call, ...this.answer)
-      return null
+      return this.wrong()
     }
     return { start, reading: () => ({ next: () => {}, close: () => void this.closed++ }) }
   }
@@ -74,4 +75,21 @@ test.each([["abort", "enough"], ["error", "broken"]])("of an abort and a source 
   abort.abort("enough")
   addon.post([id, 1, "{}", undefined, undefined])
   expect(await call).toBe(reason)
+})
+
+test.each([
+  ["refused", {}, () => '{"code":"no"}'],
+  ["thrown", {}, () => { throw new Error("no") }],
+  ["not JSON", { size: 1n }, () => null],
+] as [string, object, () => string | null][])("a call that never starts leaves nothing behind: %s", async (_, args, wrong) => {
+  const { engine, addon } = await load()
+  addon.wrong = wrong
+  let cancelled = 0
+  let reports = 0
+  const source = new ReadableStream({ cancel: () => void cancelled++ }).getReader()
+  const call = engine.call("upload", args, { callbacks: { source, report: () => void reports++ } })
+  expect(await call.then(() => "an answer", () => "an error")).toBe("an error")
+  expect(cancelled).toBe(1)
+  addon.post([1, 4, 1, "{}", undefined])
+  expect([reports, addon.holds]).toEqual([0, []])
 })
