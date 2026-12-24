@@ -106,8 +106,7 @@ jobs:
     env:
       KYORA_TEST_PACKAGES: ${{ github.workspace }}/dist/node-trial
       KYORA_TEST_PACKAGE: ${{ matrix.package }}
-      # the macOS runner is an arm64 one: its Deno would look for that package
-      KYORA_TEST_RUNTIMES: ${{ matrix.package == 'darwin-x64' && 'node' || 'node,deno' }}
+      KYORA_TEST_RUNTIMES: node,deno
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -116,9 +115,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-          architecture: ${{ endsWith(matrix.package, 'x64') && 'x64' || 'arm64' }}
-      - if: matrix.package != 'darwin-x64'
-        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.9.10
       - if: runner.os == 'Linux'

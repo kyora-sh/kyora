@@ -302,7 +302,7 @@ jobs:
             echo "$1=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           }
           changed wheels packages/sdk/python .github/workflows/python-wheels.yml
-          changed addons packages/sdk/typescript packages/vms/native/scripts/pack.ts .github/workflows/node-addons.yml
+          changed addons packages/sdk/typescript packages/vms/native/scripts/pack.ts packages/vms/cli/test/support packages/tooling/typescript-config .github/workflows/node-addons.yml .github/workflows/ci.yml
 
   python-wheels:
     needs: native-changed
@@ -335,7 +335,7 @@ jobs:
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.9.10
-      - run: npm install -g pnpm@10
+      - run: npm install -g pnpm@10 @yarnpkg/cli-dist@4.19.0
       - if: runner.os == 'Linux'
         run: |
           mkdir "$RUNNER_TEMP/bundlers"

@@ -82,6 +82,16 @@ describe.skipIf(!packages)("an install of the SDK", () => {
     }, 120_000)
   }
 
+  for (const nodeLinker of ["pnp", "node-modules"]) {
+    test.concurrent.skipIf(!Bun.which("yarn"))(`Yarn brings this platform's addon alone, and Node uses it, linker: ${nodeLinker}`, async () => {
+      const settings = { nodeLinker, npmRegistryServer: registry.url, unsafeHttpWhitelist: ["127.0.0.1"], enableImmutableInstalls: false, enableTelemetry: false, globalFolder: ".cache/yarn" }
+      const { done, there, run } = await project(`yarn ${nodeLinker}`, { ".yarnrc.yml": settings })
+      await done("yarn", "install")
+      expect(there()).toEqual([mine])
+      expect(await run("yarn", "node", "smoke.mjs")).toEqual(said("addon"))
+    }, 120_000)
+  }
+
   for (const nodeModulesDir of ["auto", "none"]) {
     test.concurrent.skipIf(!Bun.which("deno"))(`Deno uses the addon, node_modules: ${nodeModulesDir}`, async () => {
       const { done, run } = await project(`deno ${nodeModulesDir}`, { "package.json": {}, "deno.json": { nodeModulesDir, imports: { [SDK]: `npm:${SDK}@${version}` } } })
