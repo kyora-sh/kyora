@@ -10,7 +10,7 @@ pip install kyora
 uv add kyora
 ```
 
-Python 3.10 or later. Depends on `httpx` and `pydantic`.
+CPython 3.10 or later on Linux, macOS and Windows, each on x64 and arm64 (3.11 or later on Windows on arm64, 3.14 or later without the GIL). Elsewhere, for example on PyPy, `kyora==0.4.1` is the last version that installs. Depends on `certifi`, `httpx` and `pydantic`.
 
 ```python
 from kyora import Kyora
@@ -18,7 +18,7 @@ from kyora import Kyora
 kyora = Kyora(token="kyora_...", region="eu")
 ```
 
-`token` defaults to `KYORA_TOKEN`. `base_url` defaults to `KYORA_VMS_URL` when set, then `https://api.kyora.sh`. `region` is where creates and restores go when they name none; without it kyora picks. A scoped token (see `tokens.create`) is the usual choice for a service: it can be limited to labels, regions, sizes and a number of sandboxes. Close a client with `close()` (`aclose()` for `AsyncKyora`) or use it as a context manager.
+`token` defaults to `KYORA_TOKEN`. `base_url` defaults to `KYORA_VMS_URL` when set, then `https://api.kyora.sh`. `region` is where creates and restores go when they name none; without it kyora picks. A scoped token (see `tokens.create`) is the usual choice for a service: it can be limited to labels, regions, sizes and a number of sandboxes. Close a client with `close()` (`aclose()` for `AsyncKyora`) or use it as a context manager. `http_client=` takes an `httpx.AsyncClient` of your own, for example one with a mock transport in tests; the SDK doesn't close it.
 
 ## Example: a document agent sandbox
 
@@ -106,7 +106,7 @@ Every failure is a `KyoraError`, of the subclass its class names (`TransientErro
 
 A call that fails with a retryable error is repeated, up to 4 tries, after the `Retry-After` kyora sends (or a backoff from 0.25 s). Only requests that are safe to repeat are: reads, `PUT`, `PATCH` and `DELETE`, and creates, which carry an `Idempotency-Key` (a fresh one per call unless you pass `idempotency_key`) so a repeat never creates twice. Other writes are repeated only after a 429.
 
-Every call takes `timeout` (seconds) and `deadline` (epoch seconds or an aware `datetime`). The bound covers the whole call, waits and retries included. A `Retry-After` that would end past it is not slept: the call raises that error at once, with its `retry_after`, so a caller with a few seconds to spare can decide for itself. Calls that don't stream default to 30 s (`timeout` on the client changes it), creates to 2 min, and the helpers that wait for a state (a snapshot ready, a restore running) to an hour. `retry=False` makes one try; `retry=Retry(max_attempts=..., base_delay=..., max_delay=..., max_retry_after=...)` tunes it, per client or per call. A call inherits the client's retry settings for fields it omits. `kyora.DEFAULT_TIMEOUTS` lists the time limits in seconds, with `None` for unbounded operations. To stop an `AsyncKyora` call, cancel its task; a blocking call stops on Ctrl-C. A create cut short by its deadline or a cancellation may still have made its sandbox: pass your own `idempotency_key`, and the same create with the same key answers that sandbox instead of making another.
+Every call takes `timeout` (seconds) and `deadline` (epoch seconds or an aware `datetime`). The bound covers the whole call, waits and retries included. A `Retry-After` that would end past it is not slept: the call raises that error at once, with its `retry_after`, so a caller with a few seconds to spare can decide for itself. Calls that don't stream default to 30 s (`timeout` on the client changes it), creates to 2 min, and the helpers that wait for a state (a snapshot ready, a restore running) to an hour. `retry=False` makes one try; `retry=Retry(max_attempts=..., base_delay=..., max_delay=..., max_retry_after=...)` tunes it, per client or per call. A call inherits the client's retry settings for fields it omits. `kyora.DEFAULT_TIMEOUTS` lists the time limits in seconds, with `None` for unbounded operations. To stop an `AsyncKyora` call, cancel its task; a blocking call stops on Ctrl-C. A create or restore that reaches its deadline raises at once and deletes a sandbox it already has in the background; `close()` and the end of the program wait for that, up to 30 seconds. Over an `http_client` of your own, and in a process that `multiprocessing` started, it waits for that delete before it raises, up to 5 seconds for a create and 30 for a restore. A create cut short by its deadline or a cancellation may still have made its sandbox: pass your own `idempotency_key`, and the same create with the same key answers that sandbox instead of making another.
 
 ## Sandboxes
 

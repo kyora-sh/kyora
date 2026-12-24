@@ -9,8 +9,10 @@ import { isFetched, serve, type Asked, type Handler, type Reply, type Step } fro
 const root = resolve(import.meta.dir, "../../../../..")
 const library = { darwin: "libkyora_node.dylib", win32: "kyora_node.dll" }[process.platform as string] ?? "libkyora_node.so"
 
-/** what the package for this machine will be called */
-const NAME = `@kyora-sh/sdk-${process.platform}-${process.arch}`
+const { version } = await Bun.file(resolve(import.meta.dir, "../../package.json")).json()
+
+/** what the package for this machine is called */
+export const NAME = `@kyora-sh/sdk-${process.platform}-${process.arch}`
 const source = (name: string) => resolve(import.meta.dir, "../../src", name)
 
 /** the public classes find the addon as they do in a program; on Bun, where they would not look for it, they are told */
@@ -35,14 +37,14 @@ export const surroundings = (): Record<string, string> => ({
   KYORA_VMS_URL: "http://127.0.0.1:9",
 })
 
-/** puts the addon where its package will be */
-export async function install(folder: string): Promise<void> {
+/** puts the addon where its package is, as that of the SDK's version or another one */
+export async function install(folder: string, its = version): Promise<void> {
   const addon = process.env.KYORA_NODE_ADDON ?? join(root, "target/debug", library)
   if (!existsSync(addon)) throw new Error(`no addon at ${addon}: cargo build -p kyora-node`)
   const home = join(folder, "node_modules", NAME)
   await mkdir(home, { recursive: true })
   await copyFile(addon, join(home, "kyora.node"))
-  await writeFile(join(home, "package.json"), JSON.stringify({ name: NAME, main: "kyora.node" }))
+  await writeFile(join(home, "package.json"), JSON.stringify({ name: NAME, version: its, main: "kyora.node" }))
 }
 
 /** a folder with the programs, the public classes without and with the addon, in `other` all of that once more, and in `small` the classes whose uploads soon go up in parts */

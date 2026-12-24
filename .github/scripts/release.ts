@@ -1,6 +1,11 @@
 // Release steps for .github/workflows/release.yml.
 //   npm-preflight    public workspace packages whose version is not on npm: build, pack, check, npm publish --dry-run
 //   npm-publish      the same packages: pack, publish with provenance for public sources, tag and create a GitHub release
+//   addons-plan      whether to build the addons of @kyora-sh/sdk: when it is released with a package for each platform
+//                    (packages/sdk/typescript/native/platforms.json) and npm lacks one of them or the SDK.
+//                    npm-preflight and npm-publish then take all of them from dist/node-packages, the platforms first
+//                    and the SDK only once npm shows all of them. A version that another commit began is left to that
+//                    commit's run
 //   cli-preflight    npm's kyora and its platform packages, when one of them, the tag or the GitHub release is missing
 //   cli-publish      the same: npm publish the packed tarballs, the platforms first and kyora only once npm shows all of
 //                    them, then, once npm shows kyora, tag cli-v<version> and create the GitHub release with the
@@ -9,11 +14,15 @@
 //   crates-publish   the same crates: cargo publish, then tag
 //   go-preflight     the Go SDK when its module tag is missing: check the module path and major version, build and vet
 //   go-publish       tag HEAD and request the version from the Go module proxy
-//   sdk-version-sync sets the Python, Rust and Java SDK versions from @kyora-sh/sdk and the native CLI's from kyora, run by version-packages
-//   pypi-preflight   the Python SDK, when PyPI lacks its version's wheel or sdist: uv build, twine check
+//   sdk-version-sync sets the Python, Rust and Java SDK versions and the addon's from @kyora-sh/sdk and the native CLI's from kyora, run by version-packages
+//   pypi-plan        the commit to build the Python SDK's wheels from, when PyPI lacks files of a version with a wheel
+//                    per platform (packages/sdk/python/wheels/platforms.json)
+//   pypi-stamp       records HEAD in pyproject.toml, for the jobs that build those wheels
+//   pypi-preflight   the Python SDK, when PyPI lacks one of its version's files: uv build, twine check; wheels per
+//                    platform come from dist/python-wheels, and all of them have to be there
 //   pypi-build       the same: the missing files into packages/sdk/python/dist for the publish action, built from the
 //                    commit an interrupted upload came from
-//   pypi-finish      once PyPI shows both files: tag and create a GitHub release
+//   pypi-finish      once PyPI shows every file: tag and create a GitHub release
 //   maven-preflight  the Java SDK when its pom is missing: package the jars, pom and checksums for upload
 //   maven-publish    upload the staged files, update maven-metadata.xml and tag
 // Preflights write the pending count to $GITHUB_OUTPUT. Publish steps check every package before publishing any.
@@ -21,9 +30,10 @@
 // its tag goes on the commit the registry says it was built from (npm's gitHead, crates' .cargo_vcs_info.json,
 // the Python SDK's Source project URL, the Java SDK's pom scm tag).
 import { $ } from "bun"
-import { appendFile, mkdtemp, readdir, rm } from "node:fs/promises"
+import { appendFile, copyFile, mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
+import { SDK, addonPackages, listed } from "../../packages/sdk/typescript/native/scripts/pack"
 import { platformPackages, tarballName } from "../../packages/vms/native/scripts/pack"
 
 const root = join(import.meta.dir, "../..")
@@ -145,6 +155,12 @@ async function pack(pkg: Pkg, commit: string, policy: ReturnType<typeof releaseP
   const tarballs = (await readdir(out)).filter(file => file.endsWith(".tgz"))
   if (tarballs.length !== 1) throw new Error(`${pkg.name}: expected one tarball, found ${tarballs.length}`)
   const tarball = join(out, tarballs[0]!)
+  await packedManifest(tarball, pkg, commit, policy)
+  return tarball
+}
+
+/** a tarball's package.json, once it is that of this version and commit, and one npm takes under this policy */
+async function packedManifest(tarball: string, pkg: Pick<Pkg, "name" | "version">, commit: string, policy: ReturnType<typeof releasePolicy>) {
   const manifest = JSON.parse(await $`tar -xOzf ${tarball} package/package.json`.text())
   if (manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error(`${pkg.name}: packed ${manifest.name}@${manifest.version}`)
   if (manifest.gitHead !== commit) throw new Error(`${pkg.name}: the packed package.json does not record gitHead ${commit}`)
@@ -155,7 +171,53 @@ async function pack(pkg: Pkg, commit: string, policy: ReturnType<typeof releaseP
     const repository = typeof manifest.repository === "string" ? manifest.repository : manifest.repository?.url
     if (!/github\.com[/:]kyora-sh\/kyora(\.git)?$/.test(repository ?? "")) throw new Error(`${pkg.name}: repository must point at github.com/kyora-sh/kyora for provenance`)
   }
-  return tarball
+  return manifest
+}
+
+const SDK_PACKAGES = join(root, "dist/node-packages")
+
+/**
+ * What of @kyora-sh/sdk is still to publish when it comes with an addon for each platform: their packages first, the SDK
+ * last. Nothing while they are not released, and nothing for a version that was published without them. One version is one
+ * build: what another commit began, only that commit's run finishes, and npm's provenance then names the right one.
+ */
+async function sdkWithAddons() {
+  const version = await sdkVersion()
+  if (!listed.released || (await tagged(`${SDK}@${version}`))) return undefined
+  const platforms = addonPackages(listed).map(({ name }) => name)
+  const { missing, isNew, begun } = await packageStates(platforms, SDK, version)
+  if (!missing?.length) return undefined
+  const commit = await head()
+  const from = begun ? await npmCommit({ name: begun, version }) : commit
+  return { version, platforms, missing, isNew, commit, elsewhere: from === commit ? undefined : from }
+}
+
+/** what node-addons.yml packed and tried, by name, once it is all there and nothing else */
+async function sdkTarballs({ version, platforms, commit }: NonNullable<Awaited<ReturnType<typeof sdkWithAddons>>>, policy: ReturnType<typeof releasePolicy>) {
+  const tarballs = new Map([...platforms, SDK].map((name) => [name, join(SDK_PACKAGES, tarballName(name, version))]))
+  const files = (await readdir(SDK_PACKAGES).catch(() => [])).sort()
+  const expected = [...tarballs.values()].map((file) => basename(file)).sort()
+  if (!Bun.deepEquals(files, expected)) throw new Error(`${SDK}: packed ${files.join(", ") || "nothing"}, expected ${expected.join(", ")}. Re-run all jobs of the workflow to build them again`)
+  for (const [name, tarball] of tarballs) {
+    const { optionalDependencies } = await packedManifest(tarball, { name, version }, commit, policy)
+    const own = name === SDK ? Object.fromEntries(platforms.map((platform) => [platform, version])) : undefined
+    if (!Bun.deepEquals(optionalDependencies, own)) throw new Error(`${name}: the packed package.json has other optionalDependencies: ${JSON.stringify(optionalDependencies)}`)
+  }
+  return tarballs
+}
+
+async function addonsPlan() {
+  const sdk = await sdkWithAddons()
+  await output("build", String(!!sdk && !sdk.elsewhere))
+}
+
+/** the npm packages with work for this run, and what of the SDK's when it comes with addons */
+async function npmWork() {
+  const pending = await pendingPackages()
+  const sdk = await sdkWithAddons()
+  if (!sdk?.elsewhere) return { pending, sdk }
+  await summary(`- npm: ${SDK}@${sdk.version} is half published from ${sdk.elsewhere}: re-run the release workflow of that commit to finish it. The Rust, Go, Python and Java SDKs wait for that run too`)
+  return { pending: pending.filter(({ name }) => name !== SDK), elsewhere: sdk.elsewhere }
 }
 
 const prerelease = (version: string) => version.includes("-")
@@ -164,9 +226,16 @@ const distTag = (version: string) => (prerelease(version) ? "next" : "latest")
 async function npmPreflight() {
   const policy = await repositoryPolicy()
   await output("attestations", policy.provenance)
-  const pending = await pendingPackages()
+  const { pending, sdk, elsewhere } = await npmWork()
+  if (elsewhere) await output("sdk-left-to-another-run", "true")
+  const packed = sdk && (await sdkTarballs(sdk, policy))
   const commit = await head()
   for (const pkg of pending) {
+    if (sdk && pkg.name === SDK) {
+      for (const name of sdk.missing) await $`npm publish ${packed!.get(name)!} --dry-run --access public --tag ${distTag(sdk.version)}`
+      await summary(`- npm: ${sdk.version} ready: ${sdk.missing.join(", ")}${sdk.isNew.length ? ` (new packages need NPM_TOKEN for their first publish: ${sdk.isNew.join(", ")})` : ""}`)
+      continue
+    }
     if (pkg.published) {
       if (!(await tagged(`${pkg.name}@${pkg.version}`))) await npmCommit(pkg)
       await summary(`- npm: ${pkg.name}@${pkg.version} is published but its tag or GitHub release is missing`)
@@ -253,13 +322,25 @@ async function publishTarball(name: string, version: string, tarball: string, po
 
 async function npmPublish() {
   const policy = await repositoryPolicy()
-  const pending = await pendingPackages()
-  const needToken = pending.filter(pkg => pkg.isNew)
+  const { pending, sdk, elsewhere } = await npmWork()
+  const needToken = new Set([...pending.filter(pkg => pkg.isNew).map(pkg => pkg.name), ...(sdk?.isNew ?? [])])
   const toPublish = pending.filter(pkg => !pkg.published)
-  if (needToken.length && !Bun.env.NODE_AUTH_TOKEN) throw new Error(`new packages need NPM_TOKEN for their first publish: ${needToken.map(pkg => pkg.name).join(", ")}`)
+  if (needToken.size && !Bun.env.NODE_AUTH_TOKEN) throw new Error(`new packages need NPM_TOKEN for their first publish: ${[...needToken].join(", ")}`)
   const commit = await head()
-  const tarballs = new Map<string, string>()
-  for (const pkg of toPublish) tarballs.set(pkg.name, await pack(pkg, commit, policy))
+  const tarballs = sdk ? await sdkTarballs(sdk, policy) : new Map<string, string>()
+  for (const pkg of toPublish) if (!tarballs.has(pkg.name)) tarballs.set(pkg.name, await pack(pkg, commit, policy))
+  if (sdk) {
+    for (const name of sdk.missing.filter(name => name !== SDK)) {
+      await publishOrSay("npm", name, sdk.version, tarballs.get(name)!, policy)
+      await summary(`- npm: published ${name}@${sdk.version}`)
+    }
+    // an install that finds the SDK and not its addon would write that into a lockfile
+    await shown("npm", sdk.platforms, sdk.version)
+    for (const name of sdk.platforms) {
+      const from = await npmCommit({ name, version: sdk.version })
+      if (from !== sdk.commit) throw new Error(`${name}@${sdk.version} on npm is from ${from}, the SDK from ${sdk.commit}: one version is one build, so release a new one`)
+    }
+  }
   // published by this run's npm publish, so from this commit; anything else is looked up on npm
   const ours = new Set<string>()
   for (const pkg of toPublish) {
@@ -274,6 +355,8 @@ async function npmPublish() {
     }, 3).then(() => true, () => false)
     if (!visible) console.log(`::warning::${pkg.name}@${pkg.version} is published and tagged but not visible on npm yet; npm can take several minutes`)
   }
+  // the jobs of the other SDKs go on when this one succeeds
+  if (elsewhere) throw new Error(`${SDK} is left to the run of ${elsewhere}`)
   if (!pending.length) await summary("- npm: nothing to publish")
 }
 
@@ -281,30 +364,34 @@ async function npmPublish() {
 export const cliTag = (version: string) => `cli-v${version}`
 
 /**
- * The CLI's packages still to publish, in order: kyora last, so whoever gets it finds its platform's package. A kyora on
- * npm with none of them is a version from before the native CLI, with nothing left to do. With some of them it is a
- * release npm took and does not show in full: the rest is still to publish.
+ * What is still to publish of a package that comes with one for each platform, in order: itself last, so whoever gets it
+ * finds its platform's. On npm with none of them it is a version from before there were any, with nothing left to do.
+ * With some of them it is a release npm took and does not show in full: the rest is still to publish.
  */
-export function cliPending(published: Record<string, boolean>): string[] | undefined {
-  const missing = [...platformPackages, CLI_NAME].filter((name) => !published[name])
-  const native = platformPackages.some((name) => published[name])
-  return published[CLI_NAME] && missing.length && !native ? undefined : missing
+export function platformsPending(platforms: string[], main: string, published: Record<string, boolean>): string[] | undefined {
+  const missing = [...platforms, main].filter((name) => !published[name])
+  return published[main] && missing.length && !platforms.some((name) => published[name]) ? undefined : missing
+}
+
+/** that, as npm shows it, with the names npm doesn't know at all, and one it has: that names the commit this version is built from */
+async function packageStates(platforms: string[], main: string, version: string) {
+  const states: Record<string, string> = {}
+  for (const name of [...platforms, main]) states[name] = await npmState(name, version)
+  const missing = platformsPending(platforms, main, Object.fromEntries(Object.entries(states).map(([name, state]) => [name, state === "published"])))
+  return { missing, isNew: (missing ?? []).filter((name) => states[name] === "new"), begun: Object.keys(states).find((name) => states[name] === "published") }
 }
 
 async function cliState() {
   const { version } = await Bun.file(join(CLI_DIR, "package.json")).json()
-  const states: Record<string, string> = {}
-  for (const name of [...platformPackages, CLI_NAME]) states[name] = await npmState(name, version)
-  const missing = cliPending(Object.fromEntries(Object.entries(states).map(([name, state]) => [name, state === "published"])))
+  const { missing, isNew, begun } = await packageStates(platformPackages, CLI_NAME, version)
   const name = cliTag(version)
   const release = missing && (await releaseState(name))
   const unfinished = missing !== undefined && (missing.length > 0 || release !== "published")
   // one version is one build: what another commit began, only that commit's run finishes
-  const begun = unfinished ? Object.keys(states).find((pkg) => states[pkg] === "published") : undefined
-  const from = begun && (await npmCommit({ name: begun, version }))
+  const from = unfinished && begun ? await npmCommit({ name: begun, version }) : undefined
   const elsewhere = from && from !== (await head()) ? from : undefined
   const pending = unfinished && !elsewhere
-  return { version, name, missing: missing ?? [], isNew: (missing ?? []).filter((pkg) => states[pkg] === "new"), pending, elsewhere, draft: release === "draft" }
+  return { version, name, missing: missing ?? [], isNew, pending, elsewhere, draft: release === "draft" }
 }
 
 async function cliPreflight() {
@@ -319,30 +406,30 @@ const SHOWN_WAIT = (Number(Bun.env.KYORA_RELEASE_SHOWN_WAIT) || 600) * 1000
 
 /**
  * npm can take a publish and hold the version back, staged for an approval. So whatever needs a version waits until npm
- * shows it, asked without this run's credentials, as anyone would ask: kyora for its platform packages, whichever run
- * published them, and the tag for kyora.
+ * shows it, asked without this run's credentials, as anyone would ask: kyora and @kyora-sh/sdk for their platform
+ * packages, whichever run published them, and the tag for kyora.
  */
-async function shown(names: string[], version: string) {
+async function shown(step: "cli" | "npm", names: string[], version: string) {
   const until = Date.now() + SHOWN_WAIT
   for (let hidden = names; ; ) {
     const last = Date.now() >= until
     const states = await Promise.all(hidden.map((name) => npmState(name, version, { NODE_AUTH_TOKEN: "" }).catch(() => "unknown")))
-    for (const [at, name] of hidden.entries()) if (states[at] === "published") await summary(`- cli: ${name}@${version} is on npm`)
+    for (const [at, name] of hidden.entries()) if (states[at] === "published") await summary(`- ${step}: ${name}@${version} is on npm`)
     hidden = hidden.filter((_, at) => states[at] !== "published")
     if (!hidden.length) return
     if (last) {
       const line = `npm took ${hidden.map((name) => `${name}@${version}`).join(", ")} and does not show ${hidden.length > 1 ? "them" : "it"} after ${SHOWN_WAIT / 1000} s: the release is not finished. If a version is staged on npmjs.com, approve it; then re-run this job`
-      await summary(`- cli: ${line}`)
+      await summary(`- ${step}: ${line}`)
       throw new Error(line)
     }
     await Bun.sleep(Math.min(10_000, SHOWN_WAIT / 4))
   }
 }
 
-/** one of the CLI's tarballs; npm refuses a version it already holds back, so a failure gets a line that says so */
-async function publishCli(pkg: string, version: string, file: string, policy: ReturnType<typeof releasePolicy>) {
+/** publishes a tarball that `shown` waits for; npm refuses a version it already holds back, so a failure gets a line that says so */
+async function publishOrSay(step: "cli" | "npm", pkg: string, version: string, file: string, policy: ReturnType<typeof releasePolicy>) {
   await publishTarball(pkg, version, file, policy).catch(async (error) => {
-    await summary(`- cli: the publish of ${pkg}@${version} failed and npm does not show it. If the version is staged on npmjs.com, approve it; then re-run this job`)
+    await summary(`- ${step}: the publish of ${pkg}@${version} failed and npm does not show it. If the version is staged on npmjs.com, approve it; then re-run this job`)
     throw error
   })
 }
@@ -354,10 +441,10 @@ async function cliPublish(archives: string, tarballs: string) {
   if (isNew.length && !Bun.env.NODE_AUTH_TOKEN) throw new Error(`new packages need NPM_TOKEN for their first publish: ${isNew.join(", ")}`)
   const files = missing.map((pkg) => [pkg, join(tarballs, tarballName(pkg, version))] as const)
   for (const [, file] of files) await $`npm publish ${file} --dry-run --access public --tag ${distTag(version)}`
-  for (const [pkg, file] of files.filter(([pkg]) => pkg !== CLI_NAME)) await publishCli(pkg, version, file, policy)
-  await shown(platformPackages, version)
-  for (const [pkg, file] of files.filter(([pkg]) => pkg === CLI_NAME)) await publishCli(pkg, version, file, policy)
-  await shown([CLI_NAME], version)
+  for (const [pkg, file] of files.filter(([pkg]) => pkg !== CLI_NAME)) await publishOrSay("cli", pkg, version, file, policy)
+  await shown("cli", platformPackages, version)
+  for (const [pkg, file] of files.filter(([pkg]) => pkg === CLI_NAME)) await publishOrSay("cli", pkg, version, file, policy)
+  await shown("cli", [CLI_NAME], version)
   const install = ["install.sh", "install.ps1"].map((script) => join(root, "packages/vms/native", script))
   const assets = (await readdir(archives)).filter((file) => file.startsWith("kyora-") || file === "SHA256SUMS").map((file) => join(archives, file))
   if (draft) await $`gh release delete ${name} --yes`
@@ -507,6 +594,20 @@ function cargoLockEntry(text: string, name: string) {
 export const cargoLockVersion = (text: string, name: string) => cargoLockEntry(text, name).version
 export const withCargoLockVersion = (text: string, name: string, version: string) => cargoLockEntry(text, name).withVersion(version)
 
+const loaderVersion = /^const VERSION = "([^"]+)"$/m
+
+/** the version of an addon that @kyora-sh/sdk loads, from its src/addon.ts */
+export function addonVersion(text: string): string {
+  const version = loaderVersion.exec(text)?.[1]
+  if (!version) throw new Error("addon.ts has no VERSION")
+  return version
+}
+
+export function withAddonVersion(text: string, version: string): string {
+  addonVersion(text)
+  return text.replace(loaderVersion, `const VERSION = "${version}"`)
+}
+
 /** the version uv.lock records for the project itself */
 export function lockVersion(text: string, name: string): string {
   const matches = [...text.matchAll(/^\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"\nsource = \{ editable = "\." \}$/gm)].filter(match => match[1] === name)
@@ -559,6 +660,8 @@ async function sdkVersionSync() {
   const manifest = join(root, "packages/sdk/rust/Cargo.toml")
   const cargoLock = join(root, "Cargo.lock")
   const javaReadme = join(JAVA_DIR, "README.md")
+  const loader = join(TS_SDK_DIR, "src/addon.ts")
+  await Bun.write(loader, withAddonVersion(await Bun.file(loader).text(), ts))
   await Bun.write(pyproject, withPyprojectVersion(await Bun.file(pyproject).text(), python))
   await Bun.write(uvLock, withLockVersion(await Bun.file(uvLock).text(), PYPI_NAME, python))
   await Bun.write(manifest, withCargoVersion(await Bun.file(manifest).text(), ts))
@@ -624,13 +727,20 @@ export const pypiRelease = (json: { info?: { project_urls?: Record<string, strin
   files: (json.urls ?? []).map(file => file.filename),
 })
 
-/** the wheel and the sdist every version publishes */
-export const pypiFiles = (version: string) => [`${PYPI_NAME}-${version}-py3-none-any.whl`, `${PYPI_NAME}-${version}.tar.gz`]
+/** what the Python SDK's wheels are built for: one wheel for each Python on each platform */
+export type Wheels = { pythons: { tag: string }[]; platforms: { tag: string }[] }
 
-/** PyPI shows a version once its first file is up, so a version is published only with both files; the tag goes on after that */
-export function pypiProgress(version: string, tagged: boolean, release?: PypiRelease) {
-  const uploaded = pypiFiles(version).filter(file => release?.files.includes(file))
-  const missing = tagged ? [] : pypiFiles(version).filter(file => !uploaded.includes(file))
+/** the files a version publishes: the sdist, and one wheel for everything unless there is a list of wheels */
+export function pypiFiles(version: string, wheels?: Wheels): string[] {
+  const tags = wheels ? wheels.pythons.flatMap(python => wheels.platforms.map(platform => `${python.tag}-${platform.tag}`)) : ["py3-none-any"]
+  return [...tags.map(tag => `${PYPI_NAME}-${version}-${tag}.whl`), `${PYPI_NAME}-${version}.tar.gz`].sort()
+}
+
+/** PyPI shows a version once its first file is up, so a version is published only with all its files; the tag goes on after that */
+export function pypiProgress(version: string, tagged: boolean, release?: PypiRelease, wheels?: Wheels) {
+  const files = pypiFiles(version, wheels)
+  const uploaded = files.filter(file => release?.files.includes(file))
+  const missing = tagged ? [] : files.filter(file => !uploaded.includes(file))
   return { uploaded, missing, published: missing.length === 0, partial: missing.length > 0 && uploaded.length > 0 }
 }
 
@@ -644,18 +754,30 @@ async function pypiInfo(version: string): Promise<PypiRelease | undefined> {
   })
 }
 
+const WHEELS_LIST = "packages/sdk/python/wheels/platforms.json"
+const WHEELS_DIR = join(root, "dist/python-wheels")
+
+/** the wheels a commit builds, or undefined where one wheel fits every platform */
+async function wheelsAt(commit: string): Promise<Wheels | undefined> {
+  if (!(await $`git ls-tree --name-only ${commit} ${WHEELS_LIST}`.quiet().text()).trim()) return undefined
+  return JSON.parse(await $`git show ${`${commit}:${WHEELS_LIST}`}`.quiet().text())
+}
+
 /** as with npm: unpublished, partly uploaded, or published without its tag or GitHub release; a tagged version PyPI does not show yet is registry lag */
 async function pypiState() {
   const { ts, python } = await lockstepVersion()
   const name = pypiTag(python)
   const isTagged = await tagged(name)
   const release = isTagged ? undefined : await pypiInfo(python)
-  const progress = pypiProgress(python, isTagged, release)
-  if (release && progress.published) publishedCommit(name, sourceCommit(release.projectUrls), "PyPI's Source project URL")
+  // an upload that has begun is measured against the files of the commit it came from
+  const source = sourceCommit(release?.projectUrls)
+  const wheels = isTagged ? undefined : await wheelsAt(source && /^[0-9a-f]{40}$/.test(source) ? source : "HEAD")
+  const progress = pypiProgress(python, isTagged, release, wheels)
+  if (release && progress.published) publishedCommit(name, source, "PyPI's Source project URL")
   const isReleased = isTagged && (await released(name))
   // a partial upload is finished from the commit its first file was built from, never from HEAD
-  const commit = async () => (progress.partial ? publishedCommit(name, sourceCommit(release?.projectUrls), "PyPI's Source project URL") : head())
-  return { ts, version: python, name, ...progress, commit, pending: needsRelease({ published: progress.published, tagged: isTagged, released: isReleased }) }
+  const commit = async () => (progress.partial ? publishedCommit(name, source, "PyPI's Source project URL") : head())
+  return { ts, version: python, name, wheels, ...progress, commit, pending: needsRelease({ published: progress.published, tagged: isTagged, released: isReleased }) }
 }
 
 /** runs fn in a checkout of commit: this one when it is HEAD, a temporary worktree otherwise */
@@ -670,29 +792,42 @@ async function atCommit<T>(commit: string, fn: (tree: string) => Promise<T>): Pr
   }
 }
 
-/** builds the sdist and wheel at commit, recording it as the Source project URL, checks them, then drops the files PyPI already has */
-async function pypiBuild(version: string, commit: string, out: string, uploaded: string[] = []) {
+/** builds the sdist and wheel at commit, recording it as the Source project URL, checks them, then drops the files PyPI already has; a list of wheels means they are built already */
+async function pypiBuild({ version, wheels, uploaded }: { version: string; wheels?: Wheels; uploaded: string[] }, commit: string, out: string) {
   await atCommit(commit, async tree => {
     const dir = join(tree, "packages/sdk/python")
     const manifestFile = join(dir, "pyproject.toml")
     const original = await Bun.file(manifestFile).text()
     await Bun.write(manifestFile, withSourceCommit(original, commit))
     try {
-      await $`uv build --out-dir ${out}`.cwd(dir)
+      await $`uv build ${wheels ? ["--sdist"] : []} --out-dir ${out}`.cwd(dir)
     } finally {
       await Bun.write(manifestFile, original)
     }
   })
   // uv drops a .gitignore into the out dir; the publish action uploads every file there
   await rm(join(out, ".gitignore"), { force: true })
+  if (wheels) for (const file of await readdir(WHEELS_DIR).catch(() => [])) await copyFile(join(WHEELS_DIR, file), join(out, file))
   const files = (await readdir(out)).sort()
-  const expected = pypiFiles(version)
+  const expected = pypiFiles(version, wheels)
   if (JSON.stringify(files) !== JSON.stringify(expected)) throw new Error(`${PYPI_NAME}: built ${files.join(", ") || "nothing"}, expected ${expected.join(", ")}`)
-  const metadata = await $`unzip -p ${join(out, expected[0]!)} ${`${PYPI_NAME}-${version}.dist-info/METADATA`}`.quiet().text()
-  const problems = metadataProblems(metadata, version, commit)
-  if (problems.length) throw new Error(`${PYPI_NAME}: the wheel's metadata is wrong: ${problems.join("; ")}`)
+  for (const wheel of expected.filter(file => file.endsWith(".whl"))) {
+    const metadata = await $`unzip -p ${join(out, wheel)} ${`${PYPI_NAME}-${version}.dist-info/METADATA`}`.quiet().text()
+    const problems = metadataProblems(metadata, version, commit)
+    if (problems.length) throw new Error(`${PYPI_NAME}: the metadata of ${wheel} is wrong: ${problems.join("; ")}${wheels ? ". Re-run all jobs of the workflow to build the wheels again" : ""}`)
+  }
   await $`uvx --from twine==7.0.0 twine check --strict ${files.map(file => join(out, file))}`
   for (const file of uploaded) await rm(join(out, file))
+}
+
+async function pypiPlan() {
+  const state = await pypiState()
+  await output("commit", state.wheels && !state.published ? await state.commit() : "")
+}
+
+async function pypiStamp() {
+  const manifestFile = join(PYTHON_DIR, "pyproject.toml")
+  await Bun.write(manifestFile, withSourceCommit(await Bun.file(manifestFile).text(), await head()))
 }
 
 async function pypiPreflight() {
@@ -701,7 +836,7 @@ async function pypiPreflight() {
   else if (state.published) await summary(`- pypi: ${PYPI_NAME}==${state.version} is published but its tag or GitHub release is missing`)
   else {
     const commit = await state.commit()
-    await pypiBuild(state.version, commit, await mkdtemp(join(tmpdir(), "kyora-pypi-")), state.uploaded)
+    await pypiBuild(state, commit, await mkdtemp(join(tmpdir(), "kyora-pypi-")))
     await summary(`- pypi: ${PYPI_NAME}==${state.version} ready${state.partial ? ` (PyPI lacks ${state.missing.join(", ")}: rebuilt from ${commit})` : ""}`)
   }
   await output("pypi", state.pending ? "1" : "0")
@@ -710,18 +845,18 @@ async function pypiPreflight() {
 /** the dist directory for the publish action: the files PyPI does not have yet */
 async function pypiBuildStep() {
   const state = await pypiState()
-  if (!state.published) await pypiBuild(state.version, await state.commit(), join(PYTHON_DIR, "dist"), state.uploaded)
+  if (!state.published) await pypiBuild(state, await state.commit(), join(PYTHON_DIR, "dist"))
   await output("publish", state.published ? "0" : "1")
 }
 
-/** tags the commit PyPI's Source project URL names, once PyPI shows both files */
+/** tags the commit PyPI's Source project URL names, once PyPI shows every file */
 async function pypiFinish() {
   const state = await pypiState()
   if (!state.pending) return summary("- pypi: nothing to publish")
   const commit = async () => {
     const release = await retry(`pypi ${PYPI_NAME}==${state.version}`, async () => {
       const release = await pypiInfo(state.version)
-      const { missing } = pypiProgress(state.version, false, release)
+      const { missing } = pypiProgress(state.version, false, release, state.wheels)
       if (missing.length) throw new Error(`PyPI does not show ${missing.join(", ")} yet`)
       return release!
     }, 6)
@@ -861,6 +996,7 @@ async function mavenPublish() {
 const steps: Record<string, () => Promise<unknown>> = {
   "npm-preflight": npmPreflight,
   "npm-publish": npmPublish,
+  "addons-plan": addonsPlan,
   "cli-preflight": cliPreflight,
   "cli-publish": () => {
     const [archives, tarballs] = Bun.argv.slice(3)
@@ -872,6 +1008,8 @@ const steps: Record<string, () => Promise<unknown>> = {
   "sdk-version-sync": sdkVersionSync,
   "go-preflight": goPreflight,
   "go-publish": goPublish,
+  "pypi-plan": pypiPlan,
+  "pypi-stamp": pypiStamp,
   "pypi-preflight": pypiPreflight,
   "pypi-build": pypiBuildStep,
   "pypi-finish": pypiFinish,

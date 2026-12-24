@@ -4,7 +4,7 @@ import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { certificates, door, proxy, serving } from "./fronts.js"
-import { called, cleared, prepare, run, surroundings } from "./programs.js"
+import { called, cleared, install, prepare, run, surroundings } from "./programs.js"
 import { handovers } from "./handover.mjs"
 import { rows } from "./rule.mjs"
 
@@ -22,7 +22,8 @@ interface How {
   flags?: string[]
   only?: string[]
   env?: Record<string, string>
-  bare?: boolean
+  /** a folder without this version's addon */
+  bare?: "none" | "other"
   secure?: boolean
   tries?: number | "maybe"
   host?: boolean
@@ -35,7 +36,7 @@ interface How {
 
 const table = Object.entries(rows as unknown as Record<string, [unknown, How]>)
 let folder: string
-let bare: string
+const bare = { none: "", other: "" }
 let project: string
 let tls: Awaited<ReturnType<typeof certificates>>
 let away: Awaited<ReturnType<typeof proxy>>
@@ -44,8 +45,11 @@ let secure: Awaited<ReturnType<typeof serving>>
 
 beforeAll(async () => {
   folder = await prepare()
-  bare = await mkdtemp(join(tmpdir(), "kyora-bare-"))
-  for (const name of ["pure.mjs", "native.mjs"]) await copyFile(join(folder, name), join(bare, name))
+  for (const kind of ["none", "other"] as const) {
+    bare[kind] = await mkdtemp(join(tmpdir(), "kyora-bare-"))
+    for (const name of ["pure.mjs", "native.mjs"]) await copyFile(join(folder, name), join(bare[kind], name))
+  }
+  await install(bare.other, "0.0.1")
   project = await mkdtemp(join(tmpdir(), "kyora-project-"))
   await cp(folder, project, { recursive: true })
   if (libraries) {
@@ -59,7 +63,7 @@ beforeAll(async () => {
 })
 afterAll(async () => {
   for (const one of [away, plain, secure]) one?.close()
-  await Promise.all([folder, bare, project].map(cleared))
+  await Promise.all([folder, bare.none, bare.other, project].map(cleared))
 })
 
 /** what each program asked for, by the first part of its paths */
@@ -113,7 +117,7 @@ async function one(runtime: string, engine: string, order: string, name: string,
     BASE: server.url(how.host ? "kyora.test" : how.localhost ? "localhost" : undefined), LIBRARIES: libraries ?? "", CA: tls.ca, PROXY: away.url,
     ...Object.fromEntries(Object.entries(how.env ?? {}).map(([key, value]) => [key, given(value)])), ...(how.forget ? { FORGET: "1" } : {}),
   }
-  const child = Bun.spawn([runtime, ...start, how.program ?? "rule.mjs", engine, order, name, ...(how.bare ? [bare] : [])], { cwd: how.project ? project : folder, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  const child = Bun.spawn([runtime, ...start, how.program ?? "rule.mjs", engine, order, name, ...(how.bare ? [bare[how.bare]] : [])], { cwd: how.project ? project : folder, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const timer = setTimeout(() => child.kill("SIGKILL"), 25_000)
   const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
   clearTimeout(timer)

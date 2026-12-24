@@ -108,7 +108,8 @@ export const rows = {
   "OTEL_DENO_TRACING": [null, { on: /deno/, env: { OTEL_DENO_TRACING: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9" } }],
   "DENO_AUDIT_PERMISSIONS": [null, { on: /deno/, env: { DENO_AUDIT_PERMISSIONS: "audit.log" } }],
   "timers that are real again": [async () => { const { mock } = await import("node:test"); mock.timers.enable({ apis: ["setTimeout"] }); mock.timers.reset() }, { addon: ["before", "new", "used"] }],
-  "no addon": [null, { bare: true }],
+  "no addon": [null, { bare: "none" }],
+  "an addon of another version": [null, { bare: "other" }],
   "no getBuiltinModule": [() => void (process.getBuiltinModule = undefined), { orders: ["before"] }],
 
   "a fetch for this client": [() => ({ fetch: async () => double() }), { orders: ["before"] }],
