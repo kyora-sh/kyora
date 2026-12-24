@@ -21,6 +21,10 @@ const read = async (stream) => new Response(stream).text()
 const big = new Uint8Array(65 << 20)
 const parts = { uploadId: "u_1", partSize: 32 << 20, maxPartBytes: 32 << 20 }
 const own = new Error("the caller's own")
+const ownError = async (k) => {
+  const error = await k.sandboxes.get("").catch((error) => error)
+  return k.sandboxes.create({}, { idempotencyKey: "mine", onReplayed: () => { throw error } })
+}
 const after = (ms, reason) => {
   const abort = new AbortController()
   setTimeout(() => abort.abort(reason), ms)
@@ -128,6 +132,13 @@ export const cases = {
   "create, aborted": [[hang], (k) => k.sandboxes.create({}, { idempotencyKey: "mine", signal: after(100, own) })],
   "create, too late": [[hang], (k) => k.sandboxes.create({}, { idempotencyKey: "mine", timeoutMs: 200 })],
   "create, and onQueued throws": [[json(202, ticket), text(204, "")], (k) => k.sandboxes.create({ wait: 60 }, { idempotencyKey: "mine", onQueued: () => { throw own } }), "undone"],
+  "create, and onReplayed throws": [[json(201, sandbox, { "idempotent-replayed": "false" }), text(204, "")], (k) => k.sandboxes.create({}, { idempotencyKey: "mine", onReplayed: () => { throw own } })],
+  "create, and onReplayed throws an error of the SDK's": [[json(201, sandbox, { "idempotent-replayed": "false" }), text(204, "")], ownError],
+  "create, and onReplayed throws an error of the SDK's for somebody else's sandbox": [[json(201, sandbox, { "idempotent-replayed": "true" })], ownError],
+  "create, and the callbacks use their object": [[json(202, ticket), json(201, sandbox)], async (k) => {
+    const options = { idempotencyKey: "mine", seen: [], onReplayed(replayed) { this.seen.push(replayed) }, onQueued({ position }) { this.seen.push(position) } }
+    return [await k.sandboxes.create({ wait: 60 }, options), options.seen]
+  }],
   "create, waited for": [[json(200, { ...sandbox, status: "starting" }), json(200, sandbox)], (k) => k.sandboxes.waitUntilRunning("sb_1", { intervalMs: 5 })],
   "a region of the client's": [[json(201, sandbox)], (k) => k.sandboxes.create({ image: "a" }, { idempotencyKey: "mine" }), "", { region: "us" }],
   "restore": [[json(202, { ...sandbox, status: "starting" }, { "idempotent-replayed": "false" }), json(200, { ...sandbox, status: "failed" }), text(204, "")], (k) => k.snapshots.restore("sn_1", {}, { idempotencyKey: "mine", intervalMs: 5 }), "undone"],

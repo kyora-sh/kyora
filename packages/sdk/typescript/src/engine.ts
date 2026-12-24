@@ -1,5 +1,4 @@
 import type { AsyncResource } from "node:async_hooks"
-import { KyoraError } from "./errors.js"
 
 interface NativeSession {
   start(call: number, method: string, args: string, given: Uint8Array | number | undefined, wants: number, last: boolean): string | null
@@ -52,7 +51,10 @@ export class Unstarted {
 export type Output = [kind: number, a: unknown, b: unknown, c: unknown]
 
 export interface Callbacks {
+  /** what it gives is not waited for */
   report?: (event: { type: string; id?: string; body?: string; replayed?: boolean | null }) => unknown
+  /** the caller's own error that ended the call, before it is thrown, and what the crate says of the call */
+  raised?: (error: unknown, problem: Problem) => void
   output?: (stderr: boolean, chunk: Uint8Array) => unknown
   source?: { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> }
 }
@@ -63,6 +65,9 @@ export interface RunOptions {
   callbacks?: Callbacks
   /** the body of the answer comes as text */
   text?: boolean
+}
+
+export interface RequestOptions extends RunOptions {
   /** the answer comes with its headers, as pairs in JSON */
   heads?: boolean
 }
@@ -78,6 +83,8 @@ interface Running {
   /** the question for the source's next chunk */
   pull?: number
   end(output: Output): void
+  /** nothing runs in the background any more */
+  settled?(): void
 }
 
 /** a source gave something else; the error for it is made where the caller waits, so that its stack shows them */
@@ -130,6 +137,7 @@ class Bridge {
       if (kind === 2) {
         this.running.delete(id)
         this.drop()
+        running?.settled?.()
       } else if (kind === 3) inside(running, () => this.withdraw(running, messages[at + 2] as number))
       else if (kind === 1 || kind >= 10) running?.end([kind, messages[at + 2], messages[at + 3], messages[at + 4]])
       else if (kind >= 4) inside(running, () => this.answer(id, running, kind, messages[at + 2] as number, messages[at + 3], messages[at + 4]))
@@ -154,7 +162,7 @@ class Bridge {
     const done = () => (kind === 4 && running.signal?.aborted ? this.native.failed(id, ask) : this.native.done(id, ask))
     try {
       let waiting: unknown
-      if (kind === 4) waiting = report?.(JSON.parse(what as string))
+      if (kind === 4) report?.(JSON.parse(what as string))
       else if (kind === 5) waiting = output && hand(output, what as Uint8Array | Uint8Array[], sizes as Uint32Array, 0, 0)
       else if (kind === 6) {
         running.pull = ask
@@ -212,18 +220,20 @@ export class Engine {
   }
 
   /** runs a method of the crate to its end; `signal` cancels it and its reason is what the call throws */
-  async call(method: string, args: object, options: RunOptions = {}): Promise<Output> {
+  call(method: "request", args: object, options?: RequestOptions): Promise<Output>
+  call(method: string, args: object, options?: RunOptions): Promise<Output>
+  async call(method: string, args: object, options: RequestOptions = {}): Promise<Output> {
     const [, output] = await this.run(method, args, options)
     return output
   }
 
   /** a call that opens a stream */
-  async open(args: object, options: RunOptions, wrap: (problem: Problem) => unknown): Promise<ReadableStream<Uint8Array>> {
+  async open(args: object, options: Pick<RunOptions, "signal">, wrap: (problem: Problem) => unknown): Promise<ReadableStream<Uint8Array>> {
     const [id] = await this.run("open", args, options)
     return this.stream(this.session.reading(id)!, options.signal, wrap)
   }
 
-  private async run(method: string, args: object, options: RunOptions): Promise<[number, Output]> {
+  private async run(method: string, args: object, options: RequestOptions): Promise<[number, Output]> {
     const { bridge } = this
     const { signal, callbacks = NONE } = options
     const running: Running = { callbacks, signal, scope: hooks && callbacks !== NONE ? new hooks.AsyncResource("KyoraCall") : undefined, end: () => {} }
@@ -253,13 +263,18 @@ export class Engine {
     if (last) {
       bridge.running.delete(id)
       bridge.drop()
-    } else bridge.native.settled(id)
+    } else {
+      // a call that failed has undone what it began, an upload only as far as its deadline allowed
+      const settled = output[0] === 1 && method !== "upload" ? new Promise<void>((settled) => (running.settled = settled)) : undefined
+      bridge.native.settled(id)
+      if (settled) await settled
+    }
     if (output[0] !== 1) return [id, output]
     const failed = failure(output)
     if (running.raised) {
       const { error } = running.raised
       if (error === NO_BYTES) throw new TypeError("a source has to give its bytes as Uint8Array")
-      if (error instanceof KyoraError && typeof failed.problem.sandboxId === "string") error.sandboxId = failed.problem.sandboxId
+      callbacks.raised?.(error, failed.problem)
       throw error
     }
     if (signal?.aborted) {
@@ -269,9 +284,9 @@ export class Engine {
     throw failed
   }
 
-  /** stops a command that the crate had left at the deadline when the caller's code, which still ran, aborted */
-  private async stop({ sandbox, cancelOnAbort }: { sandbox?: string; cancelOnAbort?: boolean }, { code, execId }: Problem): Promise<void> {
-    if (code === "cancelled" || cancelOnAbort === false || !execId) return
+  /** cancels the command after an abort that came when the crate was through with the call and had not done it */
+  private async stop({ sandbox, cancelOnAbort }: { sandbox?: string; cancelOnAbort?: boolean }, { stopped, execId }: Problem): Promise<void> {
+    if (stopped || cancelOnAbort === false || !execId) return
     await this.call("request", { operation: "cancelExec", path: { id: sandbox, execId }, query: {} }).catch(() => {})
   }
 

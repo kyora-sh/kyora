@@ -251,6 +251,75 @@ const cases = {
     const told = JSON.stringify(await client(made).head())
     if (told !== '{"size":1234,"etag":"\\"\u00c3\u00a9\\"","contentType":"text/plain, text/html","lastModified":null}') throw new Error(told)
   },
+  /** what the caller's callbacks give: only the promise of onOutput is waited for */
+  async callbacks(engine, made) {
+    let unhandled = 0
+    process.on("unhandledRejection", (error) => (error === "rejected" ? unhandled++ : console.error(error)))
+    const calls = {
+      onOutput: (onOutput) => client(made).exec({ cmd: ["x"] }, { onOutput }),
+      onReplayed: (onReplayed) => client(made).create({}, { onReplayed }),
+      onQueued: (onQueued) => client(made, "/line").create({}, { onQueued }),
+    }
+    const seen = {}
+    for (const [name, call] of Object.entries(calls)) for (const how of ["settles", "never settles", "rejects", "throws"]) {
+      let settled = false
+      const gives = {
+        "settles": () => wait(400).then(() => void (settled = true)),
+        "never settles": () => never,
+        "rejects": () => Promise.reject("rejected"),
+        "throws": () => {
+          throw "thrown"
+        },
+      }
+      let first = true
+      unhandled = 0
+      const ended = call(() => (first ? ((first = false), gives[how]()) : undefined)).then(() => "a result", (error) => error)
+      const end = await Promise.race([ended, wait(1500).then(() => "no end")])
+      const before = settled
+      await wait(20)
+      seen[`${name} ${how}`] = `${end}${before ? " after it" : ""}${unhandled ? ", unhandled" : ""}`
+    }
+    const ignored = (name) => ({ [`${name} settles`]: "a result", [`${name} never settles`]: "a result", [`${name} rejects`]: "a result, unhandled", [`${name} throws`]: "thrown" })
+    const waited = { "onOutput settles": "a result after it", "onOutput never settles": "no end", "onOutput rejects": "rejected", "onOutput throws": "thrown" }
+    const expected = { ...waited, ...ignored("onReplayed"), ...ignored("onQueued") }
+    if (JSON.stringify(seen) !== JSON.stringify(expected)) throw new Error(JSON.stringify(seen, null, 1))
+    // an abort ends the call as well, whatever they gave
+    for (const name of ["onReplayed", "onQueued"]) {
+      const abort = new AbortController()
+      const call = client(made, `/queue-made-${name}`).create({}, { signal: abort.signal, [name]: () => never })
+      setTimeout(() => abort.abort("enough"), 50)
+      const reason = await Promise.race([call.catch((error) => error), wait(1500).then(() => "no end")])
+      if (reason !== "enough") throw new Error(`${name}: ${reason}`)
+    }
+    console.log("done")
+    process.exit(0)
+  },
+  /** a call that fails ends after what it undoes, which the server takes 300 ms for: the program may exit then */
+  async undoing(engine, made) {
+    const throws = () => {
+      throw "enough"
+    }
+    const aborted = (call) => {
+      const abort = new AbortController()
+      setTimeout(() => abort.abort("enough"), 1900)
+      return call(abort.signal)
+    }
+    const calls = {
+      sandbox: [300, () => client(made).create({}, { onReplayed: throws })],
+      queued: [300, () => client(made, "/line").create({}, { onQueued: throws })],
+      line: [2300, () => client(made, "/queue").create({}, { timeoutMs: 2000 })],
+      left: [2200, () => aborted((signal) => client(made, "/queue-left").create({}, { signal, timeoutMs: 2000 }))],
+      command: [2200, () => aborted((signal) => client(made, "/stall").exec({ cmd: ["x"] }, { signal, timeoutMs: 2000 }))],
+    }
+    const seen = await Promise.all(Object.entries(calls).map(async ([name, [least, call]]) => {
+      const begun = performance.now()
+      const error = await call().catch((error) => error)
+      const took = performance.now() - begun
+      return error !== (name === "line" ? error : "enough") || took < least - 20 || took > least + 2000 ? `${name}: ${error} after ${took} ms` : ""
+    }))
+    console.log(seen.filter(Boolean).join("\n") || "done")
+    process.exit(0)
+  },
   /** the caller's code goes on after the deadline and aborts then: the command is stopped, or left when they want that */
   async overtime(engine, made) {
     const block = (ms) => {

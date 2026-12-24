@@ -10,6 +10,10 @@ interface World {
   deleted: number
   line: "none" | "open" | "left"
   cancels: number
+  /** how often its ticket was given up */
+  tickets: number
+  /** deletes and cancels that have no answer yet */
+  undoing: number
   /** the size of each upload that came whole, and a sum of its bytes */
   put: string[]
   /** the exit of the command went out */
@@ -47,7 +51,7 @@ export function handler(): Handler {
   const worlds = new Map<string, World>()
   const world = (name: string) => {
     let made = worlds.get(name)
-    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, put: [], exited: false, fetched: false, late: name.endsWith("-late") }))
+    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, tickets: 0, undoing: 0, put: [], exited: false, fetched: false, late: name.endsWith("-late") }))
     return made
   }
   const troubled = (w: World, sound: Reply): Reply => {
@@ -59,6 +63,7 @@ export function handler(): Handler {
     if (cut !== undefined || stall !== undefined) return { ...sound, steps: broken(whole as Iterable<string>, cut ?? stall, cut === undefined ? "stall" : "cut") }
     return { ...sound, wait }
   }
+  const undone = (w: World, body: string): Reply => (w.undoing++, { status: 200, headers: json, body, wait: w.plan.undo, sent: () => void w.undoing-- })
   function* output(w: World, from: [number, number], first: string): Generator<string> {
     yield first
     const seen = { stdout: 0, stderr: 0 }
@@ -88,7 +93,7 @@ export function handler(): Handler {
       const w = world(name)
       if (isFetched(asked)) w.fetched = true
       if (path === "state") {
-        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, deleted: w.deleted, exited: w.exited, fetched: w.fetched, line: w.line, cancelled: w.cancels > 0, put: w.put }) }
+        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, deleted: w.deleted, exited: w.exited, fetched: w.fetched, line: w.line, cancelled: w.cancels, tickets: w.tickets, undoing: w.undoing, put: w.put }) }
       }
       if (path === "v1/health") return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })
       if (path === "v1/sandboxes") {
@@ -98,7 +103,7 @@ export function handler(): Handler {
         else if (!w.sandboxes.has(key)) w.sandboxes.set(key, `sb${w.sandboxes.size}`)
         return troubled(w, w.plan.queue > 0 ? { status: 202, headers: { ...json, ...replayed }, body: '{"status":"queued","ticket":"q1","position":3}' } : { status: 201, headers: { ...json, ...replayed }, body: `{"id":"${w.sandboxes.get(key)}","status":"running"}` })
       }
-      if (path === "v1/queue/q1" && method === "DELETE") return (w.line = "left"), w.sandboxes.delete("queue"), { status: 200, headers: json, body: "{}" }
+      if (path === "v1/queue/q1" && method === "DELETE") return (w.line = "left"), w.tickets++, w.sandboxes.delete("queue"), undone(w, "{}")
       if (path === "v1/queue/q1" && w.line === "left") return { status: 404, headers: json, body: '{"error":"no such ticket","code":"not_found"}' }
       if (path === "v1/queue/q1") {
         if (++w.polls < w.plan.queue) return troubled(w, { status: 202, headers: json, body: `{"status":"queued","ticket":"q1","position":${w.polls}}` })
@@ -106,10 +111,10 @@ export function handler(): Handler {
         w.line = "none"
         return troubled(w, { status: 200, headers: json, body: '{"id":"sbq","status":"running"}' })
       }
-      if (path.endsWith("/cancel")) return w.cancels++, { status: 200, headers: json, body: '{"cancelled":true,"running":false}' }
+      if (path.endsWith("/cancel")) return w.cancels++, undone(w, '{"cancelled":true,"running":false}')
       if (path.endsWith("/exec")) return stream(w, [0, 0], '{"type":"started","resumable":true,"id":"e1"}\n')
       if (path.endsWith("/stream")) return stream(w, url.searchParams.get("from")!.split(",").map(Number) as [number, number], '{"type":"attached","id":"e1"}\n')
-      if (method === "DELETE") return w.deleted++, { status: 200, headers: json, body: "{}" }
+      if (method === "DELETE") return w.deleted++, undone(w, "{}")
       if (method === "PUT") {
         if (whole) w.put.push(`${body.length} ${sum(body)}`)
         return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })

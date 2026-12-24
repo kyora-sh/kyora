@@ -1,6 +1,7 @@
 import { load } from "./addon.js"
 import * as pure from "./client.js"
-import { Engine, Failure, Unstarted, type Callbacks, type Output } from "./engine.js"
+import { Engine, Failure, Unstarted, type Callbacks, type Output, type Problem } from "./engine.js"
+import { KyoraError } from "./errors.js"
 import { Exec as PureExec, type ByteOffsets, type ExecOptions, type ExecRequest, type ExecResult } from "./exec.js"
 import { OPERATIONS, type OperationId } from "./generated/operations.js"
 import type { CreateSandboxRequest, PushFilesResponse, PutObjectResponse, Sandbox } from "./generated/schemas.js"
@@ -300,12 +301,18 @@ export class Sandboxes extends pure.Sandboxes {
       const { signal } = options
       const idempotencyKey = callerKey("createSandbox", options.idempotencyKey, options.headers)
       const body = region !== undefined && spec.region === undefined ? { ...spec, region } : spec
+      let owned = !idempotencyKey
       // what they return is not waited for
       const report = (event: { type: string; body?: string; replayed?: boolean | null }) => {
+        if (event.replayed === false) owned = true
         if (event.type === "replayed") options.onReplayed?.(event.replayed ?? null)
         else if (event.type === "queued") options.onQueued?.(JSON.parse(event.body!))
       }
-      const told = options.onQueued || options.onReplayed ? { report } : undefined
+      // a sandbox of this call is deleted by now
+      const raised = (error: unknown, { sandboxId }: Problem) => {
+        if (!owned && error instanceof KyoraError && typeof sandboxId === "string") error.sandboxId = sandboxId
+      }
+      const told = options.onQueued || options.onReplayed ? { report, raised } : undefined
       const [, made] = await engine.call("create", { body, seconds: spec.wait || undefined, idempotencyKey, report: told !== undefined, ...bounds(options) }, { signal, callbacks: told, text: true })
       return JSON.parse(made as string) as Sandbox
     }, (options) => super.create(spec, options), { limitMs: spec?.wait ? spec.wait * 1000 + DEFAULT_TIMEOUTS.queueGraceMs : DEFAULT_TIMEOUTS.createMs })

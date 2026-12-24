@@ -11,6 +11,13 @@ const runtime = globalThis.Bun ? "bun" : globalThis.Deno ? "deno" : `node${proce
 /** Bun and Deno ask again by themselves when a connection closes before the answer's headers are through, so for them it closes after those */
 const asksAgain = !runtime.startsWith("node")
 const wait = (ms) => new Promise((after) => setTimeout(after, ms))
+/** the errors that callbacks reject with, and what is to happen when nobody handles one */
+const rejected = new Map()
+process.on("unhandledRejection", (error) => {
+  if (rejected.has(error)) return rejected.get(error)()
+  console.log(`nobody handled ${error?.stack ?? error}`)
+  process.exit(1)
+})
 const engines = { pure: await load("pure"), native: await load("native") }
 
 function told(error, own) {
@@ -30,6 +37,8 @@ async function once(p, engine, turn) {
   const events = []
   let over = false
   let late = 0
+  let unhandled = 0
+  rejected.set(own.thrown, () => unhandled++)
   let happened = 0
   let gaveUp = false
   let other = false
@@ -42,6 +51,8 @@ async function once(p, engine, turn) {
     if (now && p.act === "overtime") return wait(p.timeoutMs + 30).then(() => abort.abort(own.reason))
     if (now && p.act === "throw") throw own.thrown
     if (now && p.act === "reject") return Promise.reject(own.thrown)
+    if (p.gives === "never") return new Promise(() => {})
+    if (p.gives === "rejection") return Promise.reject(own.thrown)
     if (p.lag !== undefined) return p.lag ? wait(p.lag) : Promise.resolve()
   }
   if (p.act === "abort" && p.ms !== undefined) setTimeout(() => abort.abort(own.reason), p.ms)
@@ -49,7 +60,7 @@ async function once(p, engine, turn) {
   const body = p.act === "body" ? { env: { toJSON: () => abort.abort(own.reason) } } : {}
   const run = {
     request: () => calls.request(options),
-    create: () => calls.create(body, { ...options, idempotencyKey: p.key, onReplayed: (replayed) => void event(`replayed ${replayed}`)?.catch(() => {}), onQueued: ({ position }) => void event(`queued ${position}`)?.catch(() => {}) }),
+    create: () => calls.create(body, { ...options, idempotencyKey: p.key, onReplayed: (replayed) => event(`replayed ${replayed}`), onQueued: ({ position }) => event(`queued ${position}`) }),
     async exec() {
       const { stdout, stderr, truncated, ...exit } = await calls.exec({ cmd: ["x"], ...body }, { ...options, idleMs: 100, reattachWindowMs: p.windowMs, onOutput: (stream, chunk) => event(`${stream} ${chunk.length} ${sum(chunk)}`) })
       return { ...exit, key: undefined, truncated: [truncated.stdout, truncated.stderr], stdout: sum(stdout), stderr: sum(stderr) }
@@ -99,31 +110,27 @@ async function once(p, engine, turn) {
   ended = await Promise.race([call, wait(20_000).then(() => "HANGS")])
   const took = performance.now() - begun
   over = true
-  await wait(60)
   const state = () => fetch(`${base}${way}/state`).then((answer) => answer.json())
+  const { undoing } = await state().catch(state)
+  await wait(60)
   let now = await state().catch(state)
-  // a cleanup that nobody waits for may still be on its way
-  const open = {
-    create: () => now.left > 0 || now.line === "open",
-    exec: () => ended === "reason" && !now.cancelled && !now.exited,
-    upload: () => !gaveUp && !p.source.bytes,
-  }[p.kind]
-  for (let n = 0; n < 40 && !ended.startsWith("ok") && open?.(); n++) {
+  // nobody waits until a source has heard of the end
+  for (let n = 0; n < 40 && !ended.startsWith("ok") && p.kind === "upload" && !gaveUp && !p.source.bytes; n++) {
     await wait(25)
     now = await state().catch(state)
   }
-  const { asked, left, line, cancelled, put, deleted, exited, fetched } = now
-  return { ended, events, late, gaveUp, whole, other, took, deleted, exited, fetched, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
+  const { asked, left, line, cancelled, tickets, put, deleted, exited, fetched } = now
+  return { ended, events, late, gaveUp, whole, other, took, unhandled, tickets, undoing, deleted, exited, fetched, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
 }
 
 /** what has to be the same; how far a call came when time ended it is not */
 const offsets = /,"offsets":\[[^\]]*\]/
 const id = ',"execId":"e1"'
 const timed = (p) => p.act === "abort" || p.timeoutMs < 10_000
-const key = (p, { ended, events, cancelled, put, gaveUp }, but) => {
+const key = (p, { ended, events, cancelled, put, gaveUp, unhandled }, but) => {
   const cut = timed(p) && !ended.startsWith("ok")
   const how = cut ? ended.replace(offsets, "") : ended
-  return `${but === "known" ? how.replace(id, "") : how} | ${cut ? "" : events.join()} | ${cancelled && !(but === "known" && ended === "reason") ? "cancelled" : ""} | ${cut ? "" : put} | ${gaveUp ? "gave up" : ""}`
+  return `${but === "known" ? how.replace(id, "") : how} | ${cut ? "" : events.join()} | ${cancelled && !(but === "known" && ended === "reason") ? "cancelled" : ""} | ${cut ? "" : put} | ${gaveUp ? "gave up" : ""} | ${cut ? "" : unhandled}`
 }
 const starts = (some, all) => some.every((one, i) => i >= all.length || one === all[i])
 
@@ -162,6 +169,14 @@ function wrong(p, one, { events, sent, result }) {
     if (JSON.parse(ended).offsets.join() !== [handed("stdout"), handed("stderr")].join()) return "other offsets"
   }
   if (one.late > 0) return "a callback after the end"
+  if (one.cancelled > 1 || one.tickets > 1) return "given up more than once"
+  if (one.undoing > 0) return "it ended before what it undoes"
+  // what onReplayed and onQueued give is the caller's own, and nobody handles it
+  const acted = one.events.length > p.at
+  const own = p.kind !== "create" ? 0 : p.gives === "rejection" ? one.events.length - (p.act === "throw" && acted ? 1 : 0) : p.act === "reject" && acted ? 1 : 0
+  if (one.unhandled !== own) return `${one.unhandled} rejections that nobody handled, and not ${own}`
+  // the callback that aborts came to its end after the deadline, and the command had its name
+  if (p.act === "overtime" && one.events.length > p.at && !ended.startsWith("ok") && (ended !== "reason" || one.cancelled !== 1)) return "the late abort was lost"
   if (p.act === "body" && (ended !== "reason" || one.asked > 0)) return "sent after an abort"
   if (p.kind === "exec" && one.cancelled && p.act !== "abort" && p.act !== "overtime") return "a cancel nobody asked for"
   if (p.kind === "exec" && (one.events.length > events.length || !starts(one.events, events))) return "other output"

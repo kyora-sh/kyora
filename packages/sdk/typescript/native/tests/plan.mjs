@@ -37,6 +37,8 @@ export function plan(seed) {
     early: next() < 0.1,
     /** the part of a download after which the program acts */
     part: next(),
+    /** how long the server takes for a delete or a cancel */
+    undo: pick(0, 40, 80),
     /** the chunk of a source that is no Uint8Array */
     words: next() < 0.05 ? below(4) : undefined,
     /** four tries fit into the long one */
@@ -45,6 +47,9 @@ export function plan(seed) {
   // the caller's own code aborts: in a callback that goes on after the deadline, or while the body is made into JSON
   const own = next()
   if (kind === "exec" && own < 0.15) return { ...made, act: "overtime", at: below(3), ms: undefined, timeoutMs: 20 + below(120) }
+  // the abort and the deadline come at once
+  if (kind === "exec" && own < 0.3) return { ...made, act: "abort", ms: (made.timeoutMs = 20 + below(120)) }
+  if (kind === "create" && own < 0.3) return { ...made, gives: pick("never", "rejection") }
   if ((kind === "exec" || kind === "create") && own > 0.95) return { ...made, act: "body", ms: undefined }
   return made
 }
