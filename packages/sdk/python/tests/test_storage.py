@@ -433,8 +433,8 @@ async def test_a_second_reader_is_refused_and_the_first_reads_on(client, headers
 
 
 @pytest.mark.parametrize("headers", [{}, {"content-encoding": "identity"}], ids=["as it is", "decoded"])
-@pytest.mark.parametrize("collected", [False, True], ids=["held", "collected"])
-def test_a_read_left_on_a_closed_loop_never_makes_a_short_file(serve, headers, collected):
+@pytest.mark.parametrize("left", ["held", "collected", "collected after the deadline"])
+def test_a_read_left_on_a_closed_loop_never_makes_a_short_file(serve, headers, left):
     go = threading.Event()
 
     async def body():
@@ -447,33 +447,53 @@ def test_a_read_left_on_a_closed_loop_never_makes_a_short_file(serve, headers, c
     kyora = AsyncKyora(token="kyora_test", base_url=url)
 
     async def begin():
-        stream = await kyora.storage.objects.get_stream("b", "k")
+        stream = await kyora.storage.objects.get_stream("b", "k", timeout=2 if "deadline" in left else None)
         assert await anext(stream) == b"some"
-        left = asyncio.ensure_future(anext(stream))
+        read = asyncio.ensure_future(anext(stream))
         await asyncio.sleep(0)
-        return stream, left
+        return stream, read
 
     async def rest():
         for _ in range(2):
-            with pytest.raises(KyoraError, match="the answer broke off" if collected else "is being read already"):
+            with pytest.raises(KyoraError, match="is being read already" if left == "held" else "the answer broke off"):
                 [chunk async for chunk in stream]
         await kyora.aclose()
 
     loop = asyncio.new_event_loop()
-    stream, left = loop.run_until_complete(begin())
+    stream, read = loop.run_until_complete(begin())
     loop.close()
-    go.set()
-    # " more" arrives, and nobody is there to take it
-    if collected:
-        read, left = weakref.ref(left), None
+    if left != "collected after the deadline":
+        go.set()
+    # " more" or the deadline comes, and nobody is there to take it
+    if left == "held":
+        time.sleep(0.2)
+    else:
+        gone, read = weakref.ref(read), None
         until = time.monotonic() + 10
-        while read() is not None and time.monotonic() < until:
+        while gone() is not None and time.monotonic() < until:
             time.sleep(0.01)
             gc.collect()
-        assert read() is None
-    else:
-        time.sleep(0.2)
+        assert gone() is None
     asyncio.run(rest())
+    go.set()
+
+
+@pytest.mark.parametrize("opens", ["get_stream", "download_tar"])
+async def test_a_download_whose_read_was_cancelled_never_makes_a_short_file(either, opens):
+    kyora, _ = either(lambda r, i: ending("deadline"))
+    if opens == "get_stream":
+        stream = await kyora.storage.objects.get_stream("b", "k")
+    else:
+        stream = await kyora.files.download_tar("sb_1", ["a"])
+    assert await anext(stream)
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(anext(stream), 0.1)
+    for _ in range(2):
+        with pytest.raises(KyoraError, match="the answer broke off") as caught:
+            [chunk async for chunk in stream]
+        assert caught.value.code == "network_error"
+    await stream.aclose()
+    assert [chunk async for chunk in stream] == []
 
 
 @pytest.mark.parametrize("how", ["deadline", "broken", "damaged", "their own"])

@@ -247,7 +247,8 @@ async def test_a_download_has_one_reader_at_a_time(way, first):
     if first == "cancelled":
         reading.cancel()
         await asyncio.wait([reading])
-        assert [chunk async for chunk in stream] == []
+        with pytest.raises(KyoraError, match="the answer broke off"):
+            await anext(stream)
         return
     if first != "waits for data":
         source.put_nowait(data[2 * PIECE :])

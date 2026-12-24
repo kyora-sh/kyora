@@ -594,7 +594,7 @@ async def _iter_chunks(chunks: Iterable[bytes]) -> AsyncIterator[bytes]:
 
 class ByteStream:
     """An open answer's body, chunk by chunk, within the call's deadline; `aclose` frees the connection. It has
-    one reader at a time. An error that ends it comes again at every later read."""
+    one reader at a time. After an error, or a read that was cancelled, every later read is an error too."""
 
     def __init__(self, stream: Stream | Decoded, transport: Wire, operation: str) -> None:
         self._stream = stream
@@ -618,16 +618,11 @@ class ByteStream:
         try:
             chunk = await self._stream.read()
         except Failed as failed:
-            # the native side can still be busy with a read that was cancelled
-            if failed.kind != "internal":
-                self._broken = Failed(failed.data, failed.body)
+            self._broken = Failed(failed.data, failed.body)
             raise error(failed, self._operation, self._transport.base_url) from None
-        except Exception as caught:
+        except BaseException as caught:
             self._stream.close()
             self._broken = broke_off(caught)
-            raise
-        except BaseException:
-            self._stream.close()
             raise
         finally:
             self._reading = False
