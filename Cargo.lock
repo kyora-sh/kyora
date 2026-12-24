@@ -853,6 +853,7 @@ dependencies = [
  "futures",
  "http",
  "httpdate",
+ "memchr",
  "percent-encoding",
  "reqwest",
  "serde",
