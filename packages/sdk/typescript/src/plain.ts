@@ -73,19 +73,20 @@ function granted(name: string, variable?: string): boolean {
   return state === "granted" && !partial
 }
 
-/** how many calls the addon has sent */
-let sent = 0
-export const sends = (more: 1 | -1): void => void (sent += more)
+let answered = false
+/** for the engine to call when the server has answered it */
+export const answer = (): void => void (answered = true)
 
 let started: boolean | undefined
 /**
  * Whether the runtime has no settings for its network. Node reads them when it starts, Deno at its first
- * request, for which the addon's first one stands: until then they can still come. A program can delete
- * them before this looks, so what still shows them is asked for too, here and below. Some builds of Node
- * trust what is in SSL_CERT_FILE, and their list of authorities is the bundled one all the same.
+ * request. One of the addon's stands for that once it is answered: until then settings can still come. A
+ * program can delete them before this looks, so what still shows them is asked for too, here and below.
+ * Some builds of Node trust what is in SSL_CERT_FILE, and their list of authorities is the bundled one
+ * all the same.
  */
 function unset(): boolean {
-  if (started !== undefined && (!deno || sent > 0)) return started
+  if (started !== undefined && (!deno || answered)) return started
   if (deno && !granted("env") && !SETTINGS.every((name) => granted("env", name))) return (started = false)
   const { env = {}, execArgv = [], permission } = runtime
   // they are not for Deno

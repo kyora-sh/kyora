@@ -16,6 +16,7 @@ const AT_ONCE = Number(process.env.KYORA_TEST_AT_ONCE ?? 8)
 interface How {
   on?: RegExp
   addon?: string[]
+  otherwise?: string
   orders?: string[]
   libraries?: boolean
   flags?: string[]
@@ -132,6 +133,7 @@ type Seen = Awaited<ReturnType<typeof one>>
 function wrong(order: string, how: How, pure: Seen, native: Seen): string | undefined {
   if (order === "used" && !how.secure && !how.host && native.first !== "addon") return "the first call went without the addon"
   if (how.addon?.includes(order)) return native.last === "addon" && pure.last === "fetch" ? undefined : "the addon was not used"
+  if (how.otherwise) return native.last === how.otherwise && pure.last === "fetch" ? undefined : "something else than what is known"
   if (native.last !== pure.last || native.seen !== pure.seen) return "another answer"
   if (pure.last.startsWith("no answer")) return "the program failed"
   const more = native.connections - pure.connections
