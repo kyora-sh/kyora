@@ -28,8 +28,8 @@ export function serve(handler: Handler, requests: Recorded[]): string {
       json = undefined
     }
     const recorded: Recorded = { method: request.method!, url: new URL(request.url!, "https://kyora.test"), headers: new Headers(request.headers as Record<string, string>), body, json, signal: gone.signal }
-    // the addon never asks for more than one encoding
-    if (recorded.headers.get("accept-encoding")?.includes(",")) strays.push(`${recorded.method} ${recorded.url.pathname}`)
+    // the addon never asks for more than one encoding. `call()` answers a HEAD with the Response of `fetch`
+    if (recorded.method !== "HEAD" && recorded.headers.get("accept-encoding")?.includes(",")) strays.push(`${recorded.method} ${recorded.url.pathname}`)
     requests.push(recorded)
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     let broken = false
