@@ -4,7 +4,7 @@ import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { certificates, door, proxy, serving } from "./fronts.js"
-import { cleared, prepare, run, surroundings } from "./programs.js"
+import { called, cleared, prepare, run, surroundings } from "./programs.js"
 import { handovers } from "./handover.mjs"
 import { rows } from "./rule.mjs"
 
@@ -95,7 +95,7 @@ const answer: Parameters<typeof serving>[0] = async (request, response) => {
 }
 
 const version = (runtime: string) => {
-  const name = runtime.replace(/.*[\\/]/, "").replace(/\.exe$/, "")
+  const name = called(runtime)
   const { stdout } = Bun.spawnSync([runtime, "--version"])
   return name.startsWith("node") ? `node${/v(\d+)/.exec(stdout.toString())![1]}` : name
 }

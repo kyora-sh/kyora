@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { cleared, local, prepare, run } from "./programs.js"
+import { called, cleared, local, prepare, run } from "./programs.js"
 
 const runtimes = (process.env.KYORA_TEST_RUNTIMES ?? "node,bun").split(",")
 let folder: string
@@ -35,7 +35,7 @@ describe.each(runtimes)("%s", (runtime) => {
     expect(await program(runtime, name, 30_000)).toEqual(fine)
   }, 40_000)
 
-  test.if(process.platform === "linux" && runtime.includes("node"))("a connect that nobody answers has a time limit of its own", async () => {
+  test.if(process.platform === "linux" && called(runtime).startsWith("node"))("a connect that nobody answers has a time limit of its own", async () => {
     expect(await program(runtime, "full", 30_000)).toEqual(fine)
   }, 40_000)
 

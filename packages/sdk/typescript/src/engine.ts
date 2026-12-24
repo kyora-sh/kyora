@@ -244,7 +244,8 @@ export class Engine {
   private readonly bridge: Bridge
   private readonly session: NativeSession
 
-  constructor(addon: Addon, config: object, roots?: Uint8Array) {
+  /** `sends` hears of each call that the crate takes, and again of one that it refuses without a request */
+  constructor(addon: Addon, config: object, roots?: Uint8Array, private readonly sends: (more: 1 | -1) => void = () => {}) {
     if (!hooks) throw new TypeError("no node:async_hooks, so callbacks would lose their context")
     let bridge = bridges.get(addon)
     if (!bridge) bridges.set(addon, (bridge = new Bridge(addon)))
@@ -292,6 +293,7 @@ export class Engine {
       if (method === "exec") await this.stop(args, { execId: (args as { attach?: string }).attach })
       throw signal.reason
     }
+    this.sends(1)
     bridge.hold()
     const heard = signal && onAbort(signal, () => bridge.native.cancel(id))
     const output = await ended
@@ -313,6 +315,7 @@ export class Engine {
       if (settled) await settled
     }
     if (!failed) return [id, output]
+    if (failed.problem.class === "invalid" && failed.problem.status === 0) this.sends(-1)
     if (running.raised) {
       const { error } = running.raised
       if (error === NO_BYTES) throw new TypeError("a source has to give its bytes as Uint8Array")

@@ -79,9 +79,12 @@ export interface Ended {
 /** Only these collect: Node 22 now and then fails to start a worker when it was given --expose-gc. */
 const COLLECT = ["collected", "clients", "dropped"]
 
+/** a runtime's own name: the folders it lies in can have the name of another one */
+export const called = (runtime: string): string => runtime.replace(/.*[\\/]/, "").replace(/\.exe$/, "")
+
 /** runs a program to its end, or for `ms` */
 export async function run(runtime: string, folder: string, program: string[], env: Record<string, string>, ms: number): Promise<Ended> {
-  const name = runtime.replace(/.*[\\/]/, "")
+  const name = called(runtime)
   const collects = program.some((word) => COLLECT.includes(word))
   const flags = name.startsWith("node") ? (collects ? ["--expose-gc"] : []) : name.startsWith("deno") ? ["run", "-A", ...(collects ? ["--v8-flags=--expose-gc"] : [])] : ["run"]
   const child = Bun.spawn([runtime, ...flags, ...program], { cwd: folder, env: { ...surroundings(), ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
