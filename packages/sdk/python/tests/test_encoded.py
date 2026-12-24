@@ -6,6 +6,7 @@ import random
 import sys
 import time
 import zlib
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -211,7 +212,7 @@ async def test_a_large_one_is_decoded_in_pieces_with_turns_for_other_tasks(way):
     if way == "object":
         pieces = [await decoded_whole(GZIPPED, stored, INF)]
     else:
-        stream = Decoded(InOneChunk(stored), GZIPPED)
+        stream = Decoded(InOneChunk(stored), GZIPPED, "getObject")
         pieces = []
         while (piece := await stream.read()) is not None:
             pieces.append(piece)
@@ -233,6 +234,31 @@ async def test_a_decoder_never_gets_a_large_chunk_at_once(client, monkeypatch, w
     kyora, _ = client(lambda r, i: answer("br", flipped(DATA * 20), size=1 << 22))
     assert await read(kyora, way) == DATA * 20
     assert max(sizes) <= PIECE
+
+
+async def test_a_held_piece_stays_back_after_the_deadline(monkeypatch):
+    until = time.time() + 60
+    stream = Decoded(InOneChunk(bytes(2 * PIECE)), [(b"content-encoding", b"identity")], "getObject", until)
+    assert await stream.read() == bytes(PIECE)
+    monkeypatch.setattr("kyora._encoded.time", SimpleNamespace(time=lambda: until))
+    with pytest.raises(KyoraError) as caught:
+        await stream.read()
+    assert caught.value.code == "timeout"
+
+
+@pytest.mark.parametrize("way", ["stream", "call"])
+async def test_a_slow_reader_gets_nothing_more_of_a_chunk_after_the_deadline(client, monkeypatch, way):
+    monkeypatch.setattr("kyora._encoded.PIECE", 100)
+    kyora, _ = client(lambda r, i: answer("br", flipped(DATA)))
+    if way == "stream":
+        chunks = await kyora.storage.objects.get_stream("b", "k", timeout=0.5)
+    else:
+        chunks = (await kyora.call("getObject", path=OBJECT, timeout=0.5)).aiter_bytes()
+    assert await anext(chunks)
+    await asyncio.sleep(0.6)
+    with pytest.raises(KyoraError) as caught:
+        await anext(chunks)
+    assert caught.value.code == "timeout"
 
 
 async def test_the_deadline_holds_while_an_object_is_decoded(client, monkeypatch):

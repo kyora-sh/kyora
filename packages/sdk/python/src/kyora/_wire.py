@@ -195,8 +195,9 @@ class Wire:
 
     async def open(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> Stream | Decoded:
         """a call whose answer the caller reads, and closes"""
+        until = end_of(options)  # type: ignore[arg-type]
         _, headers, stream = await self._request("open", operation, parts, options)
-        return Decoded(stream, headers) if is_encoded(headers) else stream
+        return Decoded(stream, headers, operation, until) if is_encoded(headers) else stream
 
     async def send(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> httpx.Response:
         """`open`, or a HEAD's answer, as the httpx.Response that `call` hands out"""
@@ -211,7 +212,8 @@ class Wire:
         until = end_of(options)  # type: ignore[arg-type]
         status, headers, stream = await self._request("open", operation, parts, options)
         # httpx decodes each piece in one go
-        body = Body(Pieces(stream) if is_encoded(headers) else stream, operation, self.base_url, until, begun)
+        source = Pieces(stream, operation, until) if is_encoded(headers) else stream
+        body = Body(source, operation, self.base_url, until, begun)
         response = httpx.Response(status, headers=headers, request=request, stream=body)
         body.belongs_to(response, self.engine)
         return response

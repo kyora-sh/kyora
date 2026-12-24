@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 
 from ._engine import Failed, Stream
-from ._http import INF
+from ._http import INF, timeout_error
 
 Pairs = Iterable[tuple[bytes, bytes]]
 """headers as the native module gives them, their names in lowercase"""
@@ -183,14 +183,19 @@ async def decoded_whole(headers: Pairs, body: bytes, until: float) -> bytes:
 
 
 class Pieces:
-    """a `Stream` whose large chunks come in pieces, with turns for the loop's other tasks between them"""
+    """A `Stream` whose large chunks come in pieces, with turns for the loop's other tasks between them. None
+    comes after `until`."""
 
-    def __init__(self, stream: Stream) -> None:
+    def __init__(self, stream: Stream, operation: str, until: float = INF) -> None:
         self._stream = stream
+        self._operation = operation
+        self._until = until
         self._held = memoryview(b"")
 
     async def read(self) -> bytes | None:
         if self._held:
+            if time.time() >= self._until:
+                raise timeout_error(self._operation)
             await asyncio.sleep(0)
         else:
             chunk = await self._stream.read()
@@ -210,8 +215,8 @@ class Pieces:
 class Decoded(Pieces):
     """a `Stream` whose chunks come decoded"""
 
-    def __init__(self, stream: Stream, headers: Pairs) -> None:
-        super().__init__(stream)
+    def __init__(self, stream: Stream, headers: Pairs, operation: str, until: float = INF) -> None:
+        super().__init__(stream, operation, until)
         self._chain = Chain(headers)
         self._ended = False
 
