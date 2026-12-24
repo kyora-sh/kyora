@@ -38,7 +38,7 @@ echo "npm $*" >> "$STATE/calls"
 flat() { printf %s "$1" | tr / +; }
 case $1 in
   view)
-    [ "$3" = gitHead ] && { echo "$PUBLISHED_FROM"; exit 0; }
+    [ "$3" = gitHead ] && { cat "$STATE/from/$(flat "$2")" 2>/dev/null || echo "$PUBLISHED_FROM"; exit 0; }
     tarball=$(printf %s "$2" | sed 's/^@//; s#/#-#; s/@/-/').tgz
     [ "$3" = version ] && [ -e "$STATE/late/$tarball.taken" ] && { rm "$STATE/late/$tarball.taken"; touch "$STATE/npm/$tarball"; echo "npm error code E404" >&2; exit 1; }
     [ "$3" = version ] && file=$STATE/npm/$(flat "$2") || file=$STATE/names/$(flat "$2")

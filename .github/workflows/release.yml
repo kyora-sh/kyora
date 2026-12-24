@@ -77,14 +77,14 @@ jobs:
       release: true
       ref: ${{ needs.pypi-plan.outputs.commit }}
 
-  # the commit to build the addons of @kyora-sh/sdk from, empty when there are none to build
+  # whether there are addons of @kyora-sh/sdk to build
   addons-plan:
     needs: version
     if: needs.version.outputs.pending == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      commit: ${{ steps.plan.outputs.commit }}
+      build: ${{ steps.plan.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -95,11 +95,10 @@ jobs:
 
   addons:
     needs: addons-plan
-    if: needs.addons-plan.outputs.commit != ''
+    if: needs.addons-plan.outputs.build == 'true'
     uses: ./.github/workflows/node-addons.yml
     with:
       release: true
-      ref: ${{ needs.addons-plan.outputs.commit }}
 
   preflight:
     needs: [version, pypi-plan, pypi-wheels, addons-plan, addons]
@@ -128,7 +127,7 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
-      - if: needs.addons-plan.outputs.commit != ''
+      - if: needs.addons-plan.outputs.build == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: node-packages
@@ -210,7 +209,7 @@ jobs:
       # trusted publishing (OIDC) needs npm 11.5.1 or later
       - run: npm install -g npm@^11.5.1
       - run: bun install --frozen-lockfile
-      - if: needs.addons-plan.outputs.commit != ''
+      - if: needs.addons-plan.outputs.build == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: node-packages

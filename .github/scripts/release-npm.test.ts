@@ -26,12 +26,12 @@ const BUNX = '#!/bin/sh\necho "bunx $*" >> "$STATE/log"\n'
 const STAND_INS = { ...NPM_RELEASE, bun: BUN, bunx: BUNX, tar: '#!/bin/sh\nPATH=/usr/bin:/bin\nexec tar "$@"\n' }
 
 type Packed = { name: string; version?: string; gitHead?: string; optionalDependencies?: Record<string, string> }
-type Before = { released?: boolean; packed?: Packed[]; published?: string[]; known?: string[]; held?: string[]; late?: string[]; tagged?: boolean; token?: string; from?: string; spoil?: (env: Record<string, string>) => unknown }
+type Before = { released?: boolean; packed?: Packed[]; published?: string[]; known?: string[]; held?: string[]; late?: string[]; tagged?: boolean; token?: string; from?: string; others?: Record<string, string>; spoil?: (env: Record<string, string>) => unknown }
 
 const by = (gitHead: string): Packed[] => all.map((name) => ({ name, gitHead, ...(name === SDK ? { optionalDependencies: Object.fromEntries(platforms.map((platform) => [platform, version])) } : {}) }))
 
 /** runs one step in a repository of only what the script reads, with what the build jobs packed and what npm shows */
-async function release(step: "addons-plan" | "npm-preflight" | "npm-publish", { released = true, packed = by(HEAD), published = [], known = all, held = [], late = [], tagged, token = "", from = HEAD, spoil }: Before) {
+async function release(step: "addons-plan" | "npm-preflight" | "npm-publish", { released = true, packed = by(HEAD), published = [], known = all, held = [], late = [], tagged, token = "", from = HEAD, others = {}, spoil }: Before) {
   const state = await mkdtemp(join(tmpdir(), "kyora-release-npm-"))
   const repo = (path: string) => join(state, "repo", path)
   try {
@@ -48,6 +48,7 @@ async function release(step: "addons-plan" | "npm-preflight" | "npm-publish", { 
     for (const name of published) await Bun.write(join(state, "npm", `${flat(name)}@${version}`), "")
     for (const name of held) await Bun.write(join(state, "held", tarballName(name, version)), "")
     for (const name of late) await Bun.write(join(state, "late", tarballName(name, version)), "")
+    for (const [name, commit] of Object.entries(others)) await Bun.write(join(state, "from", `${flat(name)}@${version}`), commit)
     for (const name of [...known, ...published]) await Bun.write(join(state, "names", flat(name)), "")
     if (tagged) await Bun.write(join(state, "tag"), `0123 refs/tags/${tag}\n`)
     const env: Record<string, string> = { PATH: join(state, "bin"), HOME: state, STATE: state, TMPDIR: join(state, "tmp"), NODE_AUTH_TOKEN: token, PUBLISHED_FROM: from, KYORA_RELEASE_SHOWN_WAIT: "1" }
@@ -69,7 +70,7 @@ const tagging = (commit: string) => [`git tag ${tag} ${commit}`, `git push origi
 const plan = async (before: Before) => (await release("addons-plan", before)).stdout
 
 test.concurrent("while the packages with an addon are not released, the SDK is built, packed and published by itself, and nobody is asked for them", async () => {
-  expect(await release("addons-plan", { released: false })).toMatchObject({ code: 0, stdout: "commit=\n", log: [], calls: [] })
+  expect(await release("addons-plan", { released: false })).toMatchObject({ code: 0, stdout: "build=false\n", log: [], calls: [] })
   const packing = [`bunx turbo run build --filter=${SDK}`, "bun pm pack"]
   const preflight = await release("npm-preflight", { released: false })
   expect(preflight).toMatchObject({ code: 0, stdout: expect.stringMatching(/\nnpm=1\n$/), log: packing, dry: tarballs([SDK]) })
@@ -80,7 +81,7 @@ test.concurrent("while the packages with an addon are not released, the SDK is b
 
 test.concurrent("a first release needs a token, then publishes the platforms, the SDK, its tag and its GitHub release, as they were packed", async () => {
   const before = { known: [SDK] }
-  expect(await plan(before)).toBe(`commit=${HEAD}\n`)
+  expect(await plan(before)).toBe("build=true\n")
   const preflight = await release("npm-preflight", before)
   expect(preflight.stdout).toContain(`(new packages need NPM_TOKEN for their first publish: ${platforms.join(", ")})`)
   expect(preflight).toMatchObject({ code: 0, stdout: expect.stringMatching(/\nnpm=1\n$/), log: [], dry: tarballs(all) })
@@ -88,7 +89,7 @@ test.concurrent("a first release needs a token, then publishes the platforms, th
   expect(await release("npm-publish", { ...before, token: TOKEN })).toMatchObject({ code: 0, log: [...publishing(all), ...tagging(HEAD)] })
 }, 30_000)
 
-test.concurrent("a release that stopped anywhere goes on from there, with the commit it began with", async () => {
+test.concurrent("a release that stopped anywhere goes on from there when it is run again, and another commit's run leaves it alone", async () => {
   const cases: Array<[string[], string[]]> = [
     [platforms.slice(0, 2), all.slice(2)],
     [platforms.slice(3), [...platforms.slice(0, 3), SDK]],
@@ -96,10 +97,17 @@ test.concurrent("a release that stopped anywhere goes on from there, with the co
     [all.filter((name) => name !== platforms[2]), [platforms[2]!]],
   ]
   for (const [published, missing] of cases) {
-    const before = { published, from: FIRST, packed: by(FIRST) }
-    expect(await plan(before)).toBe(`commit=${FIRST}\n`)
+    const before = { published }
+    expect(await plan(before)).toBe("build=true\n")
     expect(await release("npm-preflight", before)).toMatchObject({ code: 0, stdout: expect.stringMatching(/\nnpm=1\n$/), log: [], dry: tarballs(missing) })
-    expect(await release("npm-publish", before)).toMatchObject({ code: 0, log: [...publishing(missing), ...tagging(FIRST)] })
+    expect(await release("npm-publish", before)).toMatchObject({ code: 0, log: [...publishing(missing), ...tagging(HEAD)] })
+    const elsewhere = { published, from: FIRST, packed: [] }
+    const told = expect.stringContaining(`- npm: ${SDK}@${version} is half published from ${FIRST}: re-run the release workflow of that commit to finish it\n`)
+    expect(await plan(elsewhere)).toBe("build=false\n")
+    const preflight = await release("npm-preflight", elsewhere)
+    expect(preflight.stdout).toEndWith("\nnpm=0\n")
+    expect(preflight).toMatchObject({ code: 0, stdout: told, log: [], dry: [] })
+    expect(await release("npm-publish", elsewhere)).toMatchObject({ code: 0, stdout: told, log: [] })
   }
 }, 30_000)
 
@@ -109,6 +117,13 @@ test.concurrent("a platform's package that npm takes and does not show keeps the
   expect({ code, log }).toEqual({ code: 1, log: publishing(platforms) })
   expect(stdout).toContain(`- npm: npm took ${stuck}@${version} and does not show it after 1 s: the release is not finished. If a version is staged on npmjs.com, approve it; then re-run this job`)
   expect(await release("npm-publish", { late: [platforms[3]!] })).toMatchObject({ code: 0, log: [...publishing(all), ...tagging(HEAD)] })
+}, 30_000)
+
+test.concurrent("the SDK is not published over a platform's package from another commit", async () => {
+  const other = platforms[4]!
+  const { code, stderr, log } = await release("npm-publish", { published: platforms.slice(1), others: { [other]: FIRST } })
+  expect({ code, log }).toEqual({ code: 1, log: publishing(platforms.slice(0, 1)) })
+  expect(stderr).toContain(`${other}@${version} on npm is from ${FIRST}, the SDK from ${HEAD}`)
 }, 30_000)
 
 test.concurrent("a package that is missing, not on the list, or of another version or commit stops the release before anything is out", async () => {
@@ -140,7 +155,7 @@ test.concurrent("a version from before the addons, one that is finished, and a t
     [{ published: all, from: FIRST, tagged: true }, [`gh release create ${tag}`]],
   ]
   for (const [before, log] of cases) {
-    expect(await plan({ ...before, packed: [] })).toBe("commit=\n")
+    expect(await plan({ ...before, packed: [] })).toBe("build=false\n")
     expect(await release("npm-preflight", { ...before, packed: [] })).toMatchObject({ code: 0, log: [], dry: [] })
     expect(await release("npm-publish", { ...before, packed: [] })).toMatchObject({ code: 0, log })
   }

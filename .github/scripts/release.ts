@@ -1,10 +1,11 @@
 // Release steps for .github/workflows/release.yml.
 //   npm-preflight    public workspace packages whose version is not on npm: build, pack, check, npm publish --dry-run
 //   npm-publish      the same packages: pack, publish with provenance for public sources, tag and create a GitHub release
-//   addons-plan      the commit to build the addons of @kyora-sh/sdk from, when it is released with a package for each
-//                    platform (packages/sdk/typescript/native/platforms.json) and npm lacks one of them or the SDK.
+//   addons-plan      whether to build the addons of @kyora-sh/sdk: when it is released with a package for each platform
+//                    (packages/sdk/typescript/native/platforms.json) and npm lacks one of them or the SDK.
 //                    npm-preflight and npm-publish then take all of them from dist/node-packages, the platforms first
-//                    and the SDK only once npm shows all of them
+//                    and the SDK only once npm shows all of them. A version that another commit began is left to that
+//                    commit's run
 //   cli-preflight    npm's kyora and its platform packages, when one of them, the tag or the GitHub release is missing
 //   cli-publish      the same: npm publish the packed tarballs, the platforms first and kyora only once npm shows all of
 //                    them, then, once npm shows kyora, tag cli-v<version> and create the GitHub release with the
@@ -177,8 +178,8 @@ const SDK_PACKAGES = join(root, "dist/node-packages")
 
 /**
  * What of @kyora-sh/sdk is still to publish when it comes with an addon for each platform: their packages first, the SDK
- * last, all from one commit, which npm names once the first of them is out. Nothing while they are not released, and
- * nothing for a version that was published without them.
+ * last. Nothing while they are not released, and nothing for a version that was published without them. One version is one
+ * build: what another commit began, only that commit's run finishes, and npm's provenance then names the right one.
  */
 async function sdkWithAddons() {
   const version = await sdkVersion()
@@ -186,7 +187,9 @@ async function sdkWithAddons() {
   const platforms = addonPackages(listed).map(({ name }) => name)
   const { missing, isNew, begun } = await packageStates(platforms, SDK, version)
   if (!missing?.length) return undefined
-  return { version, platforms, missing, isNew, commit: begun ? await npmCommit({ name: begun, version }) : await head() }
+  const commit = await head()
+  const from = begun ? await npmCommit({ name: begun, version }) : commit
+  return { version, platforms, missing, isNew, commit, elsewhere: from === commit ? undefined : from }
 }
 
 /** what node-addons.yml packed and tried, by name, once it is all there and nothing else */
@@ -204,7 +207,17 @@ async function sdkTarballs({ version, platforms, commit }: NonNullable<Awaited<R
 }
 
 async function addonsPlan() {
-  await output("commit", (await sdkWithAddons())?.commit ?? "")
+  const sdk = await sdkWithAddons()
+  await output("build", String(!!sdk && !sdk.elsewhere))
+}
+
+/** the npm packages with work for this run, and what of the SDK's when it comes with addons */
+async function npmWork() {
+  const pending = await pendingPackages()
+  const sdk = await sdkWithAddons()
+  if (!sdk?.elsewhere) return { pending, sdk }
+  await summary(`- npm: ${SDK}@${sdk.version} is half published from ${sdk.elsewhere}: re-run the release workflow of that commit to finish it`)
+  return { pending: pending.filter(({ name }) => name !== SDK) }
 }
 
 const prerelease = (version: string) => version.includes("-")
@@ -213,14 +226,13 @@ const distTag = (version: string) => (prerelease(version) ? "next" : "latest")
 async function npmPreflight() {
   const policy = await repositoryPolicy()
   await output("attestations", policy.provenance)
-  const pending = await pendingPackages()
-  const sdk = await sdkWithAddons()
+  const { pending, sdk } = await npmWork()
   const packed = sdk && (await sdkTarballs(sdk, policy))
   const commit = await head()
   for (const pkg of pending) {
     if (sdk && pkg.name === SDK) {
       for (const name of sdk.missing) await $`npm publish ${packed!.get(name)!} --dry-run --access public --tag ${distTag(sdk.version)}`
-      await summary(`- npm: ${sdk.version} ready from ${sdk.commit}: ${sdk.missing.join(", ")}${sdk.isNew.length ? ` (new packages need NPM_TOKEN for their first publish: ${sdk.isNew.join(", ")})` : ""}`)
+      await summary(`- npm: ${sdk.version} ready: ${sdk.missing.join(", ")}${sdk.isNew.length ? ` (new packages need NPM_TOKEN for their first publish: ${sdk.isNew.join(", ")})` : ""}`)
       continue
     }
     if (pkg.published) {
@@ -309,8 +321,7 @@ async function publishTarball(name: string, version: string, tarball: string, po
 
 async function npmPublish() {
   const policy = await repositoryPolicy()
-  const pending = await pendingPackages()
-  const sdk = await sdkWithAddons()
+  const { pending, sdk } = await npmWork()
   const needToken = new Set([...pending.filter(pkg => pkg.isNew).map(pkg => pkg.name), ...(sdk?.isNew ?? [])])
   const toPublish = pending.filter(pkg => !pkg.published)
   if (needToken.size && !Bun.env.NODE_AUTH_TOKEN) throw new Error(`new packages need NPM_TOKEN for their first publish: ${[...needToken].join(", ")}`)
@@ -324,6 +335,10 @@ async function npmPublish() {
     }
     // an install that finds the SDK and not its addon would write that into a lockfile
     await shown("npm", sdk.platforms, sdk.version)
+    for (const name of sdk.platforms) {
+      const from = await npmCommit({ name, version: sdk.version })
+      if (from !== sdk.commit) throw new Error(`${name}@${sdk.version} on npm is from ${from}, the SDK from ${sdk.commit}: one version is one build, so release a new one`)
+    }
   }
   // published by this run's npm publish, so from this commit; anything else is looked up on npm
   const ours = new Set<string>()
@@ -331,7 +346,7 @@ async function npmPublish() {
     if ((await publishTarball(pkg.name, pkg.version, tarballs.get(pkg.name)!, policy)) === "ours") ours.add(pkg.name)
     await summary(`- npm: published ${pkg.name}@${pkg.version}`)
   }
-  for (const pkg of pending) await tag(`${pkg.name}@${pkg.version}`, async () => (!ours.has(pkg.name) ? npmCommit(pkg) : sdk && pkg.name === SDK ? sdk.commit : commit), pkg.version, await changelogSection(pkg))
+  for (const pkg of pending) await tag(`${pkg.name}@${pkg.version}`, async () => (ours.has(pkg.name) ? commit : npmCommit(pkg)), pkg.version, await changelogSection(pkg))
   // nothing later in the release installs these packages, so registry lag (minutes at times) only warns
   for (const pkg of toPublish) {
     const visible = await retry(`npm view ${pkg.name}@${pkg.version}`, async () => {

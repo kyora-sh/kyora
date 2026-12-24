@@ -147,10 +147,10 @@ function jobsRun(jobs: Jobs, { outputs, off, failed, cancelledAfter }: Push): st
   return Object.keys(ended).filter((job) => ended[job]!.result !== "skipped")
 }
 
-const due = (names: string[]) => ({ version: { pending: "false" }, "pypi-plan": { commit: "" }, "addons-plan": { commit: "" }, preflight: Object.fromEntries(["npm", "cli", "crates", "go", "pypi", "maven"].map((name) => [name, names.includes(name) ? "1" : "0"])) })
+const due = (names: string[]) => ({ version: { pending: "false" }, "pypi-plan": { commit: "" }, "addons-plan": { build: "false" }, preflight: Object.fromEntries(["npm", "cli", "crates", "go", "pypi", "maven"].map((name) => [name, names.includes(name) ? "1" : "0"])) })
 const everything = due(["npm", "cli", "crates", "go", "pypi", "maven"])
 const withWheels = { ...everything, "pypi-plan": { commit: sha } }
-const withAddons = { ...everything, "addons-plan": { commit: sha } }
+const withAddons = { ...everything, "addons-plan": { build: "true" } }
 
 test("each kind of release runs its own jobs, and builds the Python wheels and the addons only when there are some to build", async () => {
   const { jobs } = await workflow("release.yml")
@@ -206,9 +206,9 @@ test("a job names every job it reads from, a called workflow has the inputs it i
   }
   const download = expect.objectContaining({ if: "needs.pypi-plan.outputs.commit != ''", with: { pattern: "python-wheels-*", "merge-multiple": true, path: "dist/python-wheels" } })
   for (const job of ["preflight", "pypi"]) expect(jobs[job]!.steps).toContainEqual(download)
-  const addons = expect.objectContaining({ if: "needs.addons-plan.outputs.commit != ''", with: { name: "node-packages", path: "dist/node-packages" } })
+  const addons = expect.objectContaining({ if: "needs.addons-plan.outputs.build == 'true'", with: { name: "node-packages", path: "dist/node-packages" } })
   for (const job of ["preflight", "npm"]) expect(jobs[job]!.steps).toContainEqual(addons)
-  expect(jobs.addons!.with).toEqual({ release: true, ref: "${{ needs.addons-plan.outputs.commit }}" })
+  expect(jobs.addons!.with).toEqual({ release: true })
   const packed = (await workflow("node-addons.yml")).jobs.pack!.steps!.map((step) => step.with)
   expect(packed).toContainEqual({ name: "node-packages", path: "dist/node-packages/*.tgz", "if-no-files-found": "error" })
 })
