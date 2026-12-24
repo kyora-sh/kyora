@@ -22,6 +22,19 @@ test("a stub for fetch", async () => {
   note("a spy that is gone", await asked(make()))
 })
 
+for (const version of (process.env.MSW ?? "").split(",").filter(Boolean)) test(version, async () => {
+  const { http, HttpResponse } = await import(version)
+  const { setupServer } = await import(`${version}/node`)
+  const before = make()
+  const server = setupServer(http.get(/health/, () => HttpResponse.json({ from: "a double" })))
+  server.listen({ onUnhandledRequest: "error" })
+  note(`${version}, a client from before`, await asked(before))
+  note(version, await asked(make()))
+  server.close()
+  note(`${version} closed`, await asked(make()))
+})
+
+// the last one: on Node 22, msw 3 lets requests through after a call that was aborted under fake timers
 test("fake timers, before the client and after", async () => {
   const before = make()
   tool.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], doNotFake: ["nextTick", "setImmediate", "queueMicrotask", "performance"] })
@@ -33,16 +46,4 @@ test("fake timers, before the client and after", async () => {
   }
   tool.useRealTimers()
   note("real timers", await asked(before))
-})
-
-for (const version of (process.env.MSW ?? "").split(",").filter(Boolean)) test(version, async () => {
-  const { http, HttpResponse } = await import(version)
-  const { setupServer } = await import(`${version}/node`)
-  const before = make()
-  const server = setupServer(http.get(/health/, () => HttpResponse.json({ from: "a double" })))
-  server.listen({ onUnhandledRequest: "error" })
-  note(`${version}, a client from before`, await asked(before))
-  note(version, await asked(make()))
-  server.close()
-  note(`${version} closed`, await asked(make()))
 })

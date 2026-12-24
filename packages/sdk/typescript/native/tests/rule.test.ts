@@ -231,7 +231,7 @@ describe.each(runtimes)("%s", (runtime) => {
     }))
     const [pure, native] = notes
     if (process.env.KYORA_TEST_SHOW) console.log(which, runner, JSON.stringify({ pure, native }))
-    expect(pure).toMatchObject({ "a stub": "a double", "a spy": "a double", "fake timers after": "timeout", "fake timers before": "timeout", msw2: "a double", ...(/node2[02]/.test(which) ? {} : { msw3: "a double" }) })
+    expect(pure).toMatchObject({ "a stub": "a double", "a spy": "a double", "fake timers after": "timeout", "fake timers before": "timeout", msw2: "a double", ...(which === "node20" ? {} : { msw3: "a double" }) })
     expect(Object.fromEntries(Object.entries(native!).map(([what, who]) => [what, who === "addon" ? "fetch" : who]))).toEqual(pure!)
   }, 70_000)
 })
