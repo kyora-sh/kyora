@@ -74,6 +74,27 @@ test.each(["cancel", "abort"])("the addon's stream is closed at once: %s", async
   expect(addon.closed).toBe(1)
 })
 
+test("a stream's time is the one from its call on, whatever the clock said when the engine was made", async () => {
+  const { now } = performance
+  // a spy of Jest's gives nothing once it is restored
+  let spied: number | undefined = 1000
+  performance.now = () => spied!
+  const { engine, addon } = await load().finally(() => (performance.now = now))
+  spied = undefined
+  const open = async (limits: object, after: number) => {
+    const at = addon.starts.length
+    const opened = engine.open({ operation: "getObject", ...limits }, {}, (problem) => problem)
+    await Bun.sleep(after)
+    addon.post([addon.starts[at], 12, 200, undefined, undefined])
+    const closed = (await opened).getReader().closed.then(() => "closed", (error) => error.code)
+    return await Promise.race([closed, Bun.sleep(150).then(() => "open")])
+  }
+  expect(await open({ timeoutMs: null }, 0)).toBe("open")
+  expect(await open({ timeoutMs: 5000 }, 0)).toBe("open")
+  expect(await open({ timeoutMs: 100 }, 60)).toBe("timeout")
+  expect(await open({ timeoutMs: 50 }, 100)).toBe("timeout")
+})
+
 test("a stream that nobody reads ends in time, whatever clock the caller has put in place since the call began", async () => {
   const { engine, addon } = await load()
   const { setTimeout, clearTimeout } = globalThis
