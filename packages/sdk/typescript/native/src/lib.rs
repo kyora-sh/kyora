@@ -2,122 +2,117 @@
 //! messages back, all through one function per environment. It never asks for the caller's `fetch`:
 //! calls that need it stay in TypeScript.
 
+mod message;
+
 use bytes::Bytes;
-use kyora_bindings::{Answer, Ask, Event, Given, Host, Message, Output, Problem, Stdio};
+use kyora_bindings::{Answer, Call, Given, Host, Message, Output};
+use message::Things;
 use napi::{
     Either, Env, Status,
-    bindgen_prelude::{Either7, FnArgs, Function, Uint8Array, Undefined},
-    threadsafe_function::{ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode},
+    bindgen_prelude::{Function, Uint8Array},
+    threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use napi_derive::napi;
-use serde_json::json;
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+};
 
-type Thing = Either7<Undefined, String, Uint8Array, f64, Reply, Handle, Vec<Entry>>;
-type Arguments = FnArgs<(u32, u32, Thing, Thing, Thing)>;
-type Line = ThreadsafeFunction<(u32, Message), (), Arguments, Status, false, true>;
+type Wake = ThreadsafeFunction<(), (), Things, Status, false, true>;
 
-const NOTHING: Thing = Either7::A(());
-
-fn text(value: impl ToString) -> Thing {
-    Either7::B(value.to_string())
+fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn data(bytes: Bytes) -> Thing {
-    Either7::C(Vec::from(bytes).into())
+/// what the crate has said and the environment has not heard yet
+#[derive(Default)]
+struct Unheard {
+    messages: Vec<(u32, Message)>,
+    /// the environment was woken and will come for them
+    woken: bool,
+    /// the environment is gone
+    closed: bool,
 }
 
-/// what the TypeScript side gets: a kind and up to three things that go with it
-fn arguments(call: u32, message: Message) -> Arguments {
-    let (kind, a, b, c) = match message {
-        Message::Ended(Ok(output)) => ended(output),
-        Message::Ended(Err(problem)) => failed(problem),
-        Message::Settled => (2, NOTHING, NOTHING, NOTHING),
-        Message::Withdrawn(id) => (3, Either7::D(id as f64), NOTHING, NOTHING),
-        Message::Ask { id, ask, reply } => {
-            let id = Either7::D(id as f64);
-            let reply = Either7::E(Reply(Mutex::new(Some(reply))));
-            match ask {
-                Ask::Report(event) => (4, id, reply, text(report(event))),
-                Ask::Output(batch) => (
-                    5,
-                    id,
-                    reply,
-                    Either7::F(Handle(Mutex::new(Held::Batch(batch)))),
-                ),
-                Ask::Pull(source) => (6, id, reply, Either7::D(source as f64)),
-                Ask::Close(source) => (7, id, reply, Either7::D(source as f64)),
-                Ask::Fetch(_) => (8, id, reply, NOTHING),
-            }
+struct Started {
+    call: Call,
+    /// its answer is wanted as text
+    text: bool,
+    /// it leaves nothing behind, so its end is its last message
+    last: bool,
+}
+
+/// what only the environment's own thread touches
+#[derive(Default)]
+struct Held {
+    calls: HashMap<u32, Started>,
+    replies: HashMap<(u32, u64), kyora_bindings::Reply>,
+    /// opened, and not asked for yet
+    streams: HashMap<u32, kyora_bindings::Reading>,
+    sessions: HashMap<u32, Weak<kyora_bindings::Session>>,
+    last: u32,
+}
+
+#[derive(Default)]
+struct Inbox {
+    unheard: Mutex<Unheard>,
+    held: Mutex<Held>,
+}
+
+impl Inbox {
+    fn take(&self) -> Things {
+        let messages = {
+            let mut unheard = lock(&self.unheard);
+            unheard.woken = false;
+            std::mem::take(&mut unheard.messages)
+        };
+        let mut held = lock(&self.held);
+        let mut all = Vec::with_capacity(messages.len() * 5);
+        for (call, message) in messages {
+            all.extend(match message {
+                Message::Ended(ended) => {
+                    let started = held.calls.get(&call);
+                    let text = started.is_some_and(|started| started.text);
+                    if started.is_some_and(|started| started.last) {
+                        held.calls.remove(&call);
+                    }
+                    match ended {
+                        Ok(Output::Stream { status, body, .. }) => {
+                            held.streams.insert(call, body);
+                            message::opened(call, status)
+                        }
+                        ended => message::ended(call, ended, text),
+                    }
+                }
+                Message::Ask { id, ask, reply } => {
+                    held.replies.insert((call, id), reply);
+                    message::asked(call, id, ask)
+                }
+                Message::Withdrawn(id) => message::withdrawn(call, id),
+                Message::Settled => message::settled(call),
+            });
         }
-    };
-    FnArgs::from((call, kind, a, b, c))
-}
+        all
+    }
 
-fn failed(problem: Problem) -> (u32, Thing, Thing, Thing) {
-    (
-        1,
-        text(problem.data),
-        problem.body.map_or(NOTHING, data),
-        NOTHING,
-    )
-}
-
-fn ended(output: Output) -> (u32, Thing, Thing, Thing) {
-    let held = |held| Either7::F(Handle(Mutex::new(held)));
-    match output {
-        Output::Json(body) => (10, data(body), NOTHING, NOTHING),
-        Output::Answer { status, body, .. } => (11, Either7::D(status.into()), data(body), NOTHING),
-        Output::Stream { status, body, .. } => (
-            12,
-            Either7::D(status.into()),
-            held(Held::Reading(body)),
-            NOTHING,
-        ),
-        Output::Deleted(there) => (13, Either7::D(there.into()), NOTHING, NOTHING),
-        Output::Sandbox(placed) => match placed.body().cloned() {
-            Some(body) => (14, data(body), held(Held::Placed(placed)), NOTHING),
-            None => failed_words("the sandbox was let go"),
-        },
-        Output::Exited {
-            data: exit,
-            stdout,
-            stderr,
-        } => (
-            15,
-            text(exit),
-            Either7::C(stdout.into()),
-            Either7::C(stderr.into()),
-        ),
-        Output::Entries(entries) => (
-            16,
-            Either7::G(entries.into_iter().map(Entry::from).collect()),
-            NOTHING,
-            NOTHING,
-        ),
-        Output::Chunk(chunk) => (17, chunk.map_or(NOTHING, data), NOTHING, NOTHING),
+    /// The environment ends: nobody hears anything any more, and what was not heard is dropped.
+    fn close(&self) {
+        let messages = {
+            let mut unheard = lock(&self.unheard);
+            unheard.closed = true;
+            std::mem::take(&mut unheard.messages)
+        };
+        let held = std::mem::take(&mut *lock(&self.held));
+        for session in held.sessions.values().filter_map(Weak::upgrade) {
+            session.close(Arc::new(Nobody));
+        }
+        drop((messages, held));
     }
 }
 
-fn failed_words(words: &str) -> (u32, Thing, Thing, Thing) {
-    (
-        1,
-        text(
-            json!({"code": "internal", "class": "invalid", "status": 0, "message": words, "reason": {"kind": "internal"}}),
-        ),
-        NOTHING,
-        NOTHING,
-    )
-}
-
-fn report(event: Event) -> serde_json::Value {
-    let seen = |name: &str, seen: kyora_bindings::Seen| json!({"type": name, "id": seen.id, "body": String::from_utf8_lossy(&seen.body)});
-    match event {
-        Event::Replayed(replayed) => json!({"type": "replayed", "replayed": replayed}),
-        Event::Queued(ticket) => seen("queued", ticket),
-        Event::Sandbox(sandbox) => seen("sandbox", sandbox),
-        Event::Snapshot(snapshot) => seen("snapshot", snapshot),
-    }
+struct Line {
+    inbox: Arc<Inbox>,
+    wake: Wake,
 }
 
 /// posts the messages of one call, under the number the TypeScript side gave it
@@ -128,10 +123,19 @@ struct Numbered {
 
 impl Host for Numbered {
     fn post(&self, message: Message) {
-        self.line.call(
-            (self.call, message),
-            ThreadsafeFunctionCallMode::NonBlocking,
-        );
+        {
+            let mut unheard = lock(&self.line.inbox.unheard);
+            if unheard.closed {
+                drop(unheard);
+                return drop(message);
+            }
+            unheard.messages.push((self.call, message));
+            if std::mem::replace(&mut unheard.woken, true) {
+                return;
+            }
+        }
+        let wake = &self.line.wake;
+        wake.call((), ThreadsafeFunctionCallMode::NonBlocking);
     }
 }
 
@@ -142,172 +146,107 @@ impl Host for Nobody {
     fn post(&self, _: Message) {}
 }
 
-#[napi(object)]
-pub struct Entry {
-    pub name: String,
-    pub kind: String,
-    pub mode: u32,
-    pub size: f64,
-    pub mtime: f64,
-    pub linkname: String,
-    pub data: Uint8Array,
+/// A stream the crate opened. One that nobody holds any more is closed.
+#[napi]
+pub struct Reading {
+    reading: kyora_bindings::Reading,
+    line: Arc<Line>,
 }
 
-impl From<kyora_bindings::Entry> for Entry {
-    fn from(entry: kyora_bindings::Entry) -> Self {
-        Self {
-            name: entry.name,
-            kind: entry.kind.to_owned(),
-            mode: entry.mode,
-            size: entry.size as f64,
-            mtime: entry.mtime as f64,
-            linkname: entry.linkname,
-            data: entry.data.into(),
-        }
+#[napi]
+impl Reading {
+    /// asks for the next chunk, which comes as the end of call `call`
+    #[napi]
+    pub fn next(&self, call: u32) {
+        let line = self.line.clone();
+        self.reading.next(Arc::new(Numbered { call, line }));
+    }
+    #[napi]
+    pub fn close(&self) {
+        self.reading.close();
     }
 }
 
+/// what one environment has of the addon
 #[napi]
-pub struct Reply(Mutex<Option<kyora_bindings::Reply>>);
+pub struct Bridge {
+    line: Arc<Line>,
+}
 
 #[napi]
-impl Reply {
-    fn answer(&self, answer: Answer) {
-        if let Some(reply) = self
-            .0
-            .lock()
-            .unwrap_or_else(|held| held.into_inner())
-            .take()
-        {
+impl Bridge {
+    /// `post` gets five things for each message: the call, the kind and what goes with it
+    #[napi(constructor)]
+    pub fn new(env: Env, post: Function<Things, ()>) -> napi::Result<Self> {
+        let inbox = Arc::new(Inbox::default());
+        let (heard, last) = (inbox.clone(), inbox.clone());
+        let wake = post
+            .build_threadsafe_function::<()>()
+            .weak::<true>()
+            .build_callback(move |_| Ok(heard.take()))?;
+        env.add_env_cleanup_hook((), move |()| last.close())?;
+        let line = Arc::new(Line { inbox, wake });
+        Ok(Self { line })
+    }
+    #[napi]
+    pub fn session(&self, config: String, roots: Option<Uint8Array>) -> napi::Result<Session> {
+        let session = kyora_bindings::Session::new(config.as_bytes(), roots.as_deref())
+            .map_err(|problem| napi::Error::from_reason(problem.data.to_string()))?;
+        let session = Arc::new(session);
+        let mut held = lock(&self.line.inbox.held);
+        while held.sessions.contains_key(&held.last) {
+            held.last = held.last.wrapping_add(1);
+        }
+        let id = held.last;
+        held.sessions.insert(id, Arc::downgrade(&session));
+        let line = self.line.clone();
+        Ok(Session { id, session, line })
+    }
+    #[napi]
+    pub fn cancel(&self, call: u32) {
+        if let Some(started) = lock(&self.line.inbox.held).calls.get(&call) {
+            started.call.cancel();
+        }
+    }
+    #[napi]
+    pub fn settled(&self, call: u32) {
+        if let Some(started) = lock(&self.line.inbox.held).calls.remove(&call) {
+            started.call.settled();
+        }
+    }
+    #[napi]
+    pub fn done(&self, call: u32, ask: f64) {
+        self.answer(call, ask, Answer::Done);
+    }
+    #[napi]
+    pub fn failed(&self, call: u32, ask: f64) {
+        self.answer(call, ask, Answer::Failed);
+    }
+    #[napi]
+    pub fn chunk(&self, call: u32, ask: f64, chunk: Option<Uint8Array>) {
+        let chunk = chunk.map(|chunk| Bytes::copy_from_slice(&chunk));
+        self.answer(call, ask, Answer::Chunk(chunk));
+    }
+    fn answer(&self, call: u32, ask: f64, answer: Answer) {
+        let reply = lock(&self.line.inbox.held)
+            .replies
+            .remove(&(call, ask as u64));
+        if let Some(reply) = reply {
             reply.answer(answer);
         }
     }
-    #[napi]
-    pub fn done(&self) {
-        self.answer(Answer::Done);
-    }
-    #[napi]
-    pub fn failed(&self) {
-        self.answer(Answer::Failed);
-    }
-    #[napi]
-    pub fn chunk(&self, chunk: Option<Uint8Array>) {
-        self.answer(Answer::Chunk(
-            chunk.map(|chunk| Bytes::copy_from_slice(&chunk)),
-        ));
-    }
 }
 
-enum Held {
-    Batch(kyora_bindings::Batch),
-    Reading(kyora_bindings::Reading),
-    Placed(kyora_bindings::Placed),
-}
-
-/// something the crate made that the TypeScript side holds
+/// One client. Its calls hold it on the TypeScript side until they have ended.
 #[napi]
-pub struct Handle(Mutex<Held>);
-
-#[napi]
-impl Handle {
-    fn held<T>(&self, work: impl FnOnce(&mut Held) -> T) -> T {
-        work(&mut self.0.lock().unwrap_or_else(|held| held.into_inner()))
-    }
-    /// the next chunk of a batch, true for stderr
-    #[napi(ts_return_type = "[boolean, Uint8Array] | null")]
-    pub fn output(&self) -> Option<(bool, Uint8Array)> {
-        self.held(|held| match held {
-            Held::Batch(batch) => batch
-                .next()
-                .map(|(stdio, chunk)| (matches!(stdio, Stdio::Stderr), Vec::from(chunk).into())),
-            _ => None,
-        })
-    }
-    /// asks a stream for its next chunk, which comes as the end of call `call`
-    #[napi]
-    pub fn next(&self, call: u32, engine: &Engine) {
-        self.held(|held| {
-            if let Held::Reading(reading) = held {
-                reading.next(engine.host(call));
-            }
-        });
-    }
-    #[napi]
-    pub fn keep(&self) {
-        self.held(|held| {
-            if let Held::Placed(placed) = held {
-                placed.keep();
-            }
-        });
-    }
-    /// lets go of a stream, or of a sandbox nobody took
-    #[napi]
-    pub fn release(&self) {
-        self.held(|held| match held {
-            Held::Reading(reading) => reading.close(),
-            Held::Placed(placed) => placed.release(),
-            Held::Batch(_) => {}
-        });
-    }
-}
-
-#[napi]
-pub struct Call(kyora_bindings::Call);
-
-#[napi]
-impl Call {
-    #[napi]
-    pub fn cancel(&self) {
-        self.0.cancel();
-    }
-    #[napi]
-    pub fn release(&self) {
-        self.0.release();
-    }
-    #[napi]
-    pub fn settled(&self) {
-        self.0.settled();
-    }
-}
-
-/// one session and the function its messages go to
-#[napi]
-pub struct Engine {
+pub struct Session {
+    id: u32,
     session: Arc<kyora_bindings::Session>,
     line: Arc<Line>,
 }
 
 #[napi]
-impl Engine {
-    #[napi(constructor)]
-    pub fn new(
-        env: Env,
-        config: String,
-        roots: Option<Uint8Array>,
-        post: Function<Arguments, ()>,
-    ) -> napi::Result<Self> {
-        let session = kyora_bindings::Session::new(config.as_bytes(), roots.as_deref())
-            .map_err(|problem| napi::Error::from_reason(problem.data.to_string()))?;
-        let line = post
-            .build_threadsafe_function::<(u32, Message)>()
-            .weak::<true>()
-            .build_callback(|context: ThreadsafeCallContext<(u32, Message)>| {
-                Ok(arguments(context.value.0, context.value.1))
-            })?;
-        let session = Arc::new(session);
-        let last = session.clone();
-        env.add_env_cleanup_hook((), move |()| last.close(Arc::new(Nobody)))?;
-        Ok(Self {
-            session,
-            line: Arc::new(line),
-        })
-    }
-    fn host(&self, call: u32) -> Arc<dyn Host> {
-        Arc::new(Numbered {
-            call,
-            line: self.line.clone(),
-        })
-    }
+impl Session {
     /// starts a call, or answers at once what is wrong with its arguments
     #[napi]
     pub fn start(
@@ -316,22 +255,40 @@ impl Engine {
         method: String,
         arguments: String,
         given: Option<Either<Uint8Array, f64>>,
-    ) -> Either<Call, String> {
+        text: bool,
+        last: bool,
+    ) -> Option<String> {
         let given = match given {
             None => Given::Nothing,
             Some(Either::A(bytes)) => Given::Bytes(Bytes::copy_from_slice(&bytes)),
             Some(Either::B(source)) => Given::Source(source as u64),
         };
-        match self
-            .session
-            .start(&method, arguments.into(), given, self.host(call))
-        {
-            Ok(call) => Either::A(Call(call)),
-            Err(problem) => Either::B(problem.data.to_string()),
+        let line = self.line.clone();
+        let host = Arc::new(Numbered { call, line });
+        match self.session.start(&method, arguments.into(), given, host) {
+            Ok(started) => {
+                let started = Started {
+                    call: started,
+                    text,
+                    last,
+                };
+                lock(&self.line.inbox.held).calls.insert(call, started);
+                None
+            }
+            Err(problem) => Some(problem.data.to_string()),
         }
     }
+    /// a stream that a call has opened
     #[napi]
-    pub fn settled(&self, call: u32) {
-        self.session.settled(self.host(call));
+    pub fn reading(&self, call: u32) -> Option<Reading> {
+        let reading = lock(&self.line.inbox.held).streams.remove(&call)?;
+        let line = self.line.clone();
+        Some(Reading { reading, line })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        lock(&self.line.inbox.held).sessions.remove(&self.id);
     }
 }
