@@ -9,7 +9,7 @@
 //   crates-publish   the same crates: cargo publish, then tag
 //   go-preflight     the Go SDK when its module tag is missing: check the module path and major version, build and vet
 //   go-publish       tag HEAD and request the version from the Go module proxy
-//   sdk-version-sync sets the Python, Rust and Java SDK versions from @kyora-sh/sdk and the native CLI's from kyora, run by version-packages
+//   sdk-version-sync sets the Python, Rust and Java SDK versions and the addon's from @kyora-sh/sdk and the native CLI's from kyora, run by version-packages
 //   pypi-plan        the commit to build the Python SDK's wheels from, when PyPI lacks files of a version with a wheel
 //                    per platform (packages/sdk/python/wheels/platforms.json)
 //   pypi-stamp       records HEAD in pyproject.toml, for the jobs that build those wheels
@@ -511,6 +511,20 @@ function cargoLockEntry(text: string, name: string) {
 export const cargoLockVersion = (text: string, name: string) => cargoLockEntry(text, name).version
 export const withCargoLockVersion = (text: string, name: string, version: string) => cargoLockEntry(text, name).withVersion(version)
 
+const loaderVersion = /^const VERSION = "([^"]+)"$/m
+
+/** the version of an addon that @kyora-sh/sdk loads, from its src/addon.ts */
+export function addonVersion(text: string): string {
+  const version = loaderVersion.exec(text)?.[1]
+  if (!version) throw new Error("addon.ts has no VERSION")
+  return version
+}
+
+export function withAddonVersion(text: string, version: string): string {
+  addonVersion(text)
+  return text.replace(loaderVersion, `const VERSION = "${version}"`)
+}
+
 /** the version uv.lock records for the project itself */
 export function lockVersion(text: string, name: string): string {
   const matches = [...text.matchAll(/^\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"\nsource = \{ editable = "\." \}$/gm)].filter(match => match[1] === name)
@@ -563,6 +577,8 @@ async function sdkVersionSync() {
   const manifest = join(root, "packages/sdk/rust/Cargo.toml")
   const cargoLock = join(root, "Cargo.lock")
   const javaReadme = join(JAVA_DIR, "README.md")
+  const loader = join(TS_SDK_DIR, "src/addon.ts")
+  await Bun.write(loader, withAddonVersion(await Bun.file(loader).text(), ts))
   await Bun.write(pyproject, withPyprojectVersion(await Bun.file(pyproject).text(), python))
   await Bun.write(uvLock, withLockVersion(await Bun.file(uvLock).text(), PYPI_NAME, python))
   await Bun.write(manifest, withCargoVersion(await Bun.file(manifest).text(), ts))

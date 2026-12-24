@@ -1,0 +1,6 @@
+{
+  "extends": "../../../tsconfig.build.json",
+  "compilerOptions": { "rootDir": "../../../src", "types": ["bun"] },
+  "include": ["../../../src/native.ts"],
+  "exclude": []
+}

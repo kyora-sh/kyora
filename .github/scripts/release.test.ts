@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import {
+  addonVersion,
   cargoLockVersion,
   cargoVersion,
   checkGoModule,
@@ -31,6 +32,7 @@ import {
   releasePolicy,
   sourceCommit,
   vcsInfoCommit,
+  withAddonVersion,
   withCargoLockVersion,
   withCargoVersion,
   withGitHead,
@@ -210,6 +212,16 @@ test("the native CLI's version is npm kyora's, in Cargo.toml and Cargo.lock", as
   const cli = await Bun.file(join(root, "packages/vms/cli/package.json")).json()
   expect(cargoVersion(await Bun.file(join(root, "packages/vms/native/Cargo.toml")).text())).toBe(cli.version)
   expect(cargoLockVersion(await Bun.file(join(root, "Cargo.lock")).text(), "kyora-cli")).toBe(cli.version)
+})
+
+test("@kyora-sh/sdk loads an addon of its own version only", async () => {
+  const ts = await Bun.file(join(root, "packages/sdk/typescript/package.json")).json()
+  const loader = await Bun.file(join(root, "packages/sdk/typescript/src/addon.ts")).text()
+  expect(addonVersion(loader)).toBe(ts.version)
+  const synced = withAddonVersion(loader, "1.2.3-rc.1")
+  expect(addonVersion(synced)).toBe("1.2.3-rc.1")
+  expect(synced).toBe(loader.replace(`"${ts.version}"`, '"1.2.3-rc.1"'))
+  expect(() => withAddonVersion("export {}", "1.2.3")).toThrow("no VERSION")
 })
 
 test("the version sync rewrites only the crate's own [package] version", () => {

@@ -24,7 +24,7 @@ const cli = join(vms, "cli")
 export const tarballName = (name: string, version: string) => `${name.replace("@", "").replace("/", "-")}-${version}.tgz`
 
 /** npm pack of a staged directory, once it holds these files and nothing else */
-async function pack(dir: string, out: string, manifest: { name: string; version: string }, expected: string[]) {
+export async function pack(dir: string, out: string, manifest: { name: string; version: string; [field: string]: unknown }, expected: string[]) {
   await Bun.write(join(dir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`)
   const [packed] = await $`npm pack --json --pack-destination ${out}`.cwd(dir).quiet().json()
   const files = packed.files.map((file: { path: string }) => file.path).sort()

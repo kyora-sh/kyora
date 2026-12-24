@@ -283,27 +283,36 @@ jobs:
       - run: uv run scripts/generate.py --check
       - run: uv run pytest
 
-  # whether this change can alter the Python SDK's wheels
-  python-wheels-changed:
+  # whether this change can alter the Python SDK's wheels, or the addons of the TypeScript one
+  native-changed:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      changed: ${{ steps.diff.outputs.changed }}
+      wheels: ${{ steps.diff.outputs.wheels }}
+      addons: ${{ steps.diff.outputs.addons }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       - id: diff
         run: |
-          files=$(git diff --name-only HEAD^1 HEAD -- packages/sdk/python packages/sdk/bindings packages/sdk/rust \
-            Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/python-wheels.yml)
-          echo "$files"
-          echo "changed=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          changed() {
+            files=$(git diff --name-only HEAD^1 HEAD -- packages/sdk/bindings packages/sdk/rust Cargo.toml Cargo.lock rust-toolchain.toml "${@:2}")
+            echo "$files"
+            echo "$1=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          }
+          changed wheels packages/sdk/python .github/workflows/python-wheels.yml
+          changed addons packages/sdk/typescript packages/vms/native/scripts/pack.ts .github/workflows/node-addons.yml
 
   python-wheels:
-    needs: python-wheels-changed
-    if: needs.python-wheels-changed.outputs.changed == 'true'
+    needs: native-changed
+    if: needs.native-changed.outputs.wheels == 'true'
     uses: ./.github/workflows/python-wheels.yml
+
+  node-addons:
+    needs: native-changed
+    if: needs.native-changed.outputs.addons == 'true'
+    uses: ./.github/workflows/node-addons.yml
 
   rust-sdk-macos:
     runs-on: macos-latest
@@ -551,10 +560,10 @@ jobs:
 
   ci-ok:
     if: ${{ always() }}
-    needs: [ts, native, native-build, cli-native, cli-native-windows, native-pack, cli-install, cli-npm, lint, python, python-wheels-changed, python-wheels, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, node-addon, java-sdk, go-sdk]
+    needs: [ts, native, native-build, cli-native, cli-native-windows, native-pack, cli-install, cli-npm, lint, python, native-changed, python-wheels, node-addons, conformance, rust-sdk, rust-sdk-macos, rust-sdk-windows, node-addon, java-sdk, go-sdk]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['cli-native-windows'].result == 'success' && needs['native-pack'].result == 'success' && needs['cli-install'].result == 'success' && needs['cli-npm'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && (needs['python-wheels'].result == 'success' || needs['python-wheels-changed'].outputs.changed == 'false') && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['node-addon'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
+          CHECKS_PASSED: ${{ needs.ts.result == 'success' && needs.native.result == 'success' && needs['native-build'].result == 'success' && needs['cli-native'].result == 'success' && needs['cli-native-windows'].result == 'success' && needs['native-pack'].result == 'success' && needs['cli-install'].result == 'success' && needs['cli-npm'].result == 'success' && needs.lint.result == 'success' && needs.python.result == 'success' && (needs['python-wheels'].result == 'success' || needs['native-changed'].outputs.wheels == 'false') && (needs['node-addons'].result == 'success' || needs['native-changed'].outputs.addons == 'false') && needs.conformance.result == 'success' && needs['rust-sdk'].result == 'success' && needs['rust-sdk-macos'].result == 'success' && needs['rust-sdk-windows'].result == 'success' && needs['node-addon'].result == 'success' && needs['java-sdk'].result == 'success' && needs['go-sdk'].result == 'success' }}
         run: test "$CHECKS_PASSED" = true
