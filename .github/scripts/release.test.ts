@@ -6,7 +6,6 @@ import {
   cargoVersion,
   checkGoModule,
   checkSdkVersion,
-  cliPending,
   cliTag,
   crateTag,
   goTag,
@@ -20,6 +19,7 @@ import {
   needsRelease,
   npmPublished,
   pep440,
+  platformsPending,
   pomCommit,
   pomVersion,
   publishOutcome,
@@ -97,6 +97,7 @@ test("a tagged version counts as published while npm does not show it yet", () =
 
 test("the CLI's packages publish platforms first, a version from before the native CLI is left alone, and one npm shows in part is finished", () => {
   const platforms = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "win32-x64", "win32-arm64"].map((platform) => `@kyora-sh/cli-${platform}`)
+  const cliPending = (published: Record<string, boolean>) => platformsPending(platforms, "kyora", published)
   expect(cliPending({})).toEqual([...platforms, "kyora"])
   expect(cliPending({ [platforms[0]!]: true, [platforms[3]!]: true })).toEqual([...platforms.filter((_, index) => index !== 0 && index !== 3), "kyora"])
   expect(cliPending({ ...Object.fromEntries(platforms.map((name) => [name, true])), kyora: true })).toEqual([])
@@ -146,14 +147,16 @@ function jobsRun(jobs: Jobs, { outputs, off, failed, cancelledAfter }: Push): st
   return Object.keys(ended).filter((job) => ended[job]!.result !== "skipped")
 }
 
-const due = (names: string[]) => ({ version: { pending: "false" }, "pypi-plan": { commit: "" }, preflight: Object.fromEntries(["npm", "cli", "crates", "go", "pypi", "maven"].map((name) => [name, names.includes(name) ? "1" : "0"])) })
+const due = (names: string[]) => ({ version: { pending: "false" }, "pypi-plan": { commit: "" }, "addons-plan": { commit: "" }, preflight: Object.fromEntries(["npm", "cli", "crates", "go", "pypi", "maven"].map((name) => [name, names.includes(name) ? "1" : "0"])) })
 const everything = due(["npm", "cli", "crates", "go", "pypi", "maven"])
 const withWheels = { ...everything, "pypi-plan": { commit: sha } }
+const withAddons = { ...everything, "addons-plan": { commit: sha } }
 
-test("each kind of release runs its own jobs, and builds the Python wheels only when there are some to build", async () => {
+test("each kind of release runs its own jobs, and builds the Python wheels and the addons only when there are some to build", async () => {
   const { jobs } = await workflow("release.yml")
-  const ready = ["version", "pypi-plan", "preflight"]
+  const ready = ["version", "pypi-plan", "addons-plan", "preflight"]
   const sdks = ["crates", "go", "pypi", "maven"]
+  const rest = ["npm", "cli-build", "cli", ...sdks]
   const kinds: Array<[string, Push, string[]]> = [
     ["changesets are pending", { outputs: { version: { pending: "true" } } }, ["version"]],
     ["nothing is due", { outputs: due([]) }, ready],
@@ -161,13 +164,18 @@ test("each kind of release runs its own jobs, and builds the Python wheels only 
     ["the CLI alone", { outputs: due(["cli"]) }, [...ready, "cli-build", "cli"]],
     ["the SDKs", { outputs: due(["npm", ...sdks]) }, [...ready, "npm", ...sdks]],
     ["everything", { outputs: everything }, [...ready, "npm", "cli-build", "cli", ...sdks]],
-    ["everything, with wheels", { outputs: withWheels }, ["version", "pypi-plan", "pypi-wheels", "preflight", "npm", "cli-build", "cli", ...sdks]],
+    ["everything, with wheels", { outputs: withWheels }, ["version", "pypi-plan", "pypi-wheels", "addons-plan", "preflight", ...rest]],
+    ["everything, with addons", { outputs: withAddons }, ["version", "pypi-plan", "addons-plan", "addons", "preflight", ...rest]],
+    ["everything, with both", { outputs: { ...withAddons, "pypi-plan": { commit: sha } } }, ["version", "pypi-plan", "pypi-wheels", "addons-plan", "addons", "preflight", ...rest]],
+    ["an addon fails", { outputs: withAddons, failed: "addons" }, ["version", "pypi-plan", "addons-plan", "addons"]],
+    ["the addons' plan fails", { outputs: { ...everything, "addons-plan": {} }, failed: "addons-plan" }, [...ready, ...rest]],
+    ["cancelled during the addons", { outputs: withAddons, cancelledAfter: "addons" }, ["version", "pypi-plan", "addons-plan", "addons"]],
     ["the rest after npm is out", { outputs: due(["crates", "maven"]) }, [...ready, "crates", "maven"]],
-    ["PyPI is off", { outputs: everything, off: "PYPI" }, ["version", "preflight", "npm", "cli-build", "cli", "crates", "go", "maven"]],
+    ["PyPI is off", { outputs: everything, off: "PYPI" }, ["version", "addons-plan", "preflight", "npm", "cli-build", "cli", "crates", "go", "maven"]],
     ["npm is off", { outputs: everything, off: "NPM" }, [...ready, "cli-build", "cli", ...sdks]],
     ["version fails", { outputs: everything, failed: "version" }, ["version"]],
     ["the plan fails", { outputs: { ...everything, "pypi-plan": {} }, failed: "pypi-plan" }, [...ready, "npm", "cli-build", "cli", ...sdks]],
-    ["preflight fails", { outputs: withWheels, failed: "preflight" }, ["version", "pypi-plan", "pypi-wheels", "preflight"]],
+    ["preflight fails", { outputs: withWheels, failed: "preflight" }, ["version", "pypi-plan", "pypi-wheels", "addons-plan", "preflight"]],
     ["npm fails", { outputs: everything, failed: "npm" }, [...ready, "npm", "cli-build", "cli"]],
     ["the CLI's build fails", { outputs: everything, failed: "cli-build" }, [...ready, "npm", "cli-build", ...sdks]],
     ["cancelled during the wheels", { outputs: withWheels, cancelledAfter: "pypi-wheels" }, ["version", "pypi-plan", "pypi-wheels"]],
@@ -176,9 +184,9 @@ test("each kind of release runs its own jobs, and builds the Python wheels only 
   for (const [kind, push, expected] of kinds) expect([kind, ...jobsRun(jobs, push)]).toEqual([kind, ...expected])
 })
 
-test("every job behind the wheels runs when they are skipped, and only when preflight succeeded", async () => {
+test("every job behind the wheels and the addons runs when they are skipped, and only when preflight succeeded", async () => {
   const { jobs } = await workflow("release.yml")
-  const behind = Object.keys(jobs).filter((job) => before(jobs, job).includes("pypi-wheels") && job !== "preflight")
+  const behind = Object.keys(jobs).filter((job) => ["pypi-wheels", "addons"].some((name) => before(jobs, job).includes(name)) && job !== "preflight")
   expect(behind).toContain("npm")
   const wheelsSkipped = jobsRun(jobs, { outputs: everything })
   const preflightFailed = jobsRun(jobs, { outputs: withWheels, failed: "preflight" })
@@ -189,7 +197,7 @@ test("every job behind the wheels runs when they are skipped, and only when pref
   }
 })
 
-test("a job names every job it reads from, a called workflow has the inputs it is given, and the wheels reach both jobs that check them", async () => {
+test("a job names every job it reads from, a called workflow has the inputs it is given, and the wheels and the addons reach the jobs that check and publish them", async () => {
   const { jobs } = await workflow("release.yml")
   for (const [name, job] of Object.entries(jobs)) {
     const reads = [...JSON.stringify(job).matchAll(/\bneeds\.([\w-]+)/g)].map((match) => match[1]!)
@@ -198,6 +206,11 @@ test("a job names every job it reads from, a called workflow has the inputs it i
   }
   const download = expect.objectContaining({ if: "needs.pypi-plan.outputs.commit != ''", with: { pattern: "python-wheels-*", "merge-multiple": true, path: "dist/python-wheels" } })
   for (const job of ["preflight", "pypi"]) expect(jobs[job]!.steps).toContainEqual(download)
+  const addons = expect.objectContaining({ if: "needs.addons-plan.outputs.commit != ''", with: { name: "node-packages", path: "dist/node-packages" } })
+  for (const job of ["preflight", "npm"]) expect(jobs[job]!.steps).toContainEqual(addons)
+  expect(jobs.addons!.with).toEqual({ release: true, ref: "${{ needs.addons-plan.outputs.commit }}" })
+  const packed = (await workflow("node-addons.yml")).jobs.pack!.steps!.map((step) => step.with)
+  expect(packed).toContainEqual({ name: "node-packages", path: "dist/node-packages/*.tgz", "if-no-files-found": "error" })
 })
 
 const root = join(import.meta.dir, "../..")
