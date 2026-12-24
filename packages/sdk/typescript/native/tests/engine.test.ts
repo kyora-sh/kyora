@@ -80,7 +80,7 @@ test("a stream that nobody reads ends in time, whatever clock the caller has put
   const { now } = performance
   const opened = engine.open({ operation: "getObject", timeoutMs: 50 }, {}, (problem) => problem)
   Object.assign(globalThis, { setTimeout: () => 1, clearTimeout: () => {} })
-  performance.now = () => 0
+  performance.now = () => -1e6
   try {
     addon.post([addon.starts[0], 12, 200, undefined, undefined])
     const reader = (await opened).getReader()

@@ -37,9 +37,9 @@ const patient = ({ maxAttempts, baseDelayMs, maxDelayMs, maxRetryAfterMs }: Requ
 const RETRY = Object.keys(DEFAULT_RETRY) as (keyof RetryOptions)[]
 const alike = (one: TransportConfig["retry"], other: TransportConfig["retry"]): boolean => one === other || (one !== false && other !== false && RETRY.every((name) => one[name] === other[name]))
 
-/** what is left to a call that has made some requests, but once it may try in any case */
+/** the tries that are left to a call which has made some requests; with none left it still makes one */
 function left(retry: TransportConfig["retry"], tried: CallOptions["retry"], made: number): CallOptions["retry"] {
-  return retry === false || tried === false ? tried : { ...tried, maxAttempts: Math.max(1, { ...retry, ...tried }.maxAttempts - made) }
+  return retry === false || tried === false ? tried : { ...tried, maxAttempts: { ...retry, ...tried }.maxAttempts - made }
 }
 
 /** null is no limit for the crate, and nothing is the client's own */
