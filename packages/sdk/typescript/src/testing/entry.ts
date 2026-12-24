@@ -15,7 +15,11 @@ export const entry: { native: boolean; Kyora: typeof client.Kyora } = { native: 
 
 /** requests that came from the runtime's own `fetch` although the addon could have sent them */
 const strays: string[] = []
-if (addon) afterEach(() => expect(strays.splice(0)).toEqual([]))
+/** for every file, because this one is preloaded. A test that puts something in front of `fetch` would leave all later ones with it */
+if (addon) afterEach(() => {
+  delete (globalThis as { [key: symbol]: unknown })[Symbol.for("kyora.front")]
+  expect(strays.splice(0)).toEqual([])
+})
 
 /** a server that answers from `handler`; what it throws, or what breaks off its answer, breaks the connection */
 export function serve(handler: Handler, requests: Recorded[]): string {

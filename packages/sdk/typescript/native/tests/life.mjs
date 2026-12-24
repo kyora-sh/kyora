@@ -124,10 +124,10 @@ const cases = {
     const [answer, exit, size] = await Promise.all(calls)
     if (answer.status !== 200 || exit.exitCode !== 0 || size === 0) throw new Error("a call was lost")
   },
-  /** a stream that nobody holds any more lets go of its connection */
+  /** a stream that nobody holds any more lets go of its connection, long before its deadline */
   async dropped(engine, made) {
     const ways = ["stall", "loud"].map((way) => `${way}-dropped${process.pid}`)
-    for (const way of ways) await (async () => void (await client(made, `/${way}`).open()))()
+    for (const way of ways) await (async () => void (await client(made, `/${way}`).open({ timeoutMs: 60_000 })))()
     await over(ways, collect)
   },
   /** so does one that is cancelled or aborted, before anything is collected */

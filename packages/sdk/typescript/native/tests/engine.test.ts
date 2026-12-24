@@ -91,7 +91,7 @@ test("a stream's time is the one from its call on, whatever the clock said when 
   }
   expect(await open({ timeoutMs: null }, 0)).toBe("open")
   expect(await open({ timeoutMs: 5000 }, 0)).toBe("open")
-  expect(await open({ timeoutMs: 100 }, 60)).toBe("timeout")
+  expect(await open({ timeoutMs: 200 }, 150)).toBe("timeout")
   expect(await open({ timeoutMs: 50 }, 100)).toBe("timeout")
 })
 
