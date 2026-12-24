@@ -47,7 +47,7 @@ const tar = (name = "a.txt", size = 5) => {
  * "words": why a connection broke, in the runtime's words; "again": Deno's and Bun's `fetch` ask once more by themselves;
  * "pure": such a call always goes through `fetch`; "key": a random one; "cause", "archive", "type": other words;
  * "edge": a millisecond decides whether another attempt fits into the window;
- * "twice": the addon leaves the encoding to `fetch`, which asks once more; "unread": that isn't done with a write, which fails;
+ * "back": `fetch` asks for objects then, and the addon for the rest; "twice": the addon leaves the encoding to `fetch`, which asks once more; "unread": that isn't done with a write, which fails;
  * "token": the addon never shows it; "reason": Node 20 and 22 write a new stack into the caller's own reason
  */
 export const cases = {
@@ -228,6 +228,7 @@ export const cases = {
   "get, stored with a raw deflate": [[encoded("deflate", "deflateRaw")], (k) => k.storage.objects.get("b", "k"), "twice"],
   "get, stored with an encoding nobody knows": [[encoded("own", "gzip")], (k) => k.storage.objects.get("b", "k"), "twice"],
   "get, stored with br, again and as a stream": [[encoded("br", "brotliCompress")], async (k) => [await k.storage.objects.get("b", "k"), await read(await k.storage.objects.getStream("b", "k")), await k.storage.objects.get("b", "k")], "twice"],
+  "a small call after objects stored with br": [[encoded("br", "brotliCompress"), encoded("br", "brotliCompress"), json(200, { id: "x" })], async (k) => { for (const key of ["a", "b"]) await k.storage.objects.get("b", key); return k.me() }, "back"],
   "get a stream, stored with br": [[encoded("br", "brotliCompress")], async (k) => read(await k.storage.objects.getStream("b", "k")), "twice"],
   "get, 404": [[no], (k) => k.storage.objects.get("b", "k")],
   "get a stream": [[text(200, "hello")], async (k) => read(await k.storage.objects.getStream("b", "k"))],

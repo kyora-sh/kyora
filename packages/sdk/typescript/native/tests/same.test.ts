@@ -63,6 +63,10 @@ describe.each(runtimes)("%s", (runtime) => {
         const once = server.requests(`${index}-native`, "").length
         return void (Bun.deepEquals([code, status, retryable, once], ["bad_response", 200, false, 1]) || wrong.push({ name, native: seen[name].native, once }))
       }
+      if (differs === "back") {
+        const ways = (server.asked.get(`${index}-native`) ?? []).map(isFetched)
+        return void (Bun.deepEquals([seen[name].native, ways], [seen[name].pure, [false, true, true, false]]) || wrong.push({ name, ways, ...seen[name] }))
+      }
       const [pure, native] = ["pure", "native"].map((engine) => {
         const requests = server.requests(`${index}-${engine}`, differs).slice(differs === "twice" && engine === "native" ? 1 : 0)
         const one = alike(seen[name][engine], differs) as { error?: { asker?: boolean } }

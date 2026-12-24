@@ -74,6 +74,26 @@ test.each(["cancel", "abort"])("the addon's stream is closed at once: %s", async
   expect(addon.closed).toBe(1)
 })
 
+test("the calls of one signal share a listener, which goes with the last of them", async () => {
+  const { engine, addon } = await load()
+  const { signal } = new AbortController()
+  let listeners = 0
+  const { addEventListener, removeEventListener } = signal
+  signal.addEventListener = (...given: unknown[]) => (listeners++, Reflect.apply(addEventListener, signal, given))
+  signal.removeEventListener = (...given: unknown[]) => (listeners--, Reflect.apply(removeEventListener, signal, given))
+  for (const round of [1, 2]) {
+    const calls = Array.from({ length: 12 }, () => engine.call("request", {}, { signal, text: true }))
+    expect([round, listeners]).toEqual([round, 1])
+    const ended = addon.starts.splice(0)
+    for (const id of ended.slice(1)) addon.post([id, 11, 200, "{}", undefined])
+    await Promise.all(calls.slice(1))
+    expect(listeners).toBe(1)
+    addon.post([ended[0], 11, 200, "{}", undefined])
+    await calls[0]
+    expect(listeners).toBe(0)
+  }
+})
+
 test.each([["abort", "enough"], ["error", "broken"]])("of an abort and a source that breaks, the first is what the caller hears of: %s", async (first, reason) => {
   const { engine, addon } = await load()
   const abort = new AbortController()
