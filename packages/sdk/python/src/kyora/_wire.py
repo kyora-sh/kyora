@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from ._encoded import Decoded, broke_off, decoded_whole, is_encoded
+from ._encoded import Decoded, Pieces, broke_off, decoded_whole, is_encoded
 from ._engine import CLOSED, Engine, Failed, Hear, Source, Stream
 from ._errors import ArgumentError
 from ._http import (
@@ -210,7 +210,8 @@ class Wire:
             return response
         until = end_of(options)  # type: ignore[arg-type]
         status, headers, stream = await self._request("open", operation, parts, options)
-        body = Body(stream, operation, self.base_url, until, begun)
+        # httpx decodes each piece in one go
+        body = Body(Pieces(stream) if is_encoded(headers) else stream, operation, self.base_url, until, begun)
         response = httpx.Response(status, headers=headers, request=request, stream=body)
         body.belongs_to(response, self.engine)
         return response
@@ -244,7 +245,7 @@ class Body(httpx.AsyncByteStream):
     """The body of an open answer. One that breaks off is an error of httpx, as with a client of its own. At
     the deadline its response is closed, whether or not anyone reads it."""
 
-    def __init__(self, stream: Stream, operation: str, base_url: str, until: float, begun: float) -> None:
+    def __init__(self, stream: Stream | Pieces, operation: str, base_url: str, until: float, begun: float) -> None:
         self.stream = stream
         self.operation = operation
         self.base_url = base_url

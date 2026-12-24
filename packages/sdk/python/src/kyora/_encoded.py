@@ -109,7 +109,9 @@ class ByHttpx:
     be begun on one loop and read on another."""
 
     def __init__(self, encoding: str) -> None:
-        self._chunks = httpx.Response(200, headers={"content-encoding": encoding}, stream=Fed()).aiter_bytes()
+        # as bytes, because a server can write what isn't ascii
+        headers = [(b"content-encoding", encoding.encode())]
+        self._chunks = httpx.Response(200, headers=headers, stream=Fed()).aiter_bytes()
         self._step: Any = None
 
     def decode(self, data: bytes) -> bytes:
@@ -180,26 +182,45 @@ async def decoded_whole(headers: Pairs, body: bytes, until: float) -> bytes:
         raise broke_off(error) from None
 
 
-class Decoded:
+class Pieces:
+    """a `Stream` whose large chunks come in pieces, with turns for the loop's other tasks between them"""
+
+    def __init__(self, stream: Stream) -> None:
+        self._stream = stream
+        self._held = memoryview(b"")
+
+    async def read(self) -> bytes | None:
+        if self._held:
+            await asyncio.sleep(0)
+        else:
+            chunk = await self._stream.read()
+            if chunk is None:
+                return None
+            self._held = memoryview(chunk)
+        piece, self._held = bytes(self._held[:PIECE]), self._held[PIECE:]
+        return piece
+
+    def close(self) -> None:
+        self._stream.close()
+
+    async def aclose(self, until: float = INF) -> None:
+        await self._stream.aclose(until)
+
+
+class Decoded(Pieces):
     """a `Stream` whose chunks come decoded"""
 
     def __init__(self, stream: Stream, headers: Pairs) -> None:
-        self._stream = stream
+        super().__init__(stream)
         self._chain = Chain(headers)
-        self._held = memoryview(b"")
         self._ended = False
 
     async def read(self) -> bytes | None:
         while not self._ended:
-            if self._held:
-                await asyncio.sleep(0)
-            else:
-                chunk = await self._stream.read()
-                self._ended = chunk is None
-                self._held = memoryview(chunk or b"")
-            data, self._held = bytes(self._held[:PIECE]), self._held[PIECE:]
+            data = await super().read()
+            self._ended = data is None
             try:
-                piece = self._chain.flush() if self._ended else self._chain.decode(data)
+                piece = self._chain.flush() if data is None else self._chain.decode(data)
             except httpx.DecodingError as error:
                 self._ended = True
                 self.close()
@@ -207,9 +228,3 @@ class Decoded:
             if piece:
                 return piece
         return None
-
-    def close(self) -> None:
-        self._stream.close()
-
-    async def aclose(self, until: float = INF) -> None:
-        await self._stream.aclose(until)

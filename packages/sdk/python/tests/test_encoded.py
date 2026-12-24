@@ -53,25 +53,26 @@ def flipped(data):
 
 
 class Sent(httpx.AsyncByteStream):
-    """a body in small pieces; before the second half it waits for `go`"""
+    """a body in pieces; before the second half it waits for `go`"""
 
-    def __init__(self, body, go=None):
+    def __init__(self, body, go, size):
         self.body = body
         self.go = go
+        self.size = size
         self.closed = False
 
     async def __aiter__(self):
-        for start in range(0, len(self.body), 5000):
+        for start in range(0, len(self.body), self.size):
             if self.go is not None and start >= len(self.body) // 2:
                 await self.go.wait()
-            yield self.body[start : start + 5000]
+            yield self.body[start : start + self.size]
 
     async def aclose(self):
         self.closed = True
 
 
-def answer(encoding, body, go=None):
-    return httpx.Response(200, headers={"content-encoding": encoding}, stream=Sent(body, go))
+def answer(encoding, body, go=None, size=5000):
+    return httpx.Response(200, headers=[(b"content-encoding", encoding.encode())], stream=Sent(body, go, size))
 
 
 READABLE = {
@@ -89,6 +90,7 @@ READABLE = {
 AS_STORED = {
     "no module": ("zstd", flipped(DATA)),
     "unknown": ("x-gzip", gzip.compress(DATA)),
+    "not ascii": ("gzíp", gzip.compress(DATA)),
 }
 JOINED = {
     "two members": ("gzip", gzip.compress(DATA[:300_000]) + gzip.compress(DATA[300_000:])),
@@ -216,7 +218,21 @@ async def test_a_large_one_is_decoded_in_pieces_with_turns_for_other_tasks(way):
         assert max(map(len, pieces)) < 2 * PIECE
     task.cancel()
     assert b"".join(pieces) == data
-    assert turns >= len(stored) // PIECE
+    assert turns >= len(data) // PIECE - 1
+
+
+@pytest.mark.parametrize("way", ["object", "stream", "call"])
+async def test_a_decoder_never_gets_a_large_chunk_at_once(client, monkeypatch, way):
+    class Seen(StandIn):
+        def decode(self, data):
+            sizes.append(len(data))
+            return super().decode(data)
+
+    sizes = []
+    monkeypatch.setitem(httpx._decoders.SUPPORTED_DECODERS, "br", Seen)
+    kyora, _ = client(lambda r, i: answer("br", flipped(DATA * 20), size=1 << 22))
+    assert await read(kyora, way) == DATA * 20
+    assert max(sizes) <= PIECE
 
 
 async def test_the_deadline_holds_while_an_object_is_decoded(client, monkeypatch):
@@ -267,8 +283,8 @@ async def test_a_stream_decodes_each_piece_as_it_comes(either, name):
 async def test_the_deadline_holds_while_an_encoded_stream_is_read(client, name):
     encoding, stored = READABLE[name]
     kyora, _ = client(lambda r, i: answer(encoding, stored, asyncio.Event()))
-    async with await kyora.storage.objects.get_stream("b", "k", timeout=0.2) as stream:
-        with pytest.raises(KyoraError) as caught:
+    with pytest.raises(KyoraError) as caught:
+        async with await kyora.storage.objects.get_stream("b", "k", timeout=0.2) as stream:
             [chunk async for chunk in stream]
     assert caught.value.code == "timeout"
 
