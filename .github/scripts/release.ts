@@ -216,8 +216,8 @@ async function npmWork() {
   const pending = await pendingPackages()
   const sdk = await sdkWithAddons()
   if (!sdk?.elsewhere) return { pending, sdk }
-  await summary(`- npm: ${SDK}@${sdk.version} is half published from ${sdk.elsewhere}: re-run the release workflow of that commit to finish it`)
-  return { pending: pending.filter(({ name }) => name !== SDK) }
+  await summary(`- npm: ${SDK}@${sdk.version} is half published from ${sdk.elsewhere}: re-run the release workflow of that commit to finish it. The Rust, Go, Python and Java SDKs wait for that run too`)
+  return { pending: pending.filter(({ name }) => name !== SDK), elsewhere: sdk.elsewhere }
 }
 
 const prerelease = (version: string) => version.includes("-")
@@ -226,7 +226,8 @@ const distTag = (version: string) => (prerelease(version) ? "next" : "latest")
 async function npmPreflight() {
   const policy = await repositoryPolicy()
   await output("attestations", policy.provenance)
-  const { pending, sdk } = await npmWork()
+  const { pending, sdk, elsewhere } = await npmWork()
+  if (elsewhere) await output("sdk-left-to-another-run", "true")
   const packed = sdk && (await sdkTarballs(sdk, policy))
   const commit = await head()
   for (const pkg of pending) {
@@ -321,7 +322,7 @@ async function publishTarball(name: string, version: string, tarball: string, po
 
 async function npmPublish() {
   const policy = await repositoryPolicy()
-  const { pending, sdk } = await npmWork()
+  const { pending, sdk, elsewhere } = await npmWork()
   const needToken = new Set([...pending.filter(pkg => pkg.isNew).map(pkg => pkg.name), ...(sdk?.isNew ?? [])])
   const toPublish = pending.filter(pkg => !pkg.published)
   if (needToken.size && !Bun.env.NODE_AUTH_TOKEN) throw new Error(`new packages need NPM_TOKEN for their first publish: ${[...needToken].join(", ")}`)
@@ -354,6 +355,8 @@ async function npmPublish() {
     }, 3).then(() => true, () => false)
     if (!visible) console.log(`::warning::${pkg.name}@${pkg.version} is published and tagged but not visible on npm yet; npm can take several minutes`)
   }
+  // the jobs of the other SDKs go on when this one succeeds
+  if (elsewhere) throw new Error(`${SDK} is left to the run of ${elsewhere}`)
   if (!pending.length) await summary("- npm: nothing to publish")
 }
 

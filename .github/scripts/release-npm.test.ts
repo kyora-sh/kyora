@@ -99,15 +99,17 @@ test.concurrent("a release that stopped anywhere goes on from there when it is r
   for (const [published, missing] of cases) {
     const before = { published }
     expect(await plan(before)).toBe("build=true\n")
-    expect(await release("npm-preflight", before)).toMatchObject({ code: 0, stdout: expect.stringMatching(/\nnpm=1\n$/), log: [], dry: tarballs(missing) })
+    const own = await release("npm-preflight", before)
+    expect(own.stdout).not.toContain("sdk-left-to-another-run")
+    expect(own).toMatchObject({ code: 0, stdout: expect.stringMatching(/\nnpm=1\n$/), log: [], dry: tarballs(missing) })
     expect(await release("npm-publish", before)).toMatchObject({ code: 0, log: [...publishing(missing), ...tagging(HEAD)] })
     const elsewhere = { published, from: FIRST, packed: [] }
-    const told = expect.stringContaining(`- npm: ${SDK}@${version} is half published from ${FIRST}: re-run the release workflow of that commit to finish it\n`)
+    const told = expect.stringContaining(`- npm: ${SDK}@${version} is half published from ${FIRST}: re-run the release workflow of that commit to finish it. The Rust, Go, Python and Java SDKs wait for that run too\n`)
     expect(await plan(elsewhere)).toBe("build=false\n")
     const preflight = await release("npm-preflight", elsewhere)
-    expect(preflight.stdout).toEndWith("\nnpm=0\n")
+    expect(preflight.stdout).toEndWith("\nsdk-left-to-another-run=true\n- npm: nothing to publish\nnpm=0\n")
     expect(preflight).toMatchObject({ code: 0, stdout: told, log: [], dry: [] })
-    expect(await release("npm-publish", elsewhere)).toMatchObject({ code: 0, stdout: told, log: [] })
+    expect(await release("npm-publish", elsewhere)).toMatchObject({ code: 1, stdout: told, stderr: expect.stringContaining(`${SDK} is left to the run of ${FIRST}`), log: [] })
   }
 }, 30_000)
 

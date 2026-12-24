@@ -6,6 +6,7 @@ name: Release
 # KYORA_PUBLISH_PYPI and KYORA_PUBLISH_MAVEN respectively are "true". KYORA_PUBLISH_GO enables Go module tags when "true".
 # A Python version with a wheel per platform has them built before the preflights, which stop the release if one is missing.
 # So has a version of @kyora-sh/sdk with a package per platform, whose addons are also tried there. One that fails stops the release.
+# When another commit's run began that version, it is left to that run, and the Rust, Go, Python and Java SDKs wait for it too.
 # In most releases pypi-wheels and addons are skipped, and GitHub skips every later job in the chain with them unless the
 # job's own if says !cancelled(). So each of them says that, and asks for preflight's success itself.
 # The CLI (npm's kyora, its @kyora-sh/cli-* packages and the GitHub release cli-v<version> with the archives) publishes
@@ -105,6 +106,7 @@ jobs:
       pypi: ${{ steps.pypi.outputs.pypi }}
       maven: ${{ steps.maven.outputs.maven }}
       maven-publish: ${{ steps.maven.outputs.publish }}
+      sdk-left-to-another-run: ${{ steps.npm.outputs.sdk-left-to-another-run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -260,7 +262,7 @@ jobs:
     # after npm, so a failed npm publish never leaves crates published alone
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
-      (needs.npm.result == 'success' || needs.npm.result == 'skipped') &&
+      (needs.npm.result == 'success' || needs.npm.result == 'skipped') && needs.preflight.outputs.sdk-left-to-another-run != 'true' &&
       vars.KYORA_PUBLISH_CRATES == 'true' && needs.preflight.outputs.crates != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -290,7 +292,7 @@ jobs:
     needs: [preflight, npm]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
-      (needs.npm.result == 'success' || needs.npm.result == 'skipped') &&
+      (needs.npm.result == 'success' || needs.npm.result == 'skipped') && needs.preflight.outputs.sdk-left-to-another-run != 'true' &&
       vars.KYORA_PUBLISH_GO == 'true' && needs.preflight.outputs.go != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -310,7 +312,7 @@ jobs:
     # after npm, so a failed npm publish never leaves the Python SDK ahead of @kyora-sh/sdk
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
-      (needs.npm.result == 'success' || needs.npm.result == 'skipped') &&
+      (needs.npm.result == 'success' || needs.npm.result == 'skipped') && needs.preflight.outputs.sdk-left-to-another-run != 'true' &&
       vars.KYORA_PUBLISH_PYPI == 'true' && needs.preflight.outputs.pypi != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -354,7 +356,7 @@ jobs:
     needs: [preflight, npm]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
-      (needs.npm.result == 'success' || needs.npm.result == 'skipped') &&
+      (needs.npm.result == 'success' || needs.npm.result == 'skipped') && needs.preflight.outputs.sdk-left-to-another-run != 'true' &&
       vars.KYORA_PUBLISH_MAVEN == 'true' && needs.preflight.outputs.maven != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 15

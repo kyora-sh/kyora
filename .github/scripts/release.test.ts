@@ -183,6 +183,18 @@ test("each kind of release runs its own jobs, and builds the Python wheels and t
   for (const [kind, push, expected] of kinds) expect([kind, ...jobsRun(jobs, push)]).toEqual([kind, ...expected])
 })
 
+test("while the TypeScript SDK is left to another commit's run the other SDKs wait, and that run, repeated, brings all of them out", async () => {
+  const { jobs } = await workflow("release.yml")
+  const begun = due(["cli", "crates", "go", "pypi", "maven"])
+  const left = { ...begun, preflight: { ...begun.preflight, "sdk-left-to-another-run": "true" } }
+  expect(jobs.preflight!.outputs!["sdk-left-to-another-run"]).toBe("${{ steps.npm.outputs.sdk-left-to-another-run }}")
+  expect(jobsRun(jobs, { outputs: left })).toEqual(["version", "pypi-plan", "preflight", "cli-build", "cli"])
+  // its plan was made before npm showed what the other run had published
+  expect(jobsRun(jobs, { outputs: everything, failed: "npm" })).toEqual(["version", "pypi-plan", "preflight", "npm", "cli-build", "cli"])
+  const repeated = due(["npm", "crates", "go", "pypi", "maven"])
+  for (const { version } of [everything, withAddons]) expect(jobsRun(jobs, { outputs: { ...repeated, version } })).toEqual(expect.arrayContaining(["npm", "crates", "go", "pypi", "maven"]))
+})
+
 test("every job behind the wheels and the addons runs when they are skipped, and only when preflight succeeded", async () => {
   const { jobs } = await workflow("release.yml")
   const behind = Object.keys(jobs).filter((job) => ["pypi-wheels", "addons"].some((name) => before(jobs, job).includes(name)) && job !== "preflight")
