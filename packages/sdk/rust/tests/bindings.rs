@@ -1131,6 +1131,57 @@ async fn output_before_a_broken_line_comes_before_the_reattach() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn output_ahead_of_a_broken_line_comes_once_and_in_order() {
+    let encoded = |name: &str, data: &str| {
+        let line = json!({"type":name,"b64":data});
+        format!("{line}\n").into_bytes()
+    };
+    let frames = [
+        started(),
+        encoded("stdout", "YQ=="),
+        output("stdout", "b"),
+        encoded("stderr", "Yw=="),
+        encoded("stdout", ""),
+        encoded("stdout", "ZA=="),
+        encoded("stdout", "*"),
+        output("stdout", "never"),
+    ];
+    let reads = [
+        frames.concat(),
+        [encoded("stdout", "ZQ=="), exited()].concat(),
+    ];
+    let (kyora, sent) = client(reads.map(|read| answer(200, vec![Ok(read)])).into());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    let output = Output {
+        write: Box::new(move |batch| {
+            while let Some((stdio, data)) = batch.next() {
+                let data = String::from_utf8(data).unwrap();
+                seen.lock().unwrap().push((stdio, data));
+            }
+            async { Ok(()) }.boxed()
+        }),
+        queued: false,
+    };
+    let bindings = kyora.bindings();
+    let result = ends(bindings.exec("s", run("{}"), Default::default(), Some(output))).await;
+    let result = result.ok().unwrap();
+    let expected = [
+        (Stdio::Stdout, "a"),
+        (Stdio::Stdout, "b"),
+        (Stdio::Stderr, "c"),
+        (Stdio::Stdout, ""),
+        (Stdio::Stdout, "d"),
+        (Stdio::Stdout, "e"),
+    ];
+    let expected = expected.map(|(stdio, data)| (stdio, data.to_owned()));
+    assert_eq!(*log.lock().unwrap(), expected);
+    assert_eq!(result.stdout, b"abde");
+    assert_eq!(result.stderr, b"c");
+    assert_eq!(targets(&sent)[1], "GET /v1/sandboxes/s/execs/e/stream");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_batch_that_is_cut_counts_only_what_the_host_took() {
     let ways = [(true, true), (true, false), (false, true), (false, false)];
     for ((cancelled, queued), answers) in ways.into_iter().flat_map(|w| [(w, true), (w, false)]) {
