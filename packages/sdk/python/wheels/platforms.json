@@ -1,0 +1,18 @@
+{
+  "last_without_native_code": "0.4.1",
+  "pythons": [
+    { "name": "CPython 3.10 and later", "interpreter": "3.10", "tag": "cp310-abi3", "checked_with": ["3.10", "3.14"] },
+    { "name": "free-threaded CPython 3.14", "interpreter": "3.14t", "tag": "cp314-cp314t", "checked_with": ["3.14t"] },
+    { "name": "free-threaded CPython 3.15 and later", "interpreter": "3.15t", "tag": "cp315-abi3.abi3t", "checked_with": ["3.15", "3.15t"] }
+  ],
+  "platforms": [
+    { "name": "Linux x64, glibc 2.17 and later", "target": "x86_64-unknown-linux-gnu", "tag": "manylinux_2_17_x86_64.manylinux2014_x86_64", "runner": "ubuntu-latest" },
+    { "name": "Linux arm64, glibc 2.17 and later", "target": "aarch64-unknown-linux-gnu", "tag": "manylinux_2_17_aarch64.manylinux2014_aarch64", "runner": "ubuntu-24.04-arm" },
+    { "name": "Linux x64, musl 1.2 and later", "target": "x86_64-unknown-linux-musl", "tag": "musllinux_1_2_x86_64", "runner": "ubuntu-latest" },
+    { "name": "Linux arm64, musl 1.2 and later", "target": "aarch64-unknown-linux-musl", "tag": "musllinux_1_2_aarch64", "runner": "ubuntu-24.04-arm" },
+    { "name": "macOS 11 and later, arm64", "target": "aarch64-apple-darwin", "tag": "macosx_11_0_arm64", "runner": "macos-latest" },
+    { "name": "macOS 10.12 and later, x64", "target": "x86_64-apple-darwin", "tag": "macosx_10_12_x86_64", "runner": "macos-latest" },
+    { "name": "Windows x64", "target": "x86_64-pc-windows-msvc", "tag": "win_amd64", "runner": "windows-latest" },
+    { "name": "Windows arm64", "target": "aarch64-pc-windows-msvc", "tag": "win_arm64", "runner": "windows-11-arm", "oldest": "3.11" }
+  ]
+}

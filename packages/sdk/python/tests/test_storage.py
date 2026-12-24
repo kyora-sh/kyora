@@ -2,7 +2,7 @@ import asyncio
 
 import httpx
 import pytest
-from fakes import error, json
+from fakes import error, hang, json
 
 from kyora import Kyora, KyoraError, ObjectInfo, Retry
 
@@ -27,7 +27,8 @@ def obj(key):
 
 
 def route(request):
-    query = request.url.query.decode()
+    """a request's method, path and query, its parameters sorted"""
+    query = "&".join(sorted(request.url.query.decode().split("&")))
     return f"{request.method} {request.url.raw_path.decode().split('?')[0]}{'?' + query if query else ''}"
 
 
@@ -166,9 +167,9 @@ async def test_objects_are_listed_page_by_page_keys_with_slashes_kept(client):
     assert ([o.key for o in page.items], page.next_cursor, page.prefixes) == (["b/1"], "c1", ["b/c/"])
     assert [o.key async for o in kyora.storage.objects.iterate("site", prefix="b/")] == ["b/1", "b/2"]
     assert [route(r) for r in requests] == [
-        "GET /v1/storage/buckets/site/o?prefix=b%2F&limit=1",
+        "GET /v1/storage/buckets/site/o?limit=1&prefix=b%2F",
         "GET /v1/storage/buckets/site/o?prefix=b%2F",
-        "GET /v1/storage/buckets/site/o?prefix=b%2F&cursor=c1",
+        "GET /v1/storage/buckets/site/o?cursor=c1&prefix=b%2F",
     ]
 
 
@@ -195,12 +196,12 @@ async def test_get_get_stream_head_and_delete_reach_the_object(client):
     ]
 
 
-async def test_an_answer_with_an_invalid_content_length_is_no_answer(client):
+async def test_a_head_with_an_invalid_content_length_is_a_bad_response(client):
     kyora, requests = client(lambda r, i: httpx.Response(200, headers={"content-length": "unknown"}))
     with pytest.raises(KyoraError) as caught:
         await kyora.storage.objects.head("site", "index.html")
-    assert (caught.value.code, caught.value.status, caught.value.operation) == ("network_error", 0, "headObject")
-    assert len(requests) == 4
+    assert (caught.value.code, caught.value.status, caught.value.operation) == ("bad_response", 200, "headObject")
+    assert len(requests) == 1
 
 
 async def test_an_invalid_content_length_returned_by_the_transport_is_a_bad_response(in_memory):
@@ -282,9 +283,9 @@ async def test_a_large_object_goes_up_in_parts_and_is_completed(client, small):
     assert (await kyora.storage.objects.put("site", "big", iter(chunks), content_type="video/mp4")).etag == "e-3"
     assert [route(r) for r in requests] == [
         "POST /v1/storage/buckets/site/o/big?uploads=",
-        "PUT /v1/storage/buckets/site/o/big?uploadId=up_1&partNumber=1",
-        "PUT /v1/storage/buckets/site/o/big?uploadId=up_1&partNumber=2",
-        "PUT /v1/storage/buckets/site/o/big?uploadId=up_1&partNumber=3",
+        "PUT /v1/storage/buckets/site/o/big?partNumber=1&uploadId=up_1",
+        "PUT /v1/storage/buckets/site/o/big?partNumber=2&uploadId=up_1",
+        "PUT /v1/storage/buckets/site/o/big?partNumber=3&uploadId=up_1",
         "POST /v1/storage/buckets/site/o/big?uploadId=up_1",
     ]
     assert requests[0].headers["content-type"] == "video/mp4"
@@ -332,3 +333,26 @@ def test_the_blocking_client_reaches_storage_too(serve):
         with kyora.storage.objects.get_stream("site", "a") as stream:
             assert b"".join(stream) == b"hi"
         assert kyora.storage.objects.head("site", "a").size == 2
+
+
+async def test_a_source_is_not_asked_again_after_its_end(client):
+    class Queue:
+        """like one that reads a queue up to a sentinel, and would wait for ever after it"""
+
+        def __init__(self):
+            self.left = [b"one", b"two", None]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self.left:
+                await hang()
+            chunk = self.left.pop(0)
+            if chunk is None:
+                raise StopAsyncIteration
+            return chunk
+
+    kyora, requests = client(lambda r, i: json(200, {"key": "k", "etag": "e", "size": 6}))
+    await asyncio.wait_for(kyora.storage.objects.put("b", "k", Queue()), 5)
+    assert [r.body for r in requests] == [b"onetwo"]
