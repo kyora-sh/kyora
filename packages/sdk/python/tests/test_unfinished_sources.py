@@ -333,27 +333,21 @@ def test_a_source_is_closed_when_the_cancel_comes_after_the_answer(serve, monkey
     assert source.closes == ["begins", "ends"]
 
 
-def test_a_source_is_closed_when_the_loop_ends_as_its_close_is_asked_for(serve, monkeypatch):
-    fake = serve(lambda r, i: json(400, {"error": "invalid_request", "message": "no"}))
+async def test_a_source_is_closed_when_the_loop_ends_as_its_close_is_asked_for(client, monkeypatch):
+    """then the task that is to close it is cancelled before its first step"""
+    take = _engine.Call._take
+
+    def taken(self, asked):
+        take(self, asked)
+        if asked[0] == "close":
+            self._worker.cancel()
+
+    monkeypatch.setattr(_engine.Call, "_take", taken)
+    kyora, _ = client(lambda r, i: json(400, {"error": "invalid_request", "message": "no"}))
     source = Own()
-
-    async def main():
-        returns = asyncio.Event()
-        take = _engine.Call._take
-
-        def taken(self, asked):
-            take(self, asked)
-            if asked[0] == "close":
-                returns.set()
-
-        monkeypatch.setattr(_engine.Call, "_take", taken)
-        kyora = AsyncKyora(token="kyora_test", base_url=fake.url)
-        upload = asyncio.ensure_future(kyora.files.upload_tar("sb_1", source))
-        await returns.wait()
-        return upload
-
-    upload = asyncio.run(main())
-    assert upload.cancelled() or upload.exception()
+    with pytest.raises(KyoraError):
+        await kyora.files.upload_tar("sb_1", source)
+    await kyora.aclose()
     assert source.closes == ["begins", "ends"]
 
 
