@@ -59,7 +59,7 @@ function unset(): boolean {
   if (started !== undefined) return started
   if (deno && SETTINGS.some((name) => deno.permissions.querySync({ name: "env", variable: name }).state !== "granted")) return (started = false)
   const { env = {}, execArgv = [] } = here.process ?? {}
-  // Deno would ask for the permission to read it
+  // they are not for Deno
   const flags = deno ? execArgv : [...execArgv, ...(env.NODE_OPTIONS ?? "").split(/\s+/)]
   return (started = !SETTINGS.some((name) => env[name]) && !flags.some((flag: string) => FLAG.test(flag)))
 }
