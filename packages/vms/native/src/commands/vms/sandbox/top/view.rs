@@ -121,7 +121,7 @@ pub struct State {
 
 fn growth(after: Option<f64>, before: Option<f64>, seconds: f64) -> Option<f64> {
     let (after, before) = (after?, before?);
-    (after >= before && seconds > 0.0).then(|| (after - before) / seconds)
+    (after >= before && seconds > 0.0).then_some((after - before) / seconds)
 }
 
 fn agree(a: &Value, b: &Value, names: &[&str]) -> bool {
