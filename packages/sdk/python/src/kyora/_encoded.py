@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 
 from ._engine import Failed, Stream
-from ._http import INF, timeout_error
+from ._http import INF
 
 Pairs = Iterable[tuple[bytes, bytes]]
 """headers as the native module gives them, their names in lowercase"""
@@ -31,6 +31,17 @@ def broke_off(caught: Exception) -> Failed:
     reason = {"kind": "brokeOff", "detail": str(caught) or type(caught).__name__}
     fields = {"code": "network_error", "class": "transient", "status": 0, "retryable": True, "reason": reason}
     return Failed(fields, None)
+
+
+def too_late(operation: str) -> Failed:
+    message = f"{operation}: the deadline passed"
+    return Failed({"code": "timeout", "class": "transient", "status": 0, "retryable": True, "message": message}, None)
+
+
+def in_use() -> Failed:
+    """what the native module says to a second reader"""
+    fields = {"code": "internal", "class": "invalid", "status": 0, "retryable": False, "reason": {"kind": "internal"}}
+    return Failed({**fields, "message": "the stream is being read already"}, None)
 
 
 class Inflate:
@@ -60,7 +71,7 @@ class Inflate:
         return b"".join(read)
 
     def flush(self) -> bytes:
-        if self._begun and not self._zlib.eof:
+        if self._rest or (self._begun and not self._zlib.eof):
             raise httpx.DecodingError("unexpected end of the compressed data")
         return b""
 
@@ -174,9 +185,9 @@ async def decoded_whole(headers: Pairs, body: bytes, until: float) -> bytes:
         for start in range(0, len(body), PIECE):
             # a large one leaves the loop's other tasks their turns
             await asyncio.sleep(0)
+            read.append(chain.decode(body[start : start + PIECE]))
             if time.time() >= until:
                 raise TimeoutError
-            read.append(chain.decode(body[start : start + PIECE]))
         return b"".join([*read, chain.flush()])
     except httpx.DecodingError as error:
         raise broke_off(error) from None
@@ -193,11 +204,16 @@ class Pieces:
         self._held = memoryview(b"")
 
     async def read(self) -> bytes | None:
+        piece = await self._next()
+        if piece is not None and time.time() >= self._until:
+            self.close()
+            raise too_late(self._operation)
+        return piece
+
+    async def _next(self) -> bytes | None:
         if self._held:
-            if time.time() >= self._until:
-                raise timeout_error(self._operation)
             await asyncio.sleep(0)
-        else:
+        if not self._held:
             chunk = await self._stream.read()
             if chunk is None:
                 return None
@@ -206,9 +222,11 @@ class Pieces:
         return piece
 
     def close(self) -> None:
+        self._held = memoryview(b"")
         self._stream.close()
 
     async def aclose(self, until: float = INF) -> None:
+        self._held = memoryview(b"")
         await self._stream.aclose(until)
 
 
@@ -220,9 +238,9 @@ class Decoded(Pieces):
         self._chain = Chain(headers)
         self._ended = False
 
-    async def read(self) -> bytes | None:
+    async def _next(self) -> bytes | None:
         while not self._ended:
-            data = await super().read()
+            data = await super()._next()
             self._ended = data is None
             try:
                 piece = self._chain.flush() if data is None else self._chain.decode(data)

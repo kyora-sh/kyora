@@ -15,7 +15,7 @@ from pydantic import BaseModel, TypeAdapter
 from typing_extensions import Unpack
 
 from . import _exec, _http, _native
-from ._encoded import Decoded
+from ._encoded import Decoded, broke_off, in_use
 from ._engine import Engine, Failed, Stream, millis
 from ._errors import ArgumentError, ArgumentTypeError, KyoraError, make_error
 from ._exec import Exec
@@ -593,13 +593,16 @@ async def _iter_chunks(chunks: Iterable[bytes]) -> AsyncIterator[bytes]:
 
 
 class ByteStream:
-    """An open answer's body, chunk by chunk, within the call's deadline; `aclose` frees the connection."""
+    """An open answer's body, chunk by chunk, within the call's deadline; `aclose` frees the connection. It has
+    one reader at a time. After an error, or a read that was cancelled, every later read is an error too."""
 
     def __init__(self, stream: Stream | Decoded, transport: Wire, operation: str) -> None:
         self._stream = stream
         self._transport = transport
         self._operation = operation
         self._closed = False
+        self._reading = False
+        self._broken: Failed | None = None
 
     def __aiter__(self) -> ByteStream:
         return self
@@ -607,13 +610,22 @@ class ByteStream:
     async def __anext__(self) -> bytes:
         if self._closed:
             raise StopAsyncIteration
+        if self._broken is not None:
+            raise error(self._broken, self._operation, self._transport.base_url)
+        if self._reading:
+            raise error(in_use(), self._operation, self._transport.base_url)
+        self._reading = True
         try:
             chunk = await self._stream.read()
         except Failed as failed:
+            self._broken = Failed(failed.data, failed.body)
             raise error(failed, self._operation, self._transport.base_url) from None
-        except BaseException:
+        except BaseException as caught:
             self._stream.close()
+            self._broken = broke_off(caught)
             raise
+        finally:
+            self._reading = False
         if chunk is None:
             raise StopAsyncIteration
         return chunk
