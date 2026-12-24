@@ -29,6 +29,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
+      - run: rustup component add rust-src
       - run: bun install --frozen-lockfile
       - run: bunx turbo run build --concurrency=2
       - run: bunx turbo run check-types --concurrency=2
@@ -296,7 +297,7 @@ jobs:
       - id: diff
         run: |
           files=$(git diff --name-only HEAD^1 HEAD -- packages/sdk/python packages/sdk/bindings packages/sdk/rust \
-            Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/python-wheels.yml)
+            Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/python-wheels.yml .github/scripts/licenses.ts .github/scripts/licenses.musl.txt)
           echo "$files"
           echo "changed=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 

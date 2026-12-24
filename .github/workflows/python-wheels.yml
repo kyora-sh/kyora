@@ -53,13 +53,12 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-      - if: ${{ inputs.release }}
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
       - if: ${{ inputs.release }}
         run: bun ../../../.github/scripts/release.ts pypi-stamp
-      - run: rustup show && rustup target add ${{ matrix.target }}
+      - run: rustup show && rustup target add ${{ matrix.target }} && rustup component add rust-src
       - if: ${{ !inputs.release }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

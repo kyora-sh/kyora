@@ -1,4 +1,4 @@
-"""Builds one platform's wheels into dist: `python wheels/build.py x86_64-unknown-linux-musl`. Needs uv and Rust.
+"""Builds one platform's wheels into dist: `python wheels/build.py x86_64-unknown-linux-musl`. Needs uv, Bun and Rust.
 With `check`, `python wheels/build.py check x86_64-unknown-linux-musl`, installs them on that platform, each into an
 environment of its own, and runs smoke.py there. With `test`, runs the package's tests against one of them."""
 
@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MATURIN = "maturin[zig]==1.15.0"
+THIRD_PARTY = "LICENSE-THIRD-PARTY"
 LISTED = json.loads((ROOT / "wheels" / "platforms.json").read_text())
 
 
@@ -35,6 +36,15 @@ def python(version: str, target: str) -> str:
 
 def build(target: str) -> None:
     tag = next(each["tag"] for each in LISTED["platforms"] if each["target"] == target)
+    # maturin puts every LICENSE* into the wheel, and hatchling into the sdist, where this one is wrong
+    run("bun", "../../../.github/scripts/licenses.ts", "kyora-python", target, THIRD_PARTY)
+    try:
+        build_wheels(target, tag)
+    finally:
+        (ROOT / THIRD_PARTY).unlink()
+
+
+def build_wheels(target: str, tag: str) -> None:
     for each in LISTED["pythons"]:
         # one run for each: built together with 3.15, the wheel for 3.10 fits no other version
         command = ["uvx", "--from", MATURIN, "maturin", "build", "--release", "--locked", "--out", "dist"]
@@ -63,7 +73,8 @@ def check(target: str) -> None:
             install = ["uv", "pip", "install", "--quiet", "--python", environment]
             run(*install, "--requirements", "pyproject.toml")
             run(*install, "--no-index", "--no-deps", "--find-links", "dist", "kyora")
-            print(run("uv", "run", "--no-project", "--python", environment, "wheels/smoke.py", version), flush=True)
+            smoke = ["uv", "run", "--no-project", "--python", environment, "wheels/smoke.py", version, target]
+            print(run(*smoke), flush=True)
 
 
 def test(target: str) -> None:
