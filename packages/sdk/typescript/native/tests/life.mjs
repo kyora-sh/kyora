@@ -16,6 +16,18 @@ async function drain(stream) {
   return size
 }
 
+/** until the server is through with these streams */
+async function over(ways, meanwhile = () => {}) {
+  let open = ways
+  for (let i = 0; open.length && i < 150; i++) {
+    meanwhile()
+    await wait(20)
+    const through = await (await fetch(`${base}/over`)).json()
+    open = ways.filter((way) => !through.includes(way))
+  }
+  if (open.length) throw new Error(`still open: ${open}`)
+}
+
 const slow = (ms) => new ReadableStream({
   async pull(controller) {
     await wait(ms)
@@ -99,17 +111,38 @@ const cases = {
   },
   /** a stream that nobody holds any more lets go of its connection */
   async dropped(engine, made) {
-    const over = async () => (await (await fetch(`${base}/over`)).json()).filter((name) => name.endsWith(`dropped${process.pid}`)).length
-    for (const way of ["/stall", "/loud"]) await (async () => void (await client(made, `${way}-dropped${process.pid}`).open()))()
-    for (let i = 0; i < 100 && (await over()) < 2; i++) {
-      collect()
-      await wait(20)
+    const ways = ["stall", "loud"].map((way) => `${way}-dropped${process.pid}`)
+    for (const way of ways) await (async () => void (await client(made, `/${way}`).open()))()
+    await over(ways, collect)
+  },
+  /** so does one that is cancelled or aborted, before anything is collected */
+  async closed(engine, made) {
+    const ways = ["cancel", "abort"].map((how) => `stall-${how}${process.pid}`)
+    const abort = new AbortController()
+    globalThis.kept = await Promise.all(ways.map((way) => client(made, `/${way}`).open({ signal: abort.signal })))
+    await globalThis.kept[0].cancel()
+    abort.abort("enough")
+    await over(ways)
+  },
+  /** what came before the deadline is still handed out, one after the other, and nothing once the call is over */
+  async late(engine, made) {
+    const seen = []
+    const onOutput = async () => {
+      seen.push("in")
+      await wait(250)
+      seen.push("out")
     }
-    if ((await over()) !== 2) throw new Error(`${await over()} of 2 connections are closed`)
+    const call = client(made, "/few").exec({ cmd: ["x"] }, { timeoutMs: 1000, onOutput })
+    seen.push(await call.then(() => "a result", (error) => (error.problem ?? error).code))
+    await wait(500)
+    if (seen.join() !== `${"in,out,".repeat(5)}timeout`) throw new Error(seen.join())
   },
   /** ends its creates in the moment they have their sandbox or their ticket. What goes is what this call made */
   async given(engine, made) {
-    const ends = { abort: (abort) => abort.abort("enough"), throw: () => { throw "enough" } }
+    const thrown = () => {
+      throw "enough"
+    }
+    const ends = { abort: (abort) => abort.abort("enough"), throw: thrown, both: (abort) => (abort.abort("less"), thrown()) }
     for (const [way, idempotencyKey] of [["made", "mine"], ["again", "mine"], ["unsaid", "mine"], ["unsaid-fresh"]]) for (const place of ["sandbox", "queue"]) for (const [how, end] of Object.entries(ends)) {
       const abort = new AbortController()
       const call = client(made, `/given-${way}-${place}-${how}`).create({}, { idempotencyKey, signal: abort.signal, onReplayed: () => end(abort) })

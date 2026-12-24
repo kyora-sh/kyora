@@ -22,6 +22,8 @@ export interface Reply {
   refuse?: boolean
   /** ms until the answer begins, or for ever */
   wait?: number
+  /** the client was still there for all of the answer */
+  sent?: () => void
 }
 
 /** answers a request: `early` before its body has come, or nothing to wait for the body */
@@ -127,6 +129,7 @@ async function connection(socket: Socket, handler: Handler): Promise<void> {
     const answer = handler.answer(asked)
     if (!asked.whole) return
     if (!(await reply(socket, answer, method))) return
+    answer.sent?.()
   }
 }
 

@@ -1,16 +1,24 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import type { Addon } from "../../src/engine.js"
 
-/** answers each request, but never calls `post`: the messages wait until they are fetched */
-class Silent {
-  static last: Silent
-  waiting: unknown[] = []
+/** An addon without a crate behind it: what it says is what the test posts. */
+class Fake {
+  static last: Fake
+  starts: number[] = []
   holds: boolean[] = []
-  constructor() {
-    Silent.last = this
+  waiting: unknown[] = []
+  closed = 0
+  answer: unknown[] | undefined
+  constructor(readonly post: (messages: unknown[]) => void) {
+    Fake.last = this
   }
   session() {
-    return { start: (call: number) => (this.waiting.push(call, 11, 200, "{}", undefined), null), reading: () => null }
+    const start = (call: number) => {
+      this.starts.push(call)
+      if (this.answer) this.waiting.push(call, ...this.answer)
+      return null
+    }
+    return { start, reading: () => ({ next: () => {}, close: () => void this.closed++ }) }
   }
   hold(held: boolean) {
     this.holds.push(held)
@@ -18,16 +26,52 @@ class Silent {
   take() {
     return this.waiting.splice(0)
   }
+  cancel() {}
+  settled() {}
+  failed() {}
 }
+
+let copies = 0
+const load = async () => {
+  const { Engine } = (await import(`${"../../src/engine.js"}?${copies++}`)) as typeof import("../../src/engine.js")
+  const engine = new Engine({ Bridge: Fake } as unknown as Addon, {})
+  return { engine, addon: Fake.last }
+}
+
+afterEach(() => void delete (globalThis as { Deno?: unknown }).Deno)
 
 test("on Deno a call ends although the addon's call was missed", async () => {
   Object.assign(globalThis, { Deno: {} })
-  try {
-    const { Engine } = (await import(`${"../../src/engine.js"}?deno`)) as typeof import("../../src/engine.js")
-    const engine = new Engine({ Bridge: Silent } as unknown as Addon, {})
-    expect(await engine.call("request", {}, { text: true })).toEqual([11, 200, "{}", undefined])
-    expect(Silent.last.holds).toEqual([true, false])
-  } finally {
-    delete (globalThis as { Deno?: unknown }).Deno
-  }
+  const { engine, addon } = await load()
+  addon.answer = [11, 200, "{}", undefined]
+  expect(await engine.call("request", {}, { text: true })).toEqual([11, 200, "{}", undefined])
+  expect(addon.holds).toEqual([true, false])
+})
+
+test.each(["cancel", "abort"])("the addon's stream is closed at once: %s", async (how) => {
+  const { engine, addon } = await load()
+  const abort = new AbortController()
+  const opened = engine.open({}, { signal: abort.signal }, (problem) => problem)
+  addon.post([addon.starts[0], 12, 200, undefined, undefined])
+  const stream = await opened
+  expect(addon.closed).toBe(0)
+  if (how === "cancel") await stream.cancel()
+  else abort.abort("enough")
+  expect(addon.closed).toBe(1)
+})
+
+test.each([["abort", "enough"], ["error", "broken"]])("of an abort and a source that breaks, the first is what the caller hears of: %s", async (first, reason) => {
+  const { engine, addon } = await load()
+  const abort = new AbortController()
+  let source!: ReadableStreamDefaultController
+  const callbacks = { source: new ReadableStream({ start: (made) => void (source = made) }).getReader() }
+  const call = engine.call("upload", {}, { signal: abort.signal, callbacks }).catch((error: unknown) => error)
+  const [id] = addon.starts
+  addon.post([id, 6, 1, id, undefined])
+  if (first === "abort") abort.abort("enough")
+  source.error("broken")
+  await Bun.sleep(1)
+  abort.abort("enough")
+  addon.post([id, 1, "{}", undefined, undefined])
+  expect(await call).toBe(reason)
 })

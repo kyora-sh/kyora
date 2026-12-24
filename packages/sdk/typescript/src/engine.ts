@@ -151,7 +151,8 @@ class Bridge {
           if (!done && !ArrayBuffer.isView(value)) throw new TypeError("a source has to give its bytes as Uint8Array")
           this.native.chunk(id, ask, done ? null : value)
         })
-        return void read.catch(failed)
+        // an abort before that is what the caller hears of
+        return void read.catch((error) => (running.signal?.aborted ? this.native.failed(id, ask) : failed(error)))
       }
       else if (kind === 7) source!.cancel().catch(() => {})
       if (!thenable(waiting)) return done()
@@ -230,8 +231,8 @@ export class Engine {
       bridge.drop()
     } else bridge.native.settled(id)
     if (output[0] !== 1) return [id, output]
-    if (signal?.aborted) throw signal.reason
     if (running.raised) throw running.raised.error
+    if (signal?.aborted) throw signal.reason
     throw failure(output)
   }
 

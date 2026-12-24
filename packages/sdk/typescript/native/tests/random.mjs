@@ -106,34 +106,46 @@ const timed = (p) => p.act === "abort" || p.timeoutMs < 10_000
 const key = (p, { ended, events, cancelled, put, gaveUp }, but) => {
   const cut = timed(p) && !ended.startsWith("ok")
   const how = cut ? ended.replace(/,"offsets":\[[^\]]*\]/, "") : ended
-  return `${how} | ${cut ? "" : events.join()} | ${cancelled && but !== "cancel" ? "cancelled" : ""} | ${cut ? "" : put} | ${gaveUp ? "gave up" : ""}`
+  return `${but === "known" ? how.replace(',"execId":"e1"', "") : how} | ${cut ? "" : events.join()} | ${cancelled && but !== "known" ? "cancelled" : ""} | ${cut ? "" : put} | ${gaveUp ? "gave up" : ""}`
 }
 const starts = (some, all) => some.every((one, i) => i >= all.length || one === all[i])
 
+/** the output of a command from its start */
+function output(p) {
+  const seen = { stdout: 0, stderr: 0 }
+  return p.frames.map(([stream, size]) => {
+    const from = seen[stream]
+    seen[stream] += size
+    return `${stream} ${size} ${sum(fill(from, size))}`
+  })
+}
+
 /** where the addon is known to differ from the pure code, and is meant to */
 const rows = {
-  /** the abort comes with the sandbox or the ticket: its reason comes out, and what this call made is given up */
-  abortInReport(p, one) {
+  /** an abort in time ends the call with its reason, and what a create made is given up. The pure code may have the sandbox or the exit already, or not hear of the abort while it works */
+  aborted(p, one) {
+    if (p.act !== "abort" || one.ended !== "reason") return false
     const owned = p.key === undefined || p.replayed === "false"
-    return p.kind === "create" && p.act === "abort" && p.ms === undefined && one.ended === "reason" && one.left === (owned || p.queue ? 0 : 1) && (!owned || one.line !== "open")
+    return p.kind === "create" ? one.left <= (owned ? 0 : 1) && (!owned || one.line !== "open") : p.ms !== undefined || p.kind === "exec"
   },
-  /** the abort comes with output: the pure code still gives the result when it has read the exit already */
-  abortInOutput: (p, one, pure) => p.kind === "exec" && p.act === "abort" && p.ms === undefined && one.ended === "reason" && pure.some(({ ended }) => ended.startsWith("ok")),
-  /** the addon knows the command's id a moment earlier, and so has something to cancel */
-  cancelSent: (p, one, pure) => p.kind === "exec" && p.act === "abort" && one.cancelled && pure.some((other) => key(p, other) === key(p, one, "cancel")),
+  /** the addon knows the command's id a moment earlier, so it has something to cancel and an error names it */
+  known: (p, one, pure) => p.kind === "exec" && timed(p) && pure.some((other) => key(p, other) === key(p, one, "known")),
   /** Bun and Deno ask again by themselves when a connection was closed before the answer */
   runtimeAskedAgain: (p, one, pure) => !runtime.startsWith("node") && p.troubles.some(({ refuse }) => refuse) && pure.every((other) => other.asked > one.asked),
+  /** what came before a connection broke is handed out. Some runtimes' fetch drops what was not read yet, so the pure code asks for it again */
+  kept: (p, one, pure) => p.kind === "exec" && (p.cuts.length > 0 || p.troubles.some(({ cut }) => cut !== undefined)) && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked),
   /** time was over between a failure and the next try, so the failure comes out */
   lastFailure: (p, one) => p.timeoutMs < 10_000 && p.troubles.some(({ status, refuse, cut }) => (status >= 429 && one.ended.includes(`"status":${status},"retryable":true`)) || ((refuse || cut !== undefined) && one.ended.includes('"network_error"'))),
   /** time was over while the source was read, which takes the pure code no time when nothing has to be waited for */
   readingSource: (p, one, pure) => p.kind === "upload" && p.timeoutMs < 10_000 && one.ended.includes('"timeout"') && one.ended.includes('"uploadTar"') && pure.some(({ ended }) => ended.includes('"timeout"')),
 }
 
-/** the moments at which the pure code is ended when a case is repeated: whatever it does at one of them is fine */
-const moments = [1, 1, 0, 0.1, 0.25, 0.5, 0.75, 1.5, 2, 3, 5, 8]
+/** When a case is repeated the pure code has some ms more or less, from none at all to plenty: whatever it does then is fine. */
+const moments = [0, -1000, 1000, 0, 3, -3, 10, -10, 30, 100, 300, 0]
 const at = (p, n) => {
-  const times = timed(p) && n >= runs ? moments[(n - runs) % moments.length] : 1
-  return { ...p, ms: p.ms && p.ms * times, timeoutMs: p.timeoutMs < 10_000 ? Math.max(1, p.timeoutMs * times) : p.timeoutMs }
+  const shift = n < runs ? 0 : moments[(n - runs) % moments.length]
+  if (p.act === "abort" && p.ms !== undefined) return { ...p, ms: Math.max(0, p.ms + shift) }
+  return p.timeoutMs < 10_000 ? { ...p, timeoutMs: Math.max(1, p.timeoutMs + shift) } : p
 }
 
 async function compare(seed) {
@@ -141,17 +153,20 @@ async function compare(seed) {
   const seen = { pure: [], native: [] }
   const turn = async (n) => Promise.all(Object.keys(seen).map(async (engine) => seen[engine].push(await once(engine === "pure" ? at(p, n) : p, engine, n))))
   for (let n = 0; n < runs; n++) await turn(n)
+  // these are wrong whatever the pure code does
+  const wrong = (one) => one.late > 0 || (p.kind === "exec" && !starts(one.events, whole)) || (p.kind === "exec" && one.events.length > whole.length)
+  const whole = output(p)
   const different = () => {
     const known = new Set(seen.pure.map((one) => key(p, one)))
     const longest = seen.pure.map((one) => one.events).sort((a, b) => b.length - a.length)[0]
     const most = Math.max(...seen.pure.map((one) => one.left))
     const open = seen.pure.some((one) => one.line === "open")
-    return seen.native.filter((one) => !known.has(key(p, one)) || !starts(one.events, longest) || one.late || one.left > most || (one.line === "open" && !open))
+    return seen.native.filter((one) => !known.has(key(p, one)) || !starts(one.events, longest) || wrong(one) || one.left > most || (one.line === "open" && !open))
   }
   if (different().length === 0) return
   for (let n = runs; n < runs + again; n++) await turn(n)
   const left = different().filter((one) => {
-    const row = !one.late && Object.keys(rows).find((name) => rows[name](p, one, seen.pure))
+    const row = !wrong(one) && Object.keys(rows).find((name) => rows[name](p, one, seen.pure))
     if (row) met[row] = (met[row] ?? 0) + 1
     return !row
   })

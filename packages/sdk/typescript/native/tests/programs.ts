@@ -54,7 +54,8 @@ export async function run(runtime: string, folder: string, program: string[], en
 const json = { "content-type": "application/json" }
 const line = (frame: object) => `${JSON.stringify(frame)}\n`
 const started = line({ type: "started", resumable: true, id: "e1" })
-const loud = line({ type: "stdout", b64: Buffer.alloc(100, "x").toString("base64") }).repeat(100)
+const few = line({ type: "stdout", b64: Buffer.alloc(100, "x").toString("base64") }).repeat(5)
+const loud = few.repeat(20)
 
 function* forever(first: Step, again: Step): Generator<Step> {
   yield first
@@ -74,7 +75,6 @@ function* watched(steps: Iterable<Step>, over: () => void): Generator<Step> {
 const handler = (undone: string[], over: string[]): Handler => ({
   answer({ method, url }: Asked): Reply {
     if (url.pathname === "/over") return { status: 200, headers: json, body: JSON.stringify(over) }
-    if (method === "DELETE" || url.pathname.endsWith("/cancel")) undone.push(`${method} ${url.pathname}`)
     const [, first = "", ...rest] = url.pathname.startsWith("/v1/") ? ["", "", ...url.pathname.split("/").slice(1)] : url.pathname.split("/")
     const path = rest.join("/")
     const is = (word: string) => first.split("-").includes(word)
@@ -88,11 +88,12 @@ const handler = (undone: string[], over: string[]): Handler => ({
       const headers: Record<string, string> = { ...json, ...(is("made") ? { "idempotent-replayed": "false" } : is("again") ? { "idempotent-replayed": "true" } : {}) }
       return is("line") || is("queue") ? { status: 202, headers, body: '{"status":"queued","ticket":"q1","position":1}' } : { status: 201, headers, body: '{"id":"sb","status":"running"}' }
     }
-    if (method === "DELETE" || path.endsWith("/cancel")) return { status: 200, headers: json, body: '{"cancelled":true,"running":false}', wait: 300 }
+    if (method === "DELETE" || path.endsWith("/cancel")) return { status: 200, headers: json, body: '{"cancelled":true,"running":false}', wait: 300, sent: () => undone.push(`${method} ${url.pathname}`) }
     if (path === "v1/queue/q1") return is("queue") ? { status: 200, wait: Infinity } : { status: 200, headers: json, body: '{"id":"sb","status":"running"}' }
     if (path.endsWith("/exec")) {
       if (is("loud")) return stream(forever(started, loud))
       if (is("stall")) return stream([started, "stall"])
+      if (is("few")) return stream([started + few, "stall"])
       return stream([started, loud, line({ type: "exit", code: 0, signal: null, durationMs: 5 })])
     }
     if (path.endsWith("/uploads")) return { status: 201, headers: json, body: '{"uploadId":"u1","partSize":8388608,"maxPartBytes":8388608}' }
@@ -103,7 +104,7 @@ const handler = (undone: string[], over: string[]): Handler => ({
   },
 })
 
-/** `undone` has every delete and cancel that came, `over` the first part of the path of every stream that is through */
+/** `undone` has every delete and cancel that got its answer, `over` the first part of the path of every stream that is through */
 export async function local() {
   const undone: string[] = []
   const over: string[] = []

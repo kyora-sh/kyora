@@ -18,12 +18,12 @@ const program = (runtime: string, name: string, ms: number) => run(runtime, fold
 const fine = { alive: false, code: 0, signal: null, stdout: "done\n", stderr: "" }
 
 describe.each(runtimes)("%s", (runtime) => {
-  test.each(["terminate", "collected", "copies", "exit", "clients", "dropped"])("%s", async (name) => {
+  test.each(["terminate", "collected", "copies", "exit", "clients", "dropped", "closed"])("%s", async (name) => {
     expect(await program(runtime, name, 60_000)).toEqual(fine)
   }, 70_000)
 
-  test.each(["native", "pure"])("sources with the %s engine", async (engine) => {
-    expect(await run(runtime, folder, ["life.mjs", engine, "sources"], { BASE: server.url }, 30_000)).toEqual(fine)
+  test.each([["sources", "native"], ["sources", "pure"], ["late", "native"], ["late", "pure"]])("%s with the %s engine", async (name, engine) => {
+    expect(await run(runtime, folder, ["life.mjs", engine, name], { BASE: server.url }, 30_000)).toEqual(fine)
   }, 40_000)
 
   test.concurrent.each(["idle", "answered", "aborted", "read", "cancelled", "small", "large", "stalled"])("a program ends: %s", async (name) => {
@@ -47,7 +47,7 @@ describe.each(runtimes)("%s", (runtime) => {
   test("only a sandbox or a place in line that the call made itself is given up", async () => {
     const before = server.undone.length
     expect(await program(runtime, "given", 30_000)).toEqual(fine)
-    const made = ["made", "unsaid-fresh"].flatMap((way) => ["sandbox-abort", "sandbox-throw", "queue-abort", "queue-throw"].map((how) => `/given-${way}-${how}/v1/${how.startsWith("queue") ? "queue/q1" : "sandboxes/sb"}`))
+    const made = ["made", "unsaid-fresh"].flatMap((way) => ["sandbox-abort", "sandbox-throw", "sandbox-both", "queue-abort", "queue-throw", "queue-both"].map((how) => `/given-${way}-${how}/v1/${how.startsWith("queue") ? "queue/q1" : "sandboxes/sb"}`))
     expect(server.undone.slice(before).sort()).toEqual(made.map((path) => `DELETE ${path}`).sort())
   }, 40_000)
 })
