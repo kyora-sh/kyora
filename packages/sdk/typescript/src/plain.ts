@@ -176,8 +176,9 @@ const FRONT = Symbol.for("kyora.front")
  */
 export function plain(baseUrl: string): boolean {
   // where nothing can be added to the global, Node keeps the dispatcher to itself
-  if (main[FRONT] || !Object.isExtensible(main) || main.Uint8Array !== here.Uint8Array || !allowed()) return false
-  if (clear(baseUrl)) return true
+  if (main[FRONT] || !Object.isExtensible(main)) return false
+  // the addon's bytes are of the main global
+  if (clear(baseUrl)) return main.Uint8Array === here.Uint8Array && allowed()
   main[FRONT] = true
   return false
 }

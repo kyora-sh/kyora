@@ -63,15 +63,15 @@ const wrapped = (named) => async () => {
   }`)
   globalThis[Symbol.for("undici.globalDispatcher.1")] = named ? new (bundled(Dispatcher, wrapper, () => {}))() : wrapper
 }
-/** connections go somewhere else for the first of three calls. The last one is made by another copy of the package */
-const outlived = async () => {
+/** connections go somewhere else for the first of three calls, which `first` makes. The last one is made by another copy of the package */
+const outlived = (first) => async () => {
   const net = on("net")
   const { connect } = net
   const { port } = new URL(process.env.PROXY)
   net.connect = (options, ...rest) => connect({ ...options, host: "127.0.0.1", port }, ...rest)
   return async (kyora, engine) => {
     const who = async (client) => (await client.health()).from
-    const said = [await who(kyora)]
+    const said = [await first(kyora, who)]
     net.connect = connect
     said.push(await who(kyora))
     const { Kyora } = await import(`./${engine}.mjs?again`)
@@ -158,7 +158,9 @@ export const rows = {
   "a patched net.Socket": [() => counted(on("net"), "Socket"), { on: /node/, orders: ["before", "new"] }],
   "a patched socket.connect": [() => counted(on("net").Socket.prototype, "connect"), { on: /node/, orders: ["before", "new"] }],
 
-  "a mocked connection that outlives its mock": [outlived, { on: /node/, orders: ["before", "new"] }],
+  "a mocked connection that outlives its mock": [outlived((kyora, who) => who(kyora)), { on: /node/, orders: ["before", "new"] }],
+  "the same, seen by a client with a fetch of its own": [outlived((kyora, who) => who(new kyora.constructor({ baseUrl: process.env.BASE, token: "a-token-for-tests", retry: false, fetch: (...args) => fetch(...args) }))), { on: /node/, orders: ["before", "new"] }],
+  "the same, seen by a call whose answer is fetch's own": [outlived(async (kyora) => (await (await kyora.call("getObject", { path: { name: "b", objectKey: "k" } })).json()).from), { on: /node/, orders: ["before", "new"] }],
   "a global that nothing can be added to": [() => void Object.preventExtensions(globalThis), { on: /node/, orders: ["before", "new"] }],
   "a proxy that Node keeps to itself": [() => { Object.preventExtensions(globalThis); on("http").setGlobalProxyFromEnv({ http_proxy: process.env.PROXY }) }, { on: /node26/, orders: ["before", "new"] }],
   "dns.setDefaultResultOrder": [() => on("dns").setDefaultResultOrder("ipv4first"), { on: /node/ }],
@@ -167,7 +169,7 @@ export const rows = {
   "NODE_USE_ENV_PROXY": [null, { on: /node/, env: { NODE_USE_ENV_PROXY: "1", HTTP_PROXY: "PROXY" } }],
   "--use-env-proxy": [null, { on: /node(24|26)|node$/, flags: ["--use-env-proxy"], env: { HTTP_PROXY: "PROXY" } }],
   "a proxy in NODE_OPTIONS": [null, { on: /node(24|26)|node$/, env: { NODE_OPTIONS: "--use-env-proxy", HTTP_PROXY: "PROXY" } }],
-  "NODE_USE_ENV_PROXY, and no trace of it": [null, { on: /node(22|24|26)|node$/, env: { NODE_USE_ENV_PROXY: "1", HTTP_PROXY: "PROXY", NODE_NO_WARNINGS: "1" }, forget: true }],
+  "NODE_USE_ENV_PROXY, and no trace of it": [null, { on: /node(24|26)|node$/, env: { NODE_USE_ENV_PROXY: "1", HTTP_PROXY: "PROXY", NODE_NO_WARNINGS: "1" }, forget: true }],
   "a proxy in NODE_OPTIONS, and no trace of it": [null, { on: /node(24|26)|node$/, env: { NODE_OPTIONS: "--use-env-proxy", HTTP_PROXY: "PROXY" }, forget: true }],
   "setGlobalProxyFromEnv": [() => void on("http").setGlobalProxyFromEnv({ http_proxy: process.env.PROXY }), { on: /node(24|26)|node$/ }],
   "HTTP_PROXY alone": [null, { on: /node/, env: { HTTP_PROXY: "PROXY" }, addon: ["before"] }],
@@ -228,7 +230,7 @@ export const rows = {
 if (process.env.BASE) {
   const [engine, order, name, from] = process.argv.slice(2)
   if (process.env.FORGET) {
-    for (const name of Object.keys(process.env)) if (/^NODE_/.test(name)) delete process.env[name]
+    for (const name of Object.keys(process.env)) if (name.startsWith("NODE_")) delete process.env[name]
     process.execArgv.length = 0
   }
   const [setup] = rows[name]

@@ -74,6 +74,24 @@ test.each(["cancel", "abort"])("the addon's stream is closed at once: %s", async
   expect(addon.closed).toBe(1)
 })
 
+test("a stream that nobody reads ends in time, whatever clock the caller has put in place since the call began", async () => {
+  const { engine, addon } = await load()
+  const { setTimeout, clearTimeout } = globalThis
+  const { now } = performance
+  const opened = engine.open({ operation: "getObject", timeoutMs: 50 }, {}, (problem) => problem)
+  Object.assign(globalThis, { setTimeout: () => 1, clearTimeout: () => {} })
+  performance.now = () => 0
+  try {
+    addon.post([addon.starts[0], 12, 200, undefined, undefined])
+    const reader = (await opened).getReader()
+    expect(await Promise.race([reader.closed.catch((error) => error), Bun.sleep(2000)])).toMatchObject({ code: "timeout", status: 0, operation: "getObject" })
+    expect(addon.closed).toBe(1)
+  } finally {
+    Object.assign(globalThis, { setTimeout, clearTimeout })
+    performance.now = now
+  }
+})
+
 test("the calls of one signal share a listener, which goes with the last of them", async () => {
   const { engine, addon } = await load()
   const { signal } = new AbortController()

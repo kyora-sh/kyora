@@ -100,17 +100,26 @@ class Transport extends PureTransport {
     this.#engine = null
   }
 
+  /** Whether nothing is in front of `fetch`. Each call asks, also one that goes there anyway: what is there now can leave a connection behind for the next one */
+  #clear(): boolean {
+    try {
+      return plain(this.config.baseUrl)
+    } catch {
+      return false
+    }
+  }
+
   /** what runs a call now, nothing when it has to go through `fetch` */
   engine(options: CallOptions, operation?: OperationId): Engine | undefined {
+    if (!this.#clear() || this.#engine === null || (this.#encoded && operation === "getObject")) return undefined
     try {
-      return this.#engine === null || (this.#encoded && operation === "getObject") ? undefined : this.#usable(options)
+      return this.#usable(options)
     } catch {
       return undefined
     }
   }
 
   #usable({ signal, headers, retry: tried }: CallOptions): Engine | undefined {
-    if (!plain(this.config.baseUrl)) return undefined
     if (!sendable(headers) || (signal !== undefined && !(signal instanceof AbortSignal))) return undefined
     const { baseUrl, fetch, timeoutMs, retry, userAgent } = this.config
     const made = this.#made
@@ -155,9 +164,16 @@ class Transport extends PureTransport {
     return this.#request<Uint8Array>(engine, operation, parts, options, false, (_, body) => body, (options) => super.bytes(operation, parts, options))
   }
 
+  override send(operation: OperationId, parts: RequestParts = {}, options: CallOptions = {}): Promise<Response> {
+    this.#clear()
+    return super.send(operation, parts, options)
+  }
+
   /** a HEAD, whose answer is its headers; what reads another answer needs the one of `fetch` */
   override read<T>(operation: OperationId, parts: RequestParts, options: CallOptions, read: Reader<T>): Promise<T> {
-    const engine = OPERATIONS[operation].method === "HEAD" ? this.engine(options) : undefined
+    const head = OPERATIONS[operation].method === "HEAD"
+    if (!head) this.#clear()
+    const engine = head ? this.engine(options) : undefined
     if (!engine) return super.read(operation, parts, options, read)
     const { accept = [], ...rest } = parts
     return through(this, engine, operation, options, async () => {

@@ -130,7 +130,8 @@ class Bridge {
   private last = 0
   private held = 0
   private timer: ReturnType<typeof setInterval> | undefined
-  private readonly clock = { setInterval, clearInterval }
+  /** as it was when nothing stood in front of it */
+  readonly clock = { setInterval, clearInterval, setTimeout, clearTimeout, now: performance.now.bind(performance) }
 
   constructor(addon: Addon) {
     this.native = new addon.Bridge((messages) => this.receive(messages))
@@ -260,11 +261,12 @@ export class Engine {
   }
 
   /** a call that opens a stream */
-  async open(args: { operation?: string; timeoutMs?: number | null; endsInMs?: number }, options: Pick<RunOptions, "signal">, wrap: (problem: Problem) => unknown): Promise<ReadableStream<Uint8Array>> {
-    const { operation = "", timeoutMs, endsInMs = Infinity } = args
-    const until = performance.now() + Math.min(timeoutMs ?? Infinity, endsInMs)
+  async open(args: object, options: Pick<RunOptions, "signal">, wrap: (problem: Problem) => unknown): Promise<ReadableStream<Uint8Array>> {
+    const { operation = "", timeoutMs, endsInMs = Infinity } = args as { operation?: string; timeoutMs?: number | null; endsInMs?: number }
+    const { clock } = this.bridge
+    const until = clock.now() + Math.min(timeoutMs ?? Infinity, endsInMs)
     const [id] = await this.run("open", args, options)
-    return this.stream(this.session.reading(id)!, options.signal, wrap, operation, until - performance.now())
+    return this.stream(this.session.reading(id)!, options.signal, wrap, operation, until - clock.now())
   }
 
   private async run(method: string, args: object, options: RequestOptions): Promise<[number, Output]> {
@@ -354,7 +356,7 @@ export class Engine {
         controller.error(wrap(problem))
       },
     }
-    const over = atEnd(broke, operation, left)
+    const over = atEnd(this.bridge.clock, broke, operation, left)
     const ahead = new Ahead(this.bridge, broke)
     return new ReadableStream({
       type: "bytes",
@@ -387,14 +389,14 @@ interface Broke {
 }
 
 /** ends a stream when its time is over, also while nobody asks for more. The timer keeps neither the stream nor the process, and what comes back stops it */
-function atEnd(broke: Broke, operation: string, left: number): () => void {
+function atEnd(clock: Bridge["clock"], broke: Broke, operation: string, left: number): () => void {
   // more than a timer can wait
   if (left >= 2 ** 31) return () => {}
   const stream = new WeakRef(broke)
-  const timer = setTimeout(() => stream.deref()?.by({ code: "timeout", class: "transient", status: 0, retryable: true, retryAfterMs: null, operation, message: `${operation}: the deadline passed` }), Math.max(0, left))
+  const timer = clock.setTimeout(() => stream.deref()?.by({ code: "timeout", class: "transient", status: 0, retryable: true, retryAfterMs: null, operation, message: `${operation}: the deadline passed` }), Math.max(0, left))
   if (typeof timer === "number") (globalThis as unknown as { Deno: { unrefTimer(id: number): void } }).Deno.unrefTimer(timer)
   else timer.unref()
-  return () => clearTimeout(timer)
+  return () => clock.clearTimeout(timer)
 }
 
 /**
