@@ -238,6 +238,8 @@ class Call:
         self._own: tuple[Any, ...] | None = None
         """the question that the caller's own task answers"""
         self._settling: list[asyncio.Future[None]] = []
+        self._closes = asyncio.Event()
+        """set once the source is to be closed"""
         self._questions: asyncio.Queue[tuple[Any, ...] | None] = asyncio.Queue()
         self._worker: asyncio.Task[None] | None = None
         self._working: int | None = None
@@ -282,6 +284,7 @@ class Call:
         elif kind == "pull" and message[3] != 0:
             self._ask(message, self.engine.pull(self, message[2], message[3]))
         elif kind == "close":
+            self._closes.set()
             self._queue(message)
         elif kind in ("report", "output", "pull") and (self.bounded or self.over):
             if not self.over:
@@ -504,7 +507,11 @@ class Call:
                 return message
 
     async def _leave(self) -> None:
+        """also until the close of a source has begun, which the end of the loop would leave out otherwise. With
+        a deadline the loop waits for the source's own task"""
         discard(await self._receive_end())
+        if self.source is not None and not self.bounded:
+            await asyncio.wait({asyncio.ensure_future(self._closes.wait())}, timeout=CLEANUP_TIMEOUT)
 
     async def settled(self) -> None:
         """waits until nothing runs in the background for this call; ask once it has ended"""

@@ -329,6 +329,29 @@ async def test_cancelling_the_call_cancels_the_command(client):
     assert requests[-1].url.path == f"/v1/sandboxes/sb_1/execs/{ID}/cancel"
 
 
+@pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
+async def test_on_output_that_cancels_its_task_ends_the_call(client, bound):
+    output = [{"type": "stdout", "data": "x"}] * 2
+    kyora, requests = client(
+        lambda r, i: (
+            json(200, {"cancelled": True})
+            if r.url.path.endswith("/cancel")
+            else ndjson([started(), *output], hang=True)
+        )
+    )
+    seen = []
+
+    def on_output(stream, data):
+        seen.append(data)
+        if len(seen) == 2:
+            asyncio.current_task().cancel()
+
+    call = asyncio.ensure_future(kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=on_output, **bound))
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(call, 10)
+    assert seen == [b"x", b"x"] and requests[-1].url.path == f"/v1/sandboxes/sb_1/execs/{ID}/cancel"
+
+
 async def test_cancel_on_cancel_false_leaves_it_running(client):
     kyora, requests = client(lambda r, i: ndjson([started(), {"type": "stdout", "data": "x"}], hang=True))
     running = asyncio.Event()

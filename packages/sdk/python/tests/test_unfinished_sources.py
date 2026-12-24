@@ -54,13 +54,13 @@ def bound(request):
     return BOUNDS[request.param]
 
 
-async def chunks(end=lambda: None, when=None, waits=True):
+async def chunks(end=lambda: None, when=None, waits=True, works=30):
     """at half of its chunks `end` is called, with the source at work or as soon as it has given a chunk"""
     for n in range(CHUNKS):
         if n == CHUNKS // 2:
             if when == "at work":
                 end()
-                await asyncio.sleep(30)
+                await asyncio.sleep(works)
             elif when == "between two chunks":
                 asyncio.get_running_loop().call_soon(end)
         yield b"x" * SIZE
@@ -126,9 +126,9 @@ async def test_a_source_that_is_cancelled_from_inside_completes_nothing(client, 
     kyora, _ = client(server)
     raised = await asyncio.gather(kyora.files.upload_tar("sb_1", source(when, True), **bound), return_exceptions=True)
     expected = {cancelled_by_itself: "CancelledError", in_a_timeout: "TimeoutError", in_a_group: "ExceptionGroup"}
-    # without a deadline the source runs in the caller's task, where a cancel between two chunks is the upload's
-    own = bound or when == "at work"
-    assert type(raised[0]).__name__ == (expected[source] if own else "CancelledError")
+    # without a deadline the source runs in the caller's task, where a cancel between two chunks can be the upload's
+    also = {"CancelledError"} if not bound and when == "between two chunks" else set()
+    assert type(raised[0]).__name__ in {expected[source], *also}
     await kyora.aclose()
     nothing_was_completed(server, limit)
 
@@ -159,9 +159,12 @@ async def test_an_upload_that_is_left_completes_nothing(client, limit, bound, en
         else:
             closing.append(asyncio.ensure_future(kyora.aclose()))
 
-    upload = asyncio.ensure_future(kyora.files.upload_tar("sb_1", chunks(ends, when), **bound))
-    with pytest.raises(asyncio.CancelledError if end == "cancelled" else KyoraError):
+    # a closed client leaves a source at work alone, and gets the rest of its chunks
+    source = chunks(ends, when, works=30 if end == "cancelled" else 0.5)
+    upload = asyncio.ensure_future(kyora.files.upload_tar("sb_1", source, **bound))
+    with pytest.raises(asyncio.CancelledError if end == "cancelled" else RuntimeError) as raised:
         await upload
+    assert end == "cancelled" or "the client has been closed" in str(raised.value)
     await kyora.aclose()
     nothing_was_completed(server, limit)
 
@@ -227,9 +230,12 @@ def test_a_loop_that_ends_completes_nothing(serve, limit, bound, kind, when):
     assert closed == ([True] if kind == "own" else [])
 
 
-async def test_a_program_does_not_wait_for_the_end_of_a_source(serve, limit):
+async def test_a_program_does_not_wait_for_the_end_of_a_source(serve, monkeypatch):
     """in a thread of its own, since a loop that ended wrongly would never come back"""
-    fake = serve(lambda r, i: asyncio.sleep(30))
+    monkeypatch.setattr(_client, "JOINED_BYTES", SIZE)
+    monkeypatch.setattr(_client, "SINGLE_UPLOAD_BYTES", 2 * SIZE)
+    go = threading.Event()
+    fake = serve(lambda r, i: asyncio.to_thread(go.wait, 20))
     seen = []
 
     async def source():
@@ -238,7 +244,7 @@ async def test_a_program_does_not_wait_for_the_end_of_a_source(serve, limit):
                 yield chunk
         finally:
             seen.append("closing")
-            await asyncio.sleep(30)
+            await asyncio.sleep(20)
 
     async def main():
         kyora = AsyncKyora(token="kyora_test", base_url=fake.url)
@@ -247,5 +253,8 @@ async def test_a_program_does_not_wait_for_the_end_of_a_source(serve, limit):
             await asyncio.sleep(0.01)
         return upload
 
-    upload = await asyncio.wait_for(asyncio.to_thread(asyncio.run, main()), 10)
+    try:
+        upload = await asyncio.wait_for(asyncio.to_thread(asyncio.run, main()), 10)
+    finally:
+        go.set()
     assert upload.cancelled() and seen == ["closing"]
