@@ -397,6 +397,7 @@ fn main() {
     run(an_exit_keeps_its_limit_whatever_the_host_does);
     #[cfg(unix)]
     run(|| a_forks_child_leaves_what_it_inherits_alone(false));
+    #[cfg(unix)]
     run(|| a_forks_child_leaves_what_it_inherits_alone(true));
     run(a_stopped_command_holds_an_exit_only_as_long_as_it_may);
     println!("{passed} passed");
