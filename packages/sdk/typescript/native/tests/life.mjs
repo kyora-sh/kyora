@@ -1,15 +1,13 @@
 // life.mjs <engine> <case>: a program of its own for each case, against the server at BASE
 import { AsyncLocalStorage } from "node:async_hooks"
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads"
-import { native, parts, pure } from "./calls.mjs"
+import { calls, load, small } from "./calls.mjs"
 
-const require = process.getBuiltinModule("node:module").createRequire(import.meta.url)
 const base = process.env.BASE
 const never = new Promise(() => {})
 const wait = (ms) => new Promise((after) => setTimeout(after, ms))
 const collect = globalThis.gc ?? (() => Bun.gc(true))
-const load = async (engine) => (engine === "pure" ? { ...(await import("./pure.mjs")), small: await import("./small.mjs") } : { ...(await import("./engine.mjs")), addon: require("./kyora.node") })
-const client = (made, way = "") => (made.Kyora ? pure : native)(made, base + way)
+const client = (made, way = "") => calls(made, base + way)
 
 async function drain(stream) {
   let size = 0
@@ -84,6 +82,10 @@ const alive = {
     await reader.read()
     reader.read().catch(() => {})
   },
+  paused: async (made) => {
+    globalThis.kept = (await client(made, "/loud").open({ timeoutMs: 60_000 })).getReader()
+    await globalThis.kept.read()
+  },
   read: async (made) => void (await drain(await client(made).open())),
   /** ends in the middle of a part, so the upload is still to be aborted */
   owed: async (made) => {
@@ -122,13 +124,26 @@ const cases = {
     const [answer, exit, size] = await Promise.all(calls)
     if (answer.status !== 200 || exit.exitCode !== 0 || size === 0) throw new Error("a call was lost")
   },
-  /** a stream that nobody holds any more lets go of its connection */
+  /** a stream without a deadline that nobody holds any more lets go of its connection */
   async dropped(engine, made) {
     const ways = ["stall", "loud"].map((way) => `${way}-dropped${process.pid}`)
     for (const way of ways) await (async () => void (await client(made, `/${way}`).open()))()
     await over(ways, collect)
   },
-  /** so does one that is cancelled or aborted, before anything is collected */
+  /** who waits for nothing but a stream's end hears of its deadline, whatever is collected until then */
+  async awaited(engine, made) {
+    const ends = async () => {
+      const reader = (await client(made, "/stall").open({ timeoutMs: 300 })).getReader()
+      const error = await reader.closed.catch((error) => error)
+      return `${error.code} ${await reader.read().catch((again) => again === error)}`
+    }
+    const all = Promise.all(Array.from({ length: 5 }, ends))
+    const timer = setInterval(collect, 20)
+    const seen = await Promise.race([all, wait(5000).then(() => ["never"])])
+    clearInterval(timer)
+    if (seen.some((one) => one !== "timeout true")) throw new Error(seen.join())
+  },
+  /** a stream that is cancelled or aborted lets go before anything is collected */
   async closed(engine, made) {
     const ways = ["cancel", "abort"].map((how) => `stall-${how}${process.pid}`)
     const abort = new AbortController()
@@ -146,7 +161,7 @@ const cases = {
       seen.push("out")
     }
     const call = client(made, "/few").exec({ cmd: ["x"] }, { timeoutMs: 1000, onOutput })
-    seen.push(await call.then(() => "a result", (error) => (error.problem ?? error).code))
+    seen.push(await call.then(() => "a result", (error) => error.code))
     await wait(500)
     if (seen.join() !== `${"in,out,".repeat(5)}timeout`) throw new Error(seen.join())
   },
@@ -180,10 +195,9 @@ const cases = {
   },
   /** the package twice, once with the same addon and once with an addon of its own */
   async copies(engine, made) {
-    const { Engine } = await import("./engine.mjs?copy")
-    const other = require("./other.node")
-    if (Engine === made.Engine || other.Bridge === made.addon.Bridge) throw new Error("not a copy")
-    const clients = [made, { Engine, addon: made.addon }, { Engine, addon: other }].map((made) => client(made))
+    const all = [made, ...(await Promise.all([load(engine, ".", "?copy"), load(engine, "./other")]))]
+    if (new Set(all.map(({ Kyora }) => Kyora)).size !== 3) throw new Error("not a copy")
+    const clients = all.map((made) => client(made))
     await Promise.all(Array.from({ length: 60 }, async (_, i) => {
       const kyora = clients[i % 3]
       await Promise.all([kyora.request(), kyora.exec({ cmd: ["x"] }, { onOutput() {} }), kyora.open().then(drain)])
@@ -315,8 +329,7 @@ const cases = {
       const before = await deletes()
       const watch = async () => ((await deletes()) > before ? abort.abort("too late") : wait(10).then(watch))
       watch()
-      const make = name.startsWith("parts") ? parts : made.Kyora ? pure : native
-      return call(make(made, base + way), { signal: abort.signal }).catch((error) => Promise.reject((error?.problem ?? error)?.code ?? error))
+      return call(client(name.startsWith("parts") ? await small(engine) : made, way), { signal: abort.signal }).catch((error) => Promise.reject((error?.problem ?? error)?.code ?? error))
     }
     /** a source that breaks in the second part */
     const breaks = () => {
@@ -351,6 +364,61 @@ const cases = {
     }))
     console.log(seen.filter(Boolean).join("\n") || "done")
     process.exit(0)
+  },
+  /** the server refuses a stream after its first bytes: nobody waits for the next ones */
+  async early() {
+    const { Engine } = await import("./engine.mjs")
+    const addon = process.getBuiltinModule("node:module").createRequire(import.meta.url)(`@kyora-sh/sdk-${process.platform}-${process.arch}`)
+    const engine = new Engine(addon, { baseUrl: `${base}/early`, token: "a-token-for-tests", userAgent: "tests", timeoutMs: 20_000, builtInRoots: true })
+    let given = 0
+    let cancelled = 0
+    const source = new ReadableStream({ pull: (controller) => (given++ ? never : controller.enqueue(new Uint8Array(1000))), cancel: () => void cancelled++ }).getReader()
+    const call = engine.call("request", { operation: "pushFiles", path: { id: "sb" }, query: {} }, { text: true, callbacks: { source } }).catch(({ problem }) => problem?.status)
+    const status = await call
+    if (status !== 413 || cancelled !== 1) throw new Error(`${status}, given up ${cancelled} times`)
+  },
+  /** time is over for a stream while nobody reads it, with a chunk that waits or without */
+  async time(engine, made) {
+    const ways = ["loud", "stall"].map((way) => `${way}-time-${engine}${process.pid}`)
+    for (const way of ways) {
+      const reader = (await client(made, `/${way}`).open({ timeoutMs: 400 })).getReader()
+      await reader.read()
+      const begun = performance.now()
+      const error = await Promise.race([reader.closed.then(() => "the end", (error) => error), wait(5000)])
+      const took = performance.now() - begun
+      const next = await reader.read().catch((error) => error)
+      if (error?.code !== "timeout" || error.message !== "pullFiles: the deadline passed" || next !== error || took > 2000) throw new Error(`${way}: ${error} after ${took} ms, then ${next}`)
+    }
+    await over(ways)
+  },
+  /** one signal for many calls: no warning, and all of them end */
+  async shared(engine, made) {
+    const abort = new AbortController()
+    const { signal } = abort
+    const calls = Array.from({ length: 40 }, () => client(made, "/hang").request({ signal }).catch((error) => error))
+    const streams = await Promise.all(Array.from({ length: 20 }, () => client(made, "/loud").open({ signal })))
+    await Promise.all(Array.from({ length: 40 }, () => client(made).request({ signal })))
+    await wait(100)
+    abort.abort("enough")
+    const reasons = await Promise.all([...calls, ...streams.map((stream) => drain(stream).catch((error) => error))])
+    if (reasons.length !== 60 || reasons.some((reason) => reason !== "enough")) throw new Error(`${reasons}`)
+  },
+  /** a server that doesn't accept: its queue is full, so nothing answers the next connect */
+  async full() {
+    const stuck = new Worker(new URL(import.meta.url), { workerData: { kind: "stuck" } })
+    const port = await new Promise((told) => stuck.once("message", told))
+    const { connect } = await import("node:net")
+    const queue = Array.from({ length: 5 }, () => connect(port, "127.0.0.1").on("error", () => {}))
+    await wait(300)
+    const { Engine } = await import("./engine.mjs")
+    const addon = process.getBuiltinModule("node:module").createRequire(import.meta.url)(`@kyora-sh/sdk-${process.platform}-${process.arch}`)
+    const engine = new Engine(addon, { baseUrl: `http://127.0.0.1:${port}`, token: "a-token-for-tests", userAgent: "tests", timeoutMs: 20_000, connectMs: 300, retry: { maxAttempts: 2, baseDelayMs: 1 } })
+    const begun = performance.now()
+    const code = await engine.call("request", { operation: "getHealth", path: {}, query: {} }, { text: true }).catch(({ problem }) => problem?.code)
+    const took = performance.now() - begun
+    for (const socket of queue) socket.destroy()
+    await stuck.terminate()
+    if (code !== "network_error" || took < 580 || took > 5000) throw new Error(`${code} after ${took} ms`)
   },
   /** the caller's code goes on after the deadline and aborts then: the command is stopped, or left when they want that */
   async overtime(engine, made) {
@@ -399,6 +467,15 @@ if (isMainThread) {
   console.log("done")
 } else {
   const { engine, kind } = workerData
+  if (kind === "stuck") {
+    const { createServer } = await import("node:net")
+    const server = createServer().listen({ port: 0, host: "127.0.0.1", backlog: 1 }, () => {
+      parentPort.postMessage(server.address().port)
+      // it never accepts
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15_000)
+    })
+    await never
+  }
   const made = await load(engine)
   if (kind === "give") await give(made)
   else {

@@ -54,6 +54,7 @@ impl Session {
             proxy: config.proxy.clone(),
             built_in_roots: config.built_in_roots,
             roots: roots.map(Into::into),
+            connect: config.connect_ms,
         });
         let roots = roots.map(Certificate::from_pem_bundle).transpose();
         let session = Self {
@@ -92,6 +93,10 @@ impl Session {
                     shared.beside(config.client(), limits)?
                 }
                 None => self.settings.client(config.client(), limits)?,
+            };
+            let client = match config.fallback {
+                true => client.with_fallback(),
+                false => client,
             };
             Ok(Connected {
                 client,
@@ -193,7 +198,7 @@ impl Settings {
     fn client(&self, options: ClientOptions, limits: Limits) -> Result<Client, Problem> {
         let setup = Setup {
             http: self.http()?,
-            heads: Some(self.http()?.no_gzip().no_deflate()),
+            heads: Some(self.http()?.no_gzip()),
             fetch: None,
             limits,
         };
@@ -206,6 +211,9 @@ impl Settings {
             .tls_built_in_root_certs(self.config.built_in_roots);
         for root in &self.roots {
             http = http.add_root_certificate(root.clone());
+        }
+        if let Some(limit) = self.config.connect_ms {
+            http = http.connect_timeout(limit);
         }
         if let Some(proxy) = &self.config.proxy {
             let proxy = Proxy::all(proxy).map_err(|_| Problem::internal("invalid proxy"))?;

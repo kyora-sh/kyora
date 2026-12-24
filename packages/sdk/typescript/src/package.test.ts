@@ -18,5 +18,21 @@ test("the package has neither the addon nor what loads it", async () => {
   const built = await $`bun x tsc -p tsconfig.build.json --listFilesOnly`.cwd(root).text()
   const sources = built.split("\n").filter((file) => file.startsWith(root) && !file.includes("node_modules"))
   expect(sources).toContain(resolve(root, "src/index.ts"))
-  expect(sources.filter((file) => /engine|native/.test(file.slice(root.length)))).toEqual([])
+  expect(sources.filter((file) => /addon|engine|native|plain|problems/.test(file.slice(root.length)))).toEqual([])
+}, 60_000)
+
+test("a bundle of the entry knows nothing of the addon", async () => {
+  const bundled = async (entry: string) => {
+    const { outputs } = await Bun.build({ entrypoints: [resolve(root, "src", entry)], sourcemap: "external" })
+    const [code, map] = ["entry-point", "sourcemap"].map((kind) => outputs.find((output) => output.kind === kind)!)
+    const { sources } = (await map!.json()) as { sources: string[] }
+    return { files: sources.map((file) => file.replace(/.*\//, "")), code: await code!.text() }
+  }
+  const files = ["addon.ts", "engine.ts", "native.ts", "plain.ts", "problems.ts"]
+  const words = /getBuiltinModule|async_hooks|dispatcher|\baddon\b|\bcrate\b|\.node\b/i
+  const [pure, native] = await Promise.all([bundled("index.ts"), bundled("native.ts")])
+  expect(native.files).toEqual(expect.arrayContaining(files))
+  expect(native.code).toMatch(words)
+  expect(pure.files.filter((file) => files.includes(file))).toEqual([])
+  expect(pure.code).not.toMatch(words)
 }, 60_000)

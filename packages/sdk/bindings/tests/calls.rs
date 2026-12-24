@@ -781,9 +781,14 @@ fn direct() -> (Test, Receiver<(Vec<String>, TcpStream)>) {
 }
 
 fn direct_and(shared: bool) -> (Test, Receiver<(Vec<String>, TcpStream)>) {
+    direct_with(json!({"shared": shared}))
+}
+
+fn direct_with(mut config: Value) -> (Test, Receiver<(Vec<String>, TcpStream)>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let test = Test::new(json!({"baseUrl": url, "fetch": false, "shared": shared}));
+    config["baseUrl"] = format!("http://{}", listener.local_addr().unwrap()).into();
+    config["fetch"] = false.into();
+    let test = Test::new(config);
     (test, served(listener, ""))
 }
 
@@ -812,9 +817,9 @@ fn a_compressed_command_comes_line_by_line() {
     let (test, served) = direct();
     let _call = test.start("exec", command(), Given::Nothing);
     let (head, mut socket) = served.recv().unwrap();
-    let both = "accept-encoding: gzip,deflate";
+    let asked = "accept-encoding: gzip";
     assert!(
-        head.iter().any(|line| line.to_lowercase() == both),
+        head.iter().any(|line| line.to_lowercase() == asked),
         "{head:?}"
     );
     socket.write_all(answer_head("gzip").as_bytes()).unwrap();
@@ -849,17 +854,17 @@ fn a_compressed_answer_comes_decoded_and_never_short() {
     for (encoding, cut) in [
         ("gzip", false),
         ("gzip", true),
+        // nobody has asked for these. a deflate can be the raw one, which the host tells apart
         ("deflate", false),
-        ("deflate", true),
-        // nobody has asked for it
         ("br", false),
     ] {
         let sent = encoded(encoding, &data);
         let sent = &sent[..if cut { sent.len() / 2 } else { sent.len() }];
-        let object = json!({"operation": "getObject", "path": {"name": "b", "objectKey": "k"}});
+        let files =
+            json!({"operation": "pullFiles", "path": {"id": "s"}, "query": {"path": ["a"]}});
         for method in ["request", "open"] {
             let (test, served) = direct();
-            let _call = test.start(method, object.clone(), Given::Nothing);
+            let _call = test.start(method, files.clone(), Given::Nothing);
             let (_, mut socket) = served.recv().unwrap();
             socket.write_all(answer_head(encoding).as_bytes()).unwrap();
             let _ = socket.write_all(sent);
@@ -894,27 +899,103 @@ fn a_compressed_answer_comes_decoded_and_never_short() {
                 assert!(data.starts_with(&read));
             } else {
                 ended.unwrap();
-                assert!(read == data, "{encoding} {method}");
+                let decoded = encoding == "gzip";
+                let whole = if decoded { &data } else { sent };
+                assert!(read == whole, "{encoding} {method}");
                 let kept = names.unwrap().contains_key("content-encoding");
-                assert_eq!(kept, encoding == "br");
+                assert_eq!(kept, !decoded);
             }
         }
     }
 }
 
 #[test]
+fn a_host_with_a_fallback_hears_of_an_encoding_before_the_first_byte() {
+    let object = json!({"operation": "getObject", "path": {"name": "b", "objectKey": "k"}});
+    let bucket = json!({"operation": "createBucket", "body": {"name": "b"}});
+    for encoding in ["gzip", "br", "deflate", "GZIP", "x-gzip", "gzip, br"] {
+        for (method, args) in [
+            ("request", object.clone()),
+            ("open", object.clone()),
+            ("download", json!({"sandbox": "s", "paths": ["a"]})),
+            ("request", bucket.clone()),
+            ("exec", command()),
+        ] {
+            if encoding == "gzip" && args["operation"] != "getObject" {
+                continue;
+            }
+            let (test, served) =
+                direct_with(json!({"fallback": true, "retry": {"baseDelayMs": 1}}));
+            let _call = test.start(method, args, Given::Nothing);
+            let (_, mut socket) = served.recv().unwrap();
+            let attempt = if method == "open" { 2 } else { 1 };
+            if attempt == 2 {
+                let busy = b"HTTP/1.1 503 Busy\r\ncontent-length: 0\r\n\r\n";
+                socket.write_all(busy).unwrap();
+                let lines = BufReader::new(&socket).lines().map_while(Result::ok);
+                assert!(lines.take_while(|line| !line.is_empty()).count() > 0);
+            }
+            // the body never comes
+            socket.write_all(answer_head(encoding).as_bytes()).unwrap();
+            let Err(problem) = test.ended() else {
+                panic!("{method} {encoding}")
+            };
+            assert_eq!(problem.data["code"], "bad_response");
+            assert_eq!(problem.data["status"], 200);
+            let reason = json!({"kind": "encoded", "name": encoding, "attempt": attempt});
+            assert_eq!(problem.data["reason"], reason);
+        }
+    }
+}
+
+#[test]
+fn an_object_comes_as_it_is_stored() {
+    let stored = [encoded("gzip", b"one"), encoded("gzip", b"two")].concat();
+    let object = json!({"operation": "getObject", "path": {"name": "b", "objectKey": "k"}});
+    for method in ["request", "open"] {
+        let (test, served) = direct();
+        let _call = test.start(method, object.clone(), Given::Nothing);
+        let (head, mut socket) = served.recv().unwrap();
+        let asks = |line: &String| line.to_lowercase().starts_with("accept-encoding");
+        assert!(!head.iter().any(asks), "{head:?}");
+        let length = format!("\r\ncontent-length: {}\r\n\r\n", stored.len());
+        let sent = answer_head("gzip").replace("\r\n\r\n", &length);
+        socket.write_all(sent.as_bytes()).unwrap();
+        socket.write_all(&stored).unwrap();
+        let (names, read) = match test.ended() {
+            Ok(Output::Answer { headers, body, .. }) => (headers, body.to_vec()),
+            Ok(Output::Stream { headers, body, .. }) => {
+                let mut read = Vec::new();
+                loop {
+                    body.next(test.host.clone());
+                    let Ok(Output::Chunk(Some(chunk))) = test.ended() else {
+                        break (headers, read);
+                    };
+                    read.extend_from_slice(&chunk);
+                }
+            }
+            _ => panic!("{method}"),
+        };
+        assert_eq!(read, stored);
+        assert_eq!(names["content-encoding"], "gzip");
+        assert_eq!(names["content-length"], stored.len().to_string());
+    }
+}
+
+#[test]
 fn an_answer_without_a_body_has_nothing_to_decode() {
-    for (operation, length, shared) in [
-        ("headObject", "5", false),
-        ("headObject", "5", true),
-        ("getObject", "0", false),
+    for (operation, encoding, length, shared) in [
+        ("headObject", "gzip", "5", false),
+        ("headObject", "br", "5", true),
+        ("getObject", "gzip", "0", false),
+        ("getObject", "br", "0", false),
     ] {
         let (test, served) = direct_and(shared);
         let object = json!({"operation": operation, "path": {"name": "b", "objectKey": "k"}});
         let _call = test.start("request", object, Given::Nothing);
         let (head, mut socket) = served.recv().unwrap();
         let sent = format!("content-length: {length}\r\n\r\n");
-        let sent = answer_head("gzip").replace("\r\n\r\n", &format!("\r\n{sent}"));
+        let sent = answer_head(encoding).replace("\r\n\r\n", &format!("\r\n{sent}"));
         socket.write_all(sent.as_bytes()).unwrap();
         let Ok(Output::Answer { headers, body, .. }) = test.ended() else {
             panic!("{operation}")
@@ -922,7 +1003,7 @@ fn an_answer_without_a_body_has_nothing_to_decode() {
         assert!(body.is_empty());
         if operation == "headObject" {
             assert_eq!(headers["content-length"], length);
-            assert_eq!(headers["content-encoding"], "gzip");
+            assert_eq!(headers["content-encoding"], encoding);
             let asks = |line: &String| line.to_lowercase().starts_with("accept-encoding");
             assert!(!head.iter().any(asks), "{head:?}");
         }

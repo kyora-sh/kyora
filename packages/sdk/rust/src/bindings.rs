@@ -80,8 +80,10 @@ pub type Fetch =
 pub struct Setup {
     /// proxies and certificates
     pub http: reqwest::ClientBuilder,
-    /// Sends the HEAD requests instead of `http`. A client that decodes answers takes the length and
-    /// the encoding out of their headers, and a HEAD is asked for just these.
+    /// Sends the HEAD requests and those for an object instead of `http`, and decodes nothing. A client
+    /// that decodes answers takes the length and the encoding out of their headers, and a HEAD is asked
+    /// for just these. An object comes as it was stored, because a decoder can stop after the first part
+    /// of one that was put together.
     pub heads: Option<reqwest::ClientBuilder>,
     /// sends the requests instead of `http`
     pub fetch: Option<Fetch>,
@@ -383,7 +385,15 @@ impl Client {
         let mut client = self.clone();
         client.fetch = fetch;
         client.running = cleanups;
+        client.sent = client.sent.map(|_| Default::default());
         client
+    }
+    /// The caller has another way to send a call. One ends at once and as `Reason::Fallback` when there
+    /// is no TLS with the server, as long as nothing of it can have been sent. An object with any
+    /// encoding is a `Reason::Encoded`, not data, and so is another answer that is not decoded here.
+    pub fn with_fallback(mut self) -> Self {
+        self.sent = Some(Default::default());
+        self
     }
     pub fn bindings(&self) -> Bindings<'_> {
         Bindings(self)
@@ -403,7 +413,8 @@ impl Bindings<'_> {
         });
         let mode = ResponseMode::Standard;
         self.0
-            .request(op.id, input, &call, mode, |response, _| async move {
+            .request(op.id, input, &call, mode, |response, attempt| async move {
+                self.0.decoded(op.id, &response, attempt)?;
                 Ok(Reply {
                     status: response.status().as_u16(),
                     headers: response.headers().clone(),
@@ -416,8 +427,9 @@ impl Bindings<'_> {
     pub async fn deleted(self, id: &str, input: Input, options: CallOptions) -> Result<bool> {
         self.0.deleted(id, input, options).await
     }
-    /// Uploads, and hands the last answer out as it came. A cancel comes out at once: the abort of
-    /// an upload in parts goes on without the call. One that comes during the abort changes nothing.
+    /// Uploads, and hands the last answer out as it came. A cancel ends the call at once, and the
+    /// abort of an upload in parts goes on without it. One that comes during the abort leaves the
+    /// error as it is.
     pub async fn upload(
         self,
         to: Destination<'_>,
@@ -622,6 +634,28 @@ pub(crate) fn broken(error: &reqwest::Error) -> Broken {
         next = cause.source();
     }
     Broken::Lost(detail)
+}
+
+/// how rustls says that it doesn't trust a certificate, or has no version and no cipher in common with
+/// the server: its own words, or the server's alert
+const NO_TLS: [&str; 5] = [
+    "invalid peer certificate",
+    "peer is incompatible",
+    "received fatal alert: HandshakeFailure",
+    "received fatal alert: InsufficientSecurity",
+    "received fatal alert: ProtocolVersion",
+];
+
+/// why there is no connection, when another TLS client could have one
+pub(crate) fn no_tls(error: &reqwest::Error) -> Option<String> {
+    match broken(error) {
+        Broken::Lost(detail)
+            if error.is_connect() && NO_TLS.iter().any(|words| detail.starts_with(words)) =>
+        {
+            Some(detail)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn failed(error: &reqwest::Error) -> bool {

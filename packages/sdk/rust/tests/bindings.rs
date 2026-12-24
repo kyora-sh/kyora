@@ -1743,7 +1743,7 @@ async fn a_cancelled_upload_ends_at_once_and_its_abort_goes_on() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_cancel_while_a_failed_upload_is_aborted_leaves_its_error_as_it_is() {
+async fn a_cancel_while_a_failed_upload_is_aborted_hands_out_its_error_at_once() {
     let limit = Duration::from_secs(3);
     let limits = Limits {
         single_upload: PART,
@@ -1772,6 +1772,8 @@ async fn a_cancel_while_a_failed_upload_is_aborted_leaves_its_error_as_it_is() {
         let upload = kyora.bindings().upload(to, data, options);
         let (result, ()) = ends(async { tokio::join!(upload, stop) }).await;
         assert_eq!(result.unwrap_err().status, 403);
+        assert!(took(begun, Duration::from_secs(1)));
+        kyora.bindings().settled().await;
         assert!(took(begun, limit));
         let sent = targets(&sent);
         assert_eq!(sent.len(), 3);

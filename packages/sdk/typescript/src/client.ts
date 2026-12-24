@@ -293,14 +293,6 @@ async function settleWithin(promise: Promise<unknown>, ms: number): Promise<void
   clearTimeout(timer)
 }
 
-/** a DELETE that is false when the thing was already gone, unless an earlier try of this call may have deleted it */
-async function deleted(transport: Transport, operation: "deleteSandbox" | "deleteSnapshot" | "deleteDomain" | "deletePage", path: Record<string, string>, options: CallOptions): Promise<boolean> {
-  return transport.read(operation, { path, accept: [404] }, options, async (response, attempt) => {
-    await response.body?.cancel().catch(() => {})
-    return response.status !== 404 || attempt > 1
-  })
-}
-
 /** a poll that failed on the way, not with the create's outcome: nothing answered, a gateway, or a restart (do_reset) */
 const lostOnTheWay = (error: unknown): error is KyoraError =>
   error instanceof KyoraError && !finalRefusal(error) && ((error.status === 0 && error.code === "network_error") || error.status === 502 || error.status === 504 || error.code === "do_reset" || (error.retryable && error.code.startsWith("http_")))
@@ -327,6 +319,15 @@ function environment(name: string): string | undefined {
 
 const pageOf = <T>(items: T[] | undefined, next: string | undefined): ListPage<T> => ({ items: items ?? [], nextCursor: next || null })
 
+/** the classes of a client that an entry of this package can have its own of */
+export interface Parts {
+  Transport: typeof Transport
+  Sandboxes: typeof Sandboxes
+  Exec: typeof Exec
+  Files: typeof Files
+  Storage: typeof Storage
+}
+
 export class Kyora {
   readonly transport: Transport
   readonly region: string | undefined
@@ -342,10 +343,13 @@ export class Kyora {
   readonly networks: Networks
   readonly secrets: Secrets
 
-  constructor(options: KyoraOptions = {}) {
+  constructor(options?: KyoraOptions)
+  /** `own`: classes that take the place of the client's */
+  constructor(options: KyoraOptions = {}, own?: Partial<Parts>) {
+    const parts = { ...PARTS, ...own }
     const fetcher = options.fetch ?? globalThis.fetch
     if (typeof fetcher !== "function") throw new KyoraTypeError("no fetch: pass one as options.fetch")
-    this.transport = new Transport(
+    this.transport = new parts.Transport(
       {
         baseUrl: (options.baseUrl ?? (environment("KYORA_VMS_URL")?.trim() || DEFAULT_BASE_URL)).replace(/\/+$/, ""),
         fetch: fetcher,
@@ -356,12 +360,12 @@ export class Kyora {
       options.token ?? environment("KYORA_TOKEN"),
     )
     this.region = options.region
-    this.sandboxes = new Sandboxes(this)
-    this.exec = new Exec(this.transport)
-    this.files = new Files(this.transport)
+    this.sandboxes = new parts.Sandboxes(this)
+    this.exec = new parts.Exec(this.transport)
+    this.files = new parts.Files(this.transport)
     this.snapshots = new Snapshots(this)
     this.ports = new Ports(this.transport)
-    this.storage = new Storage(this)
+    this.storage = new parts.Storage(this)
     this.domains = new Domains(this.transport)
     this.pages = new Pages(this.transport)
     this.tokens = new Tokens(this.transport)
@@ -553,7 +557,7 @@ export class Sandboxes {
 
   /** destroys a sandbox; false when it was already gone (a retry that finds it gone counts as this call's) */
   delete(id: string, options: CallOptions = {}): Promise<boolean> {
-    return deleted(this.transport, "deleteSandbox", { id }, options)
+    return this.transport.deleted("deleteSandbox", { id }, options)
   }
 
   /** polls until the sandbox runs (default for up to an hour); one that failed, was lost or destroyed is an error */
@@ -603,7 +607,7 @@ export class Snapshots {
 
   /** false when it was already gone (a retry that finds it gone counts as this call's) */
   delete(id: string, options: CallOptions = {}): Promise<boolean> {
-    return deleted(this.transport, "deleteSnapshot", { id }, options)
+    return this.transport.deleted("deleteSnapshot", { id }, options)
   }
 
   /**
@@ -875,7 +879,7 @@ export class Objects {
 
   /** the object's bytes, read whole into memory; for large objects, use getStream */
   get(bucket: string, key: string, options: CallOptions = {}): Promise<Uint8Array> {
-    return this.transport.read("getObject", { path: { name: bucket, objectKey: key } }, options, async (response) => new Uint8Array(await response.arrayBuffer()))
+    return this.transport.bytes("getObject", { path: { name: bucket, objectKey: key } }, options)
   }
 
   /** the object as it streams in */
@@ -1005,7 +1009,7 @@ export class Domains {
 
   /** removes a domain and its certificate; false when it was already gone (a retry that finds it gone counts as this call's) */
   delete(hostname: string, options: CallOptions = {}): Promise<boolean> {
-    return deleted(this.transport, "deleteDomain", { hostname }, options)
+    return this.transport.deleted("deleteDomain", { hostname }, options)
   }
 }
 
@@ -1030,7 +1034,7 @@ export class Pages {
 
   /** gives the name up; false when it was already gone (a retry that finds it gone counts as this call's) */
   delete(name: string, options: CallOptions = {}): Promise<boolean> {
-    return deleted(this.transport, "deletePage", { name }, options)
+    return this.transport.deleted("deletePage", { name }, options)
   }
 
   /** a one-time login URL for a private page */
@@ -1150,3 +1154,5 @@ export class Networks {
     await this.transport.json("deleteNetwork", { path: { id } }, options)
   }
 }
+
+const PARTS: Parts = { Transport, Sandboxes, Exec, Files, Storage }

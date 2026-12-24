@@ -76,12 +76,16 @@ fn describe(reason: &Reason, body: &mut Option<Bytes>) -> Value {
             json!({"kind": "refused"})
         }
         Reason::Unreachable(detail) => json!({"kind": "unreachable", "detail": detail}),
+        Reason::Fallback(detail) => json!({"kind": "fallback", "detail": detail}),
         Reason::BrokeOff(detail) => json!({"kind": "brokeOff", "detail": detail}),
         Reason::RefusalTimeout => json!({"kind": "refusalTimeout"}),
         Reason::Redirect => json!({"kind": "redirect"}),
         Reason::Missing(name) => json!({"kind": "missing", "name": name}),
         Reason::Dots(name) => json!({"kind": "dots", "name": name}),
         Reason::Unreadable => json!({"kind": "unreadable"}),
+        Reason::Encoded(name, attempt) => {
+            json!({"kind": "encoded", "name": name, "attempt": attempt})
+        }
         Reason::Unexpected(answer) => {
             *body = Some(answer.clone());
             json!({"kind": "unexpected"})

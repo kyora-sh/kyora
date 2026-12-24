@@ -413,6 +413,27 @@ impl Drop for Counted {
 #[cfg(feature = "bindings")]
 redacted_debug!(Cleanups, Counted);
 
+/// a try that counts as sent when it is dropped, also because its time was over
+#[cfg(feature = "bindings")]
+struct Sending<'a>(&'a AtomicBool);
+
+#[cfg(feature = "bindings")]
+impl Sending<'_> {
+    /// there was no connection; whether an earlier try was sent
+    fn failed(self) -> bool {
+        let sent = self.0.load(Ordering::Relaxed);
+        std::mem::forget(self);
+        sent
+    }
+}
+
+#[cfg(feature = "bindings")]
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// What a call owes when it ends early. One that is dropped outside of any runtime goes on in the one
 /// it was made in.
 pub(crate) struct Cleanup {
@@ -528,6 +549,9 @@ pub struct Client {
     pub(crate) fetch: Option<crate::bindings::Fetch>,
     #[cfg(feature = "bindings")]
     pub(crate) running: Cleanups,
+    /// whether a request may have come to the server, for a caller that has another way to send
+    #[cfg(feature = "bindings")]
+    pub(crate) sent: Option<Arc<AtomicBool>>,
 }
 
 impl fmt::Debug for Client {
@@ -752,6 +776,8 @@ impl Client {
             fetch: None,
             #[cfg(feature = "bindings")]
             running: Cleanups::default(),
+            #[cfg(feature = "bindings")]
+            sent: None,
         })
     }
     pub(crate) fn redact(&self, value: &str) -> String {
@@ -786,6 +812,35 @@ impl Client {
             .apply(self.config.retry.unwrap_or_default())
             .max_retry_after
     }
+    /// The encoding of an answer that nobody has decoded, for a caller that has another way to ask for
+    /// it. What was decoded here has lost the header.
+    #[cfg(feature = "bindings")]
+    fn encoding(&self, response: &Response) -> Option<String> {
+        // a HEAD has no body either
+        let empty = response.content_length() == Some(0);
+        if self.sent.is_none() || empty {
+            return None;
+        }
+        let names = response.headers().get_all("content-encoding").iter();
+        let names = names.map(|name| String::from_utf8_lossy(name.as_bytes()));
+        let names: Vec<_> = names
+            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("identity"))
+            .collect();
+        (!names.is_empty()).then(|| self.redact(&names.join(", ")))
+    }
+
+    /// Refuses an answer whose bytes would pass for the data although they are still encoded.
+    #[cfg(feature = "bindings")]
+    pub(crate) fn decoded(
+        &self,
+        op: &'static str,
+        response: &Response,
+        attempt: u32,
+    ) -> Result<()> {
+        self.encoding(response).map_or(Ok(()), |name| {
+            Err(Error::bad(op, response.status().as_u16()).because(Reason::Encoded(name, attempt)))
+        })
+    }
     /// the one place that sends
     async fn execute(&self, op: &'static str, request: reqwest::Request) -> Result<Response> {
         #[cfg(feature = "bindings")]
@@ -795,10 +850,21 @@ impl Client {
         let http = &self.http;
         #[cfg(feature = "bindings")]
         let http = match &self.heads {
-            Some(heads) if request.method() == reqwest::Method::HEAD => heads,
+            Some(heads) if request.method() == reqwest::Method::HEAD || op == "getObject" => heads,
             _ => http,
         };
+        #[cfg(feature = "bindings")]
+        let sending = self.sent.as_deref().map(Sending);
         let answer = http.execute(request).await;
+        #[cfg(feature = "bindings")]
+        if let Err(error) = &answer
+            && error.is_connect()
+            && let Some(sending) = sending
+            && !sending.failed()
+            && let Some(detail) = crate::bindings::no_tls(error)
+        {
+            return Err(Error::fallback(op, detail));
+        }
         answer.map_err(|e| Error::interrupted(op, &e, false))
     }
     pub(crate) async fn request<T, F, Fut>(
@@ -928,6 +994,8 @@ impl Client {
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_owned);
+                    #[cfg(feature = "bindings")]
+                    let encoding = self.encoding(&response);
                     let mut end = options
                         .deadline
                         .unwrap_or_else(|| Instant::now() + self.limits.error_body);
@@ -944,14 +1012,17 @@ impl Client {
                     if body.as_ref().is_err_and(crate::bindings::failed) {
                         return Err(Error::failed());
                     }
-                    let mut error = Error::response(
-                        self,
-                        id,
-                        status.as_u16(),
-                        after.as_deref(),
-                        body.as_deref().unwrap_or_default(),
-                    );
+                    let words = body.as_deref().unwrap_or_default();
+                    // like an error page, it says no more than its status
+                    #[cfg(feature = "bindings")]
+                    let words = if encoding.is_some() { b"" } else { words };
+                    let mut error =
+                        Error::response(self, id, status.as_u16(), after.as_deref(), words);
                     error.incomplete_body = body.is_err();
+                    #[cfg(feature = "bindings")]
+                    if let Some(name) = encoding {
+                        error = error.unread(name, attempt);
+                    }
                     Err(error)
                 })
                 .await;
@@ -1069,7 +1140,11 @@ impl Client {
                 input,
                 &call,
                 ResponseMode::Standard,
-                |r, _| async move { Ok(r) },
+                |r, _attempt| async move {
+                    #[cfg(feature = "bindings")]
+                    self.decoded(id, &r, _attempt)?;
+                    Ok(r)
+                },
             )
             .await?;
         let status = response.status().as_u16();

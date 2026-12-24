@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { packFiles, unpack } from "./tar.js"
+import { until } from "./testing/entry.js"
 import { client, error, json, sandbox } from "./testing/fake.js"
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
@@ -188,6 +189,7 @@ describe("snapshots, ports and tokens", () => {
         idempotencyKey: "job-42",
         onReplayed: () => { throw new Error("stop") },
       })).rejects.toThrow("stop")
+      if (header === "false") await until(() => requests.length === 2)
       expect(requests.map((request) => request.method)).toEqual(header === "false" ? ["POST", "DELETE"] : ["POST"])
     }
   })
@@ -418,6 +420,7 @@ describe("uploads and waits under one deadline", () => {
   test("timeoutMs bounds the whole multipart upload, not each part", async () => {
     const { kyora, requests } = client(multipart(32 * MiB, 80))
     await expect(kyora.files.uploadTar("sb_1", new Uint8Array(65 * MiB), { timeoutMs: 200 })).rejects.toMatchObject({ code: "timeout" })
+    await until(() => requests.at(-1)!.method === "DELETE")
     expect(requests.at(-1)!.method).toBe("DELETE")
   })
 
@@ -506,6 +509,9 @@ describe("uploads that stall or fail early", () => {
     const started = Date.now()
     await expect(kyora.files.uploadTar("sb_1", new Uint8Array(65 * MiB), { timeoutMs: 200 })).rejects.toMatchObject({ code: "timeout" })
     expect(Date.now() - started).toBeLessThan(600)
-    expect(requests.at(-1)!.method).toBe("DELETE")
+    // a part that was on its way can still arrive behind it
+    const cleaned = () => requests.some(({ method }) => method === "DELETE")
+    await until(cleaned)
+    expect(cleaned()).toBe(true)
   })
 })

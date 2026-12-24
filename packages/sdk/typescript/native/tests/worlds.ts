@@ -1,5 +1,6 @@
+import { brotliCompressSync, gzipSync } from "node:zlib"
 import { fill, plan, sum } from "./plan.mjs"
-import { serve, type Asked, type Handler, type Reply, type Step } from "./server.js"
+import { isFetched, serve, type Asked, type Handler, type Reply, type Step } from "./server.js"
 
 interface World {
   plan: ReturnType<typeof plan>
@@ -24,8 +25,12 @@ interface World {
   refused: number
   /** the size of each upload that came whole, and a sum of its bytes */
   put: string[]
+  /** where each upload wants to go */
+  dest: string[]
   /** the exit of the command went out */
   exited: boolean
+  /** the SDK sent something without the addon */
+  fetched: boolean
   /** a refused connection closes after the answer's headers */
   late: boolean
 }
@@ -34,9 +39,13 @@ const json = { "content-type": "application/json" }
 const base64 = (chunk: Uint8Array) => Buffer.from(chunk).toString("base64")
 
 /** cut or stalled after so many bytes */
-function* broken(steps: Iterable<Uint8Array | string>, size: number, how: Step): Generator<Step> {
+function* broken(steps: Iterable<Step>, size: number, how: Step): Generator<Step> {
   let left = size
   for (const step of steps) {
+    if (typeof step === "object" && "wait" in step) {
+      yield step
+      continue
+    }
     const chunk = typeof step === "string" ? Buffer.from(step) : step
     if (chunk.length > left) {
       yield chunk.subarray(0, left)
@@ -52,26 +61,42 @@ function* pieces(size: number): Generator<Uint8Array> {
   for (let at = 0; at < size; at += 30_000) yield fill(at, Math.min(30_000, size - at))
 }
 
+/** a download, which can take its time */
+function* download({ size, stored, pace }: World["plan"]): Generator<Step> {
+  const all = fill(0, size)
+  const half = size >> 1
+  const kept = { gzip: () => gzipSync(all), two: () => Buffer.concat([gzipSync(all.subarray(0, half)), gzipSync(all.subarray(half))]), br: () => brotliCompressSync(all) }
+  const chunks = stored ? [0, 1, 2, 3].map((at, _, { length }) => ((whole) => whole.subarray((whole.length * at) / length, (whole.length * (at + 1)) / length))(kept[stored as "br"]())) : [...pieces(size)]
+  for (const chunk of chunks) {
+    if (pace) yield { wait: pace }
+    yield chunk
+  }
+}
+
 /** the first part of the path is a world of its own: `<seed>-<engine>-<try>`, with `-late` at the end or not */
 export function handler(): Handler {
   const worlds = new Map<string, World>()
   const world = (name: string) => {
     let made = worlds.get(name)
-    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, tickets: 0, upload: "none", aborts: 0, undoing: 0, refused: 0, put: [], exited: false, late: name.endsWith("-late") }))
+    if (!made) worlds.set(name, (made = { plan: plan(parseInt(name)), asked: 0, polls: 0, streams: 0, sandboxes: new Map(), deleted: 0, line: "none", cancels: 0, tickets: 0, upload: "none", aborts: 0, undoing: 0, refused: 0, put: [], dest: [], exited: false, fetched: false, late: name.endsWith("-late") }))
     return made
+  }
+  const refusal = ({ plan: { page } }: World, status: number, after: string | undefined, body: string): Reply => {
+    const headers = { ...json, ...(after ? { "retry-after": after } : {}), ...(page ? { "content-encoding": "br" } : {}) }
+    return { status, headers, ...(page ? { steps: [brotliCompressSync("<html>no</html>")] } : { body }) }
   }
   const troubled = (w: World, sound: Reply): Reply => {
     const { cut: size, stall, status, after, refuse, wait } = w.plan.troubles[w.asked++] ?? {}
     const cut = refuse ? 0 : size
     if (refuse && !w.late) return { status: 0, refuse }
-    if (status) return { status, headers: { ...json, ...(after ? { "retry-after": after } : {}) }, body: '{"error":"no","code":"nope"}' }
+    if (status) return refusal(w, status, after, '{"error":"no","code":"nope"}')
     const whole = sound.steps ?? [sound.body ?? ""]
-    if (cut !== undefined || stall !== undefined) return { ...sound, steps: broken(whole as Iterable<string>, cut ?? stall, cut === undefined ? "stall" : "cut") }
+    if (cut !== undefined || stall !== undefined) return { ...sound, steps: broken(whole, cut ?? stall, cut === undefined ? "stall" : "cut") }
     return { ...sound, wait }
   }
   const undone = (w: World, body: string, undo: () => void): Reply => {
     w.undoneAt ??= Date.now()
-    if (w.refused++ < w.plan.busy) return { status: 429, headers: { ...json, "retry-after": "0" }, body: '{"error":"busy"}' }
+    if (w.refused++ < w.plan.busy) return refusal(w, 429, "0", '{"error":"busy"}')
     undo()
     w.undoing++
     return { status: 200, headers: json, body, wait: w.plan.undo, sent: () => void w.undoing-- }
@@ -98,12 +123,14 @@ export function handler(): Handler {
       const w = world(url.pathname.split("/")[1]!)
       if (method === "PUT" && w.plan.early) return { status: 413, headers: { ...json, connection: "close" }, body: '{"error":"too large","code":"too_large"}' }
     },
-    answer({ url, method, headers, body, whole }: Asked): Reply {
+    answer(asked: Asked): Reply {
+      const { url, method, headers, body, whole } = asked
       const [, name = "", ...rest] = url.pathname.split("/")
       const path = rest.join("/")
       const w = world(name)
+      if (isFetched(asked)) w.fetched = true
       if (path === "state") {
-        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, deleted: w.deleted, exited: w.exited, line: w.line, cancelled: w.cancels, tickets: w.tickets, upload: w.upload, aborts: w.aborts, undoing: w.undoing, undoneAt: w.undoneAt, put: w.put }) }
+        return { status: 200, headers: json, body: JSON.stringify({ asked: w.asked, left: w.sandboxes.size - w.deleted, deleted: w.deleted, exited: w.exited, fetched: w.fetched, line: w.line, cancelled: w.cancels, tickets: w.tickets, upload: w.upload, aborts: w.aborts, undoing: w.undoing, undoneAt: w.undoneAt, put: w.put, dest: w.dest }) }
       }
       if (path === "v1/health") return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })
       if (path === "v1/sandboxes") {
@@ -127,6 +154,8 @@ export function handler(): Handler {
       if (method === "DELETE" && path.endsWith("/uploads/u1")) return undone(w, "{}", () => ((w.upload = "left"), w.aborts++))
       if (method === "DELETE") return undone(w, "{}", () => w.deleted++)
       if (path.endsWith("/uploads")) {
+        const opened = JSON.parse(Buffer.from(body).toString())
+        w.dest.push("dest" in opened ? `to ${opened.dest}` : "without")
         w.upload = "open"
         w.parts = []
         return troubled(w, { status: 201, headers: json, body: '{"uploadId":"u1","partSize":65536,"maxPartBytes":65536}' })
@@ -144,9 +173,13 @@ export function handler(): Handler {
       }
       if (method === "PUT") {
         if (whole) w.put.push(`${body.length} ${sum(body)}`)
+        w.dest.push(url.searchParams.has("dest") ? `to ${url.searchParams.get("dest")}` : "without")
         return troubled(w, { status: 200, headers: json, body: '{"ok":true}' })
       }
-      return troubled(w, { status: 200, steps: pieces(w.plan.size) })
+      const encoding = w.plan.stored && (w.plan.stored === "br" ? "br" : "gzip")
+      const found = { status: 200, ...(encoding ? { headers: { "content-encoding": encoding } } : {}), steps: download(w.plan) }
+      // the addon only finds out that the object is for `fetch`
+      return encoding && name.includes("-native-") && !isFetched(asked) ? found : troubled(w, found)
     },
   }
 }
