@@ -593,13 +593,15 @@ async def _iter_chunks(chunks: Iterable[bytes]) -> AsyncIterator[bytes]:
 
 
 class ByteStream:
-    """An open answer's body, chunk by chunk, within the call's deadline; `aclose` frees the connection."""
+    """An open answer's body, chunk by chunk, within the call's deadline; `aclose` frees the connection. An
+    error that ends it comes again at every later read."""
 
     def __init__(self, stream: Stream | Decoded, transport: Wire, operation: str) -> None:
         self._stream = stream
         self._transport = transport
         self._operation = operation
         self._closed = False
+        self._broken: Exception | None = None
 
     def __aiter__(self) -> ByteStream:
         return self
@@ -608,9 +610,17 @@ class ByteStream:
         if self._closed:
             raise StopAsyncIteration
         try:
+            if self._broken is not None:
+                raise self._broken
             chunk = await self._stream.read()
         except Failed as failed:
+            # its traceback leads back here
+            self._broken = failed.with_traceback(None)
             raise error(failed, self._operation, self._transport.base_url) from None
+        except Exception as caught:
+            self._stream.close()
+            self._broken = caught
+            raise
         except BaseException:
             self._stream.close()
             raise

@@ -2,7 +2,7 @@ import asyncio
 
 import httpx
 import pytest
-from fakes import error, hang, json
+from fakes import error, hang, json, ndjson
 
 from kyora import Kyora, KyoraError, ObjectInfo, Retry
 
@@ -356,3 +356,51 @@ async def test_a_source_is_not_asked_again_after_its_end(client):
     kyora, requests = client(lambda r, i: json(200, {"key": "k", "etag": "e", "size": 6}))
     await asyncio.wait_for(kyora.storage.objects.put("b", "k", Queue()), 5)
     assert [r.body for r in requests] == [b"onetwo"]
+
+
+def ending(how):
+    """an answer whose body ends in an error"""
+    if how == "damaged":
+        return httpx.Response(200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(b"no gzip"))
+    return ndjson(["some"], hang=how == "deadline", broken=how == "broken")
+
+
+@pytest.mark.parametrize("opens", ["get_stream", "download_tar"])
+@pytest.mark.parametrize("how", ["deadline", "broken", "damaged"])
+async def test_an_error_that_ended_a_download_comes_again_at_every_read(either, how, opens):
+    kyora, _ = either(lambda r, i: ending(how))
+    options = {"timeout": 0.5} if how == "deadline" else {}
+    if opens == "get_stream":
+        stream = await kyora.storage.objects.get_stream("b", "k", **options)
+    else:
+        stream = await kyora.files.download_tar("sb_1", ["a"], **options)
+    for _ in range(3):
+        with pytest.raises(KyoraError) as caught:
+            [chunk async for chunk in stream]
+        assert caught.value.code == ("timeout" if how == "deadline" else "network_error")
+    await stream.aclose()
+    assert [chunk async for chunk in stream] == []
+
+
+async def test_an_error_of_the_callers_own_client_comes_again_too(in_memory):
+    class Mine(Exception):
+        pass
+
+    async def body():
+        yield b"some"
+        raise Mine
+
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, content=body()))
+    stream = await kyora.storage.objects.get_stream("b", "k")
+    for _ in range(3):
+        with pytest.raises(Mine):
+            [chunk async for chunk in stream]
+
+
+def test_an_error_that_ended_a_blocking_download_comes_again(serve):
+    with Kyora(token="kyora_test", base_url=serve(lambda r, i: ending("broken")).url) as kyora:
+        stream = kyora.storage.objects.get_stream("b", "k")
+        for _ in range(3):
+            with pytest.raises(KyoraError) as caught:
+                list(stream)
+            assert caught.value.code == "network_error"
