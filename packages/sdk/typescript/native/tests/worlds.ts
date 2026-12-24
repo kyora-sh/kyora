@@ -71,7 +71,7 @@ export function handler(): Handler {
   return {
     early({ url, method }: Asked): Reply | undefined {
       const w = world(url.pathname.split("/")[1]!)
-      if (method === "PUT" && w.plan.early) return { status: 413, headers: json, body: '{"error":"too large","code":"too_large"}' }
+      if (method === "PUT" && w.plan.early) return { status: 413, headers: { ...json, connection: "close" }, body: '{"error":"too large","code":"too_large"}' }
     },
     answer({ url, method, headers, body, whole }: Asked): Reply {
       const [, name = "", ...rest] = url.pathname.split("/")
@@ -88,7 +88,8 @@ export function handler(): Handler {
         else if (!w.sandboxes.has(key)) w.sandboxes.set(key, `sb${w.sandboxes.size}`)
         return troubled(w, w.plan.queue > 0 ? { status: 202, headers: { ...json, ...replayed }, body: '{"status":"queued","ticket":"q1","position":3}' } : { status: 201, headers: { ...json, ...replayed }, body: `{"id":"${w.sandboxes.get(key)}","status":"running"}` })
       }
-      if (path === "v1/queue/q1" && method === "DELETE") return (w.line = "left"), { status: 200, headers: json, body: "{}" }
+      if (path === "v1/queue/q1" && method === "DELETE") return (w.line = "left"), w.sandboxes.delete("queue"), { status: 200, headers: json, body: "{}" }
+      if (path === "v1/queue/q1" && w.line === "left") return { status: 404, headers: json, body: '{"error":"no such ticket","code":"not_found"}' }
       if (path === "v1/queue/q1") {
         if (++w.polls < w.plan.queue) return troubled(w, { status: 202, headers: json, body: `{"status":"queued","ticket":"q1","position":${w.polls}}` })
         w.sandboxes.set("queue", "sbq")

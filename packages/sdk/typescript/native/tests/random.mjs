@@ -36,6 +36,7 @@ async function once(p, engine, turn) {
   let late = 0
   let happened = 0
   let gaveUp = false
+  let whole = p.source?.bytes
   const event = (what) => {
     if (over) late++
     events.push(what)
@@ -79,7 +80,7 @@ async function once(p, engine, turn) {
           if (at === p.words) controller.enqueue("words")
           else if (at < chunks) controller.enqueue(fill(size * at++, size))
           // a source that has ended by itself can't be cancelled any more
-          else if (end === "close") (gaveUp = true), controller.close()
+          else if (end === "close") (gaveUp = whole = true), controller.close()
           else if (end === "error") (gaveUp = true), controller.error(own.broken)
           else await new Promise(() => {})
         },
@@ -98,7 +99,7 @@ async function once(p, engine, turn) {
   await wait(60)
   const state = () => fetch(`${base}${way}/state`).then((answer) => answer.json())
   const { asked, left, line, cancelled, put } = await state().catch(state)
-  return { ended, events, late, gaveUp, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
+  return { ended, events, late, gaveUp, whole, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
 }
 
 /** what has to be the same; how far a call came when time ended it is not */
@@ -120,20 +121,28 @@ function output(p) {
   })
 }
 
+/** what a create has heard of and made itself is given up when it fails; of an answer that was lost nobody knows */
+const cleared = (p, { events, left, line }) => p.kind !== "create" || events.length === 0 || (p.key !== undefined && p.replayed !== "false") || (left === 0 && line !== "open")
+
 /** where the addon is known to differ from the pure code, and is meant to */
 const rows = {
-  /** an abort in time ends the call with its reason, and what a create made is given up. The pure code may have the sandbox or the exit already, or not hear of the abort while it works */
-  aborted(p, one) {
-    if (p.act !== "abort" || one.ended !== "reason") return false
-    const owned = p.key === undefined || p.replayed === "false"
-    return p.kind === "create" ? one.left <= (owned ? 0 : 1) && (!owned || one.line !== "open") : p.ms !== undefined || p.kind === "exec"
+  /** an abort in time ends the call with its reason. The pure code may have the sandbox or the exit already, or not hear of the abort while it works */
+  aborted: (p, one) => p.act === "abort" && one.ended === "reason" && cleared(p, one) && (p.ms !== undefined || p.kind === "create" || p.kind === "exec"),
+  /** so does the deadline, and the error names what the call was at */
+  inTime(p, one) {
+    const names = { request: "getHealth", create: "createSandbox", exec: "execCommand", open: "pullFiles", upload: one.whole ? "pushFiles" : "uploadTar" }
+    return p.timeoutMs < 10_000 && one.ended.includes('"code":"timeout"') && one.ended.includes(`"operation":"${names[p.kind]}"`) && cleared(p, one)
   },
   /** the addon knows the command's id a moment earlier, so it has something to cancel and an error names it */
   known: (p, one, pure) => p.kind === "exec" && timed(p) && pure.some((other) => key(p, other) === key(p, one, "known")),
   /** Bun and Deno ask again by themselves when a connection was closed before the answer */
-  runtimeAskedAgain: (p, one, pure) => !runtime.startsWith("node") && p.troubles.some(({ refuse }) => refuse) && pure.every((other) => other.asked > one.asked),
+  runtimeAskedAgain: (p, one, pure) => !runtime.startsWith("node") && p.troubles.some(({ refuse }) => refuse) && pure.some((other) => other.asked > one.asked),
   /** what came before a connection broke is handed out. Some runtimes' fetch drops what was not read yet, so the pure code asks for it again */
-  kept: (p, one, pure) => p.kind === "exec" && (p.cuts.length > 0 || p.troubles.some(({ cut }) => cut !== undefined)) && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked),
+  kept(p, one, pure) {
+    if (p.cuts.length === 0 && !p.troubles.some(({ cut }) => cut !== undefined)) return false
+    if (p.kind === "open") return one.ended !== "HANGS" && !one.ended.includes("network_error") && pure.every(({ ended }) => ended.includes("network_error"))
+    return p.kind === "exec" && pure.every((other) => other.events.length < one.events.length || other.asked > one.asked || (one.ended.startsWith("ok") && !other.ended.startsWith("ok")))
+  },
   /** time was over between a failure and the next try, so the failure comes out */
   lastFailure: (p, one) => p.timeoutMs < 10_000 && p.troubles.some(({ status, refuse, cut }) => (status >= 429 && one.ended.includes(`"status":${status},"retryable":true`)) || ((refuse || cut !== undefined) && one.ended.includes('"network_error"'))),
   /** time was over while the source was read, which takes the pure code no time when nothing has to be waited for */
@@ -154,8 +163,8 @@ async function compare(seed) {
   const turn = async (n) => Promise.all(Object.keys(seen).map(async (engine) => seen[engine].push(await once(engine === "pure" ? at(p, n) : p, engine, n))))
   for (let n = 0; n < runs; n++) await turn(n)
   // these are wrong whatever the pure code does
-  const wrong = (one) => one.late > 0 || (p.kind === "exec" && !starts(one.events, whole)) || (p.kind === "exec" && one.events.length > whole.length)
-  const whole = output(p)
+  const all = output(p)
+  const wrong = (one) => one.late > 0 || (p.kind === "exec" && (one.events.length > all.length || !starts(one.events, all)))
   const different = () => {
     const known = new Set(seen.pure.map((one) => key(p, one)))
     const longest = seen.pure.map((one) => one.events).sort((a, b) => b.length - a.length)[0]
