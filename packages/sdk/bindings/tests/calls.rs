@@ -949,6 +949,47 @@ fn a_host_with_a_fallback_hears_of_an_encoding_before_the_first_byte() {
 }
 
 #[test]
+fn a_stream_gives_small_pieces_at_once_and_many_together() {
+    let files = json!({"operation": "pullFiles", "path": {"id": "s"}, "query": {"path": ["a"]}});
+    for compressed in [false, true] {
+        let (test, served) = direct();
+        let _call = test.start("open", files.clone(), Given::Nothing);
+        let (_, mut socket) = served.recv().unwrap();
+        let head = answer_head(if compressed { "gzip" } else { "identity" });
+        socket.write_all(head.as_bytes()).unwrap();
+        let mut body: Box<dyn Write + Send> = match compressed {
+            true => Box::new(GzEncoder::new(socket, Compression::default())),
+            false => Box::new(socket),
+        };
+        let Ok(Output::Stream { body: reading, .. }) = test.ended() else {
+            panic!("no stream")
+        };
+        let next = || {
+            reading.next(test.host.clone());
+            match test.ended() {
+                Ok(Output::Chunk(chunk)) => chunk,
+                _ => panic!("no chunk"),
+            }
+        };
+        // each is sent only when the one before has come
+        for data in ["a", "b", "c"] {
+            body.write_all(data.as_bytes()).unwrap();
+            body.flush().unwrap();
+            assert_eq!(next().unwrap(), data);
+        }
+        let zeros = vec![0; 1 << 20];
+        std::thread::scope(|threads| {
+            // it closes the connection too
+            threads.spawn(move || body.write_all(&zeros).unwrap());
+            let sizes: Vec<_> = std::iter::from_fn(next).map(|chunk| chunk.len()).collect();
+            assert_eq!(sizes.iter().sum::<usize>(), 1 << 20);
+            // the decoder gives 4 KiB at a time
+            assert!(!compressed || sizes.len() <= 16, "{sizes:?}");
+        });
+    }
+}
+
+#[test]
 fn an_object_comes_as_it_is_stored() {
     let stored = [encoded("gzip", b"one"), encoded("gzip", b"two")].concat();
     let object = json!({"operation": "getObject", "path": {"name": "b", "objectKey": "k"}});

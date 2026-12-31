@@ -78,7 +78,7 @@ impl Transfers<'_> {
             .await?;
         let headers = response.headers().clone();
         let offered = ranged_size(&headers, WINDOW).zip(self.0.location(&response));
-        let first = response_stream(id, response, call.clone());
+        let first = response_stream(id, response, call.clone(), self.0.joins());
         let ranges = match (offered, options.use_ranges) {
             (Some(offered), Some(ask)) => call.guard(id, ask()).await?.then_some(offered),
             (offered, _) => offered,
