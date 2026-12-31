@@ -454,6 +454,53 @@ async def test_an_open_response_without_a_deadline_is_closed_in_the_task_that_cl
     assert closed == [closing]
 
 
+async def test_a_close_with_a_deadline_does_not_wait_for_ever_for_an_open_response(in_memory, monkeypatch):
+    monkeypatch.setattr(_engine, "CLEANUP_TIMEOUT", 0.2)
+    go = asyncio.Event()
+
+    class Holds(Lines):
+        async def aclose(self):
+            await go.wait()
+            await super().aclose()
+
+    body = Holds(["a"], hang=True, broken=False)
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=body))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, timeout=20)
+    await asyncio.wait_for(response.aclose(), 10)
+    assert not body.closed
+    go.set()
+    await kyora.aclose()
+    assert body.closed
+
+
+async def test_an_open_response_that_another_loop_closes_is_closed_on_its_own(in_memory):
+    loops = []
+
+    class Notes(Lines):
+        async def aclose(self):
+            loops.append(asyncio.get_running_loop())
+
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=Notes(["a"], hang=True, broken=False)))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+    await asyncio.to_thread(asyncio.run, response.aclose())
+    assert loops == [asyncio.get_running_loop()]
+
+
+@bounds
+async def test_a_read_of_an_open_response_ends_with_the_close_of_another_task(in_memory, monkeypatch, bound):
+    """not only once a close is given up"""
+    monkeypatch.setattr(_engine, "CLEANUP_TIMEOUT", 60)
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=Cut(None)))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, **bound)
+    chunks = response.aiter_raw()
+    assert await anext(chunks) == b"one"
+    reader = asyncio.ensure_future(chunks.__anext__())
+    await asyncio.sleep(0.05)
+    await response.aclose()
+    with pytest.raises(KyoraError, match="it was closed"):
+        await asyncio.wait_for(reader, 10)
+
+
 @pytest.mark.parametrize("first", ["cancel", "close"])
 async def test_a_request_that_waits_gets_the_connection_of_an_open_response(client, first):
     """whose read is cancelled as it is closed"""
