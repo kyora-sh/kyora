@@ -1412,6 +1412,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "bindings")]
     #[tokio::test(start_paused = true)]
     async fn a_download_that_came_in_time_ends_also_after_its_deadline() {
         let cases = [
