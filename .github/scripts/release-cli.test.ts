@@ -10,9 +10,9 @@ const all = [...platformPackages, "kyora"]
 const tag = `cli-v${version}`
 const TOKEN = "made-up"
 
-type Before = { published?: string[]; known?: string[]; held?: string[]; late?: string[]; tagged?: boolean; release?: "draft" | "published"; token?: string; from?: string; spoil?: (env: Record<string, string>) => unknown }
+type Before = { tags?: string[]; published?: string[]; known?: string[]; held?: string[]; late?: string[]; tagged?: boolean; release?: "draft" | "published"; token?: string; from?: string; spoil?: (env: Record<string, string>) => unknown }
 
-async function publish(command: "cli-preflight" | "cli-publish", { published = [], known = ["kyora"], held = [], late = [], tagged, release, token = "", from = HEAD, spoil }: Before) {
+async function publish(command: "cli-preflight" | "cli-publish", { tags = [], published = [], known = ["kyora"], held = [], late = [], tagged, release, token = "", from = HEAD, spoil }: Before) {
   const root = await mkdtemp(join(tmpdir(), "kyora-release-cli-"))
   try {
     await installStandIns(join(root, "bin"), NPM_RELEASE)
@@ -22,6 +22,7 @@ async function publish(command: "cli-preflight" | "cli-publish", { published = [
     for (const name of late) await Bun.write(join(root, "late", tarballName(name, version)), "")
     for (const name of [...known, ...published]) await Bun.write(join(root, "names", flat(name)), "")
     if (tagged) await Bun.write(join(root, "tag"), `0123 refs/tags/${tag}\n`)
+    await Bun.write(join(root, "tags"), tags.map((tag) => `0123\trefs/tags/${tag}\n`).join(""))
     if (release) await Bun.write(join(root, "release"), JSON.stringify({ isDraft: release === "draft" }))
     for (const file of ["kyora-a.tar.gz", "kyora-b.zip", "SHA256SUMS", "npm/kyora-0.0.0.tgz"]) await Bun.write(join(root, "dist", file), "")
     await mkdir(join(root, "tarballs"))
@@ -35,7 +36,8 @@ async function publish(command: "cli-preflight" | "cli-publish", { published = [
     })
     const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     const log = Bun.file(join(root, "log"))
-    return { code, stdout, stderr, log: (await log.exists()) ? (await log.text()).trim().split("\n") : [] }
+    const calls = await Bun.file(join(root, "calls")).text().catch(() => "")
+    return { code, stdout, stderr, log: (await log.exists()) ? (await log.text()).trim().split("\n") : [], calls: calls.split("\n") }
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -81,6 +83,15 @@ test.concurrent("a package npm takes and does not show stops the release before 
   expect(own.stdout).toContain(stopped("kyora"))
   const next = await publish("cli-publish", { known: all, published: platformPackages })
   expect({ code: next.code, log: next.log }).toEqual({ code: 0, log: [...packages(["kyora"]), ...tagging, releasing] })
+}, 30_000)
+
+test.concurrent("a release that is finished after a newer one leaves npm's `latest` to that", async () => {
+  for (const [other, channel] of [["cli-v0.0.1", "latest"], ["cli-v999.0.0", "older"]] as const) {
+    const { code, calls } = await publish("cli-publish", { published: all.slice(0, 2), known: all, tags: [other] })
+    const published = calls.filter((call) => call.startsWith("npm publish"))
+    expect({ code, channels: published.map((call) => call.split(" --tag ")[1]) }).toEqual({ code: 0, channels: [...all.slice(2), ...all.slice(2)].map(() => channel) })
+    expect(calls).toContain("git ls-remote --tags --refs origin refs/tags/cli-v*")
+  }
 }, 30_000)
 
 test.concurrent("a package npm shows a little later is waited for", async () => {

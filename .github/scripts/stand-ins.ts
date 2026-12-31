@@ -30,7 +30,8 @@ export const flat = (name: string) => name.replace("/", "+")
 /**
  * npm, gh and git for the script, which finds no others: what exists is a file under $STATE, what they change is a line of
  * $STATE/log, what is only tried one of $STATE/dry, and every call of npm and git one of $STATE/calls. npm shows a version
- * once it is published, never when it is held, and from the second time it is asked when it is late.
+ * once it is published, never when it is held, and from the second time it is asked when it is late. The git tags
+ * of other versions are in $STATE/tags.
  */
 const NPM = `#!/bin/sh
 PATH=/usr/bin:/bin
@@ -69,7 +70,7 @@ const GIT = `#!/bin/sh
 PATH=/usr/bin:/bin
 echo "git $*" >> "$STATE/calls"
 case $1 in
-  ls-remote) cat "$STATE/tag" 2>/dev/null || true ;;
+  ls-remote) case "$*" in *"*") cat "$STATE/tags" 2>/dev/null ;; *) cat "$STATE/tag" 2>/dev/null ;; esac || true ;;
   rev-parse) echo ${HEAD} ;;
   *) echo "git $*" >> "$STATE/log" ;;
 esac

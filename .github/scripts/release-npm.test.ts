@@ -26,12 +26,12 @@ const BUNX = '#!/bin/sh\necho "bunx $*" >> "$STATE/log"\n'
 const STAND_INS = { ...NPM_RELEASE, bun: BUN, bunx: BUNX, tar: '#!/bin/sh\nPATH=/usr/bin:/bin\nexec tar "$@"\n' }
 
 type Packed = { name: string; version?: string; gitHead?: string; optionalDependencies?: Record<string, string> }
-type Before = { released?: boolean; packed?: Packed[]; published?: string[]; known?: string[]; held?: string[]; late?: string[]; tagged?: boolean; token?: string; from?: string; others?: Record<string, string>; spoil?: (env: Record<string, string>) => unknown }
+type Before = { released?: boolean; packed?: Packed[]; published?: string[]; known?: string[]; held?: string[]; late?: string[]; tagged?: boolean; token?: string; from?: string; others?: Record<string, string>; tags?: string[]; spoil?: (env: Record<string, string>) => unknown }
 
 const by = (gitHead: string): Packed[] => all.map((name) => ({ name, gitHead, ...(name === SDK ? { optionalDependencies: Object.fromEntries(platforms.map((platform) => [platform, version])) } : {}) }))
 
 /** runs one step in a repository of only what the script reads, with what the build jobs packed and what npm shows */
-async function release(step: "addons-plan" | "npm-preflight" | "npm-publish", { released = true, packed = by(HEAD), published = [], known = all, held = [], late = [], tagged, token = "", from = HEAD, others = {}, spoil }: Before) {
+async function release(step: "addons-plan" | "npm-preflight" | "npm-publish", { released = true, packed = by(HEAD), published = [], known = all, held = [], late = [], tagged, token = "", from = HEAD, others = {}, tags = [], spoil }: Before) {
   const state = await mkdtemp(join(tmpdir(), "kyora-release-npm-"))
   const repo = (path: string) => join(state, "repo", path)
   try {
@@ -49,6 +49,7 @@ async function release(step: "addons-plan" | "npm-preflight" | "npm-publish", { 
     for (const name of held) await Bun.write(join(state, "held", tarballName(name, version)), "")
     for (const name of late) await Bun.write(join(state, "late", tarballName(name, version)), "")
     for (const [name, commit] of Object.entries(others)) await Bun.write(join(state, "from", `${flat(name)}@${version}`), commit)
+    await Bun.write(join(state, "tags"), tags.map((tag) => `0123\trefs/tags/${tag}\n`).join(""))
     for (const name of [...known, ...published]) await Bun.write(join(state, "names", flat(name)), "")
     if (tagged) await Bun.write(join(state, "tag"), `0123 refs/tags/${tag}\n`)
     const env: Record<string, string> = { PATH: join(state, "bin"), HOME: state, STATE: state, TMPDIR: join(state, "tmp"), NODE_AUTH_TOKEN: token, PUBLISHED_FROM: from, KYORA_RELEASE_SHOWN_WAIT: "1" }
@@ -67,6 +68,7 @@ async function release(step: "addons-plan" | "npm-preflight" | "npm-publish", { 
 const tarballs = (names: string[]) => names.map((name) => tarballName(name, version))
 const publishing = (names: string[]) => tarballs(names).map((file) => `npm publish ${file}`)
 const tagging = (commit: string) => [`git tag ${tag} ${commit}`, `git push origin refs/tags/${tag}`, `gh release create ${tag}`]
+const channels = (calls: string[]) => calls.filter((call) => call.startsWith("npm publish")).map((call) => call.split(" --tag ")[1])
 const plan = async (before: Before) => (await release("addons-plan", before)).stdout
 
 test.concurrent("while the packages with an addon are not released, the SDK is built, packed and published by itself, and nobody is asked for them", async () => {
@@ -120,6 +122,19 @@ test.concurrent("a platform's package that npm takes and does not show keeps the
   expect(stdout).toContain(`- npm: npm took ${stuck}@${version} and does not show it after 1 s: the release is not finished. If a version is staged on npmjs.com, approve it; then re-run this job`)
   expect(await release("npm-publish", { late: [platforms[3]!] })).toMatchObject({ code: 0, log: [...publishing(all), ...tagging(HEAD)] })
 }, 30_000)
+
+test.concurrent("a release that is finished after a newer one leaves npm's `latest` to that", async () => {
+  const [done, ...missing] = all
+  const cases = [[["0.0.1", "999.0.0"], "older"], [["0.0.1", "999.0.0-rc.1"], "latest"], [[], "latest"]] as const
+  for (const [versions, channel] of cases) {
+    for (const step of ["npm-preflight", "npm-publish"] as const) {
+      const { code, calls } = await release(step, { published: [done!], tags: versions.map((other) => `${SDK}@${other}`) })
+      expect({ code, channels: channels(calls) }).toEqual({ code: 0, channels: missing.map(() => channel) })
+      // asked once, so before anything is published
+      expect(calls.filter((call) => call === `git ls-remote --tags --refs origin refs/tags/${SDK}@*`)).toHaveLength(1)
+    }
+  }
+}, 60_000)
 
 test.concurrent("the SDK is not published over a platform's package from another commit", async () => {
   const other = platforms[4]!
