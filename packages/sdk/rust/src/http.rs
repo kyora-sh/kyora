@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
+    convert::Infallible,
     fmt::{self, Write},
     pin::Pin,
     sync::{
@@ -24,7 +25,10 @@ use std::{
     task::{Poll, ready},
     time::Duration,
 };
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::{
+    sync::{Semaphore, mpsc},
+    time::{Instant, sleep, sleep_until},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BodyKind {
@@ -645,6 +649,8 @@ pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> 
 /// a piece of this size goes on as it is
 const LARGE_PIECE: usize = 64 * 1024;
 const JOINED_PIECES: usize = 256 * 1024;
+/// what a smaller piece counts as while it waits, because it keeps the whole buffer it was read into
+const SMALL_PIECE: usize = 2 * 1024;
 
 /// Joins small pieces that are there at the same moment, as those of a decoder are. It never waits for
 /// another one, and what can't be joined comes next.
@@ -691,7 +697,16 @@ pub(crate) fn response_stream(
     call: CallOptions,
     joins: bool,
 ) -> ByteStream {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+    // one piece is read ahead, or as many bytes as go to a slow reader together
+    let (small, ahead) = if joins {
+        (SMALL_PIECE, JOINED_PIECES)
+    } else {
+        (1, 1)
+    };
+    let size = move |chunk: &Bytes| chunk.len().clamp(small, ahead);
+    let room = Arc::new(Semaphore::new(ahead));
+    let given = room.clone();
     let consumer = call.clone();
     let reader = tokio::spawn(async move {
         let chunks = response.bytes_stream();
@@ -706,7 +721,11 @@ pub(crate) fn response_stream(
                 .await
                 .map_err(|e| Error::interrupted(id, &e, true))?
             {
-                if tx.send(chunk).await.is_err() {
+                let Ok(taken) = room.acquire_many(size(&chunk) as u32).await else {
+                    break;
+                };
+                taken.forget();
+                if tx.send(chunk).is_err() {
                     break;
                 }
             }
@@ -717,6 +736,18 @@ pub(crate) fn response_stream(
             result = call.guard(id, pump) => result,
         }
     });
+    let arrived = futures::stream::poll_fn(move |cx| {
+        let chunk = ready!(rx.poll_recv(cx));
+        if let Some(chunk) = &chunk {
+            given.add_permits(size(chunk));
+        }
+        Poll::Ready(chunk.map(Ok::<_, Infallible>))
+    });
+    let mut chunks = if joins {
+        joined(arrived).left_stream()
+    } else {
+        arrived.right_stream()
+    };
     Box::pin(async_stream::try_stream! {
         let mut reader = Some(reader);
         loop {
@@ -724,13 +755,13 @@ pub(crate) fn response_stream(
                 let ended = ended.await.map_err(|_| Error::network(id))?;
                 // what came before the connection broke is still handed out
                 if ended.as_ref().is_err_and(|e| e.code == "network_error") {
-                    while let Ok(chunk) = rx.try_recv() {
+                    while let Some(Ok(chunk)) = chunks.next().await {
                         yield chunk;
                     }
                 }
                 ended?;
             }
-            let Some(chunk) = consumer.guard(id, async { Ok(rx.recv().await) }).await? else {
+            let Some(Ok(chunk)) = consumer.guard(id, async { Ok(chunks.next().await) }).await? else {
                 break;
             };
             yield chunk;
@@ -1172,8 +1203,8 @@ impl Client {
         .await
     }
 
-    /// Whether small pieces of an answer are joined. Only the bindings ask for a compressed one, and the
-    /// pieces of an HTTP client of the caller's own stay as they are.
+    /// Whether small pieces of an answer are joined. Only for the bindings, where each one costs a way over
+    /// several threads, and the pieces of an HTTP client of the caller's own stay as they are.
     pub(crate) fn joins(&self) -> bool {
         #[cfg(feature = "bindings")]
         let joins = self.fetch.is_none();
@@ -1320,6 +1351,56 @@ mod tests {
         assert_eq!(next(), Some(Some(piece(JOINED_PIECES, 6))));
         assert_eq!(next(), Some(Some(piece(4096, 6))));
         assert_eq!(next(), Some(None));
+    }
+
+    #[cfg(feature = "bindings")]
+    #[tokio::test]
+    async fn a_slow_reader_gets_together_what_came_meanwhile() {
+        use std::sync::atomic::AtomicUsize;
+        const PIECES: usize = 1000;
+        // how many are read ahead: what has room, one more, and when many are there at once, those joined in it
+        for (joins, at_once, size, ahead, least) in [
+            (true, false, 4096, 65, JOINED_PIECES / 2),
+            (true, false, 1, 129, 64),
+            (true, true, 4096, 129, JOINED_PIECES),
+            (false, false, 4096, 2, 4096),
+        ] {
+            let given = Arc::new(AtomicUsize::new(0));
+            let count = given.clone();
+            let pieces = futures::stream::unfold(0, move |n| {
+                let count = count.clone();
+                async move {
+                    if !at_once {
+                        tokio::task::yield_now().await;
+                    }
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let piece = Bytes::from(vec![n as u8; size]);
+                    let broken = || std::io::Error::other("gone");
+                    let next = if n < PIECES { Ok(piece) } else { Err(broken()) };
+                    (n <= PIECES).then_some((next, n + 1))
+                }
+            });
+            let response = http::Response::new(reqwest::Body::wrap_stream(pieces)).into();
+            let mut stream = response_stream("op", response, CallOptions::default(), joins);
+            for _ in 0..10 * PIECES {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(given.load(Ordering::Relaxed), ahead);
+            let first = stream.next().await.unwrap().unwrap();
+            // tokio's budget for a task can keep some back
+            assert!(first.len() >= least, "{}", first.len());
+            let mut all = first.to_vec();
+            let error = loop {
+                match stream.next().await.unwrap() {
+                    Ok(piece) => all.extend_from_slice(&piece),
+                    Err(error) => break error,
+                }
+            };
+            assert_eq!(error.code, "network_error");
+            let sent = (0..PIECES).flat_map(|n| vec![n as u8; size]);
+            assert!(all.into_iter().eq(sent));
+            assert!(stream.next().await.is_none());
+        }
     }
 
     #[test]

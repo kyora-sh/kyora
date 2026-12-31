@@ -397,8 +397,10 @@ async def test_the_deadline_holds_while_an_object_is_decoded(client, monkeypatch
 
 @pytest.mark.parametrize("name", ["identity", "gzip", "module", "several", "several, the other way round"])
 def test_a_stream_begun_on_one_loop_is_read_on_by_another(serve, name):
+    go = asyncio.Event()
     encoding, stored = READABLE[name]
-    kyora = AsyncKyora(token="kyora_test", base_url=serve(lambda r, i: answer(encoding, stored)).url)
+    fake = serve(lambda r, i: answer(encoding, stored, go))
+    kyora = AsyncKyora(token="kyora_test", base_url=fake.url)
 
     async def begin():
         stream = await kyora.storage.objects.get_stream("b", "k")
@@ -411,6 +413,7 @@ def test_a_stream_begun_on_one_loop_is_read_on_by_another(serve, name):
 
     stream, begun = asyncio.run(begin())
     assert len(begun) < len(DATA)
+    fake.loop.call_soon_threadsafe(go.set)
     assert begun + asyncio.run(rest()) == DATA
 
 
