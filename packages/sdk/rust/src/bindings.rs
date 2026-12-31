@@ -636,10 +636,12 @@ pub(crate) fn broken(error: &reqwest::Error) -> Broken {
     Broken::Lost(detail)
 }
 
-/// whether the server ended its answer too early, or what came is no HTTP
+/// Whether the server ended its answer too early, or what came is no HTTP. The first cause would be the
+/// decoder's, if an encoding is broken.
 pub(crate) fn garbled(error: &reqwest::Error) -> bool {
     use std::io::{Error, ErrorKind::*};
     std::iter::successors(error.source(), |cause| (*cause).source())
+        .skip(1)
         .filter_map(|cause| cause.downcast_ref::<Error>())
         .any(|error| matches!(error.kind(), UnexpectedEof | InvalidData | InvalidInput))
 }
