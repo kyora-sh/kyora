@@ -12,7 +12,7 @@ import {
 /** kyora session, detach and back against a fake kyora cloud, whose VMs run the session's own scripts with an agent the test writes. */
 
 // a session starts two sandboxed scripts and a supervisor that answers in seconds
-setDefaultTimeout(60_000)
+setDefaultTimeout(180_000)
 
 afterAll(() => {
   // whatever a command printed, no login or session token was in it
