@@ -100,12 +100,16 @@ async def test_a_cancelled_read_waits_for_its_transport_only_without_a_deadline(
 @pytest.mark.parametrize("raises", [httpx.ReadError("cut"), ValueError(), None], ids=["httpx", "own", "end"])
 @bounds
 async def test_a_read_ends_when_another_task_closes_its_download(download, bound, raises):
-    """whatever the transport makes of it"""
+    """without a deadline with an error of the transport's own, if it raises one"""
     _, stream = await download(Cut(raises), **bound)
     assert await anext(stream) == b"one"
     reader = asyncio.create_task(stream.__anext__())
     await asyncio.sleep(0.05)
     await stream.aclose()
+    if isinstance(raises, ValueError) and not bound:
+        with pytest.raises(ValueError):
+            await reader
+        return
     with pytest.raises(KyoraError, match="it was closed") as caught:
         await reader
     assert caught.value.code == "network_error"
@@ -151,7 +155,9 @@ async def test_a_close_with_a_deadline_ends_the_read_first(download):
 
 
 async def test_a_close_with_a_deadline_waits_only_so_long_for_the_read(download, monkeypatch):
+    """and then cancels it once more"""
     monkeypatch.setattr(_fetched, "CLEANUP_TIMEOUT", 0.2)
+    ended = asyncio.Event()
 
     class Deaf(Lines):
         async def __aiter__(self):
@@ -159,7 +165,10 @@ async def test_a_close_with_a_deadline_waits_only_so_long_for_the_read(download,
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
-                await asyncio.Event().wait()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    ended.set()
 
     body = Deaf([], hang=False, broken=False)
     _, stream = await download(body, timeout=20)
@@ -170,6 +179,51 @@ async def test_a_close_with_a_deadline_waits_only_so_long_for_the_read(download,
     assert body.closed
     with pytest.raises(KyoraError, match="it was closed"):
         await reader
+    await asyncio.wait_for(ended.wait(), 10)
+
+
+@bounds
+async def test_a_close_that_stalls_is_cancelled(download, monkeypatch, bound):
+    monkeypatch.setattr(_fetched, "CLEANUP_TIMEOUT", 0.2)
+    ended = asyncio.Event()
+
+    class Stalls(Lines):
+        async def aclose(self):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                ended.set()
+
+    _, stream = await download(Stalls(["a"], hang=True, broken=False), **bound)
+    assert await anext(stream) == b"a"
+    await stream.aclose()
+    await asyncio.wait_for(ended.wait(), 10)
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["piece", "end"])
+@pytest.mark.parametrize("paused", [False, True], ids=["read", "paused"])
+async def test_a_cancel_by_the_transport_itself_comes_instead_of_a_piece_with_a_deadline(download, paused, ends):
+    """but a body that has ended has ended"""
+
+    class Cancels(Lines):
+        async def __aiter__(self):
+            yield b"one"
+            asyncio.current_task().cancel()
+            if not ends:
+                yield b"two"
+
+    body = Cancels([], hang=False, broken=False)
+    _, stream = await download(body, timeout=20)
+    assert await anext(stream) == b"one"
+    if paused:
+        await asyncio.sleep(0.05)
+    with pytest.raises(StopAsyncIteration if ends else asyncio.CancelledError):
+        await anext(stream)
+    if not ends:
+        with pytest.raises(KyoraError, match="the answer broke off"):
+            await anext(stream)
+    await stream.aclose()
+    assert body.closed
 
 
 @bounds
@@ -452,6 +506,15 @@ async def test_an_open_response_without_a_deadline_is_closed_in_the_task_that_cl
     await asyncio.sleep(0)
     await kyora.aclose()
     assert closed == [closing]
+
+
+async def test_a_close_of_an_open_response_without_a_deadline_has_no_limit(in_memory, monkeypatch):
+    monkeypatch.setattr(_fetched, "CLEANUP_TIMEOUT", 0.05)
+    body = SlowClose(["a"], hang=True, broken=False)
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=body))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+    await response.aclose()
+    assert body.closed
 
 
 async def test_a_close_with_a_deadline_does_not_wait_for_ever_for_an_open_response(in_memory, monkeypatch):

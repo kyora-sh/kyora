@@ -54,13 +54,9 @@ class Answer:
             self.end(self._judged(None))
         except (httpx.HTTPError, httpx.StreamError, OSError) as error:
             self.end(self._judged(broke_off(error, self._engine.redacted)))
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, Exception):
             self.end()
             raise
-        except Exception:
-            if self.closing is None:
-                self.end()
-                raise
         finally:
             self._reader = None
         return self._rest()
@@ -86,7 +82,7 @@ class Answer:
         self._over, self.closing = over, self.loop.create_future()
         self._engine.ends(self._closed())
         try:
-            await self._close()
+            await self._free()
         finally:
             self.closing.set_result(None)
 
@@ -95,6 +91,16 @@ class Answer:
         await asyncio.wait({self.closing}, timeout=CLEANUP_TIMEOUT)
 
     async def _close(self) -> None:
+        """cancelled once it takes too long, so that the finalizers of a transport run"""
+        task = current_task()
+        assert task is not None
+        late = self.loop.call_later(CLEANUP_TIMEOUT, task.cancel, context=contextvars.Context())
+        try:
+            await self._free()
+        finally:
+            late.cancel()
+
+    async def _free(self) -> None:
         del self._chunks
         await self._engine.close_answer(self._number)
 
@@ -147,7 +153,11 @@ class Bounded(Answer):
 
     async def _keep(self) -> None:
         try:
-            self._held = await super().read(), None
+            piece = await super().read()
+            if piece is not None:
+                # if the transport has cancelled this task, that comes out here
+                await asyncio.sleep(0)
+            self._held = piece, None
         except GeneratorExit:
             raise
         except BaseException as error:
@@ -175,6 +185,8 @@ class Bounded(Answer):
             if not self._engine.ended(self._number):
                 self._reader.cancel()
             await asyncio.wait({self._reader}, timeout=CLEANUP_TIMEOUT)
+            if self._reader is not None:
+                self._reader.cancel()
         await super()._close()
 
 
