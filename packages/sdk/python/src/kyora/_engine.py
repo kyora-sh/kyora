@@ -748,6 +748,10 @@ class Engine:
         """what is left of an answer of the caller's own client"""
         return self._answers[number][1]
 
+    def ended(self, number: int) -> bool:
+        """whether the client has read that answer to its end"""
+        return self._answers[number][0].is_closed
+
     def redacted(self, words: str) -> str:
         return self.session().redacted(words)
 

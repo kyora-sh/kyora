@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import sys
 import time
 import weakref
 from asyncio import current_task, get_running_loop
@@ -19,11 +18,6 @@ from ._encoded import broke_off, in_use, too_late
 from ._engine import CLEANUP_TIMEOUT, Engine, Failed, Once
 from ._http import INF
 
-TURNS = 10
-"""of the loop, more than httpx's own transports take to clean up after a read"""
-COUNTS = sys.version_info >= (3, 11)
-"""whether a task knows how many cancels it has not taken back"""
-
 
 def let_go() -> Failed:
     """what the native module says of a stream that was closed"""
@@ -31,52 +25,21 @@ def let_go() -> Failed:
     return Failed(fields, None)
 
 
-class Noted:
-    """A read that notes for its answer when it is cancelled, for the Pythons whose tasks can't tell."""
-
-    def __init__(self, answer: Answer, read: Any) -> None:
-        self._answer = answer
-        self._read = read
-
-    def __await__(self) -> Noted:
-        return self
-
-    def __next__(self) -> Any:
-        return self._read.send(None)
-
-    def send(self, value: Any) -> Any:
-        return self._read.send(value)
-
-    def throw(self, *error: Any) -> Any:
-        if isinstance(error[0], asyncio.CancelledError):
-            self._answer.cancels += 1
-        return self._read.throw(*error)
-
-    def close(self) -> None:
-        self._read.close()
-
-
 class Answer:
     """One without a deadline. A read runs in the task of its reader, because a switch of tasks takes longer than a
-    small piece does. So a read that is cancelled ends once the transport has reacted to that."""
+    small piece does. So a read that is cancelled ends once the transport has reacted to that. A close does not
+    cancel the read: it ends once the transport notices, with httpx's own ones at once."""
 
     def __init__(self, engine: Engine, number: int) -> None:
         self.loop = get_running_loop()
-        self.closing: asyncio.Task[None] | None = None
+        self.closing: asyncio.Future[None] | None = None
         self._engine = engine
         self._number = number
         self._chunks = engine.chunks(number)
         self._over: Failed | None = None
         """why nothing is read any more, unless the body has ended or the caller's client raised something of its own"""
         self._reader: asyncio.Task[Any] | None = None
-        self._cut: asyncio.Future[None] | None = None
-        """there once a close has found a reader, and done when that read is over"""
-        self._cuts = 0
-        """how often a close has cancelled the reader"""
-        self._before = 0
-        """cancels that the reader had got before this read"""
-        self.cancels = 0
-        """those that came to this read, where its task can't tell"""
+        """kept only while it reads, because its context may lead to whoever holds the answer"""
 
     async def read(self) -> bytes | None:
         """The next piece as the client gives it, None at the end. That and an error close the answer."""
@@ -84,44 +47,27 @@ class Answer:
             raise in_use()
         if self.closing is not None:
             return self._rest()
-        # no local variable has the task: an error that ends it would lead back to itself
         self._reader = current_task()
-        assert self._reader is not None
-        self._before = self._reader.cancelling() if COUNTS else 0
-        self.cancels = 0
         try:
-            if self._before:
-                # one that waits to be delivered comes now, and is not taken for one that is over
-                await asyncio.sleep(0)
-            return await (self._chunks.__anext__() if COUNTS else Noted(self, self._chunks.__anext__()))
+            return await self._chunks.__anext__()
         except StopAsyncIteration:
             self.end(self._judged(None))
         except (httpx.HTTPError, httpx.StreamError, OSError) as error:
             self.end(self._judged(broke_off(error, self._engine.redacted)))
         except asyncio.CancelledError:
             self.end()
-            if self._cuts == 0 or self._cancelled():
-                raise
+            raise
         except Exception:
-            self.end()
-            if self._cut is None:
+            if self.closing is None:
+                self.end()
                 raise
         finally:
-            if self._cut is not None:
-                self._cut.set_result(None)
-                for _ in range(self._cuts if COUNTS else 0):
-                    self._reader.uncancel()
             self._reader = None
         return self._rest()
 
     def _judged(self, over: Failed | None) -> Failed | None:
         """what the end of the body, or an error of httpx, means as it comes"""
         return over
-
-    def _cancelled(self) -> bool:
-        """whether anybody but a close has cancelled the read"""
-        assert self._reader is not None
-        return (self._reader.cancelling() if COUNTS else self.cancels) > self._before + self._cuts
 
     def _rest(self) -> None:
         """what a read gets when nothing is read any more"""
@@ -132,52 +78,31 @@ class Answer:
         """Closes the answer in the background, on its loop. The close of the client waits for that."""
         if self.closing is None:
             self._over = over
-            reads = self._reader is not None and self._reader is not current_task()
-            self.closing = self._engine.background(self._close(reads))
+            self.closing = self._engine.background(self._close())
             self._engine.ends(self._closed())
+
+    async def close(self, over: Failed) -> None:
+        """like `end`, but in the task that asks for it and for as long as that takes, as httpx does it"""
+        self._over, self.closing = over, self.loop.create_future()
+        self._engine.ends(self._closed())
+        try:
+            await self._close()
+        finally:
+            self.closing.set_result(None)
 
     async def _closed(self) -> None:
         assert self.closing is not None
         await asyncio.wait({self.closing}, timeout=CLEANUP_TIMEOUT)
 
-    async def _close(self, reads: bool) -> None:
-        """Closes the answer under a read that goes on, and httpx's own transports then end that read. A cancel could
-        meet them as they clean up, and the connection would never be free again. So only a read that goes on all the
-        same is cancelled."""
-        if reads:
-            self._cut = self.loop.create_future()
-            await self._ending()
+    async def _close(self) -> None:
         del self._chunks
-        try:
-            await self._engine.close_answer(self._number)
-        finally:
-            if reads:
-                await self._ending()
-                await self._stop()
-
-    async def _ending(self) -> None:
-        """leaves a read that is ending the time for it, and one that was cancelled a longer one"""
-        for _ in range(TURNS):
-            await asyncio.sleep(0)
-            if self._reader is None:
-                return
-        if self._cancelled():
-            assert self._cut is not None
-            await asyncio.wait({self._cut}, timeout=CLEANUP_TIMEOUT)
-
-    async def _stop(self) -> None:
-        assert self._cut is not None
-        for patience in (CLEANUP_TIMEOUT, None):
-            if self._reader is not None:
-                self._cuts += 1
-                self._reader.cancel()
-                await asyncio.wait({self._cut}, timeout=patience)
+        await self._engine.close_answer(self._number)
 
 
 class Bounded(Answer):
     """One with a deadline, which closes it also while nobody reads. The client is read in a task of its own for each
     piece, so that neither the deadline nor a cancel waits for the transport. It begins as soon as the piece before is
-    handed out: what fails during a pause is then known before the deadline."""
+    handed out: what fails during a pause is then known before the deadline. A close cancels that task."""
 
     def __init__(self, engine: Engine, number: int, until: float, operation: str) -> None:
         super().__init__(engine, number)
@@ -244,6 +169,14 @@ class Bounded(Answer):
         self._timer.cancel()
         self._wake()
 
+    async def _close(self) -> None:
+        if self._reader is not None:
+            # a cancel that meets the clean-up at the end of the body would leave the connection taken
+            if not self._engine.ended(self._number):
+                self._reader.cancel()
+            await asyncio.wait({self._reader}, timeout=CLEANUP_TIMEOUT)
+        await super()._close()
+
 
 class Fetched:
     """What the reader of an answer holds, in place of a `Stream`. The answer, its tasks and its timer don't know it,
@@ -270,9 +203,13 @@ class Fetched:
     def close(self) -> None:
         self._there(self._answer.end, let_go())
 
-    async def aclose(self, until: float = INF) -> None:
-        """lets go of it and waits until its connection is free, up to `until`"""
+    async def aclose(self, until: float | None = None) -> None:
+        """Lets go of it and waits until its connection is free, up to `until`. That is INF for an open response
+        without a deadline. Its close begins at once, before a cancel that comes with it can reach the read."""
         answer, done = self._answer, Once()
+        if until == INF and answer.closing is None and self._process == _engine.forks and done.loop is answer.loop:
+            await answer.close(let_go())
+            return
 
         def close() -> None:
             answer.end(let_go())
@@ -280,7 +217,7 @@ class Fetched:
             answer.closing.add_done_callback(lambda _: done("closed"))
 
         if self._there(close):
-            await done.within(until)
+            await done.within(INF if until is None else until)
 
     def _there(self, work: Callable[..., None], *args: Any) -> bool:
         """does this on the answer's loop, at once where that runs; false if there is none any more"""
