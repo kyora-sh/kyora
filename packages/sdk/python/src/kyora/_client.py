@@ -603,6 +603,8 @@ class ByteStream:
         self._closed = False
         self._reading = False
         self._broken: Failed | None = None
+        self._given = 0
+        """chunks that were read, whoever got them"""
 
     def __aiter__(self) -> ByteStream:
         return self
@@ -628,6 +630,7 @@ class ByteStream:
             self._reading = False
         if chunk is None:
             raise StopAsyncIteration
+        self._given += 1
         return chunk
 
     async def aclose(self) -> None:

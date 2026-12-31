@@ -17,6 +17,7 @@ from typing_extensions import Unpack
 
 from . import _engine
 from ._client import Archive, AsyncKyora, ByteStream, ObjectInfo, ObjectPage
+from ._encoded import broke_off
 from ._engine import RUNNING, Call
 from ._exec import ByteOffsets, ExecInput, ExecOptions, ExecResult, ExecStream, Output
 from ._http import DEFAULT_RETRY, CallOptions, Retry, WaitOptions
@@ -70,6 +71,7 @@ from ._models import (
     Usage,
 )
 from ._paging import ListOptions, ListPage
+from ._problems import error
 from ._tar import FileInputs, TarEntry
 from ._wire import read_whole
 
@@ -621,15 +623,28 @@ class SyncByteStream:
         self._stream = stream
         self._portal = portal
         self._side = portal.side
+        self._taken = 0
 
     def __iter__(self) -> Iterator[bytes]:
         return self
 
     def __next__(self) -> bytes:
+        self._check()
         try:
-            return self._portal.next(self._stream, self._side)
+            chunk = self._portal.next(self._stream, self._side)
         except StopAsyncIteration:
+            self._check()
             raise StopIteration from None
+        self._taken += 1
+        return chunk
+
+    def _check(self) -> None:
+        """What a signal handler raises, Ctrl-C mostly, can end a read whose chunk was there already. The rest is
+        not the whole download then."""
+        stream = self._stream
+        if stream._given != self._taken and not stream._closed:
+            failed = broke_off(RuntimeError("a read was interrupted"))
+            raise error(failed, stream._operation, stream._transport.base_url) from None
 
     def close(self) -> None:
         self._portal.release(self._stream.aclose, self._side)
