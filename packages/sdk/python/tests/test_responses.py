@@ -461,6 +461,20 @@ async def test_cancelling_a_paused_reader_closes_the_download(either):
     assert await released(body)
 
 
+async def test_a_cancelled_read_of_a_response_closes_it_over_the_sdks_own_client(client):
+    """also without a deadline, and while the response is held"""
+    body = Lines(["a"], hang=True, broken=False)
+    kyora, _ = client(lambda r, i: httpx.Response(200, stream=body))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+    reader = asyncio.create_task(response.aread())
+    await asyncio.sleep(0.05)
+    reader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+    assert await released(body)
+    await response.aclose()
+
+
 async def test_closing_the_client_waits_for_the_cleanups_that_a_cleanup_starts(in_memory):
     kyora, _ = in_memory(lambda r, i: json(200, {}))
     finished = []
