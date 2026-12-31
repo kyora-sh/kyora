@@ -492,11 +492,6 @@ class Call:
         if self.native is not None:
             self.native.cancel()
 
-    def taken(self) -> BaseException | None:
-        """what was raised, to raise it once"""
-        raised, self.raised = self.raised, None
-        return raised
-
     async def run(self, owes: float | None) -> Any:
         """The call's output, what a callback raised, or Failed. A call that makes a sandbox owes its delete
         if it fails. That goes in the background, where the end of the program waits for it. It can't over the
@@ -512,8 +507,11 @@ class Call:
             await asyncio.shield(self.ending)
             raise
         output = message[1]
-        if message[0] == "ended" and isinstance(output, tuple) and isinstance(output[-1], _native.Reading):
-            return *output[:-1], Stream(output[-1], self)
+        if message[0] == "ended" and isinstance(output, tuple):
+            if isinstance(output[-1], _native.Reading):
+                return *output[:-1], Stream(output[-1], self)
+            if isinstance(output[-1], _native.Returned):
+                return *output[:-1], output[-1].take()
         limit = min(CLEANUP_TIMEOUT, self.until - time.time())
         if owes is not None and message[0] == "failed" and (self.engine.client is not None or in_child()):
             limit = owes
@@ -613,6 +611,10 @@ class Once:
     def _take(self, message: tuple[Any, ...]) -> None:
         if not self.answer.done():
             self.answer.set_result(message)
+
+    async def within(self, until: float) -> None:
+        """Waits for a close. Past the deadline a moment is left for the way there and back."""
+        await asyncio.wait({self.answer}, timeout=max(0.1, min(CLEANUP_TIMEOUT, until - time.time())))
 
 
 class Engine:
@@ -717,9 +719,12 @@ class Engine:
             release(reading)
         else:
             number = next(self._numbers)
-            self._answers[number] = (response, response.aiter_bytes(), reading)
+            encoded = "content-encoding" in response.headers
+            # where there is nothing to decode both give the same pieces, the raw ones in less time
+            pieces = response.aiter_bytes() if encoded or response.is_stream_consumed else response.aiter_raw()
+            self._answers[number] = (response, pieces, reading)
             answered = response.headers.raw
-            if "content-encoding" in response.headers and method != "HEAD":
+            if encoded and method != "HEAD":
                 # httpx decodes the body, so neither describes it any more
                 answered = [
                     pair for pair in answered if pair[0].lower() not in (b"content-encoding", b"content-length")
@@ -739,6 +744,17 @@ class Engine:
                 call.raised = error
             reply.failed()
 
+    def chunks(self, number: int) -> AsyncIterator[bytes]:
+        """what is left of an answer of the caller's own client"""
+        return self._answers[number][1]
+
+    def ended(self, number: int) -> bool:
+        """whether the client has read that answer to its end"""
+        return self._answers[number][0].is_closed
+
+    def redacted(self, words: str) -> str:
+        return self.session().redacted(words)
+
     async def close_answer(self, number: int) -> None:
         response, _, reading = self._answers.pop(number)
         try:
@@ -755,6 +771,8 @@ class Engine:
         done = Once()
         if not self.closed:
             until = loop.time() + CLOSE_TIMEOUT
+            # an answer that was just forgotten is closed in the loop's next turn
+            await asyncio.sleep(0)
             if ending := {task for task in self._ending if task.get_loop() is loop}:
                 await asyncio.wait(ending, timeout=CLOSE_TIMEOUT)
             self._session.settled(done, pump())
@@ -769,9 +787,9 @@ class Engine:
 
 
 class Stream:
-    """An open answer. The native side keeps its call for as long, where Python's collector can't see it. So
-    that call holds nothing that may lead back here: what a read raised only until it is raised, and the
-    context, that of whoever opened, read or closed last, not at all."""
+    """An open answer of the SDK's own client. The native side keeps its call for as long, where Python's
+    collector can't see it. So that call doesn't hold the context, that of whoever opened, read or closed last,
+    which may lead back here."""
 
     def __init__(self, reading: _native.Reading, call: Call) -> None:
         self._reading = reading
@@ -786,11 +804,8 @@ class Stream:
         self._context = context
 
     async def read(self) -> bytes | None:
-        if self._call.engine.client is not None and asyncio.get_running_loop() is not self._call.loop:
-            # the caller's own client reads there
-            raise RuntimeError(f"{self!r} is bound to a different event loop")
         self._asked()
-        return await read(self._reading, self._call)
+        return await read(self._reading)
 
     def close(self) -> None:
         self._reading.close()
@@ -801,18 +816,15 @@ class Stream:
         self._reading.close()
         done = Once()
         self._reading.settled(done, pump())
-        # past the deadline a moment is left for the way to the native side and back
-        await asyncio.wait({done.answer}, timeout=max(0.1, min(CLEANUP_TIMEOUT, until - time.time())))
+        await done.within(until)
 
 
-async def read(reading: _native.Reading, call: Call | None = None) -> bytes | None:
+async def read(reading: _native.Reading) -> bytes | None:
     """the next chunk of a stream, None at its end"""
     once = Once()
     reading.next(once, pump())
     message = await once.answer
     if message[0] == "failed":
-        if call is not None and call.raised is not None:
-            raise call.taken()
         raise Failed(json.loads(message[1]), message[2])
     return message[1]
 

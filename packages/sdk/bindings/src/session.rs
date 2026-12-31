@@ -1,6 +1,6 @@
 use crate::{
-    Host, Message, Output, Placed, Problem, Reading, args,
-    host::{Ask, Batch, Line, Scope, Source, hidden},
+    Host, Message, Output, Placed, Problem, Reading, Returned, args,
+    host::{Ask, Batch, Line, Scope, Source, Unread, hidden},
     process::{Local, PerProcess, Route, process},
 };
 use bytes::Bytes;
@@ -160,6 +160,11 @@ impl Session {
         })))
     }
 
+    /// a text of the host's own client as an error shows it, without the token
+    pub fn redacted(&self, text: &str) -> Result<String, Problem> {
+        Ok(self.connected()?.client.bindings().redacted(text))
+    }
+
     /// Posts `Settled` once the calls that were cancelled or released by now have ended and the
     /// cleanups that ended calls have left behind are through. Each has a limit of its own.
     pub fn settled(&self, host: Arc<dyn Host>) {
@@ -287,6 +292,7 @@ impl Work {
         match method {
             "request" => self.request(given),
             "open" => self.open(given),
+            "fetch" => self.fetch(given),
             "delete" => self.delete(),
             "create" => self.create(false),
             "restore" => self.create(true),
@@ -363,6 +369,23 @@ impl Work {
                 status,
                 headers,
                 body: Reading::new(body, &self.line),
+            })
+        }))
+    }
+
+    fn fetch(self, given: Given) -> Result<Ended, Problem> {
+        let (operation, input) = self.input(given)?;
+        Ok(Box::pin(async move {
+            let kyora = self.client.bindings();
+            let mut answer = kyora.answer(&operation, input, self.call).await?;
+            let unread = answer.extensions_mut().remove::<Unread>();
+            let body = unread.and_then(|unread| unread.take());
+            let body =
+                body.ok_or_else(|| Problem::internal("the host has no client of its own"))?;
+            Ok(Output::Fetched {
+                status: answer.status().as_u16(),
+                headers: std::mem::take(answer.headers_mut()),
+                body: Returned::new(body),
             })
         }))
     }

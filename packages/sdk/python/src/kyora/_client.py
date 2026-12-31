@@ -19,6 +19,7 @@ from ._encoded import Decoded, broke_off, in_use
 from ._engine import Engine, Failed, Stream, millis
 from ._errors import ArgumentError, ArgumentTypeError, KyoraError, make_error
 from ._exec import Exec
+from ._fetched import Fetched
 from ._http import (
     DEFAULT_BASE_URL,
     DEFAULT_RETRY,
@@ -596,7 +597,7 @@ class ByteStream:
     """An open answer's body, chunk by chunk, within the call's deadline; `aclose` frees the connection. It has
     one reader at a time. After an error, or a read that was cancelled, every later read is an error too."""
 
-    def __init__(self, stream: Stream | Decoded, transport: Wire, operation: str) -> None:
+    def __init__(self, stream: Stream | Decoded | Fetched, transport: Wire, operation: str) -> None:
         self._stream = stream
         self._transport = transport
         self._operation = operation
@@ -621,10 +622,12 @@ class ByteStream:
             chunk = await self._stream.read()
         except Failed as failed:
             self._broken = Failed(failed.data, failed.body)
+            # the words of the caller's client may show the token
+            failed.__cause__ = failed.__context__ = None
             raise error(failed, self._operation, self._transport.base_url) from None
         except BaseException as caught:
             self._stream.close()
-            self._broken = broke_off(caught)
+            self._broken = broke_off(caught, self._transport.engine.redacted)
             raise
         finally:
             self._reading = False

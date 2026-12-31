@@ -1,6 +1,6 @@
 use crate::{
     Host, Message, Problem,
-    host::{Line, hidden},
+    host::{Line, Source, hidden},
     process::Local,
 };
 use bytes::Bytes;
@@ -29,6 +29,12 @@ pub enum Output {
         headers: HeaderMap,
         body: Reading,
     },
+    /// an answer of the host's own client, whose body the host reads and closes on its own
+    Fetched {
+        status: u16,
+        headers: HeaderMap,
+        body: Returned,
+    },
     /// false when there was nothing to delete
     Deleted(bool),
     Sandbox(Placed),
@@ -41,6 +47,20 @@ pub enum Output {
     Entries(Vec<Entry>),
     /// what `Reading::next` gives, nothing at the end
     Chunk(Option<Bytes>),
+}
+
+/// A source that the host gets back. One that is not taken has only to be dropped: the host is asked
+/// to close it.
+pub struct Returned(Local<Source>);
+
+impl Returned {
+    pub(crate) fn new(source: Source) -> Self {
+        Self(Local::new(source))
+    }
+    /// its number, once: from then on the host closes it
+    pub fn take(&mut self) -> Option<u64> {
+        self.0.take().map(Source::give_back)
+    }
 }
 
 /// A sandbox that the caller has not taken yet. When it is dropped or released and this call made
@@ -241,7 +261,7 @@ impl Open {
     }
 }
 
-hidden!(Output, Placed, Reading);
+hidden!(Output, Placed, Reading, Returned);
 
 #[cfg(test)]
 mod tests {

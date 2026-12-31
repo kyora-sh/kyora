@@ -5,7 +5,7 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use kyora_bindings::{
     Answer, Ask, Call, Event, Given, Host, Message, Output, Payload, Placed, Problem, Reading,
-    Reply, Session, Stdio,
+    Reply, Returned, Session, Stdio,
 };
 use pyo3::{
     exceptions::PyRuntimeError,
@@ -258,6 +258,14 @@ fn tell(host: &Bound<'_, PyAny>, message: Message, items: &Sender<Item>) -> PyRe
                 headers,
                 body,
             } => host.call1(("ended", (status, pairs(py, &headers)?, Body(body)))),
+            Output::Fetched {
+                status,
+                headers,
+                body,
+            } => host.call1((
+                "ended",
+                (status, pairs(py, &headers)?, Taken(Mutex::new(body))),
+            )),
             Output::Deleted(deleted) => host.call1(("ended", deleted)),
             Output::Sandbox(placed) => host.call1(("ended", Owed(Mutex::new(placed)))),
             Output::Exited {
@@ -360,6 +368,17 @@ impl Owed {
     }
 }
 
+/// an answer of the caller's own client, which is asked to close it if nobody takes it
+#[pyclass(frozen, module = "kyora._native", name = "Returned")]
+struct Taken(Mutex<Returned>);
+
+#[pymethods]
+impl Taken {
+    fn take(&self) -> Option<u64> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
 /// a stream that is read chunk by chunk, each one an `ended`
 #[pyclass(frozen, module = "kyora._native", name = "Reading")]
 struct Body(Reading);
@@ -424,6 +443,9 @@ impl Client {
         let call = self.0.start(method, args, given, teller(host, pump));
         call.map(Started).map_err(|problem| failed(&problem))
     }
+    fn redacted(&self, text: &str) -> PyResult<String> {
+        self.0.redacted(text).map_err(|problem| failed(&problem))
+    }
     fn settled(&self, host: Py<PyAny>, pump: &Pump) {
         self.0.settled(teller(host, pump));
     }
@@ -448,5 +470,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Replying>()?;
     module.add_class::<Batch>()?;
     module.add_class::<Owed>()?;
+    module.add_class::<Taken>()?;
     module.add_class::<Body>()
 }

@@ -1226,12 +1226,13 @@ impl Client {
         joins
     }
 
-    pub(crate) async fn stream(
+    /// an accepted answer, its body not begun, and the options with the end that holds for that
+    pub(crate) async fn answer(
         &self,
         id: &'static str,
         input: Input,
         options: CallOptions,
-    ) -> Result<(u16, HeaderMap, ByteStream)> {
+    ) -> Result<(Response, CallOptions)> {
         let fallback = if operation(id)?.method == "HEAD" {
             Some(self.config.timeout)
         } else {
@@ -1251,6 +1252,16 @@ impl Client {
                 },
             )
             .await?;
+        Ok((response, call))
+    }
+
+    pub(crate) async fn stream(
+        &self,
+        id: &'static str,
+        input: Input,
+        options: CallOptions,
+    ) -> Result<(u16, HeaderMap, ByteStream)> {
+        let (response, call) = self.answer(id, input, options).await?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         let body = response_stream(id, response, call, self.joins());

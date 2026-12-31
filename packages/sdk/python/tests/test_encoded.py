@@ -238,7 +238,8 @@ async def test_a_download_has_one_reader_at_a_time(way, first):
     closed = []
     given = SimpleNamespace(read=source.get, close=lambda: closed.append(True))
     decoded = Decoded(given, [(b"content-encoding", b"identity")], "getObject")
-    stream = ByteStream(given if way == "as it is" else decoded, SimpleNamespace(base_url=""), "getObject")
+    transport = SimpleNamespace(base_url="", engine=SimpleNamespace(redacted=str))
+    stream = ByteStream(given if way == "as it is" else decoded, transport, "getObject")
     source.put_nowait(data[: 2 * PIECE])
     read = await anext(stream)
     while first != "waits for its turn" and len(read) < 2 * PIECE:

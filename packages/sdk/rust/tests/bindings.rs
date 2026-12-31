@@ -31,6 +31,7 @@ fn answer(status: u16, body: Vec<Result<Vec<u8>, Broken>>) -> Answered {
     Ok(Fetched {
         status,
         headers: Default::default(),
+        extensions: Default::default(),
         body: stream::iter(body).map_ok(Into::into).boxed(),
     })
 }
@@ -353,6 +354,7 @@ async fn the_limits_of_the_caller_hold() {
     let silent = Ok(Fetched {
         status: 500,
         headers: Default::default(),
+        extensions: Default::default(),
         body: stream::pending().boxed(),
     });
     let (kyora, _) = scripted(vec![silent], limits);
@@ -367,6 +369,7 @@ async fn the_limits_of_the_caller_hold() {
     let silent = Ok(Fetched {
         status: 503,
         headers: Default::default(),
+        extensions: Default::default(),
         body: stream::pending().boxed(),
     });
     let (kyora, _) = scripted(vec![silent], limits);
@@ -568,6 +571,7 @@ async fn a_body_that_is_always_ready_ends_at_a_cancel_and_at_the_deadline() {
             let (kyora, _) = client(vec![Ok(Fetched {
                 status: if place == "refusal" { 400 } else { 200 },
                 headers: Default::default(),
+                extensions: Default::default(),
                 body: body.boxed(),
             })]);
             let call = CallOptions {
@@ -613,6 +617,7 @@ async fn many_uploads_that_start_as_they_are_cancelled_are_all_aborted() {
             Ok(Fetched {
                 status: 200,
                 headers: Default::default(),
+                extensions: Default::default(),
                 body: body.boxed(),
             })
         })
@@ -648,6 +653,7 @@ async fn a_cancel_ends_a_call_whose_caller_never_answers() {
     let silent = Fetched {
         status: 200,
         headers: Default::default(),
+        extensions: Default::default(),
         body: stream::pending().boxed(),
     };
     for answers in [vec![], vec![Ok(silent)]] {
@@ -1078,6 +1084,7 @@ async fn a_cancel_while_a_batch_is_read_counts_none_of_it() {
     let answer = Ok(Fetched {
         status: 200,
         headers: Default::default(),
+        extensions: Default::default(),
         body: stream::once(body).chain(stream::pending()).boxed(),
     });
     let (kyora, _) = client(vec![answer, json_answer(200, json!({"cancelled":true}))]);
@@ -1848,6 +1855,7 @@ async fn an_answer_that_ends_with_the_cancel_finishes_its_upload_or_aborts_it() 
         let answered = Fetched {
             status: 200,
             headers: Default::default(),
+            extensions: Default::default(),
             body: body.boxed(),
         };
         let (kyora, sent) = scripted(vec![Ok(answered)], limits);
@@ -1953,6 +1961,7 @@ async fn a_lost_exec_says_how_its_stream_broke() {
     let silent = Fetched {
         status: 200,
         headers: Default::default(),
+        extensions: Default::default(),
         body: stream::iter([Ok(named().into())])
             .chain(stream::pending())
             .boxed(),

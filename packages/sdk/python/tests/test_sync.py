@@ -414,6 +414,43 @@ def test_an_interrupt_that_loses_nothing_leaves_a_download_as_it_is(serve, monke
         assert list(stream) == []
 
 
+def test_an_interrupt_does_not_wait_for_a_transport_that_ignores_it(monkeypatch):
+    import time
+
+    from kyora import _sync
+
+    monkeypatch.setattr(_sync, "SETTLE", 1.0)
+    closed = []
+
+    class Deaf(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"one"
+            interrupt_soon()
+            until = time.monotonic() + 4
+            while (left := until - time.monotonic()) > 0:
+                try:
+                    await asyncio.sleep(left)
+                except asyncio.CancelledError:
+                    pass
+
+        async def aclose(self):
+            closed.append(True)
+
+    http = httpx.AsyncClient(transport=InMemory(lambda r, i: httpx.Response(200, stream=Deaf())))
+    with Kyora(token="kyora_test", base_url="https://kyora.test", http_client=http) as kyora:
+        stream = kyora.storage.objects.get_stream("b", "k")
+        assert next(stream) == b"one"
+        begun = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            next(stream)
+        assert time.monotonic() - begun < 3
+        with pytest.raises(KyoraError):
+            next(stream)
+        assert not closed
+        stream.close()
+        assert closed
+
+
 @pytest.mark.parametrize("ends", ["at the limit", "at a second interrupt"])
 def test_an_interrupt_does_not_wait_for_a_cleanup_that_takes_too_long(ends, monkeypatch):
     import time
@@ -812,6 +849,21 @@ def test_raw_download_break_is_a_network_error(sync):
     with pytest.raises(KyoraError) as caught:
         kyora.call("getObject", path={"name": "b", "objectKey": "k"})
     assert (caught.value.code, caught.value.operation) == ("network_error", "getObject")
+
+
+def test_raw_download_break_does_not_show_the_token():
+    import httpx
+    from fakes import InMemory
+
+    class Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"partial"
+            raise httpx.ReadTimeout("slow kyora_test")
+
+    http = httpx.AsyncClient(transport=InMemory(lambda r, i: httpx.Response(200, stream=Breaks())))
+    with Kyora(token="kyora_test", base_url="https://kyora.test", http_client=http) as kyora:
+        with pytest.raises(KyoraError, match=r"^getObject: the answer broke off \(slow \[token\]\)$"):
+            kyora.call("getObject", path={"name": "b", "objectKey": "k"})
 
 
 def test_raw_download_expired_before_read_is_a_timeout(sync, monkeypatch):

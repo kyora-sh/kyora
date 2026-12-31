@@ -388,7 +388,11 @@ async def test_paused_download_keeps_first_failure(sdk_either, pause, monkeypatc
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize("headers, body", [({}, b"a"), ({"content-encoding": "gzip"}, gzip.compress(b"a"))])
+@pytest.mark.parametrize(
+    "headers, body",
+    [({}, b"a"), ({"content-encoding": "gzip"}, gzip.compress(b"a"))],
+    ids=["plain", "gzip"],
+)
 async def test_a_download_that_came_in_time_ends_also_after_its_deadline(sdk_either, headers, body):
     client, answers, _ = sdk_either
     answers.append(httpx.Response(200, headers=headers, stream=httpx.ByteStream(body)))
@@ -404,8 +408,8 @@ async def test_a_download_that_came_in_time_ends_also_after_its_deadline(sdk_eit
 
 
 @pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
-async def test_a_response_that_is_closed_under_a_read_is_an_error_of_httpx(either, bound):
-    kyora, _ = either(lambda r, i: httpx.Response(200, stream=Lines(["a"], hang=True, broken=False)))
+async def test_a_response_that_is_closed_under_a_read_is_an_error_of_httpx(client, bound):
+    kyora, _ = client(lambda r, i: httpx.Response(200, stream=Lines(["a"], hang=True, broken=False)))
     response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, **bound)
     reader = asyncio.create_task(response.aread())
     await asyncio.sleep(0.05)
@@ -455,6 +459,20 @@ async def test_cancelling_a_paused_reader_closes_the_download(either):
     with pytest.raises(asyncio.CancelledError):
         await reader
     assert await released(body)
+
+
+async def test_a_cancelled_read_of_a_response_closes_it_over_the_sdks_own_client(client):
+    """also without a deadline, and while the response is held"""
+    body = Lines(["a"], hang=True, broken=False)
+    kyora, _ = client(lambda r, i: httpx.Response(200, stream=body))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+    reader = asyncio.create_task(response.aread())
+    await asyncio.sleep(0.05)
+    reader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+    assert await released(body)
+    await response.aclose()
 
 
 async def test_closing_the_client_waits_for_the_cleanups_that_a_cleanup_starts(in_memory):

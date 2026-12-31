@@ -220,6 +220,50 @@ def test_an_http_client_used_before_a_fork_is_refused_in_the_child(program):
 
 
 @forks
+@pytest.mark.parametrize("bound", ["", "timeout=20"], ids=["unbounded", "bounded"])
+def test_a_forks_child_drops_a_download_of_its_parents_http_client_and_does_nothing(program, bound):
+    import asyncio
+
+    go = asyncio.Event()
+
+    class Halves(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"one"
+            await go.wait()
+            yield b"two"
+
+    def handler(r, i):
+        if r.url.path.endswith("/sb_go"):
+            go.set()
+            return account(r, i)
+        return httpx.Response(200, stream=Halves())
+
+    out, _ = program(
+        handler,
+        f"""
+        import httpx
+        async def main():
+            loop = asyncio.get_running_loop()
+            async with httpx.AsyncClient() as http:
+                kyora = AsyncKyora(base_url=url, http_client=http)
+                streams = [await kyora.files.download_tar("sb_1", ["/work"], {bound})]
+                print((await anext(streams[0])).decode())
+                def work():
+                    calls = []
+                    loop.call_soon_threadsafe = lambda *args, **_: calls.append(args)
+                    streams.clear()
+                    print(len(calls))
+                child(work)
+                await kyora.sandboxes.get("sb_go")
+                print((await anext(streams[0])).decode())
+                await streams[0].aclose()
+        asyncio.run(main())
+        """,
+    )
+    assert out == ["one", "0", "two"]
+
+
+@forks
 def test_a_signal_handler_can_close_the_client_as_a_forks_child_begins_to_use_it(program):
     out, _ = program(
         account,

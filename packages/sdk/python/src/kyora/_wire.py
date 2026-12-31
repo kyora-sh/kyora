@@ -6,7 +6,7 @@ import asyncio
 import json
 import time
 import weakref
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -15,6 +15,7 @@ import httpx
 from ._encoded import Decoded, Pieces, broke_off, decoded_whole, is_encoded
 from ._engine import CLOSED, Engine, Failed, Hear, Source, Stream
 from ._errors import ArgumentError
+from ._fetched import Fetched
 from ._http import (
     DEFAULT_RETRY,
     INF,
@@ -193,10 +194,19 @@ class Wire:
                 raise error(failed, operation, self.base_url) from None
         return status, headers, body
 
-    async def open(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> Stream | Decoded:
+    async def _opened(
+        self, operation: str, parts: RequestParts, options: Mapping[str, Any], until: float
+    ) -> tuple[int, list[tuple[bytes, bytes]], Any]:
+        """an answer's status and headers, and what reads its body"""
+        if self.engine.client is None:
+            return await self._request("open", operation, parts, options)
+        status, headers, number = await self._request("fetch", operation, parts, options)
+        return status, headers, Fetched(self.engine, number, until, operation)
+
+    async def open(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> Stream | Decoded | Fetched:
         """a call whose answer the caller reads, and closes"""
         until = end_of(options)  # type: ignore[arg-type]
-        _, headers, stream = await self._request("open", operation, parts, options)
+        _, headers, stream = await self._opened(operation, parts, options, until)
         return Decoded(stream, headers, operation, until) if is_encoded(headers) else stream
 
     async def send(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> httpx.Response:
@@ -210,7 +220,7 @@ class Wire:
             response.elapsed = timedelta(seconds=time.perf_counter() - begun)
             return response
         until = end_of(options)  # type: ignore[arg-type]
-        status, headers, stream = await self._request("open", operation, parts, options)
+        status, headers, stream = await self._opened(operation, parts, options, until)
         # httpx decodes each piece in one go
         source = Pieces(stream, operation, until) if is_encoded(headers) else stream
         body = Body(source, operation, self.base_url, until, begun)
@@ -250,7 +260,9 @@ class Body(httpx.AsyncByteStream):
     """The body of an open answer. One that breaks off, or is closed under a read, is an error of httpx, as with a
     client of its own. At the deadline its response is closed, whether or not anyone reads it."""
 
-    def __init__(self, stream: Stream | Pieces, operation: str, base_url: str, until: float, begun: float) -> None:
+    def __init__(
+        self, stream: Stream | Pieces | Fetched, operation: str, base_url: str, until: float, begun: float
+    ) -> None:
         self.stream = stream
         self.operation = operation
         self.base_url = base_url
@@ -272,18 +284,30 @@ class Body(httpx.AsyncByteStream):
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         try:
-            while (chunk := await self.stream.read()) is not None:
+            while not self.expired and (chunk := await self.stream.read()) is not None:
                 yield chunk
+            if self.expired:
+                raise timeout_error(self.operation)
         except Failed as failed:
             if self.expired or time.time() >= self.until:
                 raise timeout_error(self.operation) from None
+            if (caught := failed.__cause__) is not None:
+                # it gets `failed` as its context, so the two would lead to each other for ever
+                failed.__cause__ = None
+                raise caught from caught.__cause__
             if failed.kind in ("brokeOff", "released", "closed"):
                 reason = failed.data["reason"]
                 kind = FAULTS.get(reason.get("fault"), httpx.ReadError)
                 raise kind(reason.get("detail", "it was closed")) from None
             raise error(failed, self.operation, self.base_url) from None
-        finally:
+        except GeneratorExit:
+            # nobody reads on, so the connection goes back
             await self.aclose()
+            raise
+        finally:
+            # without a deadline httpx closes nothing after a cancel or an error: a close may raise or stall
+            if self.until != INF or not isinstance(self.stream, Fetched):
+                await self.aclose()
 
     async def aclose(self) -> None:
         if self._timer is not None:
@@ -294,14 +318,14 @@ class Body(httpx.AsyncByteStream):
             self._response = None
 
 
-async def read_whole(operation: str, response: httpx.Response) -> None:
+async def read_whole(operation: str, response: httpx.Response, redacted: Callable[[str], str]) -> None:
     """reads the body of `Wire.send`'s answer into it and closes it, its errors those of the call"""
     try:
         await response.aread()
     except (httpx.HTTPError, httpx.StreamError, OSError) as caught:
         if isinstance(response.stream, Body) and response.stream.expired:
             raise timeout_error(operation) from None
-        raise error(broke_off(caught), operation, "") from None
+        raise error(broke_off(caught, redacted), operation, "") from None
     finally:
         await response.aclose()
 

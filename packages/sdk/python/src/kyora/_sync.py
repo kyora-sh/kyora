@@ -503,7 +503,7 @@ class Kyora:
                 operation, path=path, query=query, body=body, headers=headers, content_type=content_type, **options
             )
             if isinstance(answer, httpx.Response):
-                await read_whole(operation, answer)
+                await read_whole(operation, answer, self.aio._engine.redacted)
             return answer
 
         return self._portal.run(call())
