@@ -244,8 +244,8 @@ class Chunks:
 
 
 class Body(httpx.AsyncByteStream):
-    """The body of an open answer. One that breaks off is an error of httpx, as with a client of its own. At
-    the deadline its response is closed, whether or not anyone reads it."""
+    """The body of an open answer. One that breaks off, or is closed under a read, is an error of httpx, as with a
+    client of its own. At the deadline its response is closed, whether or not anyone reads it."""
 
     def __init__(self, stream: Stream | Pieces, operation: str, base_url: str, until: float, begun: float) -> None:
         self.stream = stream
@@ -274,8 +274,8 @@ class Body(httpx.AsyncByteStream):
         except Failed as failed:
             if self.expired:
                 raise timeout_error(self.operation) from None
-            if failed.kind == "brokeOff":
-                raise httpx.ReadError(failed.data["reason"]["detail"]) from None
+            if failed.kind in ("brokeOff", "released", "closed"):
+                raise httpx.ReadError(failed.data["reason"].get("detail", "it was closed")) from None
             raise error(failed, self.operation, self.base_url) from None
         finally:
             await self.aclose()
