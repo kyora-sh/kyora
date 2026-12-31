@@ -9,6 +9,7 @@ import signal
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping
 from typing import Any, Generic, Literal, TypeVar
 
@@ -584,12 +585,31 @@ class Sandboxes(_Resource):
         )
 
 
+class Kept:
+    """An exec stream whose chunks stay in `ready` until the caller's thread takes them. What a signal handler
+    raises, Ctrl-C mostly, can end a read whose chunk was there already: the next read has it then."""
+
+    def __init__(self, stream: ExecStream) -> None:
+        self.stream = stream
+        self.ready: deque[Output] = deque()
+
+    def __aiter__(self) -> Kept:
+        return self
+
+    async def __anext__(self) -> None:
+        self.ready.append(await self.stream.__anext__())
+
+    async def aclose(self) -> None:
+        await self.stream.aclose()
+
+
 class SyncExecStream:
     """A running command's output as it arrives, Output by Output; `.result` once it ends. Use it as
     `with kyora.exec.stream(...) as stream: for chunk in stream: ...`."""
 
     def __init__(self, stream: ExecStream, portal: Portal) -> None:
         self._stream = stream
+        self._kept = Kept(stream)
         self._portal = portal
         self._side = portal.side
 
@@ -601,10 +621,18 @@ class SyncExecStream:
         return self
 
     def __next__(self) -> Output:
-        try:
-            return self._portal.next(self._stream, self._side)
-        except StopAsyncIteration:
-            raise StopIteration from None
+        ready = self._kept.ready
+        while True:
+            if ready:
+                # not popleft: CPython runs signal handlers right after a call, and the chunk would be gone
+                chunk = ready[0]
+                del ready[0]
+                return chunk
+            try:
+                self._portal.next(self._kept, self._side)
+            except StopAsyncIteration:
+                if not ready:
+                    raise StopIteration from None
 
     def close(self) -> None:
         self._portal.release(self._stream.aclose, self._side)

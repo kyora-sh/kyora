@@ -307,6 +307,28 @@ def test_a_download_whose_read_was_interrupted_never_makes_a_short_file(serve, m
         assert list(stream) == []
 
 
+@pytest.mark.parametrize("where", ["Run.wait", "Portal.run", "Portal.next"])
+def test_a_commands_output_is_whole_after_a_read_that_was_interrupted(sync, monkeypatch, where):
+    from kyora import _sync
+
+    owner, name = where.split(".")
+    owner = getattr(_sync, owner)
+    frames = [{"type": "started", "id": ID, "resumable": True}]
+    frames += [{"type": "stdout", "data": letter} for letter in "abcd"]
+    frames += [{"type": "exit", "code": 0, "signal": None, "durationMs": 1, "timedOut": False}]
+    kyora, _ = sync(lambda r, i: ndjson(frames))
+    with kyora.exec.stream("sb_1", {"cmd": ["x"]}) as stream:
+        seen = [next(stream).data]
+        for _ in range(2):
+            with monkeypatch.context() as patched:
+                patched.setattr(owner, name, interrupted_after(getattr(owner, name)))
+                with pytest.raises(KeyboardInterrupt):
+                    next(stream)
+            seen.append(next(stream).data)
+        seen += [chunk.data for chunk in stream]
+    assert b"".join(seen) == b"abcd" == stream.result.stdout
+
+
 def test_an_interrupt_that_loses_nothing_leaves_a_download_as_it_is(serve, monkeypatch):
     from kyora import _sync
 

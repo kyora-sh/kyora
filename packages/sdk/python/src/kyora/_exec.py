@@ -110,11 +110,13 @@ class Output:
 class Enqueue:
     """an ExecStream's on_output: each chunk onto its queue"""
 
-    def __init__(self, queue: asyncio.Queue[Output]) -> None:
+    def __init__(self, queue: asyncio.Queue[Output], arrived: asyncio.Event) -> None:
         self.queue = queue
+        self.arrived = arrived
 
-    def __call__(self, stream: Stream, data: bytes) -> Awaitable[None]:
-        return self.queue.put(Output(stream, data))
+    async def __call__(self, stream: Stream, data: bytes) -> None:
+        await self.queue.put(Output(stream, data))
+        self.arrived.set()
 
 
 class ExecStream:
@@ -124,6 +126,7 @@ class ExecStream:
 
     def __init__(self, start: Callable[[OnOutput], Awaitable[ExecResult]], buffer: int = 64) -> None:
         self._queue: asyncio.Queue[Output] = asyncio.Queue(buffer)
+        self._arrived = asyncio.Event()
         self._start = start
         self._task: asyncio.Task[ExecResult] | None = None
         self.result: ExecResult | None = None
@@ -132,23 +135,20 @@ class ExecStream:
         return self
 
     async def __anext__(self) -> Output:
+        """the next chunk; it leaves the queue only as it is returned, so a cancelled read loses none"""
         if self._task is None:
-            self._task = asyncio.ensure_future(self._start(Enqueue(self._queue)))
+            arrived = self._arrived
+            self._task = asyncio.ensure_future(self._start(Enqueue(self._queue, arrived)))
             self._task.add_done_callback(_seen)
+            self._task.add_done_callback(lambda _: arrived.set())
         while True:
             if not self._queue.empty():
                 return self._queue.get_nowait()
             if self._task.done():
                 self.result = self._task.result()
                 raise StopAsyncIteration
-            getter = asyncio.ensure_future(self._queue.get())
-            try:
-                await asyncio.wait({getter, self._task}, return_when=asyncio.FIRST_COMPLETED)
-                if getter.done():
-                    return getter.result()
-            finally:
-                if not getter.done():
-                    getter.cancel()
+            self._arrived.clear()
+            await self._arrived.wait()
 
     async def __aenter__(self) -> ExecStream:
         return self

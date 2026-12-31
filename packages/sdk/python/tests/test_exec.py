@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fakes import ID, error, hang, json, ndjson, released
 
-from kyora import AsyncKyora, ByteOffsets, ExecDetachedError, KyoraError, Retry, _engine
+from kyora import AsyncKyora, ByteOffsets, ExecDetachedError, ExecStream, KyoraError, Output, Retry, _engine
 
 pytestmark = pytest.mark.anyio
 
@@ -509,6 +509,29 @@ async def test_stream_yields_output_as_it_arrives_then_the_result(client):
         seen = [(chunk.stream, chunk.data) async for chunk in stream]
     assert seen == [("stdout", b"a"), ("stderr", b"b")]
     assert stream.result is not None and stream.result.exit_code == 0
+
+
+@pytest.mark.parametrize("turns", range(6))
+async def test_a_cancelled_read_of_a_stream_loses_no_output(turns):
+    """cancelled so many turns of the loop after the chunk came"""
+    outputs, over = [], asyncio.Event()
+
+    async def start(on_output):
+        outputs.append(on_output)
+        await over.wait()
+
+    stream = ExecStream(start)
+    reader = asyncio.create_task(stream.__anext__())
+    await asyncio.sleep(0.01)
+    await outputs[0]("stdout", b"a")
+    for _ in range(turns):
+        await asyncio.sleep(0)
+    reader.cancel()
+    seen = [one for one in await asyncio.gather(reader, return_exceptions=True) if isinstance(one, Output)]
+    await outputs[0]("stdout", b"b")
+    over.set()
+    seen += [chunk async for chunk in stream]
+    assert [chunk.data for chunk in seen] == [b"a", b"b"]
 
 
 async def test_stream_raises_the_calls_error(client):
