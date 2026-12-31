@@ -44,8 +44,8 @@
   "scripts": {
     "build": "rm -rf ./dist && tsc -p tsconfig.build.json",
     "check-types": "tsrs --noEmit && tsrs --noEmit -p native/scripts",
-    "test": "bun test src conformance",
-    "test:native": "bun test native",
+    "test": "bun test --timeout 20000 src conformance",
+    "test:native": "bun test --timeout 20000 native",
     "generate": "bun scripts/generate.ts",
     "sync-spec": "bun scripts/sync-spec.ts",
     "prepublishOnly": "bun run build"

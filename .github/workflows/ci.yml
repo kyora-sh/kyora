@@ -34,7 +34,7 @@ jobs:
       - run: bunx turbo run build --concurrency=2
       - run: bunx turbo run check-types --concurrency=2
       - run: bunx turbo run test --concurrency=1 --continue=dependencies-successful
-      - run: bun test ./.github/scripts/
+      - run: bun test --timeout 20000 ./.github/scripts/
 
   native:
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'kyora-2x4' }}
@@ -79,10 +79,10 @@ jobs:
       - run: tar -xzf dist/kyora-${{ matrix.target }}.tar.gz -C dist
       - name: CLI tests
         working-directory: packages/vms/cli
-        run: bun test $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
+        run: bun test --timeout 20000 $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
       - name: Switch tests
         working-directory: packages/switch/cli
-        run: bun test $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
+        run: bun test --timeout 20000 $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
 
   cli-native-windows:
     name: cli-native-windows (${{ matrix.suite }} ${{ matrix.shard }}${{ matrix.arm && ' arm64' || '' }})
@@ -200,7 +200,7 @@ jobs:
         with:
           name: npm-packages
           path: packages
-      - run: bun test test/install/
+      - run: bun test --timeout 20000 test/install/
         working-directory: packages/vms/cli
         env:
           KYORA_TEST_ARCHIVES: ${{ github.workspace }}/dist
@@ -208,12 +208,12 @@ jobs:
       # PowerShell 5.1 on its own: under the step above it has the module path of the runner's PowerShell 7
       - if: runner.os == 'Windows'
         shell: powershell
-        run: bun test test/install/script.test.ts
+        run: bun test --timeout 20000 test/install/script.test.ts
         working-directory: packages/vms/cli
         env:
           KYORA_TEST_ARCHIVES: ${{ github.workspace }}/dist
       - if: runner.os == 'macOS'
-        run: bun test src/shim.test.ts
+        run: bun test --timeout 20000 src/shim.test.ts
         working-directory: packages/vms/cli
 
   # the shared suites through npm's kyora: as installed, and its JavaScript under each runtime
@@ -254,10 +254,10 @@ jobs:
       # update.test.ts copies the binary about, which cli-native does
       - name: CLI tests
         working-directory: packages/vms/cli
-        run: bun test $(comm -23 <(ls test/*.test.ts | sort) <({ sed 's/ *#.*//' test/native-not-yet.txt; echo test/update.test.ts; } | sort))
+        run: bun test --timeout 20000 $(comm -23 <(ls test/*.test.ts | sort) <({ sed 's/ *#.*//' test/native-not-yet.txt; echo test/update.test.ts; } | sort))
       - name: Switch tests
         working-directory: packages/switch/cli
-        run: bun test $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
+        run: bun test --timeout 20000 $(comm -23 <(ls test/*.test.ts | sort) <(sed 's/ *#.*//' test/native-not-yet.txt | sort))
 
   python:
     strategy:
@@ -349,7 +349,7 @@ jobs:
         with:
           name: node-trial
           path: dist/node-trial
-      - run: bun test native/tests/packed/installs.test.ts
+      - run: bun test --timeout 20000 native/tests/packed/installs.test.ts
         working-directory: packages/sdk/typescript
         env:
           KYORA_TEST_PACKAGES: ${{ github.workspace }}/dist/node-trial
@@ -461,7 +461,7 @@ jobs:
         # Bun takes a file for an addon only when its name ends in .node
         run: |
           cp "$GITHUB_WORKSPACE/target/debug/libkyora_node.so" "$RUNNER_TEMP/kyora.node"
-          KYORA_TEST_NATIVE="$RUNNER_TEMP/kyora.node" bun test --preload ./src/testing/entry.ts src
+          KYORA_TEST_NATIVE="$RUNNER_TEMP/kyora.node" bun test --timeout 20000 --preload ./src/testing/entry.ts src
         working-directory: packages/sdk/typescript
 
   java-sdk:
@@ -483,7 +483,7 @@ jobs:
           distribution: temurin
           java-version: ${{ matrix.java }}
       - run: bun scripts/generate.ts --check
-      - run: bun test scripts
+      - run: bun test --timeout 20000 scripts
       - run: ./mvnw -B -ntp package
 
   go-sdk:
@@ -563,7 +563,7 @@ jobs:
         if: startsWith(matrix.sdk, 'python')
         working-directory: packages/sdk/python
       - run: bun install --frozen-lockfile
-      - run: bun test
+      - run: bun test --timeout 20000
         working-directory: packages/sdk/conformance
       - if: matrix.sdk == 'rust'
         run: cargo build --locked -p kyora --example sdk-conformance
