@@ -100,7 +100,9 @@ export function startFakeCloud(): FakeCloud {
       if (path === "/v1/pages" && method === "POST") {
         if (cloud.pageFailure) return error(cloud.pageFailure.status, cloud.pageFailure.error, cloud.pageFailure.message)
         const slug = String(body!.hint ?? "").toLowerCase().replace(/\.[^.]*$/, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "brisk-otter"
-        const name = (body!.name as string | undefined) ?? `${slug}-${crypto.getRandomValues(new Uint16Array(1))[0]!.toString(16).padStart(4, "0")}`
+        const drawn = () => `${slug}-${crypto.getRandomValues(new Uint16Array(1))[0]!.toString(16).padStart(4, "0")}`
+        let name = (body!.name as string | undefined) ?? drawn()
+        while (!body!.name && cloud.pages.has(name)) name = drawn()
         if (cloud.taken.has(name)) return error(409, "label_taken", "this name is held by another account or in its 30-day release cooldown")
         const bucket = body!.bucket as string
         const prefix = body!.prefix as string

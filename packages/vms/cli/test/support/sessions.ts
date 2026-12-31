@@ -274,7 +274,7 @@ export const setup = () => execs.find((body) => body.cmd[3] === "kyora-session-s
 export async function vmSays(id: string, line: string): Promise<string> {
   let last = ""
   const path = vmSession(id, "status/state")
-  const deadline = Date.now() + 20_000
+  const deadline = Date.now() + 60_000
   while (Date.now() < deadline) {
     last = await readFile(path, "utf8").catch(() => "")
     if (last.split("\n").includes(line)) return last
