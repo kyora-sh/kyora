@@ -649,6 +649,8 @@ pub(crate) async fn read(op: &'static str, response: Response) -> Result<Bytes> 
 /// a piece of this size goes on as it is
 const LARGE_PIECE: usize = 64 * 1024;
 const JOINED_PIECES: usize = 256 * 1024;
+/// what a smaller piece counts as while it waits, because it keeps the whole buffer it was read into
+const SMALL_PIECE: usize = 2 * 1024;
 
 /// Joins small pieces that are there at the same moment, as those of a decoder are. It never waits for
 /// another one, and what can't be joined comes next.
@@ -697,8 +699,12 @@ pub(crate) fn response_stream(
 ) -> ByteStream {
     let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
     // one piece is read ahead, or as many bytes as go to a slow reader together
-    let ahead = if joins { JOINED_PIECES } else { 1 };
-    let size = move |chunk: &Bytes| chunk.len().clamp(1, ahead);
+    let (small, ahead) = if joins {
+        (SMALL_PIECE, JOINED_PIECES)
+    } else {
+        (1, 1)
+    };
+    let size = move |chunk: &Bytes| chunk.len().clamp(small, ahead);
     let room = Arc::new(Semaphore::new(ahead));
     let given = room.clone();
     let consumer = call.clone();
@@ -1197,8 +1203,8 @@ impl Client {
         .await
     }
 
-    /// Whether small pieces of an answer are joined. Only the bindings ask for a compressed one, and the
-    /// pieces of an HTTP client of the caller's own stay as they are.
+    /// Whether small pieces of an answer are joined. Only for the bindings, where each one costs a way over
+    /// several threads, and the pieces of an HTTP client of the caller's own stay as they are.
     pub(crate) fn joins(&self) -> bool {
         #[cfg(feature = "bindings")]
         let joins = self.fetch.is_none();
@@ -1351,10 +1357,8 @@ mod tests {
     #[tokio::test]
     async fn a_slow_reader_gets_together_what_came_meanwhile() {
         use std::sync::atomic::AtomicUsize;
-        // more than 128 pieces at once would be over tokio's budget for a task
-        const PIECE: usize = 4096;
         const PIECES: usize = 1000;
-        for joins in [true, false] {
+        for (joins, size, room) in [(true, 4096, 64), (true, 1, 128), (false, 4096, 1)] {
             let given = Arc::new(AtomicUsize::new(0));
             let count = given.clone();
             // each is there at once, but never two in one poll
@@ -1363,7 +1367,7 @@ mod tests {
                 async move {
                     tokio::task::yield_now().await;
                     count.fetch_add(1, Ordering::Relaxed);
-                    let piece = Bytes::from(vec![n as u8; PIECE]);
+                    let piece = Bytes::from(vec![n as u8; size]);
                     let broken = || std::io::Error::other("gone");
                     let next = if n < PIECES { Ok(piece) } else { Err(broken()) };
                     (n <= PIECES).then_some((next, n + 1))
@@ -1376,10 +1380,10 @@ mod tests {
             }
             let ahead = given.load(Ordering::Relaxed);
             let first = stream.next().await.unwrap().unwrap();
-            let expected = if joins { JOINED_PIECES } else { PIECE };
-            assert_eq!(first.len(), expected);
             // one more waits for room
-            assert_eq!(ahead, expected / PIECE + 1);
+            assert_eq!(ahead, room + 1);
+            // tokio's budget for a task can keep some back
+            assert!(first.len() > room * size / 2, "{}", first.len());
             let mut all = first.to_vec();
             let error = loop {
                 match stream.next().await.unwrap() {
@@ -1388,7 +1392,7 @@ mod tests {
                 }
             };
             assert_eq!(error.code, "network_error");
-            let sent = (0..PIECES).flat_map(|n| [n as u8; PIECE]);
+            let sent = (0..PIECES).flat_map(|n| vec![n as u8; size]);
             assert!(all.into_iter().eq(sent));
             assert!(stream.next().await.is_none());
         }
