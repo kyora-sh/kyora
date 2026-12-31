@@ -10,10 +10,14 @@
 //   go-preflight     the Go SDK when its module tag is missing: check the module path and major version, build and vet
 //   go-publish       tag HEAD and request the version from the Go module proxy
 //   sdk-version-sync sets the Python, Rust and Java SDK versions from @kyora-sh/sdk and the native CLI's from kyora, run by version-packages
-//   pypi-preflight   the Python SDK, when PyPI lacks its version's wheel or sdist: uv build, twine check
+//   pypi-plan        the commit to build the Python SDK's wheels from, when PyPI lacks files of a version with a wheel
+//                    per platform (packages/sdk/python/wheels/platforms.json)
+//   pypi-stamp       records HEAD in pyproject.toml, for the jobs that build those wheels
+//   pypi-preflight   the Python SDK, when PyPI lacks one of its version's files: uv build, twine check; wheels per
+//                    platform come from dist/python-wheels, and all of them have to be there
 //   pypi-build       the same: the missing files into packages/sdk/python/dist for the publish action, built from the
 //                    commit an interrupted upload came from
-//   pypi-finish      once PyPI shows both files: tag and create a GitHub release
+//   pypi-finish      once PyPI shows every file: tag and create a GitHub release
 //   maven-preflight  the Java SDK when its pom is missing: package the jars, pom and checksums for upload
 //   maven-publish    upload the staged files, update maven-metadata.xml and tag
 // Preflights write the pending count to $GITHUB_OUTPUT. Publish steps check every package before publishing any.
@@ -21,7 +25,7 @@
 // its tag goes on the commit the registry says it was built from (npm's gitHead, crates' .cargo_vcs_info.json,
 // the Python SDK's Source project URL, the Java SDK's pom scm tag).
 import { $ } from "bun"
-import { appendFile, mkdtemp, readdir, rm } from "node:fs/promises"
+import { appendFile, copyFile, mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { platformPackages, tarballName } from "../../packages/vms/native/scripts/pack"
@@ -624,13 +628,20 @@ export const pypiRelease = (json: { info?: { project_urls?: Record<string, strin
   files: (json.urls ?? []).map(file => file.filename),
 })
 
-/** the wheel and the sdist every version publishes */
-export const pypiFiles = (version: string) => [`${PYPI_NAME}-${version}-py3-none-any.whl`, `${PYPI_NAME}-${version}.tar.gz`]
+/** what the Python SDK's wheels are built for: one wheel for each Python on each platform */
+export type Wheels = { pythons: { tag: string }[]; platforms: { tag: string }[] }
 
-/** PyPI shows a version once its first file is up, so a version is published only with both files; the tag goes on after that */
-export function pypiProgress(version: string, tagged: boolean, release?: PypiRelease) {
-  const uploaded = pypiFiles(version).filter(file => release?.files.includes(file))
-  const missing = tagged ? [] : pypiFiles(version).filter(file => !uploaded.includes(file))
+/** the files a version publishes: the sdist, and one wheel for everything unless there is a list of wheels */
+export function pypiFiles(version: string, wheels?: Wheels): string[] {
+  const tags = wheels ? wheels.pythons.flatMap(python => wheels.platforms.map(platform => `${python.tag}-${platform.tag}`)) : ["py3-none-any"]
+  return [...tags.map(tag => `${PYPI_NAME}-${version}-${tag}.whl`), `${PYPI_NAME}-${version}.tar.gz`].sort()
+}
+
+/** PyPI shows a version once its first file is up, so a version is published only with all its files; the tag goes on after that */
+export function pypiProgress(version: string, tagged: boolean, release?: PypiRelease, wheels?: Wheels) {
+  const files = pypiFiles(version, wheels)
+  const uploaded = files.filter(file => release?.files.includes(file))
+  const missing = tagged ? [] : files.filter(file => !uploaded.includes(file))
   return { uploaded, missing, published: missing.length === 0, partial: missing.length > 0 && uploaded.length > 0 }
 }
 
@@ -644,18 +655,30 @@ async function pypiInfo(version: string): Promise<PypiRelease | undefined> {
   })
 }
 
+const WHEELS_LIST = "packages/sdk/python/wheels/platforms.json"
+const WHEELS_DIR = join(root, "dist/python-wheels")
+
+/** the wheels a commit builds, or undefined where one wheel fits every platform */
+async function wheelsAt(commit: string): Promise<Wheels | undefined> {
+  if (!(await $`git ls-tree --name-only ${commit} ${WHEELS_LIST}`.quiet().text()).trim()) return undefined
+  return JSON.parse(await $`git show ${`${commit}:${WHEELS_LIST}`}`.quiet().text())
+}
+
 /** as with npm: unpublished, partly uploaded, or published without its tag or GitHub release; a tagged version PyPI does not show yet is registry lag */
 async function pypiState() {
   const { ts, python } = await lockstepVersion()
   const name = pypiTag(python)
   const isTagged = await tagged(name)
   const release = isTagged ? undefined : await pypiInfo(python)
-  const progress = pypiProgress(python, isTagged, release)
-  if (release && progress.published) publishedCommit(name, sourceCommit(release.projectUrls), "PyPI's Source project URL")
+  // an upload that has begun is measured against the files of the commit it came from
+  const source = sourceCommit(release?.projectUrls)
+  const wheels = isTagged ? undefined : await wheelsAt(source && /^[0-9a-f]{40}$/.test(source) ? source : "HEAD")
+  const progress = pypiProgress(python, isTagged, release, wheels)
+  if (release && progress.published) publishedCommit(name, source, "PyPI's Source project URL")
   const isReleased = isTagged && (await released(name))
   // a partial upload is finished from the commit its first file was built from, never from HEAD
-  const commit = async () => (progress.partial ? publishedCommit(name, sourceCommit(release?.projectUrls), "PyPI's Source project URL") : head())
-  return { ts, version: python, name, ...progress, commit, pending: needsRelease({ published: progress.published, tagged: isTagged, released: isReleased }) }
+  const commit = async () => (progress.partial ? publishedCommit(name, source, "PyPI's Source project URL") : head())
+  return { ts, version: python, name, wheels, ...progress, commit, pending: needsRelease({ published: progress.published, tagged: isTagged, released: isReleased }) }
 }
 
 /** runs fn in a checkout of commit: this one when it is HEAD, a temporary worktree otherwise */
@@ -670,29 +693,42 @@ async function atCommit<T>(commit: string, fn: (tree: string) => Promise<T>): Pr
   }
 }
 
-/** builds the sdist and wheel at commit, recording it as the Source project URL, checks them, then drops the files PyPI already has */
-async function pypiBuild(version: string, commit: string, out: string, uploaded: string[] = []) {
+/** builds the sdist and wheel at commit, recording it as the Source project URL, checks them, then drops the files PyPI already has; a list of wheels means they are built already */
+async function pypiBuild({ version, wheels, uploaded }: { version: string; wheels?: Wheels; uploaded: string[] }, commit: string, out: string) {
   await atCommit(commit, async tree => {
     const dir = join(tree, "packages/sdk/python")
     const manifestFile = join(dir, "pyproject.toml")
     const original = await Bun.file(manifestFile).text()
     await Bun.write(manifestFile, withSourceCommit(original, commit))
     try {
-      await $`uv build --out-dir ${out}`.cwd(dir)
+      await $`uv build ${wheels ? ["--sdist"] : []} --out-dir ${out}`.cwd(dir)
     } finally {
       await Bun.write(manifestFile, original)
     }
   })
   // uv drops a .gitignore into the out dir; the publish action uploads every file there
   await rm(join(out, ".gitignore"), { force: true })
+  if (wheels) for (const file of await readdir(WHEELS_DIR).catch(() => [])) await copyFile(join(WHEELS_DIR, file), join(out, file))
   const files = (await readdir(out)).sort()
-  const expected = pypiFiles(version)
+  const expected = pypiFiles(version, wheels)
   if (JSON.stringify(files) !== JSON.stringify(expected)) throw new Error(`${PYPI_NAME}: built ${files.join(", ") || "nothing"}, expected ${expected.join(", ")}`)
-  const metadata = await $`unzip -p ${join(out, expected[0]!)} ${`${PYPI_NAME}-${version}.dist-info/METADATA`}`.quiet().text()
-  const problems = metadataProblems(metadata, version, commit)
-  if (problems.length) throw new Error(`${PYPI_NAME}: the wheel's metadata is wrong: ${problems.join("; ")}`)
+  for (const wheel of expected.filter(file => file.endsWith(".whl"))) {
+    const metadata = await $`unzip -p ${join(out, wheel)} ${`${PYPI_NAME}-${version}.dist-info/METADATA`}`.quiet().text()
+    const problems = metadataProblems(metadata, version, commit)
+    if (problems.length) throw new Error(`${PYPI_NAME}: the metadata of ${wheel} is wrong: ${problems.join("; ")}${wheels ? ". Re-run all jobs of the workflow to build the wheels again" : ""}`)
+  }
   await $`uvx --from twine==7.0.0 twine check --strict ${files.map(file => join(out, file))}`
   for (const file of uploaded) await rm(join(out, file))
+}
+
+async function pypiPlan() {
+  const state = await pypiState()
+  await output("commit", state.wheels && !state.published ? await state.commit() : "")
+}
+
+async function pypiStamp() {
+  const manifestFile = join(PYTHON_DIR, "pyproject.toml")
+  await Bun.write(manifestFile, withSourceCommit(await Bun.file(manifestFile).text(), await head()))
 }
 
 async function pypiPreflight() {
@@ -701,7 +737,7 @@ async function pypiPreflight() {
   else if (state.published) await summary(`- pypi: ${PYPI_NAME}==${state.version} is published but its tag or GitHub release is missing`)
   else {
     const commit = await state.commit()
-    await pypiBuild(state.version, commit, await mkdtemp(join(tmpdir(), "kyora-pypi-")), state.uploaded)
+    await pypiBuild(state, commit, await mkdtemp(join(tmpdir(), "kyora-pypi-")))
     await summary(`- pypi: ${PYPI_NAME}==${state.version} ready${state.partial ? ` (PyPI lacks ${state.missing.join(", ")}: rebuilt from ${commit})` : ""}`)
   }
   await output("pypi", state.pending ? "1" : "0")
@@ -710,18 +746,18 @@ async function pypiPreflight() {
 /** the dist directory for the publish action: the files PyPI does not have yet */
 async function pypiBuildStep() {
   const state = await pypiState()
-  if (!state.published) await pypiBuild(state.version, await state.commit(), join(PYTHON_DIR, "dist"), state.uploaded)
+  if (!state.published) await pypiBuild(state, await state.commit(), join(PYTHON_DIR, "dist"))
   await output("publish", state.published ? "0" : "1")
 }
 
-/** tags the commit PyPI's Source project URL names, once PyPI shows both files */
+/** tags the commit PyPI's Source project URL names, once PyPI shows every file */
 async function pypiFinish() {
   const state = await pypiState()
   if (!state.pending) return summary("- pypi: nothing to publish")
   const commit = async () => {
     const release = await retry(`pypi ${PYPI_NAME}==${state.version}`, async () => {
       const release = await pypiInfo(state.version)
-      const { missing } = pypiProgress(state.version, false, release)
+      const { missing } = pypiProgress(state.version, false, release, state.wheels)
       if (missing.length) throw new Error(`PyPI does not show ${missing.join(", ")} yet`)
       return release!
     }, 6)
@@ -872,6 +908,8 @@ const steps: Record<string, () => Promise<unknown>> = {
   "sdk-version-sync": sdkVersionSync,
   "go-preflight": goPreflight,
   "go-publish": goPublish,
+  "pypi-plan": pypiPlan,
+  "pypi-stamp": pypiStamp,
   "pypi-preflight": pypiPreflight,
   "pypi-build": pypiBuildStep,
   "pypi-finish": pypiFinish,

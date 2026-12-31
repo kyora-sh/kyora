@@ -1,5 +1,20 @@
 # kyora
 
+## 0.10.0
+
+### Minor Changes
+
+- 38f13bc: The command is now `kyora vm`. The old spelling `kyora vms` still works, prints a deprecation notice on stderr and will be removed in a later version.
+
+### Patch Changes
+
+- 693ae11: On Windows, `install.ps1` and a `kyora update` that fails no longer leave a temporary file behind when a virus scanner still holds it for a moment: they try for up to 5 seconds to remove it.
+- d2a5fab: Ctrl-C while `kyora vm new` opens its session says how to come back to the sandbox and how to end it. On Windows, Ctrl-C right after `kyora vm new` or `kyora vm create --json --open` got its sandbox no longer ends the command before it has said which sandbox that is.
+- 8ff1032: The size of a download in `kyora vm pull --json` and `kyora vm run --json` could be a little too small: the padding after the end of the archive was not counted when it arrived late. The files were complete.
+- 1804e32: Ctrl-C during `kyora vm storage put` stops the upload and leaves nothing of it behind. A queued create whose answer is lost on the way asks for it again, and is cancelled if that fails, so that no sandbox runs on without your knowing of it. On Windows, Ctrl-C at the very end of `kyora vm create` no longer ends the command before it has printed the id of the sandbox.
+- c068e4a: On Windows, `install.ps1` and `kyora update` no longer fail when a virus scanner holds the old or the new program for a moment: they try for up to 5 seconds to put the new one in place.
+- b8c347f: `kyora` now has a build for Windows on ARM: `npm install -g kyora` and `irm https://kyora.sh/install.ps1 | iex` install it there. On a system without a build, npm's `kyora` says so instead of asking for a newer Node.js.
+
 ## 0.9.0
 
 ### Minor Changes

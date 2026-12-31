@@ -1,7 +1,15 @@
+import signal
+
 import pytest
 from fakes import anyio_backend, client, either, in_memory, serve
 
 __all__ = ["anyio_backend", "client", "either", "in_memory", "serve"]
+
+
+@pytest.fixture(autouse=True, scope="session")
+def interrupts():
+    """a shell that starts the tests in the background lets them ignore Ctrl-C"""
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 @pytest.fixture(autouse=True)
