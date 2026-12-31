@@ -1,0 +1,11 @@
+{
+  "name": "bundlers",
+  "private": true,
+  "description": "what bundles other people's programs, for installs.test.ts",
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

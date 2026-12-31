@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import {
+  addonVersion,
   cargoLockVersion,
   cargoVersion,
   checkGoModule,
   checkSdkVersion,
-  cliPending,
   cliTag,
   crateTag,
   goTag,
@@ -19,6 +19,7 @@ import {
   needsRelease,
   npmPublished,
   pep440,
+  platformsPending,
   pomCommit,
   pomVersion,
   publishOutcome,
@@ -31,6 +32,7 @@ import {
   releasePolicy,
   sourceCommit,
   vcsInfoCommit,
+  withAddonVersion,
   withCargoLockVersion,
   withCargoVersion,
   withGitHead,
@@ -95,6 +97,7 @@ test("a tagged version counts as published while npm does not show it yet", () =
 
 test("the CLI's packages publish platforms first, a version from before the native CLI is left alone, and one npm shows in part is finished", () => {
   const platforms = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "win32-x64", "win32-arm64"].map((platform) => `@kyora-sh/cli-${platform}`)
+  const cliPending = (published: Record<string, boolean>) => platformsPending(platforms, "kyora", published)
   expect(cliPending({})).toEqual([...platforms, "kyora"])
   expect(cliPending({ [platforms[0]!]: true, [platforms[3]!]: true })).toEqual([...platforms.filter((_, index) => index !== 0 && index !== 3), "kyora"])
   expect(cliPending({ ...Object.fromEntries(platforms.map((name) => [name, true])), kyora: true })).toEqual([])
@@ -105,7 +108,7 @@ test("the CLI's packages publish platforms first, a version from before the nati
   expect(cliTag("0.9.0")).toBe("cli-v0.9.0")
 })
 
-type Jobs = Record<string, { if?: string; needs?: string | string[]; uses?: string; with?: Record<string, unknown>; steps?: Array<{ id?: string; if?: string; run?: string; with?: Record<string, unknown> }> }>
+type Jobs = Record<string, { if?: string; needs?: string | string[]; outputs?: Record<string, string>; uses?: string; with?: Record<string, unknown>; steps?: Array<{ id?: string; if?: string; run?: string; with?: Record<string, unknown> }> }>
 const workflow = async (name: string) => Bun.YAML.parse(await Bun.file(join(import.meta.dir, "../workflows", name)).text()) as { on: Record<string, unknown> & { workflow_call?: { inputs: Record<string, unknown> } }; jobs: Jobs }
 
 test("the CLI publishes only with KYORA_PUBLISH_CLI, and only from the release pull request's merge", async () => {
@@ -144,14 +147,16 @@ function jobsRun(jobs: Jobs, { outputs, off, failed, cancelledAfter }: Push): st
   return Object.keys(ended).filter((job) => ended[job]!.result !== "skipped")
 }
 
-const due = (names: string[]) => ({ version: { pending: "false" }, "pypi-plan": { commit: "" }, preflight: Object.fromEntries(["npm", "cli", "crates", "go", "pypi", "maven"].map((name) => [name, names.includes(name) ? "1" : "0"])) })
+const due = (names: string[]) => ({ version: { pending: "false", addons: "false" }, "pypi-plan": { commit: "" }, preflight: Object.fromEntries(["npm", "cli", "crates", "go", "pypi", "maven"].map((name) => [name, names.includes(name) ? "1" : "0"])) })
 const everything = due(["npm", "cli", "crates", "go", "pypi", "maven"])
 const withWheels = { ...everything, "pypi-plan": { commit: sha } }
+const withAddons = { ...everything, version: { pending: "false", addons: "true" } }
 
-test("each kind of release runs its own jobs, and builds the Python wheels only when there are some to build", async () => {
+test("each kind of release runs its own jobs, and builds the Python wheels and the addons only when there are some to build", async () => {
   const { jobs } = await workflow("release.yml")
   const ready = ["version", "pypi-plan", "preflight"]
   const sdks = ["crates", "go", "pypi", "maven"]
+  const rest = ["npm", "cli-build", "cli", ...sdks]
   const kinds: Array<[string, Push, string[]]> = [
     ["changesets are pending", { outputs: { version: { pending: "true" } } }, ["version"]],
     ["nothing is due", { outputs: due([]) }, ready],
@@ -159,7 +164,11 @@ test("each kind of release runs its own jobs, and builds the Python wheels only 
     ["the CLI alone", { outputs: due(["cli"]) }, [...ready, "cli-build", "cli"]],
     ["the SDKs", { outputs: due(["npm", ...sdks]) }, [...ready, "npm", ...sdks]],
     ["everything", { outputs: everything }, [...ready, "npm", "cli-build", "cli", ...sdks]],
-    ["everything, with wheels", { outputs: withWheels }, ["version", "pypi-plan", "pypi-wheels", "preflight", "npm", "cli-build", "cli", ...sdks]],
+    ["everything, with wheels", { outputs: withWheels }, ["version", "pypi-plan", "pypi-wheels", "preflight", ...rest]],
+    ["everything, with addons", { outputs: withAddons }, ["version", "pypi-plan", "addons", "preflight", ...rest]],
+    ["everything, with both", { outputs: { ...withAddons, "pypi-plan": { commit: sha } } }, ["version", "pypi-plan", "pypi-wheels", "addons", "preflight", ...rest]],
+    ["an addon fails", { outputs: withAddons, failed: "addons" }, ["version", "pypi-plan", "addons"]],
+    ["cancelled during the addons", { outputs: withAddons, cancelledAfter: "addons" }, ["version", "pypi-plan", "addons"]],
     ["the rest after npm is out", { outputs: due(["crates", "maven"]) }, [...ready, "crates", "maven"]],
     ["PyPI is off", { outputs: everything, off: "PYPI" }, ["version", "preflight", "npm", "cli-build", "cli", "crates", "go", "maven"]],
     ["npm is off", { outputs: everything, off: "NPM" }, [...ready, "cli-build", "cli", ...sdks]],
@@ -174,9 +183,21 @@ test("each kind of release runs its own jobs, and builds the Python wheels only 
   for (const [kind, push, expected] of kinds) expect([kind, ...jobsRun(jobs, push)]).toEqual([kind, ...expected])
 })
 
-test("every job behind the wheels runs when they are skipped, and only when preflight succeeded", async () => {
+test("while the TypeScript SDK is left to another commit's run the other SDKs wait, and that run, repeated, brings all of them out", async () => {
   const { jobs } = await workflow("release.yml")
-  const behind = Object.keys(jobs).filter((job) => before(jobs, job).includes("pypi-wheels") && job !== "preflight")
+  const begun = due(["cli", "crates", "go", "pypi", "maven"])
+  const left = { ...begun, preflight: { ...begun.preflight, "sdk-left-to-another-run": "true" } }
+  expect(jobs.preflight!.outputs!["sdk-left-to-another-run"]).toBe("${{ steps.npm.outputs.sdk-left-to-another-run }}")
+  expect(jobsRun(jobs, { outputs: left })).toEqual(["version", "pypi-plan", "preflight", "cli-build", "cli"])
+  // its plan was made before npm showed what the other run had published
+  expect(jobsRun(jobs, { outputs: everything, failed: "npm" })).toEqual(["version", "pypi-plan", "preflight", "npm", "cli-build", "cli"])
+  const repeated = due(["npm", "crates", "go", "pypi", "maven"])
+  for (const { version } of [everything, withAddons]) expect(jobsRun(jobs, { outputs: { ...repeated, version } })).toEqual(expect.arrayContaining(["npm", "crates", "go", "pypi", "maven"]))
+})
+
+test("every job behind the wheels and the addons runs when they are skipped, and only when preflight succeeded", async () => {
+  const { jobs } = await workflow("release.yml")
+  const behind = Object.keys(jobs).filter((job) => ["pypi-wheels", "addons"].some((name) => before(jobs, job).includes(name)) && job !== "preflight")
   expect(behind).toContain("npm")
   const wheelsSkipped = jobsRun(jobs, { outputs: everything })
   const preflightFailed = jobsRun(jobs, { outputs: withWheels, failed: "preflight" })
@@ -187,7 +208,7 @@ test("every job behind the wheels runs when they are skipped, and only when pref
   }
 })
 
-test("a job names every job it reads from, a called workflow has the inputs it is given, and the wheels reach both jobs that check them", async () => {
+test("a job names every job it reads from, a called workflow has the inputs it is given, and the wheels and the addons reach the jobs that check and publish them", async () => {
   const { jobs } = await workflow("release.yml")
   for (const [name, job] of Object.entries(jobs)) {
     const reads = [...JSON.stringify(job).matchAll(/\bneeds\.([\w-]+)/g)].map((match) => match[1]!)
@@ -196,6 +217,14 @@ test("a job names every job it reads from, a called workflow has the inputs it i
   }
   const download = expect.objectContaining({ if: "needs.pypi-plan.outputs.commit != ''", with: { pattern: "python-wheels-*", "merge-multiple": true, path: "dist/python-wheels" } })
   for (const job of ["preflight", "pypi"]) expect(jobs[job]!.steps).toContainEqual(download)
+  const addons = expect.objectContaining({ if: "needs.version.outputs.addons == 'true'", with: { name: "node-packages", path: "dist/node-packages" } })
+  for (const job of ["preflight", "npm"]) expect(jobs[job]!.steps).toContainEqual(addons)
+  const { outputs, steps } = jobs.version!
+  expect(outputs).toEqual({ pending: "${{ steps.changesets.outputs.has-changesets }}", addons: "${{ steps.addons.outputs.build }}" })
+  expect(steps!.at(-1)).toEqual({ id: "addons", if: "steps.changesets.outputs.has-changesets == 'false'", run: "bun .github/scripts/release.ts addons-plan" })
+  expect(jobs.addons!.with).toEqual({ release: true })
+  const packed = (await workflow("node-addons.yml")).jobs.pack!.steps!.map((step) => step.with)
+  expect(packed).toContainEqual({ name: "node-packages", path: "dist/node-packages/*.tgz", "if-no-files-found": "error" })
 })
 
 const root = join(import.meta.dir, "../..")
@@ -210,6 +239,16 @@ test("the native CLI's version is npm kyora's, in Cargo.toml and Cargo.lock", as
   const cli = await Bun.file(join(root, "packages/vms/cli/package.json")).json()
   expect(cargoVersion(await Bun.file(join(root, "packages/vms/native/Cargo.toml")).text())).toBe(cli.version)
   expect(cargoLockVersion(await Bun.file(join(root, "Cargo.lock")).text(), "kyora-cli")).toBe(cli.version)
+})
+
+test("@kyora-sh/sdk loads an addon of its own version only", async () => {
+  const ts = await Bun.file(join(root, "packages/sdk/typescript/package.json")).json()
+  const loader = await Bun.file(join(root, "packages/sdk/typescript/src/addon.ts")).text()
+  expect(addonVersion(loader)).toBe(ts.version)
+  const synced = withAddonVersion(loader, "1.2.3-rc.1")
+  expect(addonVersion(synced)).toBe("1.2.3-rc.1")
+  expect(synced).toBe(loader.replace(`"${ts.version}"`, '"1.2.3-rc.1"'))
+  expect(() => withAddonVersion("export {}", "1.2.3")).toThrow("no VERSION")
 })
 
 test("the version sync rewrites only the crate's own [package] version", () => {
