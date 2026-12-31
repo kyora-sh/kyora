@@ -1,9 +1,10 @@
 from email.utils import formatdate
 
+import httpx
 import pytest
 from fakes import error, json
 
-from kyora import ConflictError, KyoraError, LimitError, TransientError
+from kyora import AsyncKyora, ConflictError, KyoraError, LimitError, TransientError
 from kyora._errors import classify, from_response, retry_after_seconds
 
 pytestmark = pytest.mark.anyio
@@ -100,3 +101,18 @@ async def test_a_404_on_delete_is_false_not_an_error(client):
     kyora, _ = client(lambda r, i: error(404, "not_found") if r.url.path.endswith("/sb_gone") else json(204))
     assert await kyora.sandboxes.delete("sb_gone") is False
     assert await kyora.sandboxes.delete("sb_here") is True
+
+
+@pytest.mark.parametrize("url", ["kyora.test", "ftp://kyora.test"])
+async def test_a_base_url_that_is_none(url):
+    async with AsyncKyora(token="kyora_test", base_url=url) as kyora:
+        with pytest.raises(TransientError, match=f"^getMe: can't reach {url} ") as caught:
+            await kyora.call("getMe")
+    assert caught.value.code == "network_error"
+
+
+async def test_how_long_an_answer_took(client):
+    kyora, _ = client(lambda r, i: httpx.Response(200, content=b"x"))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+    await response.aread()
+    assert 0 < response.elapsed.total_seconds() < 5

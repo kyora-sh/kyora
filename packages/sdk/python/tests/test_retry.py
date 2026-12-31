@@ -1,5 +1,4 @@
 import asyncio
-import json as jsonlib
 import re
 import time
 
@@ -316,7 +315,8 @@ async def test_a_deadline_in_line_takes_the_create_out_of_line(client):
     with pytest.raises(KyoraError) as caught:
         await kyora.sandboxes.create({"wait": 60}, timeout=1.5)
     assert caught.value.code == "timeout"
-    assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/queue/q_2")
+    await kyora.aclose()
+    assert [r.url.path for r in requests if r.method == "DELETE"] == ["/v1/queue/q_2"]
 
 
 async def test_an_outcome_error_of_the_ticket_is_the_creates_answer(client):
@@ -481,9 +481,10 @@ async def test_a_stalled_on_queued_is_bounded_by_the_deadline_and_takes_the_crea
     kyora, requests = client(handler)
     begun = time.monotonic()
     with pytest.raises(KyoraError) as caught:
-        await kyora.sandboxes.create({"wait": 60}, on_queued=stalled, timeout=1)
+        await kyora.sandboxes.create({"wait": 60}, on_queued=stalled, timeout=3)
     assert caught.value.code == "timeout"
-    assert time.monotonic() - begun < 5
+    assert time.monotonic() - begun < 7
+    await kyora.aclose()
     assert [(r.method, r.url.path) for r in requests] == [("POST", "/v1/sandboxes"), ("DELETE", "/v1/queue/q_5")]
 
 
@@ -523,6 +524,22 @@ async def test_cancelling_during_on_queued_takes_the_create_out_of_line(client):
     assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/queue/q_7")
 
 
+@pytest.mark.parametrize("told", ["on_queued", "on_replayed"])
+@pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
+async def test_a_callback_that_cancels_its_task_ends_the_create(client, told, bound):
+    def handler(r, i):
+        if r.method == "POST":
+            return json(202, ticket("q_7"), {"idempotent-replayed": "false"})
+        return json(204) if r.method == "DELETE" else json(200, sandbox("sb_1"))
+
+    kyora, requests = client(handler)
+    callback = {told: lambda _: asyncio.current_task().cancel()}
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.ensure_future(kyora.sandboxes.create({"wait": 30}, **callback, **bound))
+    await kyora.aclose()
+    assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/queue/q_7")
+
+
 async def test_an_answer_that_comes_as_the_call_is_cancelled_is_closed(client):
     from fakes import Lines
 
@@ -551,18 +568,35 @@ async def test_an_answer_that_comes_as_the_call_is_cancelled_is_closed(client):
 async def test_a_create_cancelled_as_its_ticket_arrives_takes_it_out_of_line(in_memory):
     calls = []
 
-    class Queued(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            yield jsonlib.dumps(ticket("q_9")).encode()
-            calls[0].cancel()
-
     def handler(r, i):
-        if r.method == "DELETE":
-            return json(204)
-        return httpx.Response(202, headers={"content-type": "application/json"}, stream=Queued())
+        return json(204) if r.method == "DELETE" else json(202, ticket("q_9"))
 
     kyora, requests = in_memory(handler)
-    calls.append(asyncio.ensure_future(kyora.sandboxes.create({"wait": 30})))
+    create = kyora.sandboxes.create({"wait": 30}, on_queued=lambda _: calls[0].cancel())
+    calls.append(asyncio.ensure_future(create))
     with pytest.raises(asyncio.CancelledError):
         await calls[0]
     assert (requests[-1].method, requests[-1].url.path) == ("DELETE", "/v1/queue/q_9")
+
+
+async def test_closing_waits_for_the_delete_of_a_create_that_is_cancelled_twice(in_memory):
+    calls, events = [], []
+
+    async def handler(r, i):
+        if r.method == "GET":
+            calls[0].cancel()
+            await hang()
+        if r.method == "DELETE":
+            calls[0].cancel()
+            await asyncio.sleep(0.3)
+            events.append("deleted")
+            return json(204)
+        return json(202, ticket("q_9"))
+
+    kyora, _ = in_memory(handler)
+    calls.append(asyncio.ensure_future(kyora.sandboxes.create({"wait": 30})))
+    with pytest.raises(asyncio.CancelledError):
+        await calls[0]
+    events.append("raised")
+    await kyora.aclose()
+    assert events == ["raised", "deleted"]

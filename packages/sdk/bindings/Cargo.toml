@@ -15,7 +15,7 @@ http = "1"
 http-body-util = "0.1"
 kyora = { path = "../rust", features = ["bindings"] }
 once_cell = { version = "1", default-features = false, features = ["race", "std"] }
-reqwest = { workspace = true, features = ["deflate", "gzip", "socks"] }
+reqwest = { workspace = true, features = ["gzip", "socks"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

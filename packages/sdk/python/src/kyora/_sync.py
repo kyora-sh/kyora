@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
+import signal
+import sys
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping
-from typing import Any, Literal, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 import httpx
 from typing_extensions import Unpack
 
+from . import _engine
 from ._client import Archive, AsyncKyora, ByteStream, ObjectInfo, ObjectPage
+from ._engine import RUNNING, Call
 from ._exec import ByteOffsets, ExecInput, ExecOptions, ExecResult, ExecStream, Output
 from ._http import DEFAULT_RETRY, CallOptions, Retry, WaitOptions
 from ._models import (
@@ -65,73 +71,254 @@ from ._models import (
 )
 from ._paging import ListOptions, ListPage
 from ._tar import FileInputs, TarEntry
+from ._wire import read_whole
 
 T = TypeVar("T")
+CLOSED = "Cannot send a request, as the client has been closed."
 SETTLE = 5.0
 """seconds a cancelled call, or the client's close, waits for cleanups to finish"""
+MOMENT = 0.5
+"""seconds for what still runs then and is cancelled"""
+STEP = 0.1 if sys.platform == "win32" else -1
+"""on Windows Ctrl-C can't end the wait for a lock, so it is waited for in steps; -1 waits at once"""
+
+
+class Run(Generic[T]):
+    """One coroutine on the loop, and the thread that waits for it. A signal handler can stop that thread at
+    any line and use the client itself, so the loop never waits for a lock that thread may hold."""
+
+    def __init__(
+        self,
+        coroutine: Coroutine[Any, Any, T],
+        closes_client: bool = False,
+        leave: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        self.coroutine = coroutine
+        self.closes_client = closes_client
+        self.leave = leave
+        """closes the stream that this reads"""
+        self.caller = threading.get_ident()
+        self.task: asyncio.Task[T] | None = None
+        self.calls: list[Call] = []
+        self.value: T
+        self.error: BaseException | None = None
+        self.over = False
+        self._ended = threading.Lock()
+        self._ended.acquire()
+
+    def end(self) -> None:
+        if not self.over:
+            self.over = True
+            self._ended.release()
+
+    def wait(self) -> None:
+        while not self._ended.acquire(timeout=STEP):
+            pass
+
+    def wait_for(self, seconds: float) -> None:
+        until = time.monotonic() + seconds
+        while (remaining := until - time.monotonic()) > 0:
+            if self._ended.acquire(timeout=remaining if STEP < 0 else min(STEP, remaining)):
+                break
+
+
+def _new_loop() -> asyncio.AbstractEventLoop:
+    """An event loop that leaves the program's signals alone. On Windows one that is made on the main thread
+    takes their wakeup socket, and gives it back only if it is closed there too. One that has been closed by
+    now can't be put back."""
+    if sys.platform != "win32" or threading.current_thread() is not threading.main_thread():
+        return asyncio.new_event_loop()
+    wakeup = signal.set_wakeup_fd(-1)
+    try:
+        return asyncio.new_event_loop()
+    finally:
+        signal.set_wakeup_fd(-1)
+        with contextlib.suppress(ValueError, OSError):
+            signal.set_wakeup_fd(wakeup)
+
+
+class Side:
+    """An event loop in a thread of its own, for one process. All that changes here changes on that thread,
+    which also closes the loop, so it doesn't matter how many threads close a client, or when."""
+
+    def __init__(self) -> None:
+        self.loop = _new_loop()
+        self.closing: asyncio.Task[None] | None = None
+        self._stopped = False
+        self._runs: set[Run[Any]] = set()
+        self.thread = threading.Thread(target=self._serve, name="kyora", daemon=True)
+        self.thread.start()
+
+    def submit(self, run: Run[Any]) -> bool:
+        """False when the loop has ended; else the run ends in any case"""
+        self._runs.add(run)
+        try:
+            self.loop.call_soon_threadsafe(self._start, run)
+        except RuntimeError:
+            if not self.loop.is_closed():
+                raise
+            run.coroutine.close()
+            return False
+        return True
+
+    def interrupted(self) -> list[Run[Any]]:
+        """the calls that this thread waits for, asked by a signal handler that runs on it meanwhile"""
+        caller = threading.get_ident()
+        return [run for run in list(self._runs) if run.caller == caller and not run.closes_client]
+
+    def _start(self, run: Run[Any]) -> None:
+        if self.closing is None and not run.closes_client:
+            RUNNING.set(run.calls)
+            run.task = self.loop.create_task(run.coroutine)
+            run.task.add_done_callback(lambda task: self._finish(run, task))
+        elif self.closing is None:
+            self.closing = self.loop.create_task(self._close(run))
+        elif run.closes_client:
+            run.coroutine.close()
+        else:
+            run.coroutine.close()
+            run.error = RuntimeError(CLOSED)
+            self._runs.discard(run)
+            run.end()
+
+    def _finish(self, run: Run[Any], task: asyncio.Task[Any]) -> None:
+        if task.cancelled():
+            closed = self.closing is not None
+            run.error = RuntimeError(CLOSED) if closed else concurrent.futures.CancelledError()
+        elif (error := task.exception()) is not None:
+            run.error = error
+        else:
+            run.value = task.result()
+        if not task.cancelled():
+            run.calls.clear()
+        self._runs.discard(run)
+        run.end()
+
+    async def _close(self, run: Run[None]) -> None:
+        try:
+            try:
+                await run.coroutine
+            except Exception as error:
+                run.error = error
+            # without a wait for its cancel, which a generator of the caller's may ignore
+            await asyncio.wait({self.loop.create_task(self.loop.shutdown_asyncgens())}, timeout=SETTLE)
+        except Exception:
+            pass
+        finally:
+            self._stopped = True
+            self.loop.stop()
+
+    def _serve(self) -> None:
+        while not self._stopped:
+            try:
+                self.loop.run_forever()
+            except (KeyboardInterrupt, SystemExit):
+                # a callback raised it: its call has it too, and raises it where the caller waits
+                pass
+        self.loop.close()
+        while self._runs:
+            run = self._runs.pop()
+            if run.task is None:
+                run.coroutine.close()
+            if not run.closes_client:
+                run.error = RuntimeError(CLOSED)
+            run.end()
 
 
 class Portal:
-    """an event loop in a thread of its own, and a way to run coroutines on it and wait; `drain` waits for
-    the cleanups that calls leave running in the background"""
+    """runs coroutines on an event loop in another thread and waits for them; `closer` is what closes the
+    client. A fork's child gets a new loop, because the thread of its parent's did not come along."""
 
-    def __init__(self, drain: Callable[[], Awaitable[None]] | None = None) -> None:
-        self.drain = drain
-        self.loop = asyncio.new_event_loop()
-        self.thread = threading.Thread(target=self.loop.run_forever, name="kyora", daemon=True)
-        running = threading.Event()
-        self.loop.call_soon(running.set)
-        self.thread.start()
-        running.wait()
+    def __init__(
+        self,
+        closer: Callable[[], Coroutine[Any, Any, None]] | None = None,
+        shares: Callable[[], bool] = lambda: False,
+    ) -> None:
+        self._closer = closer
+        self._shares = shares
+        self._closed = False
+        self._sides = {_engine.forks: Side()}
 
-    def run(self, coroutine: Coroutine[Any, Any, T]) -> T:
-        if threading.current_thread() is self.thread:
-            coroutine.close()
-            raise RuntimeError("a blocking Kyora call from inside one of its own callbacks; use AsyncKyora there")
-        answer: concurrent.futures.Future[T] = concurrent.futures.Future()
-        tasks: list[asyncio.Task[T]] = []
+    @property
+    def side(self) -> Side:
+        side = self._sides.get(_engine.forks)
+        if side is None:
+            if self._closed:
+                raise RuntimeError(CLOSED)
+            if self._shares():
+                raise RuntimeError("this client's http_client was used before the fork; make a new client in the child")
+            # no lock, a signal handler could wait for it; the parent's side stays, because to close its loop
+            # here would take the wake-ups of its thread away
+            made = Side()
+            side = self._sides.setdefault(_engine.forks, made)
+            if side is not made:
+                made.submit(Run(_nothing(), closes_client=True))
+        return side
 
-        def finish(task: asyncio.Task[T]) -> None:
-            if task.cancelled():
-                answer.cancel()
-            elif task.exception() is not None:
-                answer.set_exception(task.exception())
-            else:
-                answer.set_result(task.result())
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop:
+        return self.side.loop
 
-        def start() -> None:
-            tasks.append(self.loop.create_task(coroutine))
-            tasks[0].add_done_callback(finish)
+    @property
+    def thread(self) -> threading.Thread:
+        return self.side.thread
 
-        def discard() -> None:
-            tasks[0].add_done_callback(_discard)
-
-        async def give_up() -> None:
-            # on the loop's thread, so the call can't finish in between: what it answers anyway is closed;
-            # one that was never handed over starts only to be cancelled
-            if not tasks:
-                start()
-            discard()
-            if tasks[0].cancel():
-                await asyncio.wait(tasks)
-                if self.drain is not None:
-                    await self.drain()
-
+    def run(self, coroutine: Coroutine[Any, Any, T], leave: Callable[[], Awaitable[None]] | None = None) -> T:
         try:
-            self.loop.call_soon_threadsafe(start)
-            return answer.result()
+            side = self._here()
         except BaseException:
-            # an interrupt (Ctrl-C) cancels the call as cancelling its task would, and lets its cleanup run;
-            # an error of the call itself is raised at once, and so is all that a signal handler raises after close()
-            if self.loop.is_closed():
-                raise
-            if answer.done():
-                self.loop.call_soon_threadsafe(discard)
-            else:
-                concurrent.futures.wait([asyncio.run_coroutine_threadsafe(give_up(), self.loop)], timeout=SETTLE)
+            coroutine.close()
             raise
+        run = Run(coroutine, leave=leave)
+        try:
+            if not side.submit(run):
+                raise RuntimeError("Event loop is closed")
+            run.wait()
+            if run.error is None:
+                return run.value
+        except BaseException:
+            # what a signal handler raises, Ctrl-C mostly, cancels the call as cancelling its task would
+            self._give_up(run, side)
+            raise
+        try:
+            raise run.error
+        finally:
+            del run
+
+    def _here(self) -> Side:
+        if _engine.over():
+            # an iterator or a __del__ that is left at the very end: no other thread runs any more
+            raise RuntimeError(CLOSED)
+        side = self.side
+        # the pump's thread gets here when the collector runs a __del__ on it
+        if _engine.on_pump() or threading.current_thread() is side.thread:
+            raise RuntimeError("a blocking Kyora call from inside one of its own callbacks; use AsyncKyora there")
+        return side
+
+    def _give_up(self, run: Run[Any], side: Side) -> None:
+        """ends a call whose caller was interrupted, and waits for what that call cleans up"""
+        ending = Run(_end(run))
+        if side.submit(ending):
+            ending.wait_for(SETTLE)
+
+    def next(self, stream: AsyncIterator[T], side: Side) -> T:
+        """what an open stream has next"""
+        if self.side is not side:
+            raise RuntimeError("this stream was opened by the parent process and can only be read there")
+        return self.run(_next(stream), leave=getattr(stream, "aclose", None))
+
+    def release(self, closer: Callable[[], Awaitable[Any]], side: Side) -> None:
+        """runs what closes a stream; a client that closes does that itself, and a fork's child has none"""
+        if self._closed or _engine.over() or self._sides.get(_engine.forks) is not side:
+            return
+        try:
+            self.run(_await(closer()))
+        except RuntimeError:
+            if not self._closed:
+                raise
 
     def iterate(self, iterator: AsyncIterator[T], close: Callable[[], Awaitable[None]] | None = None) -> Iterator[T]:
+        side = self.side
         try:
             while True:
                 try:
@@ -140,41 +327,73 @@ class Portal:
                     return
         finally:
             closer = close or getattr(iterator, "aclose", None)
-            if closer is not None and self.loop.is_running():
-                self.run(_await(closer()))
+            if closer is not None:
+                self.release(closer, side)
 
     def close(self) -> None:
-        if self.loop.is_running():
-            try:
-                asyncio.run_coroutine_threadsafe(_settle(), self.loop).result(3 * SETTLE)
-                asyncio.run_coroutine_threadsafe(self.loop.shutdown_asyncgens(), self.loop).result(SETTLE)
-            except Exception:
-                pass
-            self.loop.call_soon_threadsafe(self.loop.stop)
-            self.thread.join()
-        if not self.loop.is_closed():
-            self.loop.close()
+        if _engine.over():
+            return
+        if _engine.forks not in self._sides:
+            # a fork's child that has not used the client has nothing to close
+            self._closed = True
+            return
+        side = self._here()
+        self._closed = True
+        run = Run(_leave(self._closer or _nothing, side.interrupted()), closes_client=True)
+        if side.submit(run):
+            run.wait()
+            side.thread.join(SETTLE)
+        if run.error is not None:
+            raise run.error
 
 
-async def _settle() -> None:
-    """lets the loop's other tasks (cleanups, calls cancelled on the way out) finish, then cancels the rest"""
-    tasks = asyncio.all_tasks() - {asyncio.current_task()}
-    if not tasks:
+async def _end(run: Run[Any], leaves: bool = False) -> None:
+    """Cancels a call, closes what it answers anyway, and waits until none of its cleanups runs any more. A
+    call that reads a stream closes that too when the client `leaves`"""
+    if run.task is None:
+        run.coroutine.close()
         return
-    _, pending = await asyncio.wait(tasks, timeout=SETTLE)
-    for task in pending:
-        task.cancel()
-    if pending:
-        await asyncio.wait(pending, timeout=SETTLE)
+    run.task.cancel()
+    await asyncio.wait({run.task})
+    if not run.task.cancelled() and run.task.exception() is None:
+        closer = getattr(run.task.result(), "aclose", None)
+        if closer is not None:
+            await closer()
+    if leaves and run.leave is not None:
+        await run.leave()
+    if settling := {call.settling for call in run.calls if call.settling is not None}:
+        await asyncio.wait(settling)
 
 
-def _discard(task: asyncio.Task[Any]) -> None:
-    """closes what an abandoned call answered: an open stream, say"""
-    if task.cancelled() or task.exception() is not None:
-        return
-    closer = getattr(task.result(), "aclose", None)
-    if closer is not None:
-        asyncio.get_running_loop().create_task(closer())
+async def _leave(closer: Callable[[], Coroutine[Any, Any, None]], interrupted: list[Run[Any]]) -> None:
+    """Closes the client and ends what still runs; the second close waits for what those calls clean up, which
+    a client of the caller's own sends. A call that the closing signal handler interrupted ends first, as by
+    Ctrl-C, so that kyora hears of it."""
+    loop = asyncio.get_running_loop()
+    try:
+        if interrupted:
+            await asyncio.wait({asyncio.ensure_future(_end(run, leaves=True)) for run in interrupted}, timeout=SETTLE)
+        await closer()
+    finally:
+        until = loop.time() + SETTLE
+        await _settle(until)
+        await closer()
+        await _settle(max(until, loop.time() + MOMENT))
+
+
+async def _settle(until: float) -> None:
+    """lets the loop's other tasks (cleanups and what they start, calls cancelled on the way out) finish, then
+    cancels the rest"""
+    # what a collected async generator still has to run becomes a task first
+    await asyncio.sleep(0)
+    loop, mine = asyncio.get_running_loop(), asyncio.current_task()
+    while tasks := asyncio.all_tasks() - {mine}:
+        if (left := until - loop.time()) <= 0:
+            for task in tasks:
+                task.cancel()
+            await asyncio.wait(tasks, timeout=MOMENT)
+            return
+        await asyncio.wait(tasks, timeout=left)
 
 
 async def _next(iterator: AsyncIterator[T]) -> T:
@@ -183,6 +402,10 @@ async def _next(iterator: AsyncIterator[T]) -> T:
 
 async def _await(awaitable: Awaitable[T]) -> T:
     return await awaitable
+
+
+async def _nothing() -> None:
+    pass
 
 
 class Kyora:
@@ -212,7 +435,8 @@ class Kyora:
             http_client=http_client,
         )
         """the async client underneath"""
-        self._portal = Portal(self.aio.transport.drain)
+        engine = self.aio._engine
+        self._portal = Portal(self.aio.aclose, lambda: engine.client is not None and engine._session is not None)
         self.region = region
         self.sandboxes = Sandboxes(self.aio, self._portal)
         self.exec = Exec(self.aio, self._portal)
@@ -230,8 +454,6 @@ class Kyora:
         return f"Kyora(base_url={self.aio.transport.base_url!r}, region={self.region!r})"
 
     def close(self) -> None:
-        if self._portal.loop.is_running():
-            self._portal.run(self.aio.aclose())
         self._portal.close()
 
     def __enter__(self) -> Kyora:
@@ -278,10 +500,7 @@ class Kyora:
                 operation, path=path, query=query, body=body, headers=headers, content_type=content_type, **options
             )
             if isinstance(answer, httpx.Response):
-                try:
-                    await self.aio.transport.read_stream(operation, answer, answer.aread)
-                finally:
-                    await answer.aclose()
+                await read_whole(operation, answer)
             return answer
 
         return self._portal.run(call())
@@ -370,6 +589,7 @@ class SyncExecStream:
     def __init__(self, stream: ExecStream, portal: Portal) -> None:
         self._stream = stream
         self._portal = portal
+        self._side = portal.side
 
     @property
     def result(self) -> ExecResult | None:
@@ -380,13 +600,12 @@ class SyncExecStream:
 
     def __next__(self) -> Output:
         try:
-            return self._portal.run(_next(self._stream))
+            return self._portal.next(self._stream, self._side)
         except StopAsyncIteration:
             raise StopIteration from None
 
     def close(self) -> None:
-        if self._portal.loop.is_running():
-            self._portal.run(self._stream.aclose())
+        self._portal.release(self._stream.aclose, self._side)
 
     def __enter__(self) -> SyncExecStream:
         return self
@@ -401,19 +620,19 @@ class SyncByteStream:
     def __init__(self, stream: ByteStream, portal: Portal) -> None:
         self._stream = stream
         self._portal = portal
+        self._side = portal.side
 
     def __iter__(self) -> Iterator[bytes]:
         return self
 
     def __next__(self) -> bytes:
         try:
-            return self._portal.run(_next(self._stream))
+            return self._portal.next(self._stream, self._side)
         except StopAsyncIteration:
             raise StopIteration from None
 
     def close(self) -> None:
-        if self._portal.loop.is_running():
-            self._portal.run(self._stream.aclose())
+        self._portal.release(self._stream.aclose, self._side)
 
     def __enter__(self) -> SyncByteStream:
         return self

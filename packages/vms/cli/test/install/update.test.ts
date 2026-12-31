@@ -18,7 +18,7 @@ const tar = (...args: string[]) => sh(["C:\\Windows\\System32\\tar.exe", ...args
 describe.skipIf(!archives || process.platform !== "win32")("kyora update on Windows", () => {
   test.each(kinds)("a kyora for %s takes no other machine's archive when the newest release has none for it", async (kind) => {
     const root = await realpath(await tempDir("update"))
-    tar("-xf", join(archives!, `kyora-${kind}-pc-windows-msvc.zip`), "-C", root)
+    tar("-xf", join(archives!, `kyora-${kind}-pc-windows-msvc.zip`), "-C", root, "kyora.exe")
     const program = join(root, "kyora.exe")
     const before = Bun.hash(await Bun.file(program).bytes())
     const requests: string[] = []
@@ -51,7 +51,7 @@ describe.skipIf(!archives || process.platform !== "win32")("kyora update on Wind
     const dir = join(root, "bin")
     const program = join(dir, "kyora.exe")
     await mkdir(dir)
-    tar("-xf", join(archives!, archive), "-C", dir)
+    tar("-xf", join(archives!, archive), "-C", dir, "kyora.exe")
     const first = await Bun.file(program).bytes()
     let release = ""
     let waiting = 0
