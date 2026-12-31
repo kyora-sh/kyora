@@ -84,6 +84,9 @@ pub enum Reason {
     Refused(bytes::Bytes),
     /// no answer came
     Unreachable(String),
+    /// there is no TLS with the server, so nothing was sent
+    #[cfg(feature = "bindings")]
+    Fallback(String),
     /// the answer broke off
     BrokeOff(String),
     /// the body of a refusal took too long
@@ -95,6 +98,9 @@ pub enum Reason {
     Dots(String),
     /// an answer that is not JSON, or not what was asked for
     Unreadable,
+    /// an answer whose encoding is none that is decoded here, by the name the server gives it, for a
+    /// caller with a fallback, and how many requests the call had made by then
+    Encoded(String, u32),
     /// JSON, but no sandbox, snapshot or ticket: what came
     Unexpected(bytes::Bytes),
     /// a sandbox or snapshot that ended while a call waited for it, as it was last seen
@@ -236,6 +242,13 @@ impl Error {
         self
     }
 
+    /// a refusal whose words nobody has decoded
+    #[cfg(feature = "bindings")]
+    pub(crate) fn unread(mut self, encoding: String, attempt: u32) -> Self {
+        self.notes().reason = Some(Reason::Encoded(encoding, attempt));
+        self
+    }
+
     /// of a call that has cancelled its command
     #[cfg_attr(not(feature = "bindings"), allow(unused_mut))]
     pub(crate) fn stopping(mut self) -> Self {
@@ -314,6 +327,15 @@ impl Error {
             Broken::Lost(detail) if answered => Self::network(op).because(Reason::BrokeOff(detail)),
             Broken::Lost(detail) => Self::network(op).because(Reason::Unreachable(detail)),
         }
+    }
+    #[cfg(feature = "bindings")]
+    pub(crate) fn fallback(op: &'static str, detail: String) -> Self {
+        Self {
+            retryable: false,
+            refused: true,
+            ..Self::network(op)
+        }
+        .because(Reason::Fallback(detail))
     }
     pub(crate) fn network(op: &'static str) -> Self {
         Self::new(op, "network_error", 0, "request or response interrupted")

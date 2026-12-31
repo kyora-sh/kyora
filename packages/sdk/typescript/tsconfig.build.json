@@ -16,6 +16,10 @@
     "src/**/*.test.ts",
     "src/testing/**",
     "src/coverage.ts",
-    "src/engine.ts"
+    "src/addon.ts",
+    "src/engine.ts",
+    "src/native.ts",
+    "src/plain.ts",
+    "src/problems.ts"
   ]
 }

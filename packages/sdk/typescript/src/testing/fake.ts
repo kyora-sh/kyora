@@ -1,4 +1,5 @@
-import { Kyora, type KyoraOptions } from "../client.js"
+import type { Kyora, KyoraOptions } from "../client.js"
+import { entry, serve } from "./entry.js"
 
 export interface Recorded {
   method: string
@@ -13,8 +14,7 @@ export interface Recorded {
 export type Handler = (request: Recorded, index: number) => Response | Promise<Response>
 
 /** a fetch that answers from `handler` and records every request */
-export function fakeFetch(handler: Handler): { fetch: typeof fetch; requests: Recorded[] } {
-  const requests: Recorded[] = []
+export function fakeFetch(handler: Handler, requests: Recorded[] = []): { fetch: typeof fetch; requests: Recorded[] } {
   const fetcher = async (input: string | URL | Request, init: RequestInit = {}) => {
     let body: Uint8Array | null = null
     if (typeof init.body === "string") body = new TextEncoder().encode(init.body)
@@ -64,9 +64,11 @@ export function ndjson(chunks: Array<Record<string, unknown> | string>, options:
   return new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson", ...options.headers } })
 }
 
+/** a client whose requests `handler` answers: as its fetch, or as a server when the addon runs the calls */
 export function client(handler: Handler, options: KyoraOptions = {}): { kyora: Kyora; requests: Recorded[] } {
-  const { fetch, requests } = fakeFetch(handler)
-  return { kyora: new Kyora({ token: "kyora_test", baseUrl: "https://kyora.test", fetch, retry: { baseDelayMs: 1, maxDelayMs: 5 }, ...options }), requests }
+  const requests: Recorded[] = []
+  const answers = entry.native && !options.fetch ? { baseUrl: serve(handler, requests) } : { baseUrl: "https://kyora.test", fetch: fakeFetch(handler, requests).fetch }
+  return { kyora: new entry.Kyora({ token: "kyora_test", ...answers, retry: { baseDelayMs: 1, maxDelayMs: 5 }, ...options }), requests }
 }
 
 export const sandbox = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -87,3 +89,9 @@ export const sandbox = (id: string, extra: Record<string, unknown> = {}) => ({
   expiresAt: null,
   ...extra,
 })
+
+/** a client that has `handler` as its fetch on both engines, for what only the TypeScript code does */
+export const faked: typeof client = (handler, options) => {
+  const { fetch, requests } = fakeFetch(handler)
+  return { ...client(handler, { baseUrl: "https://kyora.test", ...options, fetch }), requests }
+}

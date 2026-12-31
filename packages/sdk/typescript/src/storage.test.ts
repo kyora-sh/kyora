@@ -3,7 +3,11 @@ import { client, error, json } from "./testing/fake.js"
 
 const MiB = 1024 * 1024
 const bucket = (name: string) => ({ name, region: "eu", createdAt: "x" })
-const route = (request: { method: string; url: URL }) => `${request.method} ${request.url.pathname}${request.url.search}`
+/** a request with its query in the order of the names */
+const route = ({ method, url }: { method: string; url: URL }) => {
+  const query = new URLSearchParams([...url.searchParams].sort(([a], [b]) => (a < b ? -1 : 1))).toString()
+  return `${method} ${url.pathname}${query && `?${query}`}`
+}
 
 describe("storage", () => {
   test("buckets, CORS, keys, audit and presign reach their operations", async () => {
@@ -87,7 +91,7 @@ describe("storage", () => {
     const keys: string[] = []
     for await (const listed of kyora.storage.objects.iterate("site", { prefix: "b/" })) keys.push(listed.key)
     expect(keys).toEqual(["b/1", "b/2"])
-    expect(requests.map(route)).toEqual(["GET /v1/storage/buckets/site/o?prefix=b%2F&limit=1", "GET /v1/storage/buckets/site/o?prefix=b%2F", "GET /v1/storage/buckets/site/o?prefix=b%2F&cursor=c1"])
+    expect(requests.map(route)).toEqual(["GET /v1/storage/buckets/site/o?limit=1&prefix=b%2F", "GET /v1/storage/buckets/site/o?prefix=b%2F", "GET /v1/storage/buckets/site/o?cursor=c1&prefix=b%2F"])
   })
 
   test("get, getStream, head and delete reach the object", async () => {
@@ -154,9 +158,9 @@ describe("storage", () => {
     expect((await kyora.storage.objects.put("site", "big", new Uint8Array(65 * MiB + 1), { contentType: "video/mp4" })).etag).toBe("e-3")
     expect(requests.map(route)).toEqual([
       "POST /v1/storage/buckets/site/o/big?uploads=",
-      "PUT /v1/storage/buckets/site/o/big?uploadId=up_1&partNumber=1",
-      "PUT /v1/storage/buckets/site/o/big?uploadId=up_1&partNumber=2",
-      "PUT /v1/storage/buckets/site/o/big?uploadId=up_1&partNumber=3",
+      "PUT /v1/storage/buckets/site/o/big?partNumber=1&uploadId=up_1",
+      "PUT /v1/storage/buckets/site/o/big?partNumber=2&uploadId=up_1",
+      "PUT /v1/storage/buckets/site/o/big?partNumber=3&uploadId=up_1",
       "POST /v1/storage/buckets/site/o/big?uploadId=up_1",
     ])
     expect(requests[0]!.headers.get("content-type")).toBe("video/mp4")

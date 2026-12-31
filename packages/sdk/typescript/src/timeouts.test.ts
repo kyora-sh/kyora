@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { client, json, ndjson, sandbox } from "./testing/fake.js"
+import { faked as client, json, ndjson, sandbox } from "./testing/fake.js"
 
 const id = "0123456789abcdef0123456789abcdef"
 const exit = { type: "exit", code: 0, durationMs: 1, signal: null }

@@ -113,6 +113,12 @@ export async function errorFromResponse(operation: string, response: Response, s
   const content = await response.text().catch(() => undefined)
   const text = content ?? ""
   signal?.throwIfAborted()
+  const init = refusal(operation, response.status, text, () => parseRetryAfter(response.headers.get("retry-after")))
+  return content === undefined ? new InterruptedErrorBody(init) : new KyoraError(init)
+}
+
+/** what the text of a non-2xx answer says; `after` is asked when it names no wait itself */
+export function refusal(operation: string, status: number, text: string, after: () => number | undefined): KyoraErrorInit {
   let body: unknown
   try {
     body = JSON.parse(text)
@@ -120,13 +126,13 @@ export async function errorFromResponse(operation: string, response: Response, s
     body = undefined
   }
   const fields = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {}
-  const code = typeof fields.error === "string" && fields.error ? fields.error : `http_${response.status}`
-  const message = typeof fields.message === "string" && fields.message ? fields.message : text.trim() && !text.trimStart().startsWith("<") ? text.trim().slice(0, 200) : `HTTP ${response.status}`
-  const after = typeof fields.retryAfterMs === "number" && Number.isFinite(fields.retryAfterMs) && fields.retryAfterMs >= 0 ? Math.round(fields.retryAfterMs) : parseRetryAfter(response.headers.get("retry-after"))
-  const init: KyoraErrorInit = { ...classify(code, response.status), code, status: response.status, message: `${operation}: ${message}`, operation, body }
+  const code = typeof fields.error === "string" && fields.error ? fields.error : `http_${status}`
+  const message = typeof fields.message === "string" && fields.message ? fields.message : text.trim() && !text.trimStart().startsWith("<") ? text.trim().slice(0, 200) : `HTTP ${status}`
+  const retryAfterMs = typeof fields.retryAfterMs === "number" && Number.isFinite(fields.retryAfterMs) && fields.retryAfterMs >= 0 ? Math.round(fields.retryAfterMs) : after()
+  const init: KyoraErrorInit = { ...classify(code, status), code, status, message: `${operation}: ${message}`, operation, body }
   if (typeof fields.retryable === "boolean") init.retryable = fields.retryable
   // a refusal of a transient code that the answer itself says waiting won't fix (a lifetime no machine allows) is a limit
   if (fields.retryable === false && init.class === "transient") init.class = "limit"
-  if (after !== undefined) init.retryAfterMs = after
-  return content === undefined ? new InterruptedErrorBody(init) : new KyoraError(init)
+  if (retryAfterMs !== undefined) init.retryAfterMs = retryAfterMs
+  return init
 }

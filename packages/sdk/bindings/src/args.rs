@@ -225,6 +225,15 @@ pub(crate) struct Config {
     /// outlive them.
     #[serde(default)]
     pub shared: bool,
+    /// The host has another way to send a call. One ends at once with the reason "fallback" at a
+    /// certificate that isn't trusted, or when there is no version or cipher in common with the server,
+    /// as long as nothing of it can have been sent. An object with any encoding, or another
+    /// answer with one that is not decoded here, is an error with the reason "encoded".
+    #[serde(default)]
+    pub fallback: bool,
+    /// without it only the call's own time limits a connect
+    #[serde(default, deserialize_with = "duration")]
+    pub connect_ms: Option<Duration>,
     /// the host sends the requests
     #[serde(default)]
     pub fetch: bool,

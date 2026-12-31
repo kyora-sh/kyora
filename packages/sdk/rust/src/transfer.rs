@@ -9,7 +9,6 @@ use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::time::Instant;
 
 const BINARY: &str = "application/octet-stream";
 
@@ -113,11 +112,11 @@ pub enum Destination<'a> {
     Object(&'a str, &'a str),
 }
 
-/// what a cancelled upload does about the abort of its parts
+/// what a cancel does while a failed upload waits for the abort of its parts
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum AfterCancel {
     Wait,
-    /// it goes on without the call
+    /// the call ends, and the abort goes on without it
     #[cfg(feature = "bindings")]
     Leave,
 }
@@ -226,13 +225,16 @@ impl Destination<'_> {
         let guard = Cleanup::new(async move { owner.void(abort, input, cleanup).await });
         let guard = guard.counted(client);
         let result = self.send_parts(client, &mut source, &session, &call).await;
-        let left = after_cancel != AfterCancel::Wait && call.cancel.is_cancelled();
-        let until = if left {
-            Some(Instant::now())
+        let undone = guard.finish(result.is_err(), call.deadline);
+        if after_cancel == AfterCancel::Wait {
+            undone.await;
         } else {
-            call.deadline
-        };
-        guard.finish(result.is_err(), until).await;
+            tokio::select! {
+                biased;
+                _ = undone => {}
+                () = call.cancel.cancelled() => {}
+            }
+        }
         result
     }
 

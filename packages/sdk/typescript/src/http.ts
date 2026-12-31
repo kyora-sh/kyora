@@ -255,6 +255,19 @@ export class Transport {
     return this.read(operation, parts, options, async (response) => ({ status: response.status, body: await readJson<T>(operation, response) }))
   }
 
+  /** a call whose answer is bytes, read whole */
+  bytes(operation: OperationId, parts: RequestParts, options: CallOptions): Promise<Uint8Array> {
+    return this.read(operation, parts, options, async (response) => new Uint8Array(await response.arrayBuffer()))
+  }
+
+  /** a DELETE that is false when the thing was already gone, unless an earlier try of this call may have deleted it */
+  deleted(operation: OperationId, path: Record<string, string>, options: CallOptions): Promise<boolean> {
+    return this.read(operation, { path, accept: [404] }, options, async (response, attempt) => {
+      await response.body?.cancel().catch(() => {})
+      return response.status !== 404 || attempt > 1
+    })
+  }
+
   /** a call whose response `read` reads, inside the call's retries and deadline */
   read<T>(operation: OperationId, parts: RequestParts, options: CallOptions, read: Reader<T>): Promise<T> {
     return this.request(operation, parts, options, read)
@@ -396,13 +409,15 @@ export class Transport {
 }
 
 export async function readJson<T>(operation: string, response: Response): Promise<T> {
-  if (response.status === 204) return undefined as T
-  const text = await response.text()
+  return response.status === 204 ? (undefined as T) : parseJson(operation, response.status, await response.text())
+}
+
+export function parseJson<T>(operation: string, status: number, text: string): T {
   if (!text) return undefined as T
   try {
     return JSON.parse(text) as T
   } catch (error) {
-    throw new KyoraError({ code: "bad_response", status: response.status, message: `${operation}: the answer is not JSON`, operation, cause: error })
+    throw new KyoraError({ code: "bad_response", status, message: `${operation}: the answer is not JSON`, operation, cause: error })
   }
 }
 

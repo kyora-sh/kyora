@@ -1,12 +1,13 @@
 // random.mjs <first seed> <seeds> [runs] [more runs]: the same random cases on both engines, each some times. one that
 // ends differently is repeated, because an abort or a deadline may win once and lose the next time; what the pure code
 // never does is told
-import { native, parts, pure } from "./calls.mjs"
+import { calls as make, load, small } from "./calls.mjs"
 import { fill, plan, sum } from "./plan.mjs"
 
 const base = process.env.BASE
 const [first, count, runs = 1, again = 12] = process.argv.slice(2).map(Number)
-const retry = { maxAttempts: 3, baseDelayMs: 2, maxDelayMs: 8 }
+/** the addon's first try finds an object's encoding, before the troubles begin */
+const retry = (engine, p) => ({ maxAttempts: engine === "native" && p.stored ? 4 : 3, baseDelayMs: 2, maxDelayMs: 8 })
 const runtime = globalThis.Bun ? "bun" : globalThis.Deno ? "deno" : `node${process.versions.node.split(".")[0]}`
 /** Bun and Deno ask again by themselves when a connection closes before the answer's headers are through, so for them it closes after those */
 const asksAgain = !runtime.startsWith("node")
@@ -18,24 +19,21 @@ process.on("unhandledRejection", (error) => {
   console.log(`nobody handled ${error?.stack ?? error}`)
   process.exit(1)
 })
-const engines = {
-  pure: [pure, { ...(await import("./pure.mjs")), small: await import("./small.mjs") }],
-  native: [native, { ...(await import("./engine.mjs")), addon: process.getBuiltinModule("node:module").createRequire(import.meta.url)("./kyora.node") }],
-}
+const engines = { pure: await load("pure"), native: await load("native") }
+const inParts = { pure: await small("pure"), native: await small("native") }
 
 function told(error, own) {
   for (const [name, one] of Object.entries(own)) if (error === one) return name
-  const { code, status, retryable, retryAfterMs, operation, execId, offsets } = error?.problem ?? error ?? {}
+  const { name, class: sort, code, status, retryable, retryAfterMs, operation, execId, offsets } = error ?? {}
   // whose words are the engine's own
   if (error instanceof TypeError) return "TypeError"
   if (code === undefined) return `${error?.name}: ${error?.message}`
-  return JSON.stringify({ code, status, retryable, retryAfterMs: retryAfterMs ?? undefined, operation, execId: execId ?? undefined, offsets: offsets && [offsets.stdout, offsets.stderr] })
+  return JSON.stringify({ code, status, retryable, retryAfterMs: retryAfterMs ?? undefined, operation, execId: execId ?? undefined, offsets: offsets && [offsets.stdout, offsets.stderr], name, class: sort })
 }
 
 async function once(p, engine, turn) {
   const way = `/${p.seed}-${engine}-${turn}${asksAgain ? "-late" : ""}`
-  const [make, made] = engines[engine]
-  const calls = (p.kind === "upload" ? parts : make)(made, base + way, { retry })
+  const calls = make((p.kind === "upload" ? inParts : engines)[engine], base + way, { retry: retry(engine, p), ...(p.clientMs ? { timeoutMs: p.clientMs } : {}) })
   const abort = new AbortController()
   const own = { reason: { why: "enough" }, thrown: new Error("thrown"), broken: new Error("the source broke") }
   const events = []
@@ -66,7 +64,7 @@ async function once(p, engine, turn) {
   }
   const begun = performance.now()
   if (p.act === "abort" && p.ms !== undefined) setTimeout(() => stop(), p.ms)
-  const options = { signal: abort.signal, timeoutMs: p.timeoutMs }
+  const options = { signal: abort.signal, timeoutMs: p.clientMs ? undefined : p.timeoutMs }
   const body = p.act === "body" ? { env: { toJSON: () => stop() } } : {}
   const run = {
     request: () => calls.request(options),
@@ -76,7 +74,7 @@ async function once(p, engine, turn) {
       return { ...exit, key: undefined, truncated: [truncated.stdout, truncated.stderr], stdout: sum(stdout), stderr: sum(stderr) }
     },
     async open() {
-      const reader = (await calls.open(options)).getReader()
+      const reader = (await (p.kind === "object" ? calls.getStream : calls.open)(options)).getReader()
       let size = 0
       const all = fill(0, p.size)
       for (;;) {
@@ -89,9 +87,14 @@ async function once(p, engine, turn) {
         size += value.length
       }
     },
+    async object() {
+      if (p.streamed) return run.open()
+      const all = await calls.get(options)
+      return { size: all.length, sum: sum(all) }
+    },
     upload() {
       const { chunks, size, end, lag, bytes } = p.source
-      if (bytes) return calls.upload(fill(0, chunks * size), options)
+      if (bytes) return calls.upload(fill(0, chunks * size), { ...options, dest: p.dest })
       let at = 0
       return calls.upload(new ReadableStream({
         async pull(controller) {
@@ -111,7 +114,7 @@ async function once(p, engine, turn) {
         cancel() {
           gaveUp = true
         },
-      }), options)
+      }), { ...options, dest: p.dest })
     },
   }
   let ended
@@ -123,23 +126,23 @@ async function once(p, engine, turn) {
   const { undoing } = await state().catch(state)
   await wait(60)
   let now = await state().catch(state)
-  // nobody waits until a source has heard of the end
-  for (let n = 0; n < 40 && !ended.startsWith("ok") && p.kind === "upload" && !gaveUp && !p.source.bytes; n++) {
+  // nobody waits until a source has heard of the end, or for an upload's cleanup after the deadline
+  for (let n = 0; n < 40 && !ended.startsWith("ok") && p.kind === "upload" && ((!gaveUp && !p.source.bytes) || now.upload === "open"); n++) {
     await wait(25)
     now = await state().catch(state)
   }
-  const { asked, left, line, cancelled, tickets, upload, aborts, put, deleted, exited, undoneAt } = now
-  return { ended, events, late, gaveUp, whole, other, took, unhandled, tickets, upload, aborts, undoing, undoneAt, abortedAt, deleted, exited, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join() }
+  const { asked, left, line, cancelled, tickets, upload, aborts, put, dest, deleted, exited, fetched, undoneAt } = now
+  return { ended, events, late, gaveUp, whole, other, took, unhandled, tickets, upload, aborts, undoing, undoneAt, abortedAt, deleted, exited, fetched, asked, left: left - (p.kind === "create" && ended.startsWith("ok") ? 1 : 0), line, cancelled, put: put.join(), dest: dest.join() }
 }
 
 /** what has to be the same; how far a call came when time ended it is not */
 const offsets = /,"offsets":\[[^\]]*\]/
 const id = ',"execId":"e1"'
 const timed = (p) => p.act === "abort" || p.timeoutMs < 10_000
-const key = (p, { ended, events, cancelled, put, gaveUp, unhandled }, but) => {
+const key = (p, { ended, events, cancelled, put, dest, gaveUp, unhandled }, but) => {
   const cut = timed(p) && !ended.startsWith("ok")
   const how = cut ? ended.replace(offsets, "") : ended
-  return `${but === "known" ? how.replace(id, "") : how} | ${cut ? "" : events.join()} | ${cancelled && !(but === "known" && ended === "reason") ? "cancelled" : ""} | ${cut ? "" : put} | ${gaveUp ? "gave up" : ""} | ${cut ? "" : unhandled}`
+  return `${but === "known" ? how.replace(id, "") : how} | ${cut ? "" : events.join()} | ${cancelled && !(but === "known" && ended === "reason") ? "cancelled" : ""} | ${cut ? "" : `${put} ${dest}`} | ${gaveUp ? "gave up" : ""} | ${cut ? "" : unhandled}`
 }
 const starts = (some, all) => some.every((one, i) => i >= all.length || one === all[i])
 
@@ -157,15 +160,19 @@ function truth(p) {
     request: () => ({ status: 200, body: { ok: true } }),
     exec: () => ({ exitCode: p.code, signal: null, timedOut: false, durationMs: 5, execId: "e1", truncated: [false, false], stdout: sum(seen.stdout), stderr: sum(seen.stderr) }),
     open: () => ({ size: p.size }),
+    object: () => (p.streamed ? { size: p.size } : { size: p.size, sum: sum(fill(0, p.size)) }),
     upload: () => ({ ok: true }),
   }
   const sent = p.kind === "upload" && `${p.source.chunks * p.source.size} ${sum(fill(0, p.source.chunks * p.source.size))}`
-  return { events, sent, result: p.kind === "create" ? undefined : `ok ${JSON.stringify(results[p.kind]())}` }
+  return { events, sent, result: p.kind === "create" || (p.stored === "two" && asksAgain) ? undefined : `ok ${JSON.stringify(results[p.kind]())}` }
 }
 
 /** What is wrong whatever the pure code does. */
 function wrong(p, one, { events, sent, result }) {
   const { ended, took } = one
+  if (rows.node20(p, one)) return
+  if (one.fetched && !p.stored) return "went without the addon"
+  if (p.stored && !one.fetched && ended.startsWith("ok")) return "the addon read what is for fetch"
   const limit = Math.min(p.timeoutMs, p.act === "abort" && p.ms !== undefined ? p.ms : Infinity)
   // timers may be a little early by this clock, and a create whose next poll would come too late ends at once
   const polls = p.kind === "create" && p.queue > 0
@@ -191,7 +198,7 @@ function wrong(p, one, { events, sent, result }) {
   if (p.act === "body" && (ended !== "reason" || one.asked > 0)) return "sent after an abort"
   if (p.kind === "exec" && one.cancelled && p.act !== "abort" && p.act !== "overtime") return "a cancel nobody asked for"
   if (p.kind === "exec" && (one.events.length > events.length || !starts(one.events, events))) return "other output"
-  if (p.kind === "request" && one.asked > 3) return "too many tries"
+  if ((p.kind === "request" || p.kind === "object") && one.asked > 3) return "too many tries"
   if (ended === "HANGS") return "no end"
   if (ended === "ok undefined" && p.act === "stop") return
   if (ended.startsWith("ok")) {
@@ -210,11 +217,13 @@ function wrong(p, one, { events, sent, result }) {
 
 /** where the addon is known to differ from the pure code, and is meant to */
 const rows = {
+  /** Node 20's `fetch` sometimes never ends when it is stopped while it decodes, whoever asks */
+  node20: (p, one) => runtime === "node20" && p.stored !== undefined && timed(p) && one.ended === "HANGS",
   /** an abort in time ends the call with its reason. The pure code may have the sandbox or the exit already, or not hear of the abort while it works */
   aborted: (p, one, pure) => one.ended === "reason" && (p.ms !== undefined || ((p.kind === "create" || p.kind === "exec") && pure.some(({ ended }) => ended.startsWith("ok") || ended.includes('"timeout"')))),
   /** so does the deadline, and the error names what the call was at */
   inTime(p, one) {
-    const names = { request: "getHealth", create: "createSandbox", exec: "execCommand", open: "pullFiles", upload: one.whole ? "pushFiles" : "uploadTar" }
+    const names = { request: "getHealth", create: "createSandbox", exec: "execCommand", open: "pullFiles", object: "getObject", upload: one.whole ? "pushFiles" : "uploadTar" }
     const inParts = p.kind === "upload" && one.upload !== "none" && /"operation":"(createUpload|uploadPart|completeUpload)"/.test(one.ended)
     return p.timeoutMs < 10_000 && one.ended.startsWith('{"code":"timeout","status":0,"retryable":true,') && (inParts || one.ended.includes(`"operation":"${names[p.kind]}"`)) && !one.cancelled
   },
@@ -226,7 +235,7 @@ const rows = {
    */
   kept(p, one, pure) {
     if (p.cuts.length === 0 && !p.troubles.some(({ cut, refuse }) => cut !== undefined || (asksAgain && refuse))) return false
-    if (p.kind === "open") return (one.ended === "ok undefined" || one.ended === "reason") && pure.every(({ ended }) => /"code":"(network_error|timeout)"/.test(ended))
+    if (p.streamed) return (one.ended === "ok undefined" || one.ended === "reason") && pure.every(({ ended }) => /"code":"(network_error|timeout)"/.test(ended))
     if (p.kind !== "exec") return false
     const own = one.events.length > p.at && one.ended === { throw: "thrown", reject: "thrown", abort: "reason" }[p.act]
     // without the id it runs the command again, where the addon attaches to it

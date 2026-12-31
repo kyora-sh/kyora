@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { inspect } from "node:util"
 import { Kyora } from "./client.js"
 import { KyoraError } from "./errors.js"
-import { client, error, fakeFetch, json, sandbox } from "./testing/fake.js"
+import { until } from "./testing/entry.js"
+import { client, error, faked, fakeFetch, json, sandbox } from "./testing/fake.js"
 
 test("baseUrl takes precedence over KYORA_VMS_URL and the default API host", () => {
   const previous = process.env.KYORA_VMS_URL
@@ -61,7 +62,7 @@ describe("the token", () => {
   })
 
   test("is taken out of wrapped errors", async () => {
-    const { kyora } = client(() => {
+    const { kyora } = faked(() => {
       throw new TypeError("bad header value Bearer kyora_test")
     }, { retry: false })
     const failure = (await kyora.me().catch((caught: unknown) => caught)) as KyoraError
@@ -72,7 +73,7 @@ describe("the token", () => {
   })
 
   test("never shows in inspect or JSON", () => {
-    const { kyora } = client(() => json(200, {}))
+    const { kyora } = client(() => json(200, {}), { baseUrl: "https://kyora.test" })
     for (const text of [inspect(kyora, { depth: 10, showHidden: true }), inspect(kyora.transport, { depth: 10 }), Bun.inspect(kyora), JSON.stringify(kyora), JSON.stringify(kyora.transport), JSON.stringify({ kyora })]) {
       expect(text).not.toContain("kyora_test")
     }
@@ -88,6 +89,7 @@ test("redirects discard open bodies and omit encoded destinations", async () => 
   const failure = await kyora.me().catch((error: KyoraError) => error)
   expect(failure).toMatchObject({ code: "bad_response", status: 307 })
   expect(String(failure)).not.toContain("sample%2Btoken")
+  await until(() => cancelled)
   expect(cancelled).toBeTrue()
 })
 
@@ -204,7 +206,7 @@ describe("final round", () => {
   })
 
   test("the token in a nested cause never survives", async () => {
-    const { kyora } = client(() => {
+    const { kyora } = faked(() => {
       const inner = Object.assign(new Error("header Authorization: Bearer kyora_test"), { request: { headers: { authorization: "Bearer kyora_test" } } })
       throw Object.assign(new TypeError("fetch failed", { cause: inner }), { init: { headers: { authorization: "Bearer kyora_test" } } })
     }, { retry: false })

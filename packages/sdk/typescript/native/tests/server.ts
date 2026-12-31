@@ -32,6 +32,9 @@ export interface Handler {
   answer(asked: Asked): Reply
 }
 
+/** a request of the SDK that went through the runtime's `fetch`: the addon never asks for more than one encoding */
+export const isFetched = ({ headers }: Asked): boolean => (headers.get("user-agent") ?? "").startsWith("kyora-sdk") && (headers.get("accept-encoding") ?? "").includes(",")
+
 const encoder = new TextEncoder()
 const bytes = (step: Uint8Array | string) => (typeof step === "string" ? encoder.encode(step) : step)
 
@@ -110,7 +113,8 @@ async function connection(socket: Socket, handler: Handler): Promise<void> {
     const early = handler.early?.(asked)
     if (early) {
       await reply(socket, early, method)
-      return void socket.destroySoon()
+      // the client closes: on Windows it loses the answer when it still sends to a socket that is gone
+      return void socket.end()
     }
     const parts: Buffer[] = []
     if (headers.get("transfer-encoding") === "chunked") {

@@ -34,7 +34,7 @@ export interface Problem {
   retryAfterMs: number | null
   operation: string | null
   message: string
-  reason?: { kind: string }
+  reason?: { kind: string; attempt?: number }
   body?: Uint8Array
   [detail: string]: unknown
 }
@@ -43,13 +43,20 @@ export class Failure {
   constructor(readonly problem: Problem) {}
 }
 
+/** The crate could not read what it was given, and nothing was sent. The source is still the caller's. */
+export class Unstarted {
+  constructor(readonly why: unknown) {}
+}
+
 export type Output = [kind: number, a: unknown, b: unknown, c: unknown]
 
 export interface Callbacks {
   /** what it gives is not waited for */
   report?: (event: { type: string; id?: string; body?: string; replayed?: boolean | null }) => unknown
+  /** the caller's own error that ended the call, before it is thrown, and what the crate says of the call */
+  raised?: (error: unknown, problem: Problem) => void
   output?: (stderr: boolean, chunk: Uint8Array) => unknown
-  source?: ReadableStreamDefaultReader<Uint8Array>
+  source?: { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> }
 }
 
 export interface RunOptions {
@@ -80,12 +87,38 @@ interface Running {
   settled?(): void
 }
 
+/** a source gave something else; the error for it is made where the caller waits, so that its stack shows them */
+const NO_BYTES = Symbol("no bytes")
 const NONE: Callbacks = Object.freeze({})
 /** these leave nothing behind when they end */
 const PLAIN = new Set(["request", "delete"])
 /** what these have begun is undone when they fail, and that is waited for */
 const UNDONE = new Set(["create", "restore", "exec"])
-const { setInterval, clearInterval } = globalThis
+/** an abort that comes while they undo it leaves their error as it is */
+const FIRST = new Set(["create", "restore", "upload"])
+
+/** what waits for a signal, behind one listener: from the eleventh on Node 20 warns of a leak */
+const waiting = new WeakMap<AbortSignal, { acts: Set<() => void>; listener: () => void }>()
+
+/** runs `act` at the signal's abort, until the answer is called */
+function onAbort(signal: AbortSignal, act: () => void): () => void {
+  let one = waiting.get(signal)
+  if (!one) {
+    const acts = new Set<() => void>()
+    one = { acts, listener: () => acts.forEach((act) => act()) }
+    waiting.set(signal, one)
+    signal.addEventListener("abort", one.listener, { once: true })
+  }
+  const { acts, listener } = one
+  acts.add(act)
+  return () => {
+    acts.delete(act)
+    if (acts.size > 0 || waiting.get(signal)?.acts !== acts) return
+    waiting.delete(signal)
+    signal.removeEventListener("abort", listener)
+  }
+}
+
 const hooks = globalThis.process?.getBuiltinModule?.("node:async_hooks")
 /** Deno can miss a call from another thread (denoland/deno#37377), so what is there is also fetched every so many ms */
 const FETCH_MS = "Deno" in globalThis ? 50 : 0
@@ -97,6 +130,8 @@ class Bridge {
   private last = 0
   private held = 0
   private timer: ReturnType<typeof setInterval> | undefined
+  /** as it was when nothing stood in front of it */
+  readonly clock = { setInterval, clearInterval, setTimeout, clearTimeout }
 
   constructor(addon: Addon) {
     this.native = new addon.Bridge((messages) => this.receive(messages))
@@ -113,13 +148,13 @@ class Bridge {
   hold(): void {
     if (this.held++ > 0) return
     this.native.hold(true)
-    if (FETCH_MS) this.timer = setInterval(() => this.receive(this.native.take()), FETCH_MS)
+    if (FETCH_MS) this.timer = this.clock.setInterval(() => this.receive(this.native.take()), FETCH_MS)
   }
 
   drop(): void {
     if (--this.held > 0) return
     this.native.hold(false)
-    clearInterval(this.timer)
+    this.clock.clearInterval(this.timer)
   }
 
   private receive(messages: unknown[]): void {
@@ -140,8 +175,7 @@ class Bridge {
   /** nobody waits for the source any more, and a read that hangs would keep it open */
   private withdraw(running: Running | undefined, ask: number): void {
     if (running?.pull !== ask) return
-    running.pull = undefined
-    running.callbacks.source!.cancel().catch(() => {})
+    release(running)
   }
 
   private answer(id: number, running: Running | undefined, kind: number, ask: number, what: unknown, sizes: unknown): void {
@@ -160,15 +194,15 @@ class Bridge {
       else if (kind === 6) {
         running.pull = ask
         const read = source!.read().then(({ done, value }) => {
-          if (running.pull !== ask) return this.native.failed(id, ask)
+          if (running.pull !== ask || running.signal?.aborted) return this.native.failed(id, ask)
           running.pull = undefined
-          if (!done && !ArrayBuffer.isView(value)) throw new TypeError("a source has to give its bytes as Uint8Array")
+          if (!done && !ArrayBuffer.isView(value)) throw NO_BYTES
           this.native.chunk(id, ask, done ? null : value)
         })
         // an abort before that is what the caller hears of
         return void read.catch((error) => (running.signal?.aborted ? this.native.failed(id, ask) : failed(error)))
       }
-      else if (kind === 7) source!.cancel().catch(() => {})
+      else if (kind === 7) release(running)
       if (!thenable(waiting)) return done()
       const busy = Promise.resolve(waiting).then(done, failed)
       running.busy = busy.then(() => void (running.busy = undefined))
@@ -179,6 +213,12 @@ class Bridge {
 }
 
 const inside = (running: Running | undefined, work: () => void): void => (running?.scope ? running.scope.runInAsyncScope(work) : work())
+
+/** nobody wants the source's data any more. A read that is open ends as if the data did, and the crate must not take it for that */
+function release(running: Running): void {
+  running.pull = undefined
+  running.callbacks.source?.cancel().catch(() => {})
+}
 
 const thenable = (value: unknown): value is PromiseLike<unknown> => typeof (value as PromiseLike<unknown> | null | undefined)?.then === "function"
 
@@ -204,7 +244,8 @@ export class Engine {
   private readonly bridge: Bridge
   private readonly session: NativeSession
 
-  constructor(addon: Addon, config: object, roots?: Uint8Array) {
+  /** `answered` hears of each call that the server has answered, also with a refusal */
+  constructor(addon: Addon, config: object, roots?: Uint8Array, private readonly answered: () => void = () => {}) {
     if (!hooks) throw new TypeError("no node:async_hooks, so callbacks would lose their context")
     let bridge = bridges.get(addon)
     if (!bridge) bridges.set(addon, (bridge = new Bridge(addon)))
@@ -222,8 +263,15 @@ export class Engine {
 
   /** a call that opens a stream */
   async open(args: object, options: Pick<RunOptions, "signal">, wrap: (problem: Problem) => unknown): Promise<ReadableStream<Uint8Array>> {
-    const [id] = await this.run("open", args, options)
-    return this.stream(this.session.reading(id)!, options.signal, wrap)
+    const { operation = "", timeoutMs, endsInMs = Infinity } = args as { operation?: string; timeoutMs?: number | null; endsInMs?: number }
+    const time = limited(this.bridge.clock, operation, Math.min(timeoutMs ?? Infinity, endsInMs))
+    try {
+      const [id] = await this.run("open", args, options)
+      return this.stream(this.session.reading(id)!, options.signal, wrap, time)
+    } catch (error) {
+      time.stop()
+      throw error
+    }
   }
 
   private async run(method: string, args: object, options: RequestOptions): Promise<[number, Output]> {
@@ -243,36 +291,43 @@ export class Engine {
       if (wrong !== null) throw new Failure(JSON.parse(wrong) as Problem)
     } catch (error) {
       if (running === bridge.running.get(id)) bridge.running.delete(id)
-      const aborted = signal?.aborted
-      const first = aborted ? signal.reason : error
+      if (!signal?.aborted) throw new Unstarted(error)
       callbacks.source?.cancel().catch(() => {})
       // the command to attach to runs already
-      if (aborted && method === "exec") await this.stop(args, { execId: (args as { attach?: string }).attach })
-      throw first
+      if (method === "exec") await this.stop(args, { execId: (args as { attach?: string }).attach })
+      throw signal.reason
     }
     bridge.hold()
-    const abort = signal && (() => bridge.native.cancel(id))
-    if (abort) signal.addEventListener("abort", abort, { once: true })
+    const heard = signal && onAbort(signal, () => bridge.native.cancel(id))
     const output = await ended
-    if (abort) signal.removeEventListener("abort", abort)
+    heard?.()
     if (running.busy) await running.busy
     // an abort after this comes too late
     const aborted = signal?.aborted
-    callbacks.source?.cancel().catch(() => {})
+    release(running)
+    const failed = output[0] === 1 ? failure(output) : undefined
+    const cut = aborted && failed && !running.raised && (!FIRST.has(method) || cutOff(failed.problem))
     if (last) {
       bridge.running.delete(id)
       bridge.drop()
     } else {
-      const settled = output[0] === 1 && UNDONE.has(method) ? new Promise<void>((settled) => (running.settled = settled)) : undefined
+      // an upload waits for its abort by itself, until the caller's
+      const undone = failed && (UNDONE.has(method) || (method === "upload" && aborted && !cut))
+      const settled = undone ? new Promise<void>((settled) => (running.settled = settled)) : undefined
       bridge.native.settled(id)
       if (settled) await settled
     }
-    if (output[0] !== 1) return [id, output]
-    if (running.raised) throw running.raised.error
-    const failed = failure(output)
-    if (aborted && (method === "exec" || cutOff(failed.problem))) {
+    if (failed?.problem.status !== 0) this.answered()
+    if (!failed) return [id, output]
+    if (running.raised) {
+      const { error } = running.raised
+      if (error === NO_BYTES) throw new TypeError("a source has to give its bytes as Uint8Array")
+      callbacks.raised?.(error, failed.problem)
+      throw error
+    }
+    if (cut) {
       if (method === "exec") await this.stop(args, failed.problem)
-      throw signal.reason
+      throw signal!.reason
     }
     throw failed
   }
@@ -283,13 +338,15 @@ export class Engine {
     await this.call("request", { operation: "cancelExec", path: { id: sandbox, execId }, query: {} }).catch(() => {})
   }
 
-  /** the bytes of a stream the crate opened; holds the process while somebody waits for them */
-  private stream(reading: Reading, signal: AbortSignal | undefined, wrap: (problem: Problem) => unknown): ReadableStream<Uint8Array> {
+  /** the bytes of a stream the crate opened, until its `time` is over; holds the process while somebody waits for them */
+  private stream(reading: Reading, signal: AbortSignal | undefined, wrap: (problem: Problem) => unknown, time: Limited): ReadableStream<Uint8Array> {
     let open = true
+    let heard: (() => void) | undefined
     const close = () => {
       if (!open) return
       open = false
-      signal?.removeEventListener("abort", abort)
+      heard?.()
+      time.stop()
       reading.close()
     }
     let controller: ReadableByteStreamController
@@ -298,41 +355,113 @@ export class Engine {
       close()
       controller.error(signal!.reason)
     }
-    return new ReadableStream({
+    const broke: Broke = {
+      by: (problem) => {
+        if (!open) return
+        close()
+        controller.error(wrap(problem))
+      },
+    }
+    const ahead = new Ahead(this.bridge, broke)
+    const stream = new ReadableStream({
       type: "bytes",
       start: (made) => {
         controller = made
+        ahead.ask(reading)
         if (signal?.aborted) abort()
-        else signal?.addEventListener("abort", abort, { once: true })
+        else if (signal) heard = onAbort(signal, abort)
       },
       pull: async () => {
-        const output = await this.next(reading)
+        const output = await ahead.next()
         if (!open) return
-        if (output[0] === 1) {
-          close()
-          controller.error(wrap(failure(output).problem))
-        } else if (output[1] === undefined) {
+        if (output[0] === 1) broke.by(failure(output).problem)
+        else if (output[1] === undefined) {
           close()
           controller.close()
           controller.byobRequest?.respond(0)
-        } else controller.enqueue(output[1] as Uint8Array<ArrayBuffer>)
+        } else {
+          controller.enqueue(output[1] as Uint8Array<ArrayBuffer>)
+          ahead.ask(reading)
+        }
       },
       cancel: close,
     })
+    time.ends(broke)
+    return stream
+  }
+}
+
+interface Broke {
+  by(problem: Problem): void
+}
+
+interface Limited {
+  ends(stream: Broke): void
+  stop(): void
+}
+
+/**
+ * The time of a call that opens a stream, from its begin on: it ends the stream also while nobody asks
+ * for more. The timer holds the stream, because who waits for nothing but its end is held by nobody
+ * else, but not the process.
+ */
+function limited(clock: Bridge["clock"], operation: string, limit: number): Limited {
+  let stream: Broke | undefined
+  let over = false
+  const end = () => {
+    over = true
+    stream?.by({ code: "timeout", class: "transient", status: 0, retryable: true, retryAfterMs: null, operation, message: `${operation}: the deadline passed` })
+  }
+  // more than a timer can wait
+  const timer = limit < 2 ** 31 ? clock.setTimeout(end, Math.max(0, limit)) : undefined
+  if (typeof timer === "number") (globalThis as unknown as { Deno: { unrefTimer(id: number): void } }).Deno.unrefTimer(timer)
+  else timer?.unref()
+  return {
+    ends(opened) {
+      stream = opened
+      if (over) end()
+    },
+    stop: () => clock.clearTimeout(timer),
+  }
+}
+
+/**
+ * The next chunk of a stream, asked for before somebody reads it, so that a stream nobody reads for a
+ * while still breaks at once. The addon's answer finds it here: it must not keep the stream itself alive.
+ */
+class Ahead {
+  private come: Output | undefined
+  private wanted: ((output: Output) => void) | undefined
+  private readonly broke: WeakRef<Broke>
+
+  constructor(private readonly bridge: Bridge, broke: Broke) {
+    this.broke = new WeakRef(broke)
   }
 
-  private next(reading: Reading): Promise<Output> {
-    const { bridge } = this
-    return new Promise((end) => {
-      const ended = (output: Output) => {
-        bridge.running.delete(id)
-        bridge.drop()
-        end(output)
+  ask(reading: Reading): void {
+    const end = (output: Output) => {
+      this.bridge.running.delete(id)
+      if (this.wanted) {
+        this.bridge.drop()
+        this.wanted(output)
+        this.wanted = undefined
+      } else {
+        this.come = output
+        if (output[0] === 1) this.broke.deref()?.by(failure(output).problem)
       }
-      const id = bridge.add({ callbacks: NONE, end: ended })
-      bridge.hold()
-      reading.next(id)
-    })
+    }
+    const id = this.bridge.add({ callbacks: NONE, end })
+    reading.next(id)
+  }
+
+  next(): Output | Promise<Output> {
+    const { come } = this
+    if (come) {
+      this.come = undefined
+      return come
+    }
+    this.bridge.hold()
+    return new Promise((wanted) => (this.wanted = wanted))
   }
 }
 
