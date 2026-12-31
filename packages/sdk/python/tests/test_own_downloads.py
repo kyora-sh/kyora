@@ -8,7 +8,7 @@ import time
 
 import httpx
 import pytest
-from fakes import InMemory, Lines, SlowClose
+from fakes import InMemory, Lines, SlowClose, released
 
 from kyora import AsyncKyora, KyoraError, _engine, _fetched
 
@@ -216,8 +216,8 @@ async def test_a_cancel_by_the_transport_itself_comes_instead_of_a_piece_with_a_
     _, stream = await download(body, timeout=20)
     assert await anext(stream) == b"one"
     if paused:
-        await asyncio.sleep(0.05)
-        assert body.closed
+        body.grace = 10
+        assert await released(body)
         stream._stream._bounded._expire()
     with pytest.raises(StopAsyncIteration if ends else asyncio.CancelledError):
         await anext(stream)
@@ -488,7 +488,7 @@ async def test_a_second_reader_of_an_open_response_is_refused(in_memory, bound):
     await asyncio.sleep(0.05)
     with pytest.raises(KyoraError, match="is being read already"):
         await anext(aiter(response.stream))
-    # which closes it, as an error does
+    await response.aclose()
     with pytest.raises(httpx.ReadError, match="closed"):
         await first
 
@@ -585,6 +585,64 @@ async def test_a_read_of_an_open_response_ends_with_the_close_of_another_task(in
         await asyncio.wait_for(reader, 10)
 
 
+@pytest.mark.parametrize("close", ["raises", "stalls"])
+@pytest.mark.parametrize("read", ["cancelled", "own error"])
+async def test_a_failed_read_of_an_open_response_leaves_the_close_to_who_holds_it(in_memory, read, close):
+    """without a deadline, so what that close does is not in the way of what the read says"""
+    begun, go = asyncio.Event(), asyncio.Event()
+
+    class Fails(Lines):
+        async def __aiter__(self):
+            yield b"a"
+            if read == "own error":
+                raise ZeroDivisionError
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            begun.set()
+            if close == "raises":
+                raise ValueError("mine")
+            await go.wait()
+            await super().aclose()
+
+    body = Fails([], hang=False, broken=False)
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=body))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+    chunks = response.aiter_raw()
+    assert await anext(chunks) == b"a"
+    reader = asyncio.ensure_future(chunks.__anext__())
+    if read == "cancelled":
+        await asyncio.sleep(0.05)
+        reader.cancel()
+    await asyncio.wait({reader}, timeout=10)
+    with pytest.raises(asyncio.CancelledError if read == "cancelled" else ZeroDivisionError):
+        reader.result()
+    assert not begun.is_set()
+    closing = asyncio.ensure_future(response.aclose())
+    if close == "raises":
+        with pytest.raises(ValueError):
+            await closing
+    else:
+        await begun.wait()
+        go.set()
+        await closing
+        assert body.closed
+
+
+async def test_who_stops_reading_an_open_response_gives_its_connection_back(client):
+    """also if the response is still held"""
+    async with httpx.AsyncClient(limits=httpx.Limits(max_connections=1), timeout=None) as http:
+        kyora, _ = client(
+            lambda r, i: httpx.Response(200, stream=Lines(["a"], hang=r.url.path.endswith("stalls"), broken=False)),
+            http_client=http,
+        )
+        response = await kyora.call("getObject", path={"name": "b", "objectKey": "stalls"})
+        async for _ in response.aiter_raw():
+            break
+        assert await asyncio.wait_for(kyora.storage.objects.get("b", "k"), 10) == b"a"
+        await response.aclose()
+
+
 @pytest.mark.parametrize("first", ["cancel", "close"])
 async def test_a_request_that_waits_gets_the_connection_of_an_open_response(client, first):
     """whose read is cancelled as it is closed"""
@@ -611,14 +669,20 @@ async def test_a_request_that_waits_gets_the_connection_of_an_open_response(clie
             await reader
 
 
+@pytest.mark.parametrize("kind", [httpx.ReadError, ValueError])
 @bounds
-async def test_what_a_transport_says_is_shown_without_the_token(download, bound):
+async def test_what_a_transport_says_is_shown_without_the_token(download, bound, kind):
+    """an error of its own comes through as it is, but only once"""
+
     class Broken(httpx.AsyncByteStream):
         async def __aiter__(self):
             yield b"x"
-            raise httpx.ReadError("reset kyora_test")
+            raise kind("reset kyora_test")
 
     _, stream = await download(Broken(), **bound)
+    if kind is ValueError:
+        with pytest.raises(ValueError):
+            [chunk async for chunk in stream]
     with pytest.raises(KyoraError, match=r"the answer broke off \(reset \[token\]\)") as caught:
         [chunk async for chunk in stream]
     error = caught.value
@@ -658,6 +722,7 @@ async def test_an_open_response_with_broken_gzip_is_a_decoding_error(in_memory, 
     response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, **bound)
     with pytest.raises(httpx.DecodingError):
         await response.aread()
+    await response.aclose()
     assert body.closed
 
 

@@ -627,7 +627,7 @@ class ByteStream:
             raise error(failed, self._operation, self._transport.base_url) from None
         except BaseException as caught:
             self._stream.close()
-            self._broken = broke_off(caught)
+            self._broken = broke_off(caught, self._transport.engine.redacted)
             raise
         finally:
             self._reading = False

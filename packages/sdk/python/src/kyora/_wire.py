@@ -300,8 +300,14 @@ class Body(httpx.AsyncByteStream):
                 kind = FAULTS.get(reason.get("fault"), httpx.ReadError)
                 raise kind(reason.get("detail", "it was closed")) from None
             raise error(failed, self.operation, self.base_url) from None
-        finally:
+        except GeneratorExit:
+            # nobody reads on, so the connection goes back
             await self.aclose()
+            raise
+        finally:
+            # without a deadline httpx closes nothing after a cancel or an error: a close may raise or stall
+            if self.until != INF or not isinstance(self.stream, Fetched):
+                await self.aclose()
 
     async def aclose(self) -> None:
         if self._timer is not None:

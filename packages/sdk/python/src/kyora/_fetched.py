@@ -43,7 +43,7 @@ class Answer:
 
     async def read(self) -> bytes | None:
         """The next piece as the client gives it, None at the end. That and an error of httpx close the answer. After
-        any other error, or a cancel, whoever reads closes it. The error of httpx is the cause of ours for this read
+        any other error, or a cancel, whoever holds it closes it. The error of httpx is the cause of ours for this read
         only, because it holds its frames."""
         if self._reader is not None:
             raise in_use()
