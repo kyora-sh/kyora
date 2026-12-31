@@ -42,7 +42,8 @@ class Answer:
         """kept only while it reads, because its context may lead to whoever holds the answer"""
 
     async def read(self) -> bytes | None:
-        """The next piece as the client gives it, None at the end. That and an error close the answer."""
+        """The next piece as the client gives it, None at the end. That and an error of httpx close the answer. After
+        any other error, or a cancel, whoever reads closes it."""
         if self._reader is not None:
             raise in_use()
         if self.closing is not None:
@@ -54,9 +55,6 @@ class Answer:
             self.end(self._judged(None))
         except (httpx.HTTPError, httpx.StreamError, OSError) as error:
             self.end(self._judged(broke_off(error, self._engine.redacted)))
-        except (asyncio.CancelledError, Exception):
-            self.end()
-            raise
         finally:
             self._reader = None
         return self._rest()

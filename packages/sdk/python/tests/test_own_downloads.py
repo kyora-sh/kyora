@@ -510,11 +510,30 @@ async def test_an_open_response_without_a_deadline_is_closed_in_the_task_that_cl
     assert closed == [closing]
 
 
-async def test_a_close_of_an_open_response_without_a_deadline_has_no_limit(in_memory, monkeypatch):
+@pytest.mark.parametrize("read", ["none", "cancelled", "own error"])
+async def test_a_close_of_an_open_response_without_a_deadline_has_no_limit(in_memory, monkeypatch, read):
+    """also after a read that was cancelled, or that raised an error of the transport's own"""
     monkeypatch.setattr(_fetched, "CLEANUP_TIMEOUT", 0.05)
-    body = SlowClose(["a"], hang=True, broken=False)
+
+    class Fails(SlowClose):
+        async def __aiter__(self):
+            yield b"a"
+            if read == "own error":
+                raise ZeroDivisionError
+            await asyncio.Event().wait()
+
+    body = Fails([], hang=False, broken=False)
     kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=body))
     response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+    if read != "none":
+        chunks = response.aiter_raw()
+        assert await anext(chunks) == b"a"
+        reader = asyncio.ensure_future(chunks.__anext__())
+        if read == "cancelled":
+            await asyncio.sleep(0.05)
+            reader.cancel()
+        with pytest.raises((asyncio.CancelledError, ZeroDivisionError)):
+            await reader
     await response.aclose()
     assert body.closed
 
