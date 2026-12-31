@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
+    convert::Infallible,
     fmt::{self, Write},
     pin::Pin,
     sync::{
@@ -24,7 +25,10 @@ use std::{
     task::{Poll, ready},
     time::Duration,
 };
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::{
+    sync::{Semaphore, mpsc},
+    time::{Instant, sleep, sleep_until},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BodyKind {
@@ -691,7 +695,12 @@ pub(crate) fn response_stream(
     call: CallOptions,
     joins: bool,
 ) -> ByteStream {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+    // one piece is read ahead, or as many bytes as go to a slow reader together
+    let ahead = if joins { JOINED_PIECES } else { 1 };
+    let size = move |chunk: &Bytes| chunk.len().clamp(1, ahead);
+    let room = Arc::new(Semaphore::new(ahead));
+    let given = room.clone();
     let consumer = call.clone();
     let reader = tokio::spawn(async move {
         let chunks = response.bytes_stream();
@@ -706,7 +715,11 @@ pub(crate) fn response_stream(
                 .await
                 .map_err(|e| Error::interrupted(id, &e, true))?
             {
-                if tx.send(chunk).await.is_err() {
+                let Ok(taken) = room.acquire_many(size(&chunk) as u32).await else {
+                    break;
+                };
+                taken.forget();
+                if tx.send(chunk).is_err() {
                     break;
                 }
             }
@@ -717,6 +730,18 @@ pub(crate) fn response_stream(
             result = call.guard(id, pump) => result,
         }
     });
+    let arrived = futures::stream::poll_fn(move |cx| {
+        let chunk = ready!(rx.poll_recv(cx));
+        if let Some(chunk) = &chunk {
+            given.add_permits(size(chunk));
+        }
+        Poll::Ready(chunk.map(Ok::<_, Infallible>))
+    });
+    let mut chunks = if joins {
+        joined(arrived).left_stream()
+    } else {
+        arrived.right_stream()
+    };
     Box::pin(async_stream::try_stream! {
         let mut reader = Some(reader);
         loop {
@@ -724,13 +749,13 @@ pub(crate) fn response_stream(
                 let ended = ended.await.map_err(|_| Error::network(id))?;
                 // what came before the connection broke is still handed out
                 if ended.as_ref().is_err_and(|e| e.code == "network_error") {
-                    while let Ok(chunk) = rx.try_recv() {
+                    while let Some(Ok(chunk)) = chunks.next().await {
                         yield chunk;
                     }
                 }
                 ended?;
             }
-            let Some(chunk) = consumer.guard(id, async { Ok(rx.recv().await) }).await? else {
+            let Some(Ok(chunk)) = consumer.guard(id, async { Ok(chunks.next().await) }).await? else {
                 break;
             };
             yield chunk;
@@ -1320,6 +1345,53 @@ mod tests {
         assert_eq!(next(), Some(Some(piece(JOINED_PIECES, 6))));
         assert_eq!(next(), Some(Some(piece(4096, 6))));
         assert_eq!(next(), Some(None));
+    }
+
+    #[cfg(feature = "bindings")]
+    #[tokio::test]
+    async fn a_slow_reader_gets_together_what_came_meanwhile() {
+        use std::sync::atomic::AtomicUsize;
+        // more than 128 pieces at once would be over tokio's budget for a task
+        const PIECE: usize = 4096;
+        const PIECES: usize = 1000;
+        for joins in [true, false] {
+            let given = Arc::new(AtomicUsize::new(0));
+            let count = given.clone();
+            // each is there at once, but never two in one poll
+            let pieces = futures::stream::unfold(0, move |n| {
+                let count = count.clone();
+                async move {
+                    tokio::task::yield_now().await;
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let piece = Bytes::from(vec![n as u8; PIECE]);
+                    let broken = || std::io::Error::other("gone");
+                    let next = if n < PIECES { Ok(piece) } else { Err(broken()) };
+                    (n <= PIECES).then_some((next, n + 1))
+                }
+            });
+            let response = http::Response::new(reqwest::Body::wrap_stream(pieces)).into();
+            let mut stream = response_stream("op", response, CallOptions::default(), joins);
+            for _ in 0..10 * PIECES {
+                tokio::task::yield_now().await;
+            }
+            let ahead = given.load(Ordering::Relaxed);
+            let first = stream.next().await.unwrap().unwrap();
+            let expected = if joins { JOINED_PIECES } else { PIECE };
+            assert_eq!(first.len(), expected);
+            // one more waits for room
+            assert_eq!(ahead, expected / PIECE + 1);
+            let mut all = first.to_vec();
+            let error = loop {
+                match stream.next().await.unwrap() {
+                    Ok(piece) => all.extend_from_slice(&piece),
+                    Err(error) => break error,
+                }
+            };
+            assert_eq!(error.code, "network_error");
+            let sent = (0..PIECES).flat_map(|n| [n as u8; PIECE]);
+            assert!(all.into_iter().eq(sent));
+            assert!(stream.next().await.is_none());
+        }
     }
 
     #[test]

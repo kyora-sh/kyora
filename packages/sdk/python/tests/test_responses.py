@@ -5,6 +5,7 @@ import io
 import itertools
 import json as jsonlib
 import tarfile
+import threading
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from types import SimpleNamespace
@@ -344,11 +345,25 @@ async def test_download_decoding_failure_is_a_network_error(sdk):
     assert len(requests) == 1
 
 
+class AfterRead(Lines):
+    """goes on after a chunk only once `read` is set"""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.read = threading.Event()
+
+    async def __aiter__(self):
+        async for chunk in super().__aiter__():
+            yield chunk
+            while not self.read.is_set():
+                await asyncio.sleep(0.01)
+
+
 @pytest.mark.parametrize("pause", ["before", "between", "disconnect", "slow clock"])
 async def test_paused_download_keeps_first_failure(sdk_either, pause, monkeypatch):
     client, answers, requests = sdk_either
     cut = pause == "disconnect"
-    body = Lines(["a"] if cut else ["a", "b"], hang=not cut, broken=cut)
+    body = (AfterRead if pause == "between" else Lines)(["a"] if cut else ["a", "b"], not cut, cut)
     answers.append(httpx.Response(200, stream=body))
     if pause == "slow clock":
         now = time.time()
@@ -358,6 +373,8 @@ async def test_paused_download_keeps_first_failure(sdk_either, pause, monkeypatc
     else:
         stream = await result(client.files.download_tar("sb_a", ["a"], deadline=time.time() + 1))
         assert (next(stream) if isinstance(client, Kyora) else await anext(stream)) == b"a"
+        if pause == "between":
+            body.read.set()
     await asyncio.sleep(1.6)
     assert await released(body)
     with pytest.raises(KyoraError) as caught:
