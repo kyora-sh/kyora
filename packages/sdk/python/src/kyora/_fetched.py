@@ -94,7 +94,7 @@ class Answer:
         """cancelled once it takes too long, so that the finalizers of a transport run"""
         task = current_task()
         assert task is not None
-        late = self.loop.call_later(CLEANUP_TIMEOUT, task.cancel, context=contextvars.Context())
+        late = self.loop.call_later(CLEANUP_TIMEOUT, task.cancel)
         try:
             await self._free()
         finally:
