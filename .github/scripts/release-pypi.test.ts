@@ -87,7 +87,7 @@ async function release<T>({ lists = {}, built = {}, uploaded, tagged, spoil }: B
     Bun.write(join(state, "pypi.json"), JSON.stringify({ info: { project_urls: { Source: `https://github.com/kyora-sh/kyora/tree/${from}` } }, urls: files.map((filename) => ({ filename })) }))
   try {
     await installStandIns(join(state, "bin"), STAND_INS)
-    for (const path of [".github/scripts/release.ts", "packages/vms/native/scripts/pack.ts", "packages/sdk/typescript/package.json", "packages/sdk/python/pyproject.toml"]) await Bun.write(file(path), Bun.file(join(repository, path)))
+    for (const path of [".github/scripts/release.ts", "packages/vms/native/scripts/pack.ts", "packages/sdk/typescript/native/scripts/pack.ts", "packages/sdk/typescript/native/platforms.json", "packages/sdk/typescript/package.json", "packages/sdk/python/pyproject.toml"]) await Bun.write(file(path), Bun.file(join(repository, path)))
     for (const commit of [HEAD, FIRST]) await Bun.write(join(state, "commits", commit), lists[commit] ? JSON.stringify(lists[commit]) : "")
     for (const [wheel, commit] of Object.entries(built)) await Bun.write(file(`dist/python-wheels/${wheel}`), metadata(commit))
     if (uploaded) await upload(uploaded.files, uploaded.from)

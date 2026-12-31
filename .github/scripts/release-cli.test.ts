@@ -3,61 +3,11 @@ import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { platformPackages, tarballName } from "../../packages/vms/native/scripts/pack"
-import { installStandIns, onlyStandIns } from "./stand-ins"
+import { HEAD, NPM_RELEASE, flat, installStandIns, onlyStandIns } from "./stand-ins"
 
 const { version } = await Bun.file(join(import.meta.dir, "../../packages/vms/cli/package.json")).json()
 const all = [...platformPackages, "kyora"]
 const tag = `cli-v${version}`
-const HEAD = "0123456789abcdef0123456789abcdef01234567"
-const flat = (name: string) => name.replace("/", "+")
-
-/**
- * npm, gh and git for the script, which finds no others: what exists is a file under $STATE, what they change is a line of
- * $STATE/log. npm shows a version once it is published, never when it is held, and from the second time it is asked when it is late.
- */
-const NPM = `#!/bin/sh
-PATH=/usr/bin:/bin
-flat() { printf %s "$1" | tr / +; }
-case $1 in
-  view)
-    [ "$3" = gitHead ] && { echo "$PUBLISHED_FROM"; exit 0; }
-    tarball=$(printf %s "$2" | sed 's/^@//; s#/#-#; s/@/-/').tgz
-    [ "$3" = version ] && [ -e "$STATE/late/$tarball.taken" ] && { rm "$STATE/late/$tarball.taken"; touch "$STATE/npm/$tarball"; echo "npm error code E404" >&2; exit 1; }
-    [ "$3" = version ] && file=$STATE/npm/$(flat "$2") || file=$STATE/names/$(flat "$2")
-    [ "$3" = version ] && [ -e "$STATE/npm/$tarball" ] && file=$STATE/npm
-    [ -e "$file" ] || { echo "npm error code E404" >&2; exit 1; }
-    echo found ;;
-  publish)
-    case "$*" in *--dry-run*) exit 0 ;; esac
-    tarball=$(basename "$2")
-    echo "npm publish $tarball" >> "$STATE/log"
-    if [ -e "$STATE/late/$tarball" ]; then mv "$STATE/late/$tarball" "$STATE/late/$tarball.taken"
-    elif [ ! -e "$STATE/held/$tarball" ]; then touch "$STATE/npm/$tarball"; fi ;;
-esac
-`
-const GH = `#!/bin/sh
-PATH=/usr/bin:/bin
-case "$1 $2" in
-  "release view") cat "$STATE/release" 2>/dev/null || { echo "release not found" >&2; exit 1; } ;;
-  "release delete") echo "gh release delete $3" >> "$STATE/log"; rm "$STATE/release" ;;
-  "release create")
-    line="gh release create $3"; shift 3
-    while [ "$1" != --title ]; do line="$line $(basename "$1")"; shift; done
-    echo "$line" >> "$STATE/log" ;;
-  *) echo public ;;
-esac
-`
-const GIT = `#!/bin/sh
-PATH=/usr/bin:/bin
-case $1 in
-  ls-remote) cat "$STATE/tag" 2>/dev/null || true ;;
-  rev-parse) echo ${HEAD} ;;
-  *) echo "git $*" >> "$STATE/log" ;;
-esac
-`
-
-const STAND_INS = { npm: NPM, gh: GH, git: GIT }
-
 const TOKEN = "made-up"
 
 type Before = { published?: string[]; known?: string[]; held?: string[]; late?: string[]; tagged?: boolean; release?: "draft" | "published"; token?: string; from?: string; spoil?: (env: Record<string, string>) => unknown }
@@ -65,7 +15,7 @@ type Before = { published?: string[]; known?: string[]; held?: string[]; late?: 
 async function publish(command: "cli-preflight" | "cli-publish", { published = [], known = ["kyora"], held = [], late = [], tagged, release, token = "", from = HEAD, spoil }: Before) {
   const root = await mkdtemp(join(tmpdir(), "kyora-release-cli-"))
   try {
-    await installStandIns(join(root, "bin"), STAND_INS)
+    await installStandIns(join(root, "bin"), NPM_RELEASE)
     await mkdir(join(root, "npm"))
     for (const name of published) await Bun.write(join(root, "npm", `${flat(name)}@${version}`), "")
     for (const name of held) await Bun.write(join(root, "held", tarballName(name, version)), "")
@@ -77,7 +27,7 @@ async function publish(command: "cli-preflight" | "cli-publish", { published = [
     await mkdir(join(root, "tarballs"))
     const env: Record<string, string> = { PATH: join(root, "bin"), HOME: root, STATE: root, NODE_AUTH_TOKEN: token, PUBLISHED_FROM: from, KYORA_RELEASE_SHOWN_WAIT: "1" }
     await spoil?.(env)
-    await onlyStandIns(STAND_INS, env, ["STATE", "PUBLISHED_FROM", "KYORA_RELEASE_SHOWN_WAIT", ...(["", TOKEN].includes(env.NODE_AUTH_TOKEN!) ? ["NODE_AUTH_TOKEN"] : [])])
+    await onlyStandIns(NPM_RELEASE, env, ["STATE", "PUBLISHED_FROM", "KYORA_RELEASE_SHOWN_WAIT", ...(["", TOKEN].includes(env.NODE_AUTH_TOKEN!) ? ["NODE_AUTH_TOKEN"] : [])])
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "release.ts"), command, join(root, "dist"), join(root, "tarballs")], {
       env,
       stdout: "pipe",
@@ -155,7 +105,7 @@ test.concurrent("a version another commit began is left to that commit's run", a
 
 test.concurrent("the release script starts with the stand-ins alone, and without a login", async () => {
   const refused = (spoil: Before["spoil"], message: string) => expect(publish("cli-publish", { spoil })).rejects.toThrow(`refusing to start${message}`)
-  for (const name of Object.keys(STAND_INS)) {
+  for (const name of Object.keys(NPM_RELEASE)) {
     await refused(({ PATH }) => chmod(join(PATH!, name), 0o644), `: ${name} is `)
     await refused(({ PATH }) => rm(join(PATH!, name)), `: ${name} is `)
     await refused(({ PATH }) => Bun.write(join(PATH!, name), "#!/bin/sh\n"), `: ${name} is `)
