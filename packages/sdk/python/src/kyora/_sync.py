@@ -304,11 +304,11 @@ class Portal:
         if side.submit(ending):
             ending.wait_for(SETTLE)
 
-    def next(self, stream: AsyncIterator[T], side: Side) -> T:
-        """what an open stream has next"""
+    def next(self, stream: Any, side: Side, read: Callable[[], Coroutine[Any, Any, T]] | None = None) -> T:
+        """what an open stream has next, or what `read` says of it"""
         if self.side is not side:
             raise RuntimeError("this stream was opened by the parent process and can only be read there")
-        return self.run(_next(stream), leave=getattr(stream, "aclose", None))
+        return self.run(read() if read else _next(stream), leave=getattr(stream, "aclose", None))
 
     def release(self, closer: Callable[[], Awaitable[Any]], side: Side) -> None:
         """runs what closes a stream; a client that closes does that itself, and a fork's child has none"""
@@ -585,31 +585,12 @@ class Sandboxes(_Resource):
         )
 
 
-class Kept:
-    """An exec stream whose chunks stay in `ready` until the caller's thread takes them. What a signal handler
-    raises, Ctrl-C mostly, can end a read whose chunk was there already: the next read has it then."""
-
-    def __init__(self, stream: ExecStream) -> None:
-        self.stream = stream
-        self.ready: deque[Output] = deque()
-
-    def __aiter__(self) -> Kept:
-        return self
-
-    async def __anext__(self) -> None:
-        self.ready.append(await self.stream.__anext__())
-
-    async def aclose(self) -> None:
-        await self.stream.aclose()
-
-
 class SyncExecStream:
     """A running command's output as it arrives, Output by Output; `.result` once it ends. Use it as
     `with kyora.exec.stream(...) as stream: for chunk in stream: ...`."""
 
     def __init__(self, stream: ExecStream, portal: Portal) -> None:
         self._stream = stream
-        self._kept = Kept(stream)
         self._portal = portal
         self._side = portal.side
 
@@ -621,18 +602,15 @@ class SyncExecStream:
         return self
 
     def __next__(self) -> Output:
-        ready = self._kept.ready
-        while True:
-            if ready:
-                # not popleft: CPython runs signal handlers right after a call, and the chunk would be gone
-                chunk = ready[0]
-                del ready[0]
-                return chunk
+        queue = self._stream._output.queue
+        while self._portal.next(self._stream, self._side, self._stream._more):
             try:
-                self._portal.next(self._kept, self._side)
-            except StopAsyncIteration:
-                if not ready:
-                    raise StopIteration from None
+                # CPython runs signal handlers right after a plain queue.popleft(), and the chunk would be gone
+                [chunk] = map(deque.popleft, [queue])
+            except IndexError:
+                continue  # another thread was faster
+            return chunk
+        raise StopIteration
 
     def close(self) -> None:
         self._portal.release(self._stream.aclose, self._side)
