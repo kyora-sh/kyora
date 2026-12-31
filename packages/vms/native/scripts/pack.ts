@@ -17,6 +17,9 @@ const TARGETS = [
 
 export const platformPackages = TARGETS.map(({ os, cpu }) => `@kyora-sh/cli-${os}-${cpu}`)
 
+/** the licenses of the crates in a binary, which its archive holds beside it */
+const LICENSES = "LICENSE-THIRD-PARTY"
+
 const vms = join(import.meta.dir, "../..")
 const cli = join(vms, "cli")
 
@@ -63,8 +66,10 @@ async function main(archives: string, out: string, gitHead?: string) {
     await mkdir(join(dir, "bin"))
     sums.push(`${new Bun.CryptoHasher("sha256").update(await Bun.file(join(archives, archive)).bytes()).digest("hex")}  ${archive}`)
 
-    if (windows) await $`unzip -q ${join(archives, archive)} ${program} -d ${join(dir, "bin")}`
-    else await $`tar -xzf ${join(archives, archive)} -C ${join(dir, "bin")} ${program}`
+    for (const [file, to] of [[program, join(dir, "bin")], [LICENSES, dir]] as const) {
+      if (windows) await $`unzip -q ${join(archives, archive)} ${file} -d ${to}`
+      else await $`tar -xzf ${join(archives, archive)} -C ${to} ${file}`
+    }
     await chmod(join(dir, "bin", program), 0o755)
     const binary = await readFile(join(dir, "bin", program))
     const changed = scripts.filter(({ bytes }) => !binary.includes(bytes)).map(({ file }) => file)
@@ -79,13 +84,13 @@ async function main(archives: string, out: string, gitHead?: string) {
       repository: { ...repository, directory: "packages/vms/native" },
       os: [os],
       cpu: [cpu],
-      files: ["bin", "NOTICE"],
+      files: ["bin", "NOTICE", LICENSES],
       // Yarn keeps packages zipped, where a program cannot run
       preferUnplugged: true,
       publishConfig,
       gitHead,
     }
-    await pack(dir, out, manifest, [`bin/${program}`])
+    await pack(dir, out, manifest, [`bin/${program}`, LICENSES])
   }
   await Bun.write(join(archives, "SHA256SUMS"), `${sums.join("\n")}\n`)
 
