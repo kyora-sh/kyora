@@ -48,7 +48,7 @@ class Noted:
         return self._read.send(value)
 
     def throw(self, *error: Any) -> Any:
-        if isinstance(error[0], asyncio.CancelledError) or error[0] is asyncio.CancelledError:
+        if isinstance(error[0], asyncio.CancelledError):
             self._answer.cancels += 1
         return self._read.throw(*error)
 

@@ -147,6 +147,43 @@ async def test_a_reader_that_is_cancelled_as_its_download_is_closed_stays_cancel
     assert sys.version_info < (3, 11) or reader.cancelling() == 1
 
 
+async def test_a_cancel_that_comes_after_that_of_a_close_is_not_lost(download):
+    body = Slow()
+    _, stream = await download(body)
+    assert await anext(stream) == b"one"
+    reader = asyncio.create_task(stream.__anext__())
+    await asyncio.sleep(0.05)
+    closing = asyncio.create_task(stream.aclose())
+    await asyncio.sleep(0.1)
+    reader.cancel()
+    await closing
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+    assert body.did == ["closed"]
+
+
+@bounds
+async def test_an_error_that_a_transport_gets_over_is_no_cancel(download, bound):
+    """a close would wait for a read that was cancelled"""
+
+    class Retries(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"one"
+            cut = asyncio.get_running_loop().create_future()
+            asyncio.get_running_loop().call_soon(cut.set_exception, OSError("cut"))
+            with pytest.raises(OSError):
+                await cut
+            await asyncio.Event().wait()
+
+    _, stream = await download(Retries(), **bound)
+    assert await anext(stream) == b"one"
+    reader = asyncio.create_task(stream.__anext__())
+    await asyncio.sleep(0.05)
+    await asyncio.wait_for(stream.aclose(), 2)
+    with pytest.raises(KyoraError, match="it was closed"):
+        await reader
+
+
 @pytest.mark.parametrize("caught", [False, True])
 @bounds
 async def test_a_cancel_from_before_a_read_counts_until_it_is_caught(download, bound, caught):

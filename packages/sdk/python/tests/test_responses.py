@@ -388,7 +388,11 @@ async def test_paused_download_keeps_first_failure(sdk_either, pause, monkeypatc
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize("headers, body", [({}, b"a"), ({"content-encoding": "gzip"}, gzip.compress(b"a"))])
+@pytest.mark.parametrize(
+    "headers, body",
+    [({}, b"a"), ({"content-encoding": "gzip"}, gzip.compress(b"a"))],
+    ids=["plain", "gzip"],
+)
 async def test_a_download_that_came_in_time_ends_also_after_its_deadline(sdk_either, headers, body):
     client, answers, _ = sdk_either
     answers.append(httpx.Response(200, headers=headers, stream=httpx.ByteStream(body)))
