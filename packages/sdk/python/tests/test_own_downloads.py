@@ -203,7 +203,7 @@ async def test_a_close_that_stalls_is_cancelled(download, monkeypatch, bound):
 @pytest.mark.parametrize("ends", [False, True], ids=["piece", "end"])
 @pytest.mark.parametrize("paused", [False, True], ids=["read", "paused"])
 async def test_a_cancel_by_the_transport_itself_comes_instead_of_a_piece_with_a_deadline(download, paused, ends):
-    """but a body that has ended has ended"""
+    """but a body that has ended has ended. Either closes the download at once, so the deadline changes nothing"""
 
     class Cancels(Lines):
         async def __aiter__(self):
@@ -217,6 +217,8 @@ async def test_a_cancel_by_the_transport_itself_comes_instead_of_a_piece_with_a_
     assert await anext(stream) == b"one"
     if paused:
         await asyncio.sleep(0.05)
+        assert body.closed
+        stream._stream._bounded._expire()
     with pytest.raises(StopAsyncIteration if ends else asyncio.CancelledError):
         await anext(stream)
     if not ends:

@@ -163,6 +163,7 @@ class Bounded(Answer):
         except BaseException as error:
             if self._over is None:
                 self._held = None, error
+                self.end()
         self._wake()
 
     def _taken(self) -> tuple[bytes | None, BaseException | None]:
