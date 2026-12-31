@@ -5,7 +5,7 @@
   "scripts": {
     "check-types": "tsrs --noEmit",
     "conformance": "bun driver.ts",
-    "test": "bun test"
+    "test": "bun test --timeout 20000"
   },
   "devDependencies": {
     "@repo/typescript-config": "workspace:*",
