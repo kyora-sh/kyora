@@ -30,7 +30,8 @@ export const flat = (name: string) => name.replace("/", "+")
 /**
  * npm, gh and git for the script, which finds no others: what exists is a file under $STATE, what they change is a line of
  * $STATE/log, what is only tried one of $STATE/dry, and every call of npm and git one of $STATE/calls. npm shows a version
- * once it is published, never when it is held, and from the second time it is asked when it is late.
+ * once it is published, never when it is held, and from the second time it is asked when it is late. What has its tags
+ * `latest` and `next` is in $STATE/newest.
  */
 const NPM = `#!/bin/sh
 PATH=/usr/bin:/bin
@@ -39,6 +40,7 @@ flat() { printf %s "$1" | tr / +; }
 case $1 in
   view)
     [ "$3" = gitHead ] && { cat "$STATE/from/$(flat "$2")" 2>/dev/null || echo "$PUBLISHED_FROM"; exit 0; }
+    [ "\${3%.*}" = dist-tags ] && [ -e "$STATE/names/$(flat "$2")" ] && { cat "$STATE/newest/$(flat "$2")" 2>/dev/null; exit 0; }
     tarball=$(printf %s "$2" | sed 's/^@//; s#/#-#; s/@/-/').tgz
     [ "$3" = version ] && [ -e "$STATE/late/$tarball.taken" ] && { rm "$STATE/late/$tarball.taken"; touch "$STATE/npm/$tarball"; echo "npm error code E404" >&2; exit 1; }
     [ "$3" = version ] && file=$STATE/npm/$(flat "$2") || file=$STATE/names/$(flat "$2")

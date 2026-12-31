@@ -1,6 +1,7 @@
 // Release steps for .github/workflows/release.yml.
 //   npm-preflight    public workspace packages whose version is not on npm: build, pack, check, npm publish --dry-run
-//   npm-publish      the same packages: pack, publish with provenance for public sources, tag and create a GitHub release
+//   npm-publish      the same packages: pack, publish with provenance for public sources, then, once npm shows them, tag
+//                    and create a GitHub release
 //   addons-plan      whether to build the addons of @kyora-sh/sdk: when it is released with a package for each platform
 //                    (packages/sdk/typescript/native/platforms.json) and npm lacks one of them or the SDK.
 //                    npm-preflight and npm-publish then take all of them from dist/node-packages, the platforms first
@@ -221,7 +222,17 @@ async function npmWork() {
 }
 
 const prerelease = (version: string) => version.includes("-")
-const distTag = (version: string) => (prerelease(version) ? "next" : "latest")
+
+/** npm's tag for a publish. A version older than the one that has the tag leaves it there: a release that stopped can be finished after the next one is out */
+async function distTag(name: string, version: string) {
+  const tag = prerelease(version) ? "next" : "latest"
+  const newest = await retry(`npm view ${name} dist-tags`, async () => {
+    const view = await $`npm view ${name} ${`dist-tags.${tag}`} --prefer-online`.quiet().nothrow()
+    if (view.exitCode !== 0 && !/E404/.test(view.stderr.toString())) throw new Error(view.stderr.toString().trim() || `npm view exited ${view.exitCode}`)
+    return view.exitCode === 0 ? view.stdout.toString().trim() : ""
+  })
+  return newest && Bun.semver.order(version, newest) < 0 ? "older" : tag
+}
 
 async function npmPreflight() {
   const policy = await repositoryPolicy()
@@ -232,7 +243,7 @@ async function npmPreflight() {
   const commit = await head()
   for (const pkg of pending) {
     if (sdk && pkg.name === SDK) {
-      for (const name of sdk.missing) await $`npm publish ${packed!.get(name)!} --dry-run --access public --tag ${distTag(sdk.version)}`
+      for (const name of sdk.missing) await $`npm publish ${packed!.get(name)!} --dry-run --access public --tag ${await distTag(name, sdk.version)}`
       await summary(`- npm: ${sdk.version} ready: ${sdk.missing.join(", ")}${sdk.isNew.length ? ` (new packages need NPM_TOKEN for their first publish: ${sdk.isNew.join(", ")})` : ""}`)
       continue
     }
@@ -242,7 +253,7 @@ async function npmPreflight() {
       continue
     }
     const tarball = await pack(pkg, commit, policy)
-    await $`npm publish ${tarball} --dry-run --access public --tag ${distTag(pkg.version)}`
+    await $`npm publish ${tarball} --dry-run --access public --tag ${await distTag(pkg.name, pkg.version)}`
     await summary(`- npm: ${pkg.name}@${pkg.version} ready${pkg.isNew ? " (new package: the first publish needs NPM_TOKEN)" : ""}`)
   }
   if (!pending.length) await summary("- npm: nothing to publish")
@@ -312,8 +323,9 @@ async function tag(name: string, commit: () => Promise<string>, version: string,
 
 /** publishes one tarball; "ours" when npm took it from this run */
 async function publishTarball(name: string, version: string, tarball: string, policy: ReturnType<typeof releasePolicy>) {
+  const channel = await distTag(name, version)
   return retry(`publish ${name}`, async () => {
-    const publish = await $`NPM_CONFIG_PROVENANCE=${policy.provenance} npm publish ${tarball} --access public ${policy.flag} --tag ${distTag(version)}`.nothrow()
+    const publish = await $`NPM_CONFIG_PROVENANCE=${policy.provenance} npm publish ${tarball} --access public ${policy.flag} --tag ${channel}`.nothrow()
     const outcome = publishOutcome(publish.exitCode, publish.exitCode === 0 ? undefined : await npmState(name, version))
     if (outcome === "failed") throw new Error(`npm publish exited ${publish.exitCode}`)
     return outcome
@@ -344,17 +356,12 @@ async function npmPublish() {
   // published by this run's npm publish, so from this commit; anything else is looked up on npm
   const ours = new Set<string>()
   for (const pkg of toPublish) {
-    if ((await publishTarball(pkg.name, pkg.version, tarballs.get(pkg.name)!, policy)) === "ours") ours.add(pkg.name)
+    if ((await publishOrSay("npm", pkg.name, pkg.version, tarballs.get(pkg.name)!, policy)) === "ours") ours.add(pkg.name)
     await summary(`- npm: published ${pkg.name}@${pkg.version}`)
   }
+  // a tagged version counts as published, so no later run would publish one that npm held back and then refused
+  for (const pkg of toPublish) await shown("npm", [pkg.name], pkg.version)
   for (const pkg of pending) await tag(`${pkg.name}@${pkg.version}`, async () => (ours.has(pkg.name) ? commit : npmCommit(pkg)), pkg.version, await changelogSection(pkg))
-  // nothing later in the release installs these packages, so registry lag (minutes at times) only warns
-  for (const pkg of toPublish) {
-    const visible = await retry(`npm view ${pkg.name}@${pkg.version}`, async () => {
-      if ((await npmState(pkg.name, pkg.version)) !== "published") throw new Error("not visible yet")
-    }, 3).then(() => true, () => false)
-    if (!visible) console.log(`::warning::${pkg.name}@${pkg.version} is published and tagged but not visible on npm yet; npm can take several minutes`)
-  }
   // the jobs of the other SDKs go on when this one succeeds
   if (elsewhere) throw new Error(`${SDK} is left to the run of ${elsewhere}`)
   if (!pending.length) await summary("- npm: nothing to publish")
@@ -407,7 +414,7 @@ const SHOWN_WAIT = (Number(Bun.env.KYORA_RELEASE_SHOWN_WAIT) || 600) * 1000
 /**
  * npm can take a publish and hold the version back, staged for an approval. So whatever needs a version waits until npm
  * shows it, asked without this run's credentials, as anyone would ask: kyora and @kyora-sh/sdk for their platform
- * packages, whichever run published them, and the tag for kyora.
+ * packages, whichever run published them, and every tag for its package.
  */
 async function shown(step: "cli" | "npm", names: string[], version: string) {
   const until = Date.now() + SHOWN_WAIT
@@ -428,7 +435,7 @@ async function shown(step: "cli" | "npm", names: string[], version: string) {
 
 /** publishes a tarball that `shown` waits for; npm refuses a version it already holds back, so a failure gets a line that says so */
 async function publishOrSay(step: "cli" | "npm", pkg: string, version: string, file: string, policy: ReturnType<typeof releasePolicy>) {
-  await publishTarball(pkg, version, file, policy).catch(async (error) => {
+  return publishTarball(pkg, version, file, policy).catch(async (error) => {
     await summary(`- ${step}: the publish of ${pkg}@${version} failed and npm does not show it. If the version is staged on npmjs.com, approve it; then re-run this job`)
     throw error
   })
@@ -440,7 +447,7 @@ async function cliPublish(archives: string, tarballs: string) {
   if (!pending) return summary("- cli: nothing to publish")
   if (isNew.length && !Bun.env.NODE_AUTH_TOKEN) throw new Error(`new packages need NPM_TOKEN for their first publish: ${isNew.join(", ")}`)
   const files = missing.map((pkg) => [pkg, join(tarballs, tarballName(pkg, version))] as const)
-  for (const [, file] of files) await $`npm publish ${file} --dry-run --access public --tag ${distTag(version)}`
+  for (const [pkg, file] of files) await $`npm publish ${file} --dry-run --access public --tag ${await distTag(pkg, version)}`
   for (const [pkg, file] of files.filter(([pkg]) => pkg !== CLI_NAME)) await publishOrSay("cli", pkg, version, file, policy)
   await shown("cli", platformPackages, version)
   for (const [pkg, file] of files.filter(([pkg]) => pkg === CLI_NAME)) await publishOrSay("cli", pkg, version, file, policy)
