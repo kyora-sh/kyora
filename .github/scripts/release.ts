@@ -224,7 +224,7 @@ const prerelease = (version: string) => version.includes("-")
 
 /**
  * npm's tag for a version that git tags as `prefix` and its number. A release that stopped can be finished after the next one is
- * out, and leaves `latest` to that. The git tags say so at once, npm itself with a delay.
+ * out, and leaves `latest` to that. The git tags say whether it is, as npm can still show the old state.
  */
 async function distTag(prefix: string, version: string) {
   const listed = await $`git ls-remote --tags --refs origin ${`refs/tags/${prefix}*`}`.quiet().text()
