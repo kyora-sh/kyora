@@ -20,7 +20,7 @@ Maven
   <dependency>
     <groupId>sh.kyora</groupId>
     <artifactId>kyora-sdk</artifactId>
-    <version>0.4.1</version>
+    <version>0.4.2</version>
   </dependency>
 </dependencies>
 ```
@@ -36,7 +36,7 @@ repositories {
 }
 
 dependencies {
-    implementation("sh.kyora:kyora-sdk:0.4.1")
+    implementation("sh.kyora:kyora-sdk:0.4.2")
 }
 ```
 

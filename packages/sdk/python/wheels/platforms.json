@@ -1,5 +1,5 @@
 {
-  "last_without_native_code": "0.4.1",
+  "last_without_native_code": "0.4.2",
   "pythons": [
     { "name": "CPython 3.10 and later", "interpreter": "3.10", "tag": "cp310-abi3", "checked_with": ["3.10", "3.14"] },
     { "name": "free-threaded CPython 3.14", "interpreter": "3.14t", "tag": "cp314-cp314t", "checked_with": ["3.14t"] },
