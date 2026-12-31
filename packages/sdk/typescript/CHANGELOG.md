@@ -1,5 +1,29 @@
 # @kyora-sh/sdk
 
+## 0.5.0
+
+### Minor Changes
+
+- 95ae50e: Python: the client now runs on the Rust SDK, with the same public API. What you may notice:
+  
+  - It needs CPython on Linux, macOS or Windows, on x64 or arm64. Elsewhere, for example on PyPy, `kyora==0.4.2` is the last version that installs.
+  - Patching `httpx` in your own tests no longer reaches the SDK. Pass a client of your own as `http_client=` instead.
+  - Certificates are checked more strictly, and a file or folder of certificates with OpenSSL's trust settings (`BEGIN TRUSTED CERTIFICATE`) is refused: name one with plain certificates.
+  - If you close a response of `kyora.call` while you read it, the read raises `httpx.ReadError`. The same goes for closing a client that has no `http_client` of your own. Until now you still got what had already arrived.
+  - `ByteStream` is made by the SDK; its constructor changed, its methods did not.
+  - Where a server's error repeats your token, the message and `error.body` read `[token]` instead.
+  - `objects.get` and `objects.get_stream` read an object that was put together from several gzip files, as `cat a.gz b.gz` does, to its end. Until now you got the first part only, without an error.
+  - With the SDK's own HTTP client, downloads take less time, and their chunks have other sizes than before.
+  - With the SDK's own HTTP client, a create or restore that reaches its deadline, or whose own callback raises, now raises at once. Its sandbox is deleted in the background, and `close()` and the end of the program wait for that, up to 30 seconds. After any other failure the call still waits for the delete, but no longer than its deadline.
+
+### Patch Changes
+
+- 7c9e7ab: Rust: when a call is cancelled and kyora is too busy to cancel its command (429), the SDK asks again. Until now it asked once, and the command could run on.
+- c6d72aa: Rust: reading the output of a command takes less CPU time, most of all when it comes in large chunks.
+- f7405d5: Python: `exec.stream` no longer loses a piece of a command's output when a read of it is interrupted. With `Kyora` that is a Ctrl-C, with `AsyncKyora` a cancel, which is also how `asyncio.wait_for` ends a read at its timeout. Your next read gets that piece.
+- b514143: Rust: a download whose data all came before the deadline ends normally, also when you read its end after the deadline. Until now that was a timeout.
+- 52c9221: The CLI's downloads and the Python wheels bring a file `LICENSE-THIRD-PARTY` with the licenses of the software in their binaries. The `NOTICE` of the Python package no longer names software that isn't in it.
+
 ## 0.4.2
 
 ### Patch Changes

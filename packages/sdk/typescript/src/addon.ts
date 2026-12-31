@@ -2,7 +2,7 @@ import type { Addon } from "./engine.js"
 
 type Loose = Record<string, any>
 
-const VERSION = "0.4.2"
+const VERSION = "0.5.0"
 
 /** The addon for this machine, nothing where there is none, or that of another version, which an old lockfile can bring. No `import` names a module of Node's or the addon: bundlers would follow it. */
 export function load(): Addon | undefined {
