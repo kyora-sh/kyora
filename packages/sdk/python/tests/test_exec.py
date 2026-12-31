@@ -534,6 +534,26 @@ async def test_a_cancelled_read_of_a_stream_loses_no_output(turns):
     assert [chunk.data for chunk in seen] == [b"a", b"b"]
 
 
+@pytest.mark.parametrize("read", ["__anext__", "_more"], ids=["async", "blocking"])
+async def test_a_read_of_a_full_stream_makes_room_at_once(read):
+    """what comes after it would be lost if the reader took until the deadline for its chunk"""
+    written = []
+
+    async def start(on_output):
+        for n in range(4):
+            await on_output("stdout", b"x")
+            written.append(n)
+        await asyncio.Event().wait()
+
+    stream = ExecStream(start, 2)
+    for ahead in (2, 3):
+        await getattr(stream, read)()
+        await asyncio.sleep(0.01)
+        assert len(written) == ahead + 1
+        stream._output.next.clear()
+    await stream.aclose()
+
+
 async def test_stream_raises_the_calls_error(client):
     kyora, _ = client(lambda r, i: ndjson([started(), {"type": "error", "message": "gone"}]))
     with pytest.raises(KyoraError, match="gone"):

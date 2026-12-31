@@ -109,19 +109,16 @@ class Output:
 
 
 class Enqueue:
-    """an ExecStream's on_output: each chunk onto its queue, once there is room"""
+    """an ExecStream's on_output: each chunk onto its queue"""
 
     def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.queue: deque[Output] = deque()
+        self.queue: asyncio.Queue[Output] = asyncio.Queue(limit)
         self.arrived = asyncio.Event()
-        self.room = asyncio.Event()
+        self.next: deque[Output] = deque()
+        """what a reader has asked for and not taken yet"""
 
     async def __call__(self, stream: Stream, data: bytes) -> None:
-        while 0 < self.limit <= len(self.queue):
-            self.room.clear()
-            await self.room.wait()
-        self.queue.append(Output(stream, data))
+        await self.queue.put(Output(stream, data))
         self.arrived.set()
 
 
@@ -142,23 +139,25 @@ class ExecStream:
     async def __anext__(self) -> Output:
         if not await self._more():
             raise StopAsyncIteration
-        return self._output.queue.popleft()
+        return self._output.next.popleft()
 
     async def _more(self) -> bool:
-        """Waits for a chunk and leaves it on the queue, so a read that is interrupted here loses none. False
+        """Waits until the next chunk is there to be taken, so a read that is interrupted here loses none. False
         once the command has ended."""
         output = self._output
         if self._task is None:
             self._task = asyncio.ensure_future(self._start(output))
             self._task.add_done_callback(_seen)
             self._task.add_done_callback(lambda _: output.arrived.set())
-        output.room.set()
-        while not output.queue:
-            if self._task.done():
+        while not output.next:
+            if not output.queue.empty():
+                output.next.append(output.queue.get_nowait())
+            elif self._task.done():
                 self.result = self._task.result()
                 return False
-            output.arrived.clear()
-            await output.arrived.wait()
+            else:
+                output.arrived.clear()
+                await output.arrived.wait()
         return True
 
     async def __aenter__(self) -> ExecStream:

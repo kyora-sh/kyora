@@ -346,17 +346,17 @@ def test_a_signal_never_comes_between_a_chunk_and_its_reader():
             seen.append(chunk)
 
     output = ExecStream(None)
-    queue = output._output.queue
+    chunks = output._output.next
     stream = SyncExecStream(output, SimpleNamespace(side=None, next=lambda *_: True))
     before = signal.signal(signal.SIGALRM, stop)
     try:
         for n in range(300):
-            queue.clear()
-            queue.extend(range(30_000))
+            chunks.clear()
+            chunks.extend(range(30_000))
             seen = []
             with pytest.raises(KeyboardInterrupt):
                 read(random.Random(n).uniform(2e-5, 2e-4))
-            assert [*seen, *queue] == list(range(30_000))
+            assert [*seen, *chunks] == list(range(30_000))
     finally:
         signal.signal(signal.SIGALRM, before)
 

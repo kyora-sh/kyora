@@ -602,11 +602,11 @@ class SyncExecStream:
         return self
 
     def __next__(self) -> Output:
-        queue = self._stream._output.queue
+        chunks = self._stream._output.next
         while self._portal.next(self._stream, self._side, self._stream._more):
             try:
-                # CPython runs signal handlers right after a plain queue.popleft(), and the chunk would be gone
-                [chunk] = map(deque.popleft, [queue])
+                # CPython runs signal handlers right after a plain chunks.popleft(), and the chunk would be gone
+                [chunk] = map(deque.popleft, [chunks])
             except IndexError:
                 continue  # another thread was faster
             return chunk
