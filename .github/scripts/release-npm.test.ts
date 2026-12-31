@@ -130,7 +130,8 @@ test.concurrent("a release that is finished after a newer one leaves npm's `late
     for (const step of ["npm-preflight", "npm-publish"] as const) {
       const { code, calls } = await release(step, { published: [done!], tags: versions.map((other) => `${SDK}@${other}`) })
       expect({ code, channels: channels(calls) }).toEqual({ code: 0, channels: missing.map(() => channel) })
-      expect(calls).toContain(`git ls-remote --tags --refs origin refs/tags/${SDK}@*`)
+      // asked once, so before anything is published
+      expect(calls.filter((call) => call === `git ls-remote --tags --refs origin refs/tags/${SDK}@*`)).toHaveLength(1)
     }
   }
 }, 60_000)

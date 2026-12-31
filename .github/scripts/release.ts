@@ -340,10 +340,11 @@ async function npmPublish() {
   const commit = await head()
   const tarballs = sdk ? await sdkTarballs(sdk, policy) : new Map<string, string>()
   for (const pkg of toPublish) if (!tarballs.has(pkg.name)) tarballs.set(pkg.name, await pack(pkg, commit, policy))
+  const channels = new Map<string, string>()
+  for (const { name, version } of sdk ? [{ name: SDK, version: sdk.version }, ...toPublish] : toPublish) if (!channels.has(name)) channels.set(name, await distTag(`${name}@`, version))
   if (sdk) {
-    const channel = await distTag(`${SDK}@`, sdk.version)
     for (const name of sdk.missing.filter(name => name !== SDK)) {
-      await publishOrSay("npm", name, sdk.version, tarballs.get(name)!, channel, policy)
+      await publishOrSay("npm", name, sdk.version, tarballs.get(name)!, channels.get(SDK)!, policy)
       await summary(`- npm: published ${name}@${sdk.version}`)
     }
     // an install that finds the SDK and not its addon would write that into a lockfile
@@ -356,8 +357,7 @@ async function npmPublish() {
   // published by this run's npm publish, so from this commit; anything else is looked up on npm
   const ours = new Set<string>()
   for (const pkg of toPublish) {
-    const channel = await distTag(`${pkg.name}@`, pkg.version)
-    if ((await publishTarball(pkg.name, pkg.version, tarballs.get(pkg.name)!, channel, policy)) === "ours") ours.add(pkg.name)
+    if ((await publishTarball(pkg.name, pkg.version, tarballs.get(pkg.name)!, channels.get(pkg.name)!, policy)) === "ours") ours.add(pkg.name)
     await summary(`- npm: published ${pkg.name}@${pkg.version}`)
   }
   for (const pkg of pending) await tag(`${pkg.name}@${pkg.version}`, async () => (ours.has(pkg.name) ? commit : npmCommit(pkg)), pkg.version, await changelogSection(pkg))
