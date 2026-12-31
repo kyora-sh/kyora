@@ -272,10 +272,14 @@ class Body(httpx.AsyncByteStream):
             while (chunk := await self.stream.read()) is not None:
                 yield chunk
         except Failed as failed:
-            if self.expired:
+            if self.expired or time.time() >= self.until:
                 raise timeout_error(self.operation) from None
+            if failed.__cause__ is not None:
+                raise failed.__cause__ from None
             if failed.kind in ("brokeOff", "released", "closed"):
-                raise httpx.ReadError(failed.data["reason"].get("detail", "it was closed")) from None
+                reason = failed.data["reason"]
+                kind = httpx.RemoteProtocolError if reason.get("garbled") else httpx.ReadError
+                raise kind(reason.get("detail", "it was closed")) from None
             raise error(failed, self.operation, self.base_url) from None
         finally:
             await self.aclose()

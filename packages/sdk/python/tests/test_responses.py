@@ -425,6 +425,19 @@ async def test_a_client_that_is_closed_under_a_read_of_a_response_is_an_error_of
         await reader
 
 
+async def test_a_response_that_is_closed_after_its_deadline_is_a_timeout(either):
+    """also if the loop was held up, so that the timer has not run yet"""
+    kyora, _ = either(lambda r, i: httpx.Response(200, stream=Lines(["a"], hang=True, broken=False)))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, timeout=20)
+    reader = asyncio.create_task(response.aread())
+    await asyncio.sleep(0.05)
+    response.stream.until = time.time()
+    await response.aclose()
+    with pytest.raises(KyoraError) as caught:
+        await reader
+    assert caught.value.code == "timeout"
+
+
 async def test_cancelling_a_paused_reader_closes_the_download(either):
     body = Lines(["a"], hang=True, broken=False)
     kyora, _ = either(lambda r, i: httpx.Response(200, stream=body))

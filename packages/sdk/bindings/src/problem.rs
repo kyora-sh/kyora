@@ -78,6 +78,7 @@ fn describe(reason: &Reason, body: &mut Option<Bytes>) -> Value {
         Reason::Unreachable(detail) => json!({"kind": "unreachable", "detail": detail}),
         Reason::Fallback(detail) => json!({"kind": "fallback", "detail": detail}),
         Reason::BrokeOff(detail) => json!({"kind": "brokeOff", "detail": detail}),
+        Reason::Garbled(detail) => json!({"kind": "brokeOff", "detail": detail, "garbled": true}),
         Reason::RefusalTimeout => json!({"kind": "refusalTimeout"}),
         Reason::Redirect => json!({"kind": "redirect"}),
         Reason::Missing(name) => json!({"kind": "missing", "name": name}),

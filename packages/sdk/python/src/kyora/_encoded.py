@@ -247,7 +247,7 @@ class Decoded(Pieces):
             except httpx.DecodingError as error:
                 self._ended = True
                 self.close()
-                raise broke_off(error) from None
+                raise broke_off(error) from error
             if piece:
                 return piece
         return None
