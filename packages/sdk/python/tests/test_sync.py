@@ -276,22 +276,27 @@ def test_a_program_can_close_the_client_and_exit_inside_a_stream(sync, opens):
         raise SystemExit(0)
 
 
-@pytest.mark.parametrize("headers", [{}, {"content-encoding": "identity"}], ids=["as it is", "decoded"])
-def test_a_download_whose_read_was_interrupted_never_makes_a_short_file(serve, monkeypatch, headers):
-    from kyora import _sync
-
-    wait = _sync.Run.wait
-
-    def interrupted(run):
-        wait(run)
+def interrupted_after(call):
+    def interrupted(*args):
+        call(*args)
         raise KeyboardInterrupt
 
+    return interrupted
+
+
+@pytest.mark.parametrize("headers", [{}, {"content-encoding": "identity"}], ids=["as it is", "decoded"])
+@pytest.mark.parametrize("where", ["Run.wait", "Portal.run", "Portal.next"])
+def test_a_download_whose_read_was_interrupted_never_makes_a_short_file(serve, monkeypatch, where, headers):
+    from kyora import _sync
+
+    owner, name = where.split(".")
+    owner = getattr(_sync, owner)
     url = serve(lambda r, i: httpx.Response(200, headers=headers, content=bytes(500_000))).url
     with Kyora(token="kyora_test", base_url=url) as kyora:
         stream = kyora.storage.objects.get_stream("b", "k")
         assert next(stream)
         with monkeypatch.context() as patched:
-            patched.setattr(_sync.Run, "wait", interrupted)
+            patched.setattr(owner, name, interrupted_after(getattr(owner, name)))
             with pytest.raises(KeyboardInterrupt):
                 next(stream)
         for _ in range(2):
@@ -299,6 +304,24 @@ def test_a_download_whose_read_was_interrupted_never_makes_a_short_file(serve, m
                 list(stream)
             assert caught.value.code == "network_error"
         stream.close()
+        assert list(stream) == []
+
+
+def test_an_interrupt_that_loses_nothing_leaves_a_download_as_it_is(serve, monkeypatch):
+    from kyora import _sync
+
+    url = serve(lambda r, i: httpx.Response(200, content=b"whole")).url
+    with Kyora(token="kyora_test", base_url=url) as kyora:
+        stream = kyora.storage.objects.get_stream("b", "k")
+        with monkeypatch.context() as patched:
+            patched.setattr(_sync.Portal, "next", interrupted_after(lambda *args: None))
+            with pytest.raises(KeyboardInterrupt):
+                next(stream)
+        assert next(stream) == b"whole"
+        with monkeypatch.context() as patched:
+            patched.setattr(_sync.Run, "wait", interrupted_after(_sync.Run.wait))
+            with pytest.raises(KeyboardInterrupt):
+                next(stream)
         assert list(stream) == []
 
 

@@ -603,6 +603,8 @@ class ByteStream:
         self._closed = False
         self._reading = False
         self._broken: Failed | None = None
+        self._given = 0
+        """chunks that were read, whoever got them"""
 
     def __aiter__(self) -> ByteStream:
         return self
@@ -622,17 +624,14 @@ class ByteStream:
             raise error(failed, self._operation, self._transport.base_url) from None
         except BaseException as caught:
             self._stream.close()
-            self._given_up(caught)
+            self._broken = broke_off(caught)
             raise
         finally:
             self._reading = False
         if chunk is None:
             raise StopAsyncIteration
+        self._given += 1
         return chunk
-
-    def _given_up(self, why: BaseException) -> None:
-        """a read did not come back in order, so what it had may be lost"""
-        self._broken = broke_off(why)
 
     async def aclose(self) -> None:
         self._closed = True

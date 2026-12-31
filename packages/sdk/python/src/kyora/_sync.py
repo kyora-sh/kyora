@@ -17,6 +17,7 @@ from typing_extensions import Unpack
 
 from . import _engine
 from ._client import Archive, AsyncKyora, ByteStream, ObjectInfo, ObjectPage
+from ._encoded import broke_off
 from ._engine import RUNNING, Call
 from ._exec import ByteOffsets, ExecInput, ExecOptions, ExecResult, ExecStream, Output
 from ._http import DEFAULT_RETRY, CallOptions, Retry, WaitOptions
@@ -70,6 +71,7 @@ from ._models import (
     Usage,
 )
 from ._paging import ListOptions, ListPage
+from ._problems import error
 from ._tar import FileInputs, TarEntry
 from ._wire import read_whole
 
@@ -263,24 +265,21 @@ class Portal:
     def thread(self) -> threading.Thread:
         return self.side.thread
 
-    def run(self, coroutine: Coroutine[Any, Any, T], stream: Any = None) -> T:
-        """waits for a call, or for what `stream` has next"""
+    def run(self, coroutine: Coroutine[Any, Any, T], leave: Callable[[], Awaitable[None]] | None = None) -> T:
         try:
             side = self._here()
         except BaseException:
             coroutine.close()
             raise
-        run = Run(coroutine, leave=getattr(stream, "aclose", None))
+        run = Run(coroutine, leave=leave)
         try:
             if not side.submit(run):
                 raise RuntimeError("Event loop is closed")
             run.wait()
             if run.error is None:
                 return run.value
-        except BaseException as caught:
+        except BaseException:
             # what a signal handler raises, Ctrl-C mostly, cancels the call as cancelling its task would
-            if isinstance(stream, ByteStream):
-                stream._given_up(caught)
             self._give_up(run, side)
             raise
         try:
@@ -308,7 +307,7 @@ class Portal:
         """what an open stream has next"""
         if self.side is not side:
             raise RuntimeError("this stream was opened by the parent process and can only be read there")
-        return self.run(_next(stream), stream)
+        return self.run(_next(stream), leave=getattr(stream, "aclose", None))
 
     def release(self, closer: Callable[[], Awaitable[Any]], side: Side) -> None:
         """runs what closes a stream; a client that closes does that itself, and a fork's child has none"""
@@ -624,15 +623,28 @@ class SyncByteStream:
         self._stream = stream
         self._portal = portal
         self._side = portal.side
+        self._taken = 0
 
     def __iter__(self) -> Iterator[bytes]:
         return self
 
     def __next__(self) -> bytes:
+        self._check()
         try:
-            return self._portal.next(self._stream, self._side)
+            chunk = self._portal.next(self._stream, self._side)
         except StopAsyncIteration:
+            self._check()
             raise StopIteration from None
+        self._taken += 1
+        return chunk
+
+    def _check(self) -> None:
+        """What a signal handler raises, Ctrl-C mostly, can end a read whose chunk was there already. The rest is
+        not the whole download then."""
+        stream = self._stream
+        if stream._given != self._taken and not stream._closed:
+            failed = broke_off(RuntimeError("a read was interrupted"))
+            raise error(failed, stream._operation, stream._transport.base_url) from None
 
     def close(self) -> None:
         self._portal.release(self._stream.aclose, self._side)
