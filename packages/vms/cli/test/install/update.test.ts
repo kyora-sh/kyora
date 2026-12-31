@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdir, readdir, realpath } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { removeTree } from "../support/fake-vmd"
-import { tempDir, waitFor } from "../support/fixtures"
+import { sh, tempDir, waitFor } from "../support/fixtures"
 
 setDefaultTimeout(60_000)
 
@@ -11,16 +11,14 @@ const archives = process.env.KYORA_TEST_ARCHIVES && resolve(process.env.KYORA_TE
 const kinds = process.arch === "arm64" ? ["aarch64", "x86_64"] : ["x86_64"]
 const { version } = await Bun.file(join(import.meta.dir, "../../package.json")).json()
 
-function zip(call: string) {
-  const { exitCode, stderr } = Bun.spawnSync(["pwsh", "-NoProfile", "-Command", `Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::${call}`])
-  if (exitCode !== 0) throw new Error(`${call}: ${stderr}`)
-}
+/** Windows' own tar, which knows zip files: PowerShell 7 crashes now and then on ARM */
+const tar = (...args: string[]) => sh(["C:\\Windows\\System32\\tar.exe", ...args])
 
 // test/update.test.ts has the rest, on systems where a running program can be overwritten
 describe.skipIf(!archives || process.platform !== "win32")("kyora update on Windows", () => {
   test.each(kinds)("a kyora for %s takes no other machine's archive when the newest release has none for it", async (kind) => {
     const root = await realpath(await tempDir("update"))
-    zip(`ExtractToDirectory('${join(archives!, `kyora-${kind}-pc-windows-msvc.zip`)}', '${root}')`)
+    tar("-xf", join(archives!, `kyora-${kind}-pc-windows-msvc.zip`), "-C", root)
     const program = join(root, "kyora.exe")
     const before = Bun.hash(await Bun.file(program).bytes())
     const requests: string[] = []
@@ -52,7 +50,8 @@ describe.skipIf(!archives || process.platform !== "win32")("kyora update on Wind
     const root = await realpath(await tempDir("update"))
     const dir = join(root, "bin")
     const program = join(dir, "kyora.exe")
-    zip(`ExtractToDirectory('${join(archives!, archive)}', '${dir}')`)
+    await mkdir(dir)
+    tar("-xf", join(archives!, archive), "-C", dir)
     const first = await Bun.file(program).bytes()
     let release = ""
     let waiting = 0
@@ -77,7 +76,7 @@ describe.skipIf(!archives || process.platform !== "win32")("kyora update on Wind
       await mkdir(join(root, name))
       await Bun.write(join(root, name, "kyora.exe"), Buffer.concat([first, Buffer.from(name)]))
       release = join(root, `${name}.zip`)
-      zip(`CreateFromDirectory('${join(root, name)}', '${release}')`)
+      tar("-a", "-cf", release, "-C", join(root, name), "kyora.exe")
       const child = start(["update"], "releases")
       const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
       expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: `kyora is now 99.0.0 (was ${version})\n`, stderr: "" })

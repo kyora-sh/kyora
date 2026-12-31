@@ -1,7 +1,7 @@
 [package]
 name = "kyora"
 description = "Async Rust client for the kyora API"
-version = "0.4.1"
+version = "0.4.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,8 +13,9 @@ categories = ["api-bindings", "asynchronous"]
 publish = true
 include = ["src/**", "README.md", "LICENSE", "NOTICE"]
 
-# for the kyora cli; these may change in any release
+# for the kyora cli and for the python and node packages; these may change in any release
 [features]
+bindings = ["dep:http"]
 cli = []
 terminal = ["dep:tokio-tungstenite"]
 transfer = ["dep:tempfile"]
@@ -25,6 +26,7 @@ async-stream.workspace = true
 base64 = "0.22"
 bytes = "1"
 futures.workspace = true
+http = { version = "1", optional = true }
 httpdate = "1"
 percent-encoding = "2"
 reqwest.workspace = true
@@ -46,4 +48,6 @@ name = "sdk-conformance"
 path = "conformance/main.rs"
 
 [dev-dependencies]
+# as in an app that turns it on for something else
+reqwest = { workspace = true, features = ["gzip"] }
 tokio = { workspace = true, features = ["net", "test-util"] }

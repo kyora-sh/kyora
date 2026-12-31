@@ -1,0 +1,241 @@
+{
+  "rules": ["R13"],
+  "calls": [
+    {
+      "method": "snapshots.restore",
+      "args": {"snapshot":"snap_a"},
+      "options": {"retry":false,"headers":{"x-call":"1"},"intervalMs":10},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes",
+          "json": {"fromSnapshot":"snap_a"},
+          "headers": {"idempotency-key":"$key:restore","x-call":"1"},
+          "reply": {
+            "status": 201,
+            "json": {
+              "id": "sb_a",
+              "status": "starting",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a",
+          "headers": {"x-call":null},
+          "reply": {"status":200,"chunks":["{"],"break":true}
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sandboxes/sb_a",
+          "headers": {"x-call":null},
+          "reply": {
+            "status": 200,
+            "json": {
+              "id": "sb_a",
+              "status": "running",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "events": [
+          {"type":"replayed","value":null},
+          {
+            "type": "progress",
+            "value": {
+              "id": "sb_a",
+              "status": "starting",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          },
+          {
+            "type": "progress",
+            "value": {
+              "id": "sb_a",
+              "status": "running",
+              "shareable": false,
+              "network": "none",
+              "egressAllow": [],
+              "vcpus": 1,
+              "allocatedVcpus": 1,
+              "memoryMb": 512,
+              "diskGb": 2,
+              "image": "base",
+              "labels": {"env":"test"},
+              "ttlSeconds": 3600,
+              "idleSeconds": 60,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "result": {
+          "id": "sb_a",
+          "status": "running",
+          "shareable": false,
+          "network": "none",
+          "egressAllow": [],
+          "vcpus": 1,
+          "allocatedVcpus": 1,
+          "memoryMb": 512,
+          "diskGb": 2,
+          "image": "base",
+          "labels": {"env":"test"},
+          "ttlSeconds": 3600,
+          "idleSeconds": 60,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "expiresAt": "2026-01-02T00:00:00Z"
+        }
+      }
+    },
+    {
+      "method": "snapshots.create",
+      "args": {"sandbox":"sb_a"},
+      "options": {"retry":false,"headers":{"x-call":"1"},"intervalMs":10},
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/sandboxes/sb_a/snapshots",
+          "json": {},
+          "headers": {"x-call":"1"},
+          "reply": {
+            "status": 202,
+            "json": {
+              "id": "snap_a",
+              "kind": "fs",
+              "status": "creating",
+              "name": null,
+              "sandbox": "sb_a",
+              "bytes": null,
+              "logicalBytes": null,
+              "dataBytes": null,
+              "image": "base",
+              "resumable": false,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/snapshots/snap_a",
+          "headers": {"x-call":null},
+          "reply": {"status":200,"chunks":["{"],"break":true}
+        },
+        {
+          "method": "GET",
+          "path": "/v1/snapshots/snap_a",
+          "headers": {"x-call":null},
+          "reply": {
+            "status": 200,
+            "json": {
+              "id": "snap_a",
+              "kind": "fs",
+              "status": "ready",
+              "name": null,
+              "sandbox": "sb_a",
+              "bytes": 1024,
+              "logicalBytes": null,
+              "dataBytes": null,
+              "image": "base",
+              "resumable": false,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "events": [
+          {
+            "type": "progress",
+            "value": {
+              "id": "snap_a",
+              "kind": "fs",
+              "status": "creating",
+              "name": null,
+              "sandbox": "sb_a",
+              "bytes": null,
+              "logicalBytes": null,
+              "dataBytes": null,
+              "image": "base",
+              "resumable": false,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          },
+          {
+            "type": "progress",
+            "value": {
+              "id": "snap_a",
+              "kind": "fs",
+              "status": "ready",
+              "name": null,
+              "sandbox": "sb_a",
+              "bytes": 1024,
+              "logicalBytes": null,
+              "dataBytes": null,
+              "image": "base",
+              "resumable": false,
+              "createdAt": "2026-01-01T00:00:00Z",
+              "expiresAt": "2026-01-02T00:00:00Z"
+            }
+          }
+        ],
+        "result": {
+          "id": "snap_a",
+          "kind": "fs",
+          "status": "ready",
+          "name": null,
+          "sandbox": "sb_a",
+          "bytes": 1024,
+          "logicalBytes": null,
+          "dataBytes": null,
+          "image": "base",
+          "resumable": false,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "expiresAt": "2026-01-02T00:00:00Z"
+        }
+      }
+    }
+  ]
+}

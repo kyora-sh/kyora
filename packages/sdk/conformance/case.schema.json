@@ -69,6 +69,7 @@
         "options": {"type": "object"},
         "ignoreResponseFields": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "failOutput": {"type": "boolean"},
+        "outputDelayMs": {"$ref": "#/definitions/ms"},
         "inspect": {"type": "boolean"},
         "requests": {"type": "array", "items": {"$ref": "#/definitions/step"}},
         "expect": {
@@ -97,7 +98,7 @@
         "method": {"enum": ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]},
         "path": {"type": "string", "pattern": "^/[^?#]*$"},
         "query": {"type": "object", "additionalProperties": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}},
-        "headers": {"$ref": "#/definitions/headers"},
+        "headers": {"type": "object", "additionalProperties": {"type": ["string", "null"]}},
         "json": {},
         "base64": {"type": "string"},
         "size": {"type": "integer", "minimum": 0},

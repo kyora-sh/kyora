@@ -1,5 +1,6 @@
 use crate::{
     ByteStream, CallOptions, Client, Error, Input, Result, STREAM_TIMEOUT, Upload, UploadOptions,
+    error::Reason,
     http::{ResponseMode, read},
     transfer::Destination,
     wire::PushFilesResponse,
@@ -123,6 +124,9 @@ fn unpack(bytes: &[u8]) -> io::Result<Vec<Entry>> {
                     && let Ok(value) = field.value()
                     && let Ok(seconds) = value.parse::<f64>()
                 {
+                    if !seconds.is_finite() {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
                     mtime = seconds.floor() as u64;
                 }
             }
@@ -201,9 +205,9 @@ impl Files<'_> {
                 |r, _| async move {
                     let status = r.status().as_u16();
                     let bytes = read("pullFiles", r).await?;
-                    unpack(&bytes).map_err(|_| Error {
+                    unpack(&bytes).map_err(|e| Error {
                         retryable: true,
-                        ..Error::bad("pullFiles", status)
+                        ..Error::bad("pullFiles", status).because(Reason::Archive(e.kind()))
                     })
                 },
             )
@@ -237,6 +241,21 @@ mod tests {
             );
             assert!(unpack(&archive[..end + 511]).is_err());
             assert_eq!(unpack(&archive[..end + 512])?[0].data.len(), size);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tar_times_must_be_finite() -> io::Result<()> {
+        for (time, read) in [("1.9", Some(1)), ("inf", None), ("nan", None)] {
+            let mut tar = Builder::new(Vec::new());
+            tar.append_pax_extensions([("mtime", time.as_bytes())])?;
+            let mut header = Header::new_ustar();
+            header.set_mode(0o644);
+            header.set_size(0);
+            tar.append_data(&mut header, "a", io::empty())?;
+            let entries = unpack(&tar.into_inner()?);
+            assert_eq!(entries.ok().map(|all| all[0].mtime), read, "{time}");
         }
         Ok(())
     }

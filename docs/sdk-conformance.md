@@ -21,7 +21,7 @@ The driver watches for late requests for 80 ms after the final reply in each cas
 ## Add a method
 
 1. Give the method a neutral camelCase name in `interface.yaml`. List its operation ids, typed arguments, options and result. Mark streams, paging, waits and idempotency. Remove any corresponding deferral. Add numbered rules for new behavior.
-2. Add JSON under `cases/` following [the schema](../packages/sdk/conformance/case.schema.json). Cite rule ids. Each call scripts one request and reply per attempt. Assert the decoded path segments, query pairs, relevant headers and body. Authorization and idempotency headers must be absent unless specified. A header value like `$key:first` binds a generated key for reuse in the case. For large request bodies give the size and SHA-256 digest.
+2. Add JSON under `cases/` following [the schema](../packages/sdk/conformance/case.schema.json). Cite rule ids. Each call scripts one request and reply per attempt. Assert the decoded path segments, query pairs, relevant headers and body. Authorization and idempotency headers must be absent unless specified. A header given as `null` must be absent too. A header value like `$key:first` binds a generated key for reuse in the case. For large request bodies give the size and SHA-256 digest.
 3. Expect a result or typed error and any ordered events. Keep fixtures language independent. Use small delays and allow for slow machines.
 4. Implement the method in every SDK and expose it in each adapter. Run the new case against each.
 

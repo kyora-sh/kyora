@@ -54,6 +54,87 @@ fn classify(code: &str, status: u16) -> (Class, bool) {
     }
 }
 
+/// why the stream of a command broke
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "bindings"), allow(dead_code))]
+pub enum Break {
+    /// nothing came for this long
+    Silent(std::time::Duration),
+    /// it ended without an exit
+    Ended,
+    /// the server let go of it, and maybe said why
+    LetGo(Option<String>),
+    /// a line that cannot be read
+    Garbled,
+    /// the connection was lost
+    Lost(String),
+    /// it was not opened at all: that error's operation, message and reason
+    Refused(Option<&'static str>, String, Option<Box<Reason>>),
+}
+
+/// what a message is made of
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "bindings"), allow(dead_code))]
+pub enum Reason {
+    /// the caller's own code failed
+    Failed,
+    /// the caller's input stream failed
+    Input,
+    /// the body the server refused with: as it came, unless it shows the token
+    Refused(bytes::Bytes),
+    /// no answer came
+    Unreachable(String),
+    /// the answer broke off
+    BrokeOff(String),
+    /// the body of a refusal took too long
+    RefusalTimeout,
+    Redirect,
+    /// a path parameter that is missing or empty
+    Missing(String),
+    /// a path parameter with a "." or ".." segment
+    Dots(String),
+    /// an answer that is not JSON, or not what was asked for
+    Unreadable,
+    /// JSON, but no sandbox, snapshot or ticket: what came
+    Unexpected(bytes::Bytes),
+    /// a sandbox or snapshot that ended while a call waited for it, as it was last seen
+    #[cfg(feature = "bindings")]
+    Ended(crate::bindings::Seen),
+    /// an archive that cannot be read, `UnexpectedEof` when its end is missing
+    Archive(std::io::ErrorKind),
+    /// the call ended between two polls of its ticket
+    InLine,
+    /// the command's own error, in the server's words
+    Exec(Option<String>),
+    /// a stream that broke before the server named its command, which cannot be attached to
+    NeverNamed(Break),
+    /// a stream that was not attached again within this window
+    NotAttached(Break, std::time::Duration),
+    /// a refusal whose wait is longer than the call may take, with its own reason
+    TooLong(Option<Box<Reason>>),
+    /// the call ended while an upload waited for its source
+    Source,
+    NoUploadId,
+    PartCount,
+    PartSize(i64),
+    TooManyParts {
+        max: i64,
+        size: i64,
+    },
+    /// a part's receipt has no etag, or names another part
+    Receipt,
+}
+
+/// what an error keeps for one feature only, boxed so that every error stays small
+#[cfg(any(feature = "bindings", feature = "cli"))]
+#[derive(Debug, Default)]
+pub(crate) struct Notes {
+    #[cfg(feature = "bindings")]
+    pub(crate) reason: Option<Reason>,
+    #[cfg(feature = "cli")]
+    pub(crate) cause: Option<crate::cause::Cause>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -82,9 +163,9 @@ pub struct Error {
     pub(crate) refused: bool,
     #[serde(skip)]
     pub(crate) incomplete_body: bool,
-    #[cfg(feature = "cli")]
+    #[cfg(any(feature = "bindings", feature = "cli"))]
     #[serde(skip)]
-    pub(crate) cause: Option<Box<crate::cause::Cause>>,
+    pub(crate) notes: Option<Box<Notes>>,
 }
 
 impl fmt::Display for Error {
@@ -114,9 +195,42 @@ impl Error {
             retry_after_ms: None,
             refused: false,
             incomplete_body: false,
-            #[cfg(feature = "cli")]
-            cause: None,
+            #[cfg(any(feature = "bindings", feature = "cli"))]
+            notes: None,
         }
+    }
+
+    #[cfg(any(feature = "bindings", feature = "cli"))]
+    pub(crate) fn notes(&mut self) -> &mut Notes {
+        self.notes.get_or_insert_default()
+    }
+
+    /// what a lost stream says about this error
+    pub(crate) fn refused_stream(&self) -> Break {
+        #[cfg(feature = "bindings")]
+        let reason = self.reason().cloned().map(Box::new);
+        #[cfg(not(feature = "bindings"))]
+        let reason = None;
+        Break::Refused(self.operation, self.message.clone(), reason)
+    }
+
+    /// keeps its reason inside of the new one
+    #[cfg_attr(not(feature = "bindings"), allow(unused_mut))]
+    pub(crate) fn too_long(mut self) -> Self {
+        #[cfg(feature = "bindings")]
+        {
+            let reason = self.notes().reason.take().map(Box::new);
+            self.notes().reason = Some(Reason::TooLong(reason));
+        }
+        self
+    }
+
+    /// keeps the first reason
+    #[cfg_attr(not(feature = "bindings"), allow(unused_mut, unused_variables))]
+    pub(crate) fn because(mut self, reason: Reason) -> Self {
+        #[cfg(feature = "bindings")]
+        self.notes().reason.get_or_insert(reason);
+        self
     }
 
     /// the message without the operation in front of it
@@ -170,21 +284,37 @@ impl Error {
             ..Self::new("", "cancelled", 0, "call cancelled")
         }
     }
+    #[cfg(feature = "bindings")]
+    pub(crate) fn failed() -> Self {
+        Self {
+            class: Class::Invalid,
+            retryable: false,
+            ..Self::new("", "callback_failed", 0, "a callback failed")
+        }
+        .because(Reason::Failed)
+    }
+    #[cfg(feature = "bindings")]
+    pub(crate) fn broken(op: &'static str, what: crate::bindings::Broken, answered: bool) -> Self {
+        use crate::bindings::Broken;
+        match what {
+            Broken::Failed(_) => Self::failed(),
+            Broken::Lost(detail) if answered => Self::network(op).because(Reason::BrokeOff(detail)),
+            Broken::Lost(detail) => Self::network(op).because(Reason::Unreachable(detail)),
+        }
+    }
     pub(crate) fn network(op: &'static str) -> Self {
         Self::new(op, "network_error", 0, "request or response interrupted")
     }
     /// a `network_error` that keeps what broke, when that is asked for
     pub(crate) fn interrupted(op: &'static str, error: &reqwest::Error, answered: bool) -> Self {
+        #[cfg(feature = "bindings")]
+        let err = Self::broken(op, crate::bindings::broken(error), answered);
+        #[cfg(not(feature = "bindings"))]
+        let err = Self::network(op);
         #[cfg(feature = "cli")]
-        return Self {
-            cause: Some(Box::new(crate::cause::Cause::transport(error, answered))),
-            ..Self::network(op)
-        };
-        #[cfg(not(feature = "cli"))]
-        {
-            let _ = (error, answered);
-            Self::network(op)
-        }
+        let err = err.caused(crate::cause::Cause::transport(error, answered));
+        let _ = (error, answered);
+        err
     }
 
     pub(crate) fn response(
@@ -227,9 +357,13 @@ impl Error {
             .filter(|n| *n >= 0.0)
             .map(|ms| ms.round() as u64)
             .or_else(|| retry_after(header?.trim()));
+        #[cfg(feature = "bindings")]
+        {
+            err = err.because(Reason::Refused(client.redacted_body(bytes)));
+        }
         #[cfg(feature = "cli")]
         if !fields.is_null() {
-            err.cause = Some(Box::new(crate::cause::Cause::body(client, fields)));
+            err = err.caused(crate::cause::Cause::body(client, fields));
         }
         err
     }

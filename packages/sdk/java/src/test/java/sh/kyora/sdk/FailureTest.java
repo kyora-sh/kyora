@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Timeout;
 import sh.kyora.sdk.model.CreateSandboxRequest;
 import sh.kyora.sdk.model.CreateSnapshotRequest;
 import sh.kyora.sdk.model.ExecRequest;
+import sh.kyora.sdk.model.SandboxStatus;
 
 /** What happens when kyora, the network or the caller gives up half way. */
 @Timeout(60)
@@ -160,6 +161,64 @@ class FailureTest {
         replies.add(open(500, "{"));
         assertEquals("stream_lost", assertThrows(ExecDetachedException.class, () -> client().exec().run("sb_a", COMMAND, window(800))).code());
         assertEquals(2, requests.size());
+    }
+
+    private static final String CLOUD_PING = "{\"type\":\"ping\",\"from\":\"cloud\"}\n";
+    private static final String HELD = "{\"type\":\"started\"}\n" + CLOUD_PING + "{\"type\":\"stdout\",\"data\":\"hi\"}\n";
+
+    /** an answer of `first`, and of `rest` once the caller is back */
+    private static Reply afterwards(String first, CountDownLatch back, String rest) {
+        return exchange -> {
+            open(200, first).to(exchange);
+            pause(back, 20_000);
+            pause(new CountDownLatch(1), 100);
+            exchange.getResponseBody().write(rest.getBytes(StandardCharsets.UTF_8));
+            exchange.getResponseBody().flush();
+        };
+    }
+
+    private static void pause(CountDownLatch until, long ms) {
+        try {
+            until.await(ms, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException stopped) {
+            throw new IllegalStateException(stopped);
+        }
+    }
+
+    /** holds each output for longer than the idle time */
+    private static ExecOptions slow(CountDownLatch back) {
+        return ExecOptions.builder().idle(Duration.ofSeconds(1)).onOutput(output -> {
+            pause(new CountDownLatch(1), 1_500);
+            back.countDown();
+        }).build();
+    }
+
+    @Test
+    void theTimeOnOutputTakesIsNotSilence() {
+        CountDownLatch back = new CountDownLatch(1);
+        replies.add(afterwards(HELD, back, "{\"type\":\"exit\",\"code\":0}\n"));
+        assertTrue(client().exec().run("sb_a", COMMAND, slow(back)).succeeded());
+    }
+
+    @Test
+    void aMachineThatIsSilentAfterASlowOnOutputStillEndsTheStream() {
+        CountDownLatch back = new CountDownLatch(1);
+        replies.add(afterwards(HELD, back, CLOUD_PING));
+        long began = System.nanoTime();
+        assertEquals("stream_lost", assertThrows(ExecDetachedException.class, () -> client().exec().run("sb_a", COMMAND, slow(back))).code());
+        assertTrue(System.nanoTime() - began > TimeUnit.MILLISECONDS.toNanos(1_500 + 500));
+    }
+
+    @Test
+    void aStreamThatIsReadLateWasNotSilentUntilThen() {
+        CountDownLatch back = new CountDownLatch(1);
+        replies.add(afterwards("", back, "{\"type\":\"exit\",\"code\":0}\n"));
+        try (ExecStream stream = client().exec().attachStream("sb_a", "ex_a", ByteOffsets.START, slow(back))) {
+            pause(new CountDownLatch(1), 1_500);
+            back.countDown();
+            assertTrue(stream.result().succeeded());
+        }
+        assertEquals(1, requests.size());
     }
 
     /** an answer whose connection closes before its body is whole */
@@ -414,19 +473,21 @@ class FailureTest {
     }
 
     @Test
-    void pollsWithTheRetriesOfTheCall() {
+    void theRetriesOfASnapshotCallHoldForItsCreateOnly() {
         Kyora kyora = client(TOKEN, RetryOptions.DEFAULT);
         Duration soon = Duration.ZERO;
         replies.add(json(201, "{\"id\":\"snap_a\",\"status\":\"creating\"}"));
         replies.add(json(503, "{}"));
-        assertThrows(KyoraException.class, () -> kyora.snapshots().create("sb_a", CreateSnapshotRequest.builder().build(), SnapshotOptions.builder().retry(RetryOptions.NONE).interval(soon).build()));
-        assertEquals(2, requests.size());
+        replies.add(json(200, "{\"id\":\"snap_a\",\"status\":\"ready\"}"));
+        assertEquals("ready", kyora.snapshots().create("sb_a", CreateSnapshotRequest.builder().build(), SnapshotOptions.builder().retry(RetryOptions.NONE).interval(soon).build()).status());
+        assertEquals(3, requests.size());
         requests.clear();
         replies.add(json(201, "{\"id\":\"sb_a\",\"status\":\"starting\"}"));
         replies.add(json(503, "{}"));
+        replies.add(json(200, "{\"id\":\"sb_a\",\"status\":\"running\"}"));
         RestoreOptions options = RestoreOptions.builder().idempotencyKey("mine").retry(RetryOptions.NONE).interval(soon).build();
-        assertThrows(KyoraException.class, () -> kyora.snapshots().restore("snap_a", CreateSandboxRequest.builder().build(), options));
-        assertEquals(2, requests.size());
+        assertEquals(SandboxStatus.RUNNING, kyora.snapshots().restore("snap_a", CreateSandboxRequest.builder().build(), options).status());
+        assertEquals(3, requests.size());
     }
 
     private static void assertMalformed(int status, String operation, KyoraException error) {

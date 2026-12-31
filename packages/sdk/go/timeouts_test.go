@@ -124,6 +124,59 @@ func TestStreamTimeouts(t *testing.T) {
 	})
 }
 
+func TestSlowOutputIsNoSilence(t *testing.T) {
+	const start = `{"type":"started"}
+{"type":"ping","from":"cloud"}
+{"type":"stdout","data":"hi"}
+`
+	for _, test := range []struct {
+		name, line string
+		every      time.Duration
+		code       string
+		ends       time.Duration
+	}{
+		{"exit", `{"type":"exit","code":0}`, 59 * time.Second, "", 179 * time.Second},
+		{"silent machine", `{"type":"ping","from":"cloud"}`, 25 * time.Second, "stream_lost", 3 * time.Minute},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reader, writer := io.Pipe()
+				client, err := New(Options{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+					req.Body.Close()
+					go io.WriteString(writer, start)
+					return &http.Response{StatusCode: 200, Body: reader}, nil
+				})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				began := time.Now()
+				gone := make(chan struct{})
+				_, err = client.Exec.Run(t.Context(), "box", ExecRequest{Cmd: []string{"echo"}}, ExecOptions{OnOutput: func(string, []byte) error {
+					time.Sleep(2 * time.Minute)
+					go func() {
+						defer close(gone)
+						for err := error(nil); err == nil; {
+							time.Sleep(test.every)
+							_, err = io.WriteString(writer, test.line+"\n")
+						}
+					}()
+					return nil
+				}})
+				ended := time.Since(began)
+				<-gone
+				code := ""
+				var e *Error
+				if errors.As(err, &e) {
+					code = e.Code
+				}
+				if code != test.code || ended != test.ends {
+					t.Fatalf("got %v after %v", err, ended)
+				}
+			})
+		})
+	}
+}
+
 func TestBlockedSourceTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reader, writer := io.Pipe()

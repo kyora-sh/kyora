@@ -384,9 +384,23 @@ fn replace(program: &Path, binary: &[u8]) -> std::io::Result<()> {
     let fresh = program.with_file_name(format!(".kyora-update-{}", std::process::id()));
     let swapped = write_program(&fresh, binary).and_then(|()| swap(&fresh, program));
     if swapped.is_err() {
-        let _ = fs::remove_file(&fresh);
+        let _ = patiently(|| fs::remove_file(&fresh));
     }
     swapped
+}
+
+/// tries for up to 5 seconds on windows, where a virus scanner may hold a new program for a moment
+fn patiently(change: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 1..50 {
+        match change() {
+            // access denied, or open elsewhere
+            Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32)) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+    change()
 }
 
 /// windows renames a running program but does not overwrite or delete it: that one goes with a later update
@@ -396,9 +410,12 @@ fn swap(fresh: &Path, program: &Path) -> std::io::Result<()> {
     }
     remove_old(program);
     let old = program.with_file_name(format!("{OLD}-{}.exe", std::process::id()));
-    fs::rename(program, &old)?;
-    fs::rename(fresh, program).inspect_err(|_| {
-        let _ = fs::rename(&old, program);
+    // the old one is back between two tries
+    patiently(|| {
+        fs::rename(program, &old)?;
+        fs::rename(fresh, program).inspect_err(|_| {
+            let _ = patiently(|| fs::rename(&old, program));
+        })
     })
 }
 
@@ -683,6 +700,61 @@ mod tests {
         assert_eq!(error.raw_os_error(), Some(32), "{error}");
         assert_eq!(fs::read_to_string(&program).unwrap(), "old");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// for a second a scanner holds one of the two programs, and the old one whenever it has made way
+    #[cfg(windows)]
+    #[test]
+    fn a_swap_waits_for_a_program_that_is_open_elsewhere() {
+        let hold = |path: &Path| {
+            let mut open = fs::OpenOptions::new();
+            std::os::windows::fs::OpenOptionsExt::share_mode(open.read(true), 1).open(path)
+        };
+        for held in ["fresh", PROGRAM] {
+            let dir = std::env::temp_dir().join(format!("kyora-wait-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let (program, fresh) = (dir.join(PROGRAM), dir.join("fresh"));
+            let old = dir.join(format!("{OLD}-{}.exe", std::process::id()));
+            fs::write(&program, "old").unwrap();
+            fs::write(&fresh, "new").unwrap();
+            let open = hold(&dir.join(held)).unwrap();
+            let scanner = std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                while started.elapsed() < Duration::from_secs(1) {
+                    if let Ok(_open) = hold(&old) {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+                drop(open);
+            });
+            swap(&fresh, &program).unwrap();
+            scanner.join().unwrap();
+            assert_eq!(fs::read_to_string(&program).unwrap(), "new", "{held}");
+            assert!(!fresh.exists());
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_swap_that_fails_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("kyora-held-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // open elsewhere for a second, as a virus scanner has a new program: it can be written, not removed
+        let fresh = dir.join(format!(".kyora-update-{}", std::process::id()));
+        let mut open = fs::OpenOptions::new();
+        std::os::windows::fs::OpenOptionsExt::share_mode(open.write(true).create(true), 3);
+        let open = open.open(&fresh).unwrap();
+        let scanner = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            drop(open);
+        });
+        // there is no program whose place it could take
+        let error = replace(&dir.join(PROGRAM), b"new").unwrap_err();
+        scanner.join().unwrap();
+        assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 

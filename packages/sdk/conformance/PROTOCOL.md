@@ -5,6 +5,8 @@ Write and flush exactly one JSON line per request on stdout. Diagnostics go
 to stderr. There is only one outstanding request. No greeting, request ids,
 network setup, test data or assertions in the adapter. Finish each operation
 before reading the next line, including callbacks, stream reads and cleanup.
+A cleanup the SDK leaves in the background has to go on while the adapter waits
+for that line.
 Use the public SDK. Resolve futures or block, and handle returned errors just
 like exceptions. Each call gets a fresh client. The driver clears KYORA_TOKEN
 unless a case sets envToken. It starts a separate adapter process with that
@@ -96,6 +98,8 @@ Always collect these events where supported by the method, in observed order.
   that callback with a distinct error. For an event iterator, fail the consumer
   and stop reading at that event. Report the propagated error as callback_error
   with the other caller_error fields. Never synthesize it after a successful call.
+  With top-level "outputDelayMs", record each output event first, then wait that
+  long in its callback. For an event iterator, wait before reading the next event.
 - sandboxes.create and snapshots.restore emit {"type":"replayed","value":true}
   (or false or null) and {"type":"queued","value":<ticket>} for each ticket.
 - sandboxes.waitUntilRunning, snapshots.create and snapshots.restore emit

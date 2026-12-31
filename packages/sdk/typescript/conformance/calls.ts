@@ -164,6 +164,7 @@ interface Call {
   options: { deadlineMs?: number; cancelAfterMs?: number }
   inspect?: boolean
   failOutput?: boolean
+  outputDelayMs?: number
 }
 
 async function call(input: Call, inspect: Inspect) {
@@ -182,6 +183,7 @@ async function call(input: Call, inspect: Inspect) {
     onOutput: (type: string, data: Uint8Array) => {
       events.push({ type, data })
       if (input.failOutput) throw callbackError
+      if (input.outputDelayMs) return new Promise<void>((resolve) => setTimeout(resolve, input.outputDelayMs))
     },
   }
   let timer: ReturnType<typeof setTimeout> | undefined

@@ -129,7 +129,7 @@ def options(values: dict) -> dict:
     return result
 
 
-def arguments(method: str, args: dict, opts: dict, events: list, fail_output: bool) -> dict:
+def arguments(method: str, args: dict, opts: dict, events: list, fail_output: bool, output_delay: float = 0) -> dict:
     params = {snake(key): value for key, value in args.items()}
     params.update(options(opts))
     if method == "call":
@@ -165,6 +165,7 @@ def arguments(method: str, args: dict, opts: dict, events: list, fail_output: bo
             events.append({"type": stream, "data": data})
             if fail_output:
                 raise CallbackError("output callback failed")
+            return asyncio.sleep(output_delay) if output_delay else None
 
         params["on_output"] = output
     return params
@@ -276,7 +277,8 @@ async def respond(request: dict, sync: bool) -> dict:
             invoke = attrgetter(snake(method))(client)
             opts = request["options"]
             delay = opts.pop("cancelAfterMs", None)
-            params = arguments(method, request["args"], opts, reply["events"], request.get("failOutput", False))
+            fail, hold = request.get("failOutput", False), request.get("outputDelayMs", 0) / 1000
+            params = arguments(method, request["args"], opts, reply["events"], fail, hold)
             try:
                 inspect.signature(invoke).bind(**params)
             except TypeError as error:

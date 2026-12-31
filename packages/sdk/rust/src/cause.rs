@@ -85,9 +85,16 @@ fn redacted(client: &Client, value: Value) -> Value {
 }
 
 impl Error {
+    pub(crate) fn caused(mut self, cause: Cause) -> Self {
+        self.notes().cause = Some(cause);
+        self
+    }
+    fn cause(&self) -> Option<&Cause> {
+        self.notes.as_ref()?.cause.as_ref()
+    }
     /// the JSON the server refused with, credentials redacted
     pub fn body(&self) -> Option<&Value> {
-        match self.cause.as_deref() {
+        match self.cause() {
             Some(Cause::Body(body)) => Some(body),
             _ => None,
         }
@@ -99,19 +106,20 @@ impl Error {
     }
     /// where a redirect pointed; none is followed
     pub fn location(&self) -> Option<&str> {
-        match self.cause.as_deref() {
+        match self.cause() {
             Some(Cause::Location(location)) => Some(&location.0),
             _ => None,
         }
     }
-    pub(crate) fn redirected(mut self, client: &Client, headers: &HeaderMap) -> Self {
-        let location = headers.get(LOCATION).and_then(|value| value.to_str().ok());
-        self.cause = location.map(|text| Box::new(Cause::Location(Location(client.redact(text)))));
-        self
+    pub(crate) fn redirected(self, client: &Client, headers: &HeaderMap) -> Self {
+        match headers.get(LOCATION).and_then(|value| value.to_str().ok()) {
+            Some(text) => self.caused(Cause::Location(Location(client.redact(text)))),
+            None => self,
+        }
     }
     /// what broke when no complete answer came
     pub fn transport(&self) -> Option<&Transport> {
-        match self.cause.as_deref() {
+        match self.cause() {
             Some(Cause::Transport(transport)) => Some(transport),
             _ => None,
         }

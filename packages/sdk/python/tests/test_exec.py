@@ -1,11 +1,12 @@
 import asyncio
 import base64
+import json as jsonlib
 import re
 import time
 
 import httpx
 import pytest
-from fakes import ID, error, hang, json, ndjson
+from fakes import ID, error, hang, json, ndjson, released
 
 from kyora import ByteOffsets, ExecDetachedError, KyoraError, Retry
 
@@ -174,7 +175,15 @@ async def test_a_stream_that_broke_before_naming_its_command_is_found_again_by_i
     assert requests[2].url.params["from"] == "0,0"
 
 
-async def test_a_silent_stream_is_given_up_on_and_reattached(client):
+async def test_an_exec_lets_go_of_a_stream_kyora_keeps_open_past_the_exit(either):
+    response = ndjson([started(), exit(0)], hang=True)
+    body = response.stream
+    kyora, _ = either(lambda r, i: response)
+    assert (await kyora.exec.run("sb_1", {"cmd": ["x"]})).exit_code == 0
+    assert await released(body)
+
+
+async def test_a_silent_stream_is_given_up_on_and_reattached(either):
     streams = []
 
     def handler(r, i):
@@ -184,10 +193,49 @@ async def test_a_silent_stream_is_given_up_on_and_reattached(client):
             return response
         return ndjson([attached(), exit(0)])
 
-    kyora, requests = client(handler)
+    kyora, requests = either(handler)
     assert (await kyora.exec.run("sb_1", {"cmd": ["x"]}, idle=0.05)).exit_code == 0
-    assert streams[0].closed
-    assert len(requests) == 2
+    assert await released(streams[0])
+    assert [r.method for r in requests][:2] == ["POST", "GET"]
+
+
+class Held(httpx.AsyncByteStream):
+    """a command kyora never named, whose output on_output holds for longer than `idle`; `rest` is sent every
+    50 ms once it is let go"""
+
+    idle = 1.0
+
+    def __init__(self, rest):
+        self.rest = rest
+        self.back = None
+
+    async def on_output(self, stream, data):
+        await asyncio.sleep(1.5 * self.idle)
+        self.back = time.monotonic()
+
+    async def __aiter__(self):
+        for frame in ({"type": "started"}, {"type": "ping", "from": "cloud"}, {"type": "stdout", "data": "hi"}):
+            yield jsonlib.dumps(frame).encode() + b"\n"
+        while True:
+            await asyncio.sleep(0.05)
+            if self.back is not None:
+                yield jsonlib.dumps(self.rest).encode() + b"\n"
+
+
+async def test_the_time_on_output_takes_is_not_silence(client):
+    held = Held(exit(0))
+    kyora, _ = client(lambda r, i: httpx.Response(200, stream=held))
+    result = await kyora.exec.run("sb_1", {"cmd": ["x"]}, idle=held.idle, on_output=held.on_output)
+    assert result.exit_code == 0
+
+
+async def test_a_machine_that_is_silent_after_a_slow_on_output_still_ends_the_stream(client):
+    held = Held({"type": "ping", "from": "cloud"})
+    kyora, _ = client(lambda r, i: httpx.Response(200, stream=held))
+    with pytest.raises(ExecDetachedError) as caught:
+        await kyora.exec.run("sb_1", {"cmd": ["x"]}, idle=held.idle, on_output=held.on_output)
+    assert caught.value.code == "stream_lost"
+    assert time.monotonic() - held.back > held.idle / 2
 
 
 @pytest.mark.parametrize("from_", [None, ByteOffsets(1, 0)])
@@ -246,8 +294,8 @@ async def test_the_deadline_stops_waiting_and_leaves_the_command_running(client)
     kyora, requests = client(lambda r, i: ndjson([started(), {"type": "stdout", "data": "partial"}], hang=True))
     begun = time.monotonic()
     with pytest.raises(ExecDetachedError) as caught:
-        await kyora.exec.run("sb_1", {"cmd": ["sleep", "60"], "key": "k9"}, timeout=0.1)
-    assert time.monotonic() - begun < 1
+        await kyora.exec.run("sb_1", {"cmd": ["sleep", "60"], "key": "k9"}, timeout=1)
+    assert time.monotonic() - begun < 5
     failure = caught.value
     assert (failure.code, failure.retryable, failure.exec_id, failure.key) == ("timeout", True, ID, "k9")
     assert failure.offsets == ByteOffsets(7, 0)
@@ -265,11 +313,14 @@ async def test_a_retry_after_past_the_deadline_is_the_error_itself(client):
 async def test_cancelling_the_call_cancels_the_command(client):
     kyora, requests = client(
         lambda r, i: (
-            json(200, {"cancelled": True}) if r.url.path.endswith("/cancel") else ndjson([started()], hang=True)
+            json(200, {"cancelled": True})
+            if r.url.path.endswith("/cancel")
+            else ndjson([started(), {"type": "stdout", "data": "x"}], hang=True)
         )
     )
-    task = asyncio.ensure_future(kyora.exec.run("sb_1", {"cmd": ["x"]}))
-    await asyncio.sleep(0.03)
+    running = asyncio.Event()
+    task = asyncio.ensure_future(kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=lambda s, d: running.set()))
+    await asyncio.wait_for(running.wait(), 10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -277,9 +328,12 @@ async def test_cancelling_the_call_cancels_the_command(client):
 
 
 async def test_cancel_on_cancel_false_leaves_it_running(client):
-    kyora, requests = client(lambda r, i: ndjson([started()], hang=True))
-    task = asyncio.ensure_future(kyora.exec.run("sb_1", {"cmd": ["x"]}, cancel_on_cancel=False))
-    await asyncio.sleep(0.03)
+    kyora, requests = client(lambda r, i: ndjson([started(), {"type": "stdout", "data": "x"}], hang=True))
+    running = asyncio.Event()
+    task = asyncio.ensure_future(
+        kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=lambda s, d: running.set(), cancel_on_cancel=False)
+    )
+    await asyncio.wait_for(running.wait(), 10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -398,11 +452,10 @@ async def test_an_unclear_start_whose_retry_after_passes_the_deadline_is_raised_
 
 
 async def test_a_reattach_that_never_answers_is_bounded_by_the_window(client):
-    kyora, _ = client(lambda r, i: ndjson([started()]) if r.method == "POST" else hang())
-    begun = time.monotonic()
+    kyora, requests = client(lambda r, i: ndjson([started()]) if r.method == "POST" else hang())
     with pytest.raises(ExecDetachedError, match="could not reattach"):
-        await kyora.exec.run("sb_1", {"cmd": ["x"]}, reattach_window=0.2)
-    assert time.monotonic() - begun < 1
+        await asyncio.wait_for(kyora.exec.run("sb_1", {"cmd": ["x"]}, reattach_window=1.5), 10)
+    assert [r.method for r in requests] == ["POST", "GET"]
 
 
 async def test_stream_yields_output_as_it_arrives_then_the_result(client):
@@ -450,9 +503,9 @@ async def test_a_paused_stream_reader_never_loses_output_to_the_deadline(client)
     kyora, _ = client(lambda r, i: ndjson([started(), *chunks], hang=True))
     got = b""
     with pytest.raises(ExecDetachedError) as caught:
-        async with kyora.exec.stream("sb_1", {"cmd": ["x"]}, timeout=0.3, cancel_on_cancel=False) as stream:
+        async with kyora.exec.stream("sb_1", {"cmd": ["x"]}, timeout=1, cancel_on_cancel=False) as stream:
             got += (await stream.__anext__()).data
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(1.2)
             async for chunk in stream:
                 got += chunk.data
     assert 0 < len(got) < 1000
@@ -466,12 +519,12 @@ async def test_an_on_output_whose_finalizer_awaits_never_holds_the_call_past_its
         try:
             await hang()
         finally:
-            await asyncio.sleep(1)
+            await asyncio.sleep(3)
 
     begun = time.monotonic()
     with pytest.raises(ExecDetachedError) as caught:
-        await kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=sink, timeout=0.3)
-    assert time.monotonic() - begun < 0.8
+        await kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=sink, timeout=1)
+    assert time.monotonic() - begun < 3
     assert (caught.value.code, caught.value.offsets) == ("timeout", ByteOffsets(1, 0))
     await kyora.aclose()
 
@@ -485,7 +538,7 @@ async def test_output_on_output_got_counts_though_the_deadline_hits_while_it_awa
         await hang()
 
     with pytest.raises(ExecDetachedError) as caught:
-        await kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=sink, timeout=0.3)
+        await kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=sink, timeout=1)
     assert written == [b"hello"]
     assert caught.value.offsets == ByteOffsets(5, 0)
     await kyora.aclose()

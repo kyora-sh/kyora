@@ -166,7 +166,7 @@ public final class Adapter {
     private Adapter() {}
 
     /** the arguments and options of one call, as the SDK's own types; callbacks land in events */
-    private record Input(Map<String, Object> args, Map<String, Object> options, List<Object> events, boolean failOutput) {
+    private record Input(Map<String, Object> args, Map<String, Object> options, List<Object> events, boolean failOutput, long outputDelayMs) {
         String text(String name) {
             return (String) args.get(name);
         }
@@ -301,12 +301,21 @@ public final class Adapter {
             return builder.onOutput(output -> {
                 events.add(fields("type", output.stream().name().toLowerCase(Locale.ROOT), "data", output.data()));
                 if (failOutput) throw new CallbackFailure();
+                hold(outputDelayMs);
             }).build();
         }
 
         ByteOffsets from() {
             if (!(options.get("from") instanceof Map<?, ?> from)) return ByteOffsets.START;
             return new ByteOffsets(((Number) from.get("stdout")).longValue(), ((Number) from.get("stderr")).longValue());
+        }
+    }
+
+    private static void hold(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -429,7 +438,7 @@ public final class Adapter {
     @SuppressWarnings("unchecked")
     private static Object call(Map<String, Object> request) throws IOException {
         Map<String, Object> client = (Map<String, Object>) request.get("client");
-        Input in = new Input((Map<String, Object>) request.get("args"), (Map<String, Object>) request.get("options"), new ArrayList<>(), Boolean.TRUE.equals(request.get("failOutput")));
+        Input in = new Input((Map<String, Object>) request.get("args"), (Map<String, Object>) request.get("options"), new ArrayList<>(), Boolean.TRUE.equals(request.get("failOutput")), request.get("outputDelayMs") instanceof Number delay ? delay.longValue() : 0);
         Map<String, Object> reply = new LinkedHashMap<>();
         Thread caller = Thread.currentThread();
         Runnable stop = () -> {};
