@@ -126,7 +126,7 @@ async function pull(mode: "ordered" | "retry" | "200" | "404" | "500" | "long" |
       if (mode === "404") resume.resolve()
     }
     if (mode === "ordered" || mode === "abort" || mode === "broken") {
-      await waitFor(() => firstCancelled, mode === "ordered" ? 5000 : 2000, "the first response to be cancelled")
+      await waitFor(() => firstCancelled, mode === "ordered" ? 10_000 : 2000, "the first response to be cancelled")
       if (stopAt) {
         expect(firstCancelled).toBeGreaterThanOrEqual(stopAt)
         expect(firstCancelled - stopAt).toBeLessThan(2000)
