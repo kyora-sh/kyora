@@ -307,6 +307,95 @@ def test_a_download_whose_read_was_interrupted_never_makes_a_short_file(serve, m
         assert list(stream) == []
 
 
+@pytest.mark.parametrize("where", ["Run.wait", "Portal.run", "Portal.next"])
+def test_a_commands_output_is_whole_after_a_read_that_was_interrupted(sync, monkeypatch, where):
+    from kyora import _sync
+
+    owner, name = where.split(".")
+    owner = getattr(_sync, owner)
+    frames = [{"type": "started", "id": ID, "resumable": True}]
+    frames += [{"type": "stdout", "data": letter} for letter in "abcd"]
+    frames += [{"type": "exit", "code": 0, "signal": None, "durationMs": 1, "timedOut": False}]
+    kyora, _ = sync(lambda r, i: ndjson(frames))
+    with kyora.exec.stream("sb_1", {"cmd": ["x"]}) as stream:
+        seen = [next(stream).data]
+        for _ in range(2):
+            with monkeypatch.context() as patched:
+                patched.setattr(owner, name, interrupted_after(getattr(owner, name)))
+                with pytest.raises(KeyboardInterrupt):
+                    next(stream)
+            seen.append(next(stream).data)
+        seen += [chunk.data for chunk in stream]
+    assert b"".join(seen) == b"abcd" == stream.result.stdout
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="there are no such timers here")
+def test_a_signal_never_comes_between_a_chunk_and_its_reader():
+    """at any moment of some hundred thousand reads; a plain popleft fails every fifth time or so"""
+    import random
+    from types import SimpleNamespace
+
+    from kyora import ExecStream, SyncExecStream
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    def read(after):
+        signal.setitimer(signal.ITIMER_REAL, after)
+        for chunk in stream:
+            seen.append(chunk)
+
+    output = ExecStream(None)
+    chunks = output._output.next
+    stream = SyncExecStream(output, SimpleNamespace(side=None, next=lambda *_: bool(chunks)))
+    before, stopped = signal.signal(signal.SIGALRM, stop), 0
+    try:
+        for n in range(300):
+            chunks.clear()
+            chunks.extend(range(30_000))
+            seen = []
+            try:
+                read(random.Random(n).uniform(2e-5, 2e-4))
+            except KeyboardInterrupt:
+                stopped += 1
+            assert [*seen, *chunks] == list(range(30_000))
+    finally:
+        signal.signal(signal.SIGALRM, before)
+    # python swallows what is raised while it collects garbage
+    assert stopped > 200
+
+
+def test_reads_of_a_commands_output_that_were_left_behind_take_nothing(sync, monkeypatch):
+    """a second interrupt came before the first read was cancelled"""
+    import threading
+    import time
+
+    from kyora import _sync
+
+    more = threading.Event()
+
+    async def body():
+        yield b'{"type":"started","id":"%s","resumable":true}\n' % ID.encode()
+        while not more.is_set():
+            await asyncio.sleep(0.01)
+        yield b'{"type":"stdout","data":"a"}\n'
+        await hang()
+
+    kyora, _ = sync(
+        lambda r, i: json(200, {"cancelled": True}) if "cancel" in r.url.path else httpx.Response(200, content=body())
+    )
+    with kyora.exec.stream("sb_1", {"cmd": ["x"]}) as stream:
+        with monkeypatch.context() as patched:
+            patched.setattr(_sync.Run, "wait", interrupted_after(lambda run: None))
+            patched.setattr(_sync.Portal, "_give_up", lambda *args: None)
+            with pytest.raises(KeyboardInterrupt):
+                next(stream)
+        threading.Timer(0.2, more.set).start()
+        started = time.monotonic()
+        assert next(stream).data == b"a"
+        assert time.monotonic() - started < 10
+
+
 def test_an_interrupt_that_loses_nothing_leaves_a_download_as_it_is(serve, monkeypatch):
     from kyora import _sync
 

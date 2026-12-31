@@ -9,6 +9,7 @@ import signal
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping
 from typing import Any, Generic, Literal, TypeVar
 
@@ -303,11 +304,11 @@ class Portal:
         if side.submit(ending):
             ending.wait_for(SETTLE)
 
-    def next(self, stream: AsyncIterator[T], side: Side) -> T:
-        """what an open stream has next"""
+    def next(self, stream: Any, side: Side, read: Callable[[], Coroutine[Any, Any, T]] | None = None) -> T:
+        """what an open stream has next, or what `read` says of it"""
         if self.side is not side:
             raise RuntimeError("this stream was opened by the parent process and can only be read there")
-        return self.run(_next(stream), leave=getattr(stream, "aclose", None))
+        return self.run(read() if read else _next(stream), leave=getattr(stream, "aclose", None))
 
     def release(self, closer: Callable[[], Awaitable[Any]], side: Side) -> None:
         """runs what closes a stream; a client that closes does that itself, and a fork's child has none"""
@@ -601,10 +602,15 @@ class SyncExecStream:
         return self
 
     def __next__(self) -> Output:
-        try:
-            return self._portal.next(self._stream, self._side)
-        except StopAsyncIteration:
-            raise StopIteration from None
+        chunks = self._stream._output.next
+        while self._portal.next(self._stream, self._side, self._stream._more):
+            try:
+                # CPython runs signal handlers right after a plain chunks.popleft(), and the chunk would be gone
+                [chunk] = map(deque.popleft, [chunks])
+            except IndexError:
+                continue  # another thread was faster
+            return chunk
+        raise StopIteration
 
     def close(self) -> None:
         self._portal.release(self._stream.aclose, self._side)

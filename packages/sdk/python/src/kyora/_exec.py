@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -110,11 +111,15 @@ class Output:
 class Enqueue:
     """an ExecStream's on_output: each chunk onto its queue"""
 
-    def __init__(self, queue: asyncio.Queue[Output]) -> None:
-        self.queue = queue
+    def __init__(self, limit: int) -> None:
+        self.queue: asyncio.Queue[Output] = asyncio.Queue(limit)
+        self.arrived = asyncio.Event()
+        self.next: deque[Output] = deque()
+        """what a reader has asked for and not taken yet"""
 
-    def __call__(self, stream: Stream, data: bytes) -> Awaitable[None]:
-        return self.queue.put(Output(stream, data))
+    async def __call__(self, stream: Stream, data: bytes) -> None:
+        await self.queue.put(Output(stream, data))
+        self.arrived.set()
 
 
 class ExecStream:
@@ -123,7 +128,7 @@ class ExecStream:
     cancels the call, and with it the command unless cancel_on_cancel=False."""
 
     def __init__(self, start: Callable[[OnOutput], Awaitable[ExecResult]], buffer: int = 64) -> None:
-        self._queue: asyncio.Queue[Output] = asyncio.Queue(buffer)
+        self._output = Enqueue(buffer)
         self._start = start
         self._task: asyncio.Task[ExecResult] | None = None
         self.result: ExecResult | None = None
@@ -132,23 +137,28 @@ class ExecStream:
         return self
 
     async def __anext__(self) -> Output:
+        if not await self._more():
+            raise StopAsyncIteration
+        return self._output.next.popleft()
+
+    async def _more(self) -> bool:
+        """Waits until the next chunk is there to be taken, so a read that is interrupted here loses none. False
+        once the command has ended."""
+        output = self._output
         if self._task is None:
-            self._task = asyncio.ensure_future(self._start(Enqueue(self._queue)))
+            self._task = asyncio.ensure_future(self._start(output))
             self._task.add_done_callback(_seen)
-        while True:
-            if not self._queue.empty():
-                return self._queue.get_nowait()
-            if self._task.done():
+            self._task.add_done_callback(lambda _: output.arrived.set())
+        while not output.next:
+            if not output.queue.empty():
+                output.next.append(output.queue.get_nowait())
+            elif self._task.done():
                 self.result = self._task.result()
-                raise StopAsyncIteration
-            getter = asyncio.ensure_future(self._queue.get())
-            try:
-                await asyncio.wait({getter, self._task}, return_when=asyncio.FIRST_COMPLETED)
-                if getter.done():
-                    return getter.result()
-            finally:
-                if not getter.done():
-                    getter.cancel()
+                return False
+            else:
+                output.arrived.clear()
+                await output.arrived.wait()
+        return True
 
     async def __aenter__(self) -> ExecStream:
         return self
