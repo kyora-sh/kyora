@@ -407,6 +407,41 @@ async def test_a_download_that_came_in_time_ends_also_after_its_deadline(sdk_eit
         assert [chunk async for chunk in stream] == []
 
 
+@pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
+async def test_a_response_that_is_closed_under_a_read_is_an_error_of_httpx(either, bound):
+    kyora, _ = either(lambda r, i: httpx.Response(200, stream=Lines(["a"], hang=True, broken=False)))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, **bound)
+    reader = asyncio.create_task(response.aread())
+    await asyncio.sleep(0.05)
+    await response.aclose()
+    with pytest.raises(httpx.ReadError):
+        await reader
+
+
+@pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
+async def test_a_client_that_is_closed_under_a_read_of_a_response_is_an_error_of_httpx(client, bound):
+    kyora, _ = client(lambda r, i: httpx.Response(200, stream=Lines(["a"], hang=True, broken=False)))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, **bound)
+    reader = asyncio.create_task(response.aread())
+    await asyncio.sleep(0.05)
+    await kyora.aclose()
+    with pytest.raises(httpx.ReadError):
+        await reader
+
+
+async def test_a_response_that_is_closed_after_its_deadline_is_a_timeout(either):
+    """also if the loop was held up, so that the timer has not run yet"""
+    kyora, _ = either(lambda r, i: httpx.Response(200, stream=Lines(["a"], hang=True, broken=False)))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, timeout=20)
+    reader = asyncio.create_task(response.aread())
+    await asyncio.sleep(0.05)
+    response.stream.until = time.time()
+    await response.aclose()
+    with pytest.raises(KyoraError) as caught:
+        await reader
+    assert caught.value.code == "timeout"
+
+
 async def test_cancelling_a_paused_reader_closes_the_download(either):
     body = Lines(["a"], hang=True, broken=False)
     kyora, _ = either(lambda r, i: httpx.Response(200, stream=body))

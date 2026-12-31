@@ -1,7 +1,9 @@
 import asyncio
 import gzip
 import platform
+import socket
 import ssl
+import struct
 import sys
 
 import httpx
@@ -250,6 +252,45 @@ async def test_a_compressed_answer_is_decoded(either, read):
             assert b"".join([chunk async for chunk in stream]) == ANSWER
     else:
         assert await (await kyora.call("getObject", path=path)).aread() == ANSWER
+
+
+@pytest.mark.parametrize(
+    ("framing", "then", "raises"),
+    [
+        (b"content-length: 10\r\n\r\none", b"", httpx.RemoteProtocolError),
+        (b"transfer-encoding: chunked\r\n\r\n3\r\none\r\n", b"", httpx.RemoteProtocolError),
+        (b"transfer-encoding: chunked\r\n\r\n3\r\none\r\n", b"zz\r\n", httpx.RemoteProtocolError),
+        (b"content-encoding: gzip\r\ncontent-length: 3\r\n\r\none", b"", httpx.DecodingError),
+        pytest.param(
+            b"content-length: 10\r\n\r\none",
+            None,
+            httpx.ReadError,
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="asyncio ends the connection first there"),
+        ),
+    ],
+    ids=["short", "cut", "garbled", "compressed", "reset"],
+)
+async def test_an_open_response_that_breaks_off_raises_the_error_that_httpx_has_for_it(listen, framing, then, raises):
+    """`then` comes before the server closes, None resets the connection"""
+
+    async def talk(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\n" + framing)
+        await writer.drain()
+        await go.wait()
+        if then is None:
+            linger = struct.pack("ii", 1, 0)
+            writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+        else:
+            writer.write(then)
+
+    go = asyncio.Event()
+    async with AsyncKyora(token="kyora_test", base_url=f"http://127.0.0.1:{await listen(talk)}") as kyora:
+        response = await kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]})
+        go.set()
+        with pytest.raises(httpx.HTTPError) as caught:
+            await response.aread()
+        assert type(caught.value) is raises
 
 
 async def test_a_head_keeps_the_length_of_a_compressed_object(either):
