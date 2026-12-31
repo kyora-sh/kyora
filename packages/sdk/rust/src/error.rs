@@ -346,7 +346,10 @@ impl Error {
     /// a `network_error` that keeps what broke, when that is asked for
     pub(crate) fn interrupted(op: &'static str, error: &reqwest::Error, answered: bool) -> Self {
         #[cfg(feature = "bindings")]
-        let err = match (crate::bindings::broken(error), crate::bindings::fault(error)) {
+        let err = match (
+            crate::bindings::broken(error),
+            crate::bindings::fault(error),
+        ) {
             (crate::bindings::Broken::Lost(detail), Some(fault)) if answered => {
                 Self::network(op).because(Reason::Garbled(detail, fault))
             }
