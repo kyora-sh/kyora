@@ -689,11 +689,17 @@ pub(crate) fn response_stream(
     id: &'static str,
     response: Response,
     call: CallOptions,
+    joins: bool,
 ) -> ByteStream {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let consumer = call.clone();
     let reader = tokio::spawn(async move {
-        let mut chunks = joined(response.bytes_stream());
+        let chunks = response.bytes_stream();
+        let mut chunks = if joins {
+            joined(chunks).left_stream()
+        } else {
+            chunks.right_stream()
+        };
         let pump = async {
             while let Some(chunk) = chunks
                 .try_next()
@@ -1166,6 +1172,16 @@ impl Client {
         .await
     }
 
+    /// Whether small pieces of an answer are joined. Only the bindings ask for a compressed one, and the
+    /// pieces of an HTTP client of the caller's own stay as they are.
+    pub(crate) fn joins(&self) -> bool {
+        #[cfg(feature = "bindings")]
+        let joins = self.fetch.is_none();
+        #[cfg(not(feature = "bindings"))]
+        let joins = false;
+        joins
+    }
+
     pub(crate) async fn stream(
         &self,
         id: &'static str,
@@ -1193,7 +1209,8 @@ impl Client {
             .await?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
-        Ok((status, headers, response_stream(id, response, call)))
+        let body = response_stream(id, response, call, self.joins());
+        Ok((status, headers, body))
     }
 
     pub async fn call(&self, id: &str, input: Input, options: CallOptions) -> Result<Answer> {
