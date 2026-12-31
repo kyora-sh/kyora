@@ -28,7 +28,7 @@ def let_go() -> Failed:
 class Answer:
     """One without a deadline. A read runs in the task of its reader, because a switch of tasks takes longer than a
     small piece does. So a read that is cancelled ends once the transport has reacted to that. A close does not
-    cancel the read: it ends once the transport notices, with httpx's own ones at once."""
+    cancel the read: it ends once the transport notices, over HTTP/1.1 at once, over HTTP/2 maybe much later."""
 
     def __init__(self, engine: Engine, number: int) -> None:
         self.loop = get_running_loop()

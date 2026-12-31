@@ -44,7 +44,7 @@ class Slow(httpx.AsyncByteStream):
 
 
 class Cut(httpx.AsyncByteStream):
-    """whose close ends a read, as with httpx's own transports"""
+    """whose close ends a read, as over HTTP/1.1"""
 
     def __init__(self, raises):
         self.raises = raises
@@ -112,6 +112,7 @@ async def test_a_read_ends_when_another_task_closes_its_download(download, bound
 
 
 async def test_a_read_goes_on_without_a_deadline_if_its_transport_ignores_the_close(download):
+    """as over HTTP/2"""
     body = Lines(["one"], hang=True, broken=False)
     _, stream = await download(body)
     assert await anext(stream) == b"one"
