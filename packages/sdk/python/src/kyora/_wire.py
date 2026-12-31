@@ -274,8 +274,10 @@ class Body(httpx.AsyncByteStream):
         except Failed as failed:
             if self.expired or time.time() >= self.until:
                 raise timeout_error(self.operation) from None
-            if failed.__cause__ is not None:
-                raise failed.__cause__ from None
+            if (caught := failed.__cause__) is not None:
+                # it gets `failed` as its context, so the two would lead to each other for ever
+                failed.__cause__ = None
+                raise caught from caught.__cause__
             if failed.kind in ("brokeOff", "released", "closed"):
                 reason = failed.data["reason"]
                 kind = httpx.RemoteProtocolError if reason.get("garbled") else httpx.ReadError

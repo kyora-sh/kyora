@@ -286,6 +286,10 @@ async def test_an_open_response_that_breaks_off_raises_the_error_that_httpx_has_
         with pytest.raises(httpx.HTTPError) as caught:
             await response.aread()
         assert type(caught.value) is raises
+        chain = [caught.value]
+        while (error := chain[-1].__cause__ or chain[-1].__context__) is not None:
+            assert error not in chain
+            chain.append(error)
 
 
 async def test_a_head_keeps_the_length_of_a_compressed_object(either):
