@@ -2,7 +2,7 @@ use crate::{
     ByteStream, CallOptions, Client, Error, Input, ListPage, Result,
     http::{ResponseMode, read},
     sandbox::follow,
-    transfer::{Destination, Upload, UploadOptions},
+    transfer::{AfterCancel, Destination, Upload, UploadOptions},
     wire::*,
 };
 use bytes::Bytes;
@@ -268,7 +268,7 @@ impl<'a> Objects<'a> {
             return Err(Error::caller("object uploads take a key instead of dest"));
         }
         Destination::Object(name, key)
-            .upload(self.0, data.into(), options)
+            .upload(self.0, data.into(), options, AfterCancel::Wait)
             .await
     }
     pub async fn delete(&self, name: &str, key: &str, call: CallOptions) -> Result<()> {

@@ -317,13 +317,19 @@ impl Command {
     }
     /// a cancelled call stops its command, whatever error came with the cancel
     async fn failure(&self, err: Error) -> Error {
+        let stops = self.stop().await;
+        let failure = self.named(err);
+        if stops { failure.stopping() } else { failure }
+    }
+
+    /// cancels the command of a cancelled call; false when there is nothing to cancel
+    async fn stop(&self) -> bool {
         if self.options.call.cancel.is_cancelled()
             && self.options.cancel_on_abort != Some(false)
             && let Some(id) = &self.result.exec_id
         {
             let cleanup = CallOptions {
                 timeout: Some(self.client.limits.cleanup),
-                retry: Some(RetryOptions::DISABLED),
                 ..Default::default()
             };
             let client = self.client.clone();
@@ -335,7 +341,12 @@ impl Command {
             .counted(&self.client)
             .finish(true, self.options.call.deadline)
             .await;
+            return true;
         }
+        false
+    }
+
+    fn named(&self, err: Error) -> Error {
         match err.code.as_str() {
             "timeout" if err.status == 0 => {
                 let ended = Error::timeout(EXEC);

@@ -102,13 +102,13 @@ fn server() -> (String, Seen) {
     (url, seen)
 }
 
-fn connect(url: &str) -> Result<Session, Problem> {
-    let config = json!({"baseUrl": url, "userAgent": "test", "timeoutMs": 20000, "retry": false});
+fn connect(url: &str, shared: bool) -> Result<Session, Problem> {
+    let config = json!({"baseUrl": url, "userAgent": "test", "timeoutMs": 20000, "retry": false, "shared": shared});
     Session::new(config.to_string().as_bytes(), None)
 }
 
 fn session(url: &str) -> Session {
-    connect(url).unwrap()
+    connect(url, false).unwrap()
 }
 
 fn start(session: &Session, method: &str, args: Value) -> (Call, Arc<Inbox>) {
@@ -156,7 +156,8 @@ fn a_session_that_gets_no_thread_is_an_error_and_a_later_one_works() {
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &none) }, 0);
     let files = || std::fs::read_dir("/proc/self/fd").unwrap().count();
     let before = files();
-    let refused = (0..50).all(|_| connect(&url).is_err_and(|error| error.kind() == "internal"));
+    let refused =
+        (0..50).all(|_| connect(&url, false).is_err_and(|error| error.kind() == "internal"));
     let after = files();
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &limit) }, 0);
     assert!(refused);
@@ -275,9 +276,9 @@ fn an_exit_keeps_its_limit_whatever_the_host_does() {
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn a_forks_child_leaves_what_it_inherits_alone() {
+fn a_forks_child_leaves_what_it_inherits_alone(shared: bool) {
     let (url, seen) = server();
-    let session = session(&url);
+    let session = connect(&url, shared).unwrap();
     let (created, messages) = start(&session, "create", json!({"body": {}}));
     let Ok(Output::Sandbox(placed)) = ended(&messages) else {
         panic!("no sandbox")
@@ -396,7 +397,9 @@ fn main() {
     run(an_exit_waits_for_a_call_that_was_stopped);
     run(an_exit_keeps_its_limit_whatever_the_host_does);
     #[cfg(unix)]
-    run(a_forks_child_leaves_what_it_inherits_alone);
+    run(|| a_forks_child_leaves_what_it_inherits_alone(false));
+    #[cfg(unix)]
+    run(|| a_forks_child_leaves_what_it_inherits_alone(true));
     run(a_stopped_command_holds_an_exit_only_as_long_as_it_may);
     println!("{passed} passed");
 }

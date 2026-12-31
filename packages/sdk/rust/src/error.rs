@@ -131,6 +131,9 @@ pub enum Reason {
 pub(crate) struct Notes {
     #[cfg(feature = "bindings")]
     pub(crate) reason: Option<Reason>,
+    /// the call has cancelled its command
+    #[cfg(feature = "bindings")]
+    pub(crate) stopped: bool,
     #[cfg(feature = "cli")]
     pub(crate) cause: Option<crate::cause::Cause>,
 }
@@ -230,6 +233,16 @@ impl Error {
     pub(crate) fn because(mut self, reason: Reason) -> Self {
         #[cfg(feature = "bindings")]
         self.notes().reason.get_or_insert(reason);
+        self
+    }
+
+    /// of a call that has cancelled its command
+    #[cfg_attr(not(feature = "bindings"), allow(unused_mut))]
+    pub(crate) fn stopping(mut self) -> Self {
+        #[cfg(feature = "bindings")]
+        {
+            self.notes().stopped = true;
+        }
         self
     }
 
