@@ -1,7 +1,7 @@
 // random.mjs <first seed> <seeds> [runs] [more runs]: the same random cases on both engines, each some times. one that
 // ends differently is repeated, because an abort or a deadline may win once and lose the next time; what the pure code
 // never does is told
-import { calls as make, load, small } from "./calls.mjs"
+import { calls as make, load, SINGLE, small } from "./calls.mjs"
 import { fill, plan, sum } from "./plan.mjs"
 
 const base = process.env.BASE
@@ -221,11 +221,13 @@ const rows = {
   node20: (p, one) => runtime === "node20" && p.stored !== undefined && timed(p) && one.ended === "HANGS",
   /** an abort in time ends the call with its reason. The pure code may have the sandbox or the exit already, or not hear of the abort while it works */
   aborted: (p, one, pure) => one.ended === "reason" && (p.ms !== undefined || ((p.kind === "create" || p.kind === "exec") && pure.some(({ ended }) => ended.startsWith("ok") || ended.includes('"timeout"')))),
-  /** so does the deadline, and the error names what the call was at, also when the server never saw that request */
+  /** so does the deadline, and the error names what the call was at, also when the server never saw an upload in parts begin */
   inTime(p, one) {
     const names = { request: "getHealth", create: "createSandbox", exec: "execCommand", open: "pullFiles", object: "getObject", upload: one.whole ? "pushFiles" : "uploadTar" }
-    const inParts = p.kind === "upload" && (one.upload !== "none" || one.asked === 0) && /"operation":"(createUpload|uploadPart|completeUpload)"/.test(one.ended)
-    return p.timeoutMs < 10_000 && one.ended.startsWith('{"code":"timeout","status":0,"retryable":true,') && (inParts || one.ended.includes(`"operation":"${names[p.kind]}"`)) && !one.cancelled
+    const large = p.kind === "upload" && p.source.chunks * p.source.size > SINGLE
+    const begins = large && one.asked === 0 && one.ended.includes('"operation":"createUpload"')
+    const inParts = p.kind === "upload" && one.upload !== "none" && /"operation":"(createUpload|uploadPart|completeUpload)"/.test(one.ended)
+    return p.timeoutMs < 10_000 && one.ended.startsWith('{"code":"timeout","status":0,"retryable":true,') && (begins || inParts || one.ended.includes(`"operation":"${names[p.kind]}"`)) && !one.cancelled
   },
   /** the addon knows the command's id a moment earlier, so it has something to cancel and an error names it */
   known: (p, one, pure) => p.kind === "exec" && timed(p) && pure.some((other) => key(p, other) === key(p, one, "known")),

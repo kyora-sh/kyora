@@ -175,17 +175,20 @@ describe.each(runtimes)("%s", (runtime) => {
 
   test.concurrent.each(Object.keys(handovers))("a call that a certificate stops goes on as if nothing had been: %s", async (name) => {
     const delay = (handovers as unknown as Record<string, { delay?: number }>)[name]!.delay
-    const both = () => Promise.all(["pure", "native"].map(async (engine) => {
-      const way = `${which}-${engine}-${name.replaceAll(" ", "-")}`
-      const { connections, last, took = 0 } = await one(runtime, engine, way, name, { ...unforeseen, secure: true, program: "handover.mjs", delay })
-      return { last, connections, asked: asked.get(way), took }
-    }))
+    const both = async () => {
+      const [pure, native] = await Promise.all(["pure", "native"].map(async (engine) => {
+        const way = `${which}-${engine}-${name.replaceAll(" ", "-")}`
+        const { connections, last, took = 0 } = await one(runtime, engine, way, name, { ...unforeseen, secure: true, program: "handover.mjs", delay })
+        return { last, connections, asked: asked.get(way), took }
+      }))
+      expect(pure!.last).not.toStartWith("no answer")
+      expect(native!.last).toBe(pure!.last)
+      return [pure, native]
+    }
     let [pure, native] = await both()
     // a second share of the time would take a second connection's delay longer, and that every time
     const longer = () => delay !== undefined && native!.took - pure!.took >= delay * 0.7
     for (let more = 2; more > 0 && longer(); more--) [pure, native] = await both()
-    expect(pure!.last).not.toStartWith("no answer")
-    expect(native!.last).toBe(pure!.last)
     if (delay) expect(longer()).toBe(false)
     else expect(native!.asked).toEqual(pure!.asked)
     // the crate has knocked once, in the first call
