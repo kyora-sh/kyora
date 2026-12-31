@@ -260,6 +260,7 @@ async def test_a_compressed_answer_is_decoded(either, read):
         (b"content-length: 10\r\n\r\none", b"", httpx.RemoteProtocolError),
         (b"transfer-encoding: chunked\r\n\r\n3\r\none\r\n", b"", httpx.RemoteProtocolError),
         (b"transfer-encoding: chunked\r\n\r\n3\r\none\r\n", b"zz\r\n", httpx.RemoteProtocolError),
+        (b"content-encoding: gzip\r\ncontent-length: 3\r\n\r\none", b"", httpx.DecodingError),
         pytest.param(
             b"content-length: 10\r\n\r\none",
             None,
@@ -267,7 +268,7 @@ async def test_a_compressed_answer_is_decoded(either, read):
             marks=pytest.mark.skipif(sys.platform == "win32", reason="asyncio ends the connection first there"),
         ),
     ],
-    ids=["short", "cut", "garbled", "reset"],
+    ids=["short", "cut", "garbled", "compressed", "reset"],
 )
 async def test_an_open_response_that_breaks_off_raises_the_error_that_httpx_has_for_it(listen, framing, then, raises):
     """`then` comes before the server closes, None resets the connection"""
@@ -285,7 +286,7 @@ async def test_an_open_response_that_breaks_off_raises_the_error_that_httpx_has_
 
     go = asyncio.Event()
     async with AsyncKyora(token="kyora_test", base_url=f"http://127.0.0.1:{await listen(talk)}") as kyora:
-        response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+        response = await kyora.call("pullFiles", path={"id": "sb_1"}, query={"path": ["/work"]})
         go.set()
         with pytest.raises(httpx.HTTPError) as caught:
             await response.aread()

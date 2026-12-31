@@ -243,6 +243,9 @@ class Chunks:
             await closer()
 
 
+FAULTS = {"encoding": httpx.DecodingError, "protocol": httpx.RemoteProtocolError}
+
+
 class Body(httpx.AsyncByteStream):
     """The body of an open answer. One that breaks off, or is closed under a read, is an error of httpx, as with a
     client of its own. At the deadline its response is closed, whether or not anyone reads it."""
@@ -276,7 +279,7 @@ class Body(httpx.AsyncByteStream):
                 raise timeout_error(self.operation) from None
             if failed.kind in ("brokeOff", "released", "closed"):
                 reason = failed.data["reason"]
-                kind = httpx.RemoteProtocolError if reason.get("garbled") else httpx.ReadError
+                kind = FAULTS.get(reason.get("fault"), httpx.ReadError)
                 raise kind(reason.get("detail", "it was closed")) from None
             raise error(failed, self.operation, self.base_url) from None
         finally:

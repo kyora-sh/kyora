@@ -636,14 +636,18 @@ pub(crate) fn broken(error: &reqwest::Error) -> Broken {
     Broken::Lost(detail)
 }
 
-/// Whether the server ended its answer too early, or what came is no HTTP. The first cause would be the
-/// decoder's, if an encoding is broken.
-pub(crate) fn garbled(error: &reqwest::Error) -> bool {
+/// what the server did wrong, if its encoding is broken, it ended the answer too early or that is no HTTP
+pub(crate) fn fault(error: &reqwest::Error) -> Option<&'static str> {
     use std::io::{Error, ErrorKind::*};
-    std::iter::successors(error.source(), |cause| (*cause).source())
-        .skip(1)
+    let mut causes = std::iter::successors(error.source(), |cause| (*cause).source());
+    // only the decoder's errors have none of hyper's around them
+    if causes.next()?.is::<Error>() {
+        return Some("encoding");
+    }
+    causes
         .filter_map(|cause| cause.downcast_ref::<Error>())
         .any(|error| matches!(error.kind(), UnexpectedEof | InvalidData | InvalidInput))
+        .then_some("protocol")
 }
 
 /// how rustls says that it doesn't trust a certificate, or has no version and no cipher in common with

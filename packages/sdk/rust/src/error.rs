@@ -89,9 +89,9 @@ pub enum Reason {
     Fallback(String),
     /// the answer broke off
     BrokeOff(String),
-    /// the same, but the server ended it too early, or what came is no HTTP
+    /// the same through a fault of the server, "encoding" or "protocol"
     #[cfg(feature = "bindings")]
-    Garbled(String),
+    Garbled(String, &'static str),
     /// the body of a refusal took too long
     RefusalTimeout,
     Redirect,
@@ -346,13 +346,11 @@ impl Error {
     /// a `network_error` that keeps what broke, when that is asked for
     pub(crate) fn interrupted(op: &'static str, error: &reqwest::Error, answered: bool) -> Self {
         #[cfg(feature = "bindings")]
-        let err = match crate::bindings::broken(error) {
-            crate::bindings::Broken::Lost(detail)
-                if answered && crate::bindings::garbled(error) =>
-            {
-                Self::network(op).because(Reason::Garbled(detail))
+        let err = match (crate::bindings::broken(error), crate::bindings::fault(error)) {
+            (crate::bindings::Broken::Lost(detail), Some(fault)) if answered => {
+                Self::network(op).because(Reason::Garbled(detail, fault))
             }
-            broken => Self::broken(op, broken, answered),
+            (broken, _) => Self::broken(op, broken, answered),
         };
         #[cfg(not(feature = "bindings"))]
         let err = Self::network(op);
