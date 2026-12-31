@@ -1,6 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { open } from "node:fs/promises"
 import { join } from "node:path"
 import { block } from "./support/archive"
 import { startCutProxy } from "./support/cut-proxy"
@@ -32,23 +31,17 @@ async function pull(mode: "ordered" | "retry" | "200" | "404" | "500" | "long" |
   const id = created.stdout.trim()
   const to = join(root, "pulled")
   const location = "/v1/sandboxes/" + id + "/downloads/archive"
-  const tar = join(root, "source.tar")
-  const first = join(root, "first.tar")
-  for (const path of [tar, first]) {
-    const file = await open(path, "w")
-    try {
-      await file.truncate(total)
-      const broken = mode === "broken"
-      await file.write(block({ name: "out", size: broken ? 512 : length, mtime: 0, mode: 0o644, type: "file" }))
-      for (let i = 0; i <= last; i++) {
-        const poison = path === first && i > 0 && mode !== "200" && mode !== "404"
-        await file.write(Buffer.from([poison ? 255 : i + 1]), 0, 1, i * window + 512)
-      }
-      if (broken) await file.write(Buffer.alloc(512, 97), 0, 512, 1024)
-    } finally {
-      await file.close()
-    }
+  const broken = mode === "broken"
+  // in memory: files of this size would keep a slow disk busy while the CLI unpacks
+  const archive = (poisoned: boolean) => {
+    const bytes = Buffer.alloc(total)
+    block({ name: "out", size: broken ? 512 : length, mtime: 0, mode: 0o644, type: "file" }).copy(bytes)
+    for (let i = 0; i <= last; i++) bytes[i * window + 512] = poisoned && i > 0 ? 255 : i + 1
+    if (broken) bytes.fill(97, 1024, 1536)
+    return new Blob([bytes])
   }
+  const tar = archive(false)
+  const first = archive(mode !== "200" && mode !== "404")
   const gets: RangeGet[] = []
   let firstCancelled = 0
   let stopAt = 0
@@ -57,7 +50,7 @@ async function pull(mode: "ordered" | "retry" | "200" | "404" | "500" | "long" |
   cloud.options.respond = async (request, url) => {
     if (url.pathname.endsWith("/files")) {
       if (++whole > 1) return Response.json({ error: "not_found", message: "no second archive" }, { status: 404 })
-      return new Response(Bun.file(first), { headers: { "content-type": "application/x-tar", "accept-ranges": "bytes", "content-location": location } })
+      return new Response(first, { headers: { "content-type": "application/x-tar", "accept-ranges": "bytes", "content-location": location } })
     }
     if (url.pathname !== location) return null
     const [start, end] = request.headers.get("range")!.slice(6).split("-").map(Number) as [number, number]
@@ -78,7 +71,7 @@ async function pull(mode: "ordered" | "retry" | "200" | "404" | "500" | "long" |
       let contiguous = 0
       while (gets.some(g => g.start === (contiguous + 1) * window && g.finished)) contiguous++
       most = Math.max(most, gets.length - contiguous + (firstCancelled ? 0 : 1))
-      const file = Bun.file(tar).slice(start, end + 1)
+      const file = tar.slice(start, end + 1)
       const slow = start === window || start === 2 * window || start === 4 * window
       if (slow) await waitFor(() => gets.some(g => g.start === start + 3 * window))
       const body = slow ? paced(file.stream(), 64 * MiB) : file.stream()
@@ -95,7 +88,7 @@ async function pull(mode: "ordered" | "retry" | "200" | "404" | "500" | "long" |
       if (mode === "500") return Response.json({ error: "internal", message: "internal error" }, { status: 500 })
       if (mode === "long") return new Response(new Uint8Array(end - start + 2), { status: 206, headers })
     }
-    return new Response(Bun.file(tar).slice(start, end + 1), { status: 206, headers })
+    return new Response(tar.slice(start, end + 1), { status: 206, headers })
   }
   const resume = Promise.withResolvers<void>()
   const after = mode === "broken" || mode === "abort" ? 1024 : window + 1024
@@ -133,7 +126,7 @@ async function pull(mode: "ordered" | "retry" | "200" | "404" | "500" | "long" |
       }
     }
     const result = await running.done
-    return { ...result, gets, whole, most, total, output: Bun.file(join(to, "out")), expected: Bun.file(tar).slice(512, 512 + length) }
+    return { ...result, gets, whole, most, total, output: Bun.file(join(to, "out")), expected: tar.slice(512, 512 + length) }
   } finally {
     proxy?.stop()
     resume.resolve()
