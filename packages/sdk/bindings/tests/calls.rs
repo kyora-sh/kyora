@@ -269,6 +269,42 @@ fn an_answer_that_comes_too_late_is_closed_and_waited_for() {
 }
 
 #[test]
+fn an_answer_is_handed_back_unread_and_closed_only_if_nobody_takes_it() {
+    for taken in [true, false] {
+        let test = Test::new(json!({}));
+        let _call = test.start("fetch", pull_files(), Given::Nothing);
+        test.fetch().2.answer(fetched(200, BODY));
+        let Ok(Output::Fetched {
+            status: 200,
+            mut body,
+            ..
+        }) = test.ended()
+        else {
+            panic!("no answer")
+        };
+        test.quiet();
+        let mut closes = vec![format!("close {BODY}")];
+        if taken {
+            assert_eq!((body.take(), body.take()), (Some(BODY), None));
+            closes.clear();
+        }
+        drop(body);
+        assert_eq!(test.rest(), closes);
+    }
+}
+
+#[test]
+fn a_refusal_is_read_also_when_its_answer_would_be_handed_back() {
+    let test = Test::new(json!({}));
+    let _call = test.start("fetch", pull_files(), Given::Nothing);
+    test.answer(404, r#"{"error":"not_found","message":"gone"}"#);
+    // the close may come before the end of the call or after it
+    let mut names = test.until("not_found");
+    names.extend(test.rest());
+    assert_eq!(names, [format!("close {BODY}")]);
+}
+
+#[test]
 fn a_source_is_closed_only_when_its_last_chunk_has_come() {
     let test = Test::new(json!({}));
     let call = test.start("upload", json!({"sandbox": "s"}), Given::Source(DATA));

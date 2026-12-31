@@ -414,6 +414,43 @@ def test_an_interrupt_that_loses_nothing_leaves_a_download_as_it_is(serve, monke
         assert list(stream) == []
 
 
+def test_an_interrupt_does_not_wait_for_a_transport_that_ignores_it(monkeypatch):
+    import time
+
+    from kyora import _sync
+
+    monkeypatch.setattr(_sync, "SETTLE", 1.0)
+    closed = []
+
+    class Deaf(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"one"
+            interrupt_soon()
+            until = time.monotonic() + 4
+            while (left := until - time.monotonic()) > 0:
+                try:
+                    await asyncio.sleep(left)
+                except asyncio.CancelledError:
+                    pass
+
+        async def aclose(self):
+            closed.append(True)
+
+    http = httpx.AsyncClient(transport=InMemory(lambda r, i: httpx.Response(200, stream=Deaf())))
+    with Kyora(token="kyora_test", base_url="https://kyora.test", http_client=http) as kyora:
+        stream = kyora.storage.objects.get_stream("b", "k")
+        assert next(stream) == b"one"
+        begun = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            next(stream)
+        assert time.monotonic() - begun < 3
+        with pytest.raises(KyoraError):
+            next(stream)
+        assert not closed
+        stream.close()
+        assert closed
+
+
 @pytest.mark.parametrize("ends", ["at the limit", "at a second interrupt"])
 def test_an_interrupt_does_not_wait_for_a_cleanup_that_takes_too_long(ends, monkeypatch):
     import time

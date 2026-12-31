@@ -8,7 +8,7 @@ import sys
 import time
 import types
 import zlib
-from collections.abc import AsyncIterator, Generator, Iterable
+from collections.abc import AsyncIterator, Callable, Generator, Iterable
 from typing import Any
 
 import httpx
@@ -27,8 +27,8 @@ def is_encoded(headers: Pairs) -> bool:
     return any(name == b"content-encoding" for name, _ in headers)
 
 
-def broke_off(caught: Exception) -> Failed:
-    reason = {"kind": "brokeOff", "detail": str(caught) or type(caught).__name__}
+def broke_off(caught: BaseException, shown: Callable[[str], str] = str) -> Failed:
+    reason = {"kind": "brokeOff", "detail": shown(str(caught) or type(caught).__name__)}
     fields = {"code": "network_error", "class": "transient", "status": 0, "retryable": True, "reason": reason}
     return Failed(fields, None)
 

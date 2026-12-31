@@ -5,6 +5,7 @@
 //! |---|---|---|
 //! | `request` | `operation`, `path`, `query`, `contentType`, `body` or [`Given`] | [`Output::Answer`] |
 //! | `open` | the same | [`Output::Stream`] |
+//! | `fetch` | the same, over the host's own client | [`Output::Fetched`] |
 //! | `delete` | `operation`, `path`, `query` | [`Output::Deleted`] |
 //! | `create` | `body`, `seconds`, `idempotencyKey`, `report` | [`Output::Sandbox`] |
 //! | `restore` | the same, `intervalMs`, `wait` | [`Output::Sandbox`] |
@@ -54,7 +55,7 @@ pub use kyora::{
     Entry,
     bindings::{Event, Seen, Stdio},
 };
-pub use output::{Output, Placed, Reading};
+pub use output::{Output, Placed, Reading, Returned};
 pub use problem::Problem;
 pub use process::exit;
 pub use session::{Call, Given, Session};

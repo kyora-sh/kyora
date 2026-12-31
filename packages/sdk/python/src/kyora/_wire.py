@@ -15,6 +15,7 @@ import httpx
 from ._encoded import Decoded, Pieces, broke_off, decoded_whole, is_encoded
 from ._engine import CLOSED, Engine, Failed, Hear, Source, Stream
 from ._errors import ArgumentError
+from ._fetched import Fetched
 from ._http import (
     DEFAULT_RETRY,
     INF,
@@ -193,10 +194,19 @@ class Wire:
                 raise error(failed, operation, self.base_url) from None
         return status, headers, body
 
-    async def open(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> Stream | Decoded:
+    async def _opened(
+        self, operation: str, parts: RequestParts, options: Mapping[str, Any], until: float
+    ) -> tuple[int, list[tuple[bytes, bytes]], Any]:
+        """an answer's status and headers, and what reads its body"""
+        if self.engine.client is None:
+            return await self._request("open", operation, parts, options)
+        status, headers, number = await self._request("fetch", operation, parts, options)
+        return status, headers, Fetched(self.engine, number, until, operation)
+
+    async def open(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> Stream | Decoded | Fetched:
         """a call whose answer the caller reads, and closes"""
         until = end_of(options)  # type: ignore[arg-type]
-        _, headers, stream = await self._request("open", operation, parts, options)
+        _, headers, stream = await self._opened(operation, parts, options, until)
         return Decoded(stream, headers, operation, until) if is_encoded(headers) else stream
 
     async def send(self, operation: str, parts: RequestParts, options: Mapping[str, Any]) -> httpx.Response:
@@ -210,7 +220,7 @@ class Wire:
             response.elapsed = timedelta(seconds=time.perf_counter() - begun)
             return response
         until = end_of(options)  # type: ignore[arg-type]
-        status, headers, stream = await self._request("open", operation, parts, options)
+        status, headers, stream = await self._opened(operation, parts, options, until)
         # httpx decodes each piece in one go
         source = Pieces(stream, operation, until) if is_encoded(headers) else stream
         body = Body(source, operation, self.base_url, until, begun)
@@ -247,7 +257,9 @@ class Body(httpx.AsyncByteStream):
     """The body of an open answer. One that breaks off is an error of httpx, as with a client of its own. At
     the deadline its response is closed, whether or not anyone reads it."""
 
-    def __init__(self, stream: Stream | Pieces, operation: str, base_url: str, until: float, begun: float) -> None:
+    def __init__(
+        self, stream: Stream | Pieces | Fetched, operation: str, base_url: str, until: float, begun: float
+    ) -> None:
         self.stream = stream
         self.operation = operation
         self.base_url = base_url

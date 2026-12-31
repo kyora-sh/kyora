@@ -21,6 +21,7 @@ use futures::{
     future::BoxFuture,
     stream::{self, BoxStream},
 };
+use http::Extensions;
 use reqwest::{StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, error::Category, value::RawValue};
@@ -70,6 +71,8 @@ pub struct Fetched {
     pub status: u16,
     pub headers: HeaderMap,
     pub body: BoxStream<'static, Result<Bytes, Broken>>,
+    /// `Bindings::answer` hands them on with the response
+    pub extensions: Extensions,
 }
 
 /// sends one request: retries, deadlines and redirects are not its concern
@@ -423,6 +426,19 @@ impl Bindings<'_> {
             })
             .await
     }
+    /// The answer to one operation, its body not begun. Whoever reads that sees to the deadline.
+    pub async fn answer(
+        self,
+        id: &str,
+        input: Input,
+        options: CallOptions,
+    ) -> Result<reqwest::Response> {
+        Ok(self.0.answer(operation(id)?.id, input, options).await?.0)
+    }
+    /// a text of the caller's own HTTP client without the token
+    pub fn redacted(self, text: &str) -> String {
+        self.0.redact(text)
+    }
     /// a delete, false when nothing was there
     pub async fn deleted(self, id: &str, input: Input, options: CallOptions) -> Result<bool> {
         self.0.deleted(id, input, options).await
@@ -618,6 +634,7 @@ pub(crate) async fn fetch(
     let mut response = http::Response::new(body);
     *response.status_mut() = status;
     *response.headers_mut() = answer.headers;
+    *response.extensions_mut() = answer.extensions;
     Ok(response.into())
 }
 

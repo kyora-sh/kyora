@@ -1,12 +1,12 @@
 use crate::{Output, Problem, Reading, process::Local};
 use bytes::Bytes;
 use futures::{Stream, StreamExt, stream};
-use http::HeaderMap;
+use http::{Extensions, HeaderMap};
 use http_body_util::BodyExt;
 use kyora::bindings::{Broken, Cleanups, Event, Failed, Fetch, Fetched, Stdio};
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -262,11 +262,17 @@ impl Line {
             Box::pin(async move {
                 let ask = Ask::Fetch(Request::new(request, &line));
                 match line.ask(ask, CancellationToken::new()).await {
-                    Answered::Fetched(status, headers, source) => Ok(Fetched {
-                        status,
-                        headers,
-                        body: source.chunks().boxed(),
-                    }),
+                    Answered::Fetched(status, headers, source) => {
+                        let unread = Unread::new(source);
+                        let mut extensions = Extensions::new();
+                        extensions.insert(unread.clone());
+                        Ok(Fetched {
+                            status,
+                            headers,
+                            body: unread.chunks().boxed(),
+                            extensions,
+                        })
+                    }
                     Answered::Lost(words) => Err(Broken::Lost(words)),
                     _ => Err(Broken::Failed(Failed)),
                 }
@@ -319,6 +325,8 @@ pub(crate) struct Source {
     id: u64,
     line: Line,
     pulled: CancellationToken,
+    /// the host reads and closes it on its own
+    returned: bool,
 }
 
 impl Source {
@@ -330,7 +338,14 @@ impl Source {
             id,
             line: line.clone(),
             pulled,
+            returned: false,
         }
+    }
+
+    /// the host is not asked for it any more
+    pub(crate) fn give_back(mut self) -> u64 {
+        self.returned = true;
+        self.id
     }
 
     async fn pull(&mut self) -> Option<Result<Bytes, Broken>> {
@@ -355,14 +370,36 @@ impl Source {
 
 impl Drop for Source {
     fn drop(&mut self) {
-        let (id, line, pulled) = (self.id, self.line.clone(), self.pulled.clone());
         let closed = Closed(self.line.clone());
+        if self.returned {
+            return;
+        }
+        let (id, line, pulled) = (self.id, self.line.clone(), self.pulled.clone());
         self.line.owe(async move {
             let _closed = closed;
             // a generator that still runs cannot be closed
             pulled.cancelled().await;
             let _ = line.done(Ask::Close(id)).await;
         });
+    }
+}
+
+/// The body of an answer until somebody begins to read it: this crate, or the host that gets it back.
+#[derive(Clone)]
+pub(crate) struct Unread(Arc<Mutex<Option<Source>>>);
+
+impl Unread {
+    fn new(source: Source) -> Self {
+        Self(Arc::new(Mutex::new(Some(source))))
+    }
+    pub(crate) fn take(&self) -> Option<Source> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+    fn chunks(self) -> impl Stream<Item = Result<Bytes, Broken>> + Send + 'static {
+        stream::iter([self]).flat_map(|unread| match unread.take() {
+            Some(source) => source.chunks().left_stream(),
+            None => stream::empty().right_stream(),
+        })
     }
 }
 

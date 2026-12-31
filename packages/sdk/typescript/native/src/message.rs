@@ -191,7 +191,7 @@ pub(crate) fn ended(call: u32, ended: Result<Output, Problem>, Wants(wants): Wan
             };
             told(call, 11, number(status), body(answer), heads)
         }
-        Ok(Output::Stream { status, .. }) => opened(call, status),
+        Ok(Output::Stream { status, .. } | Output::Fetched { status, .. }) => opened(call, status),
         Ok(Output::Deleted(there)) => told(call, 13, number(there), NOTHING, NOTHING),
         Ok(Output::Sandbox(mut placed)) => {
             let sandbox = placed.body().cloned().unwrap_or_default();

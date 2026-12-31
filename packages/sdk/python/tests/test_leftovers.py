@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fakes import ID, Lines, error, hang, json, ndjson, sandbox
 
-from kyora import AsyncKyora, Kyora, KyoraError, _engine, _native
+from kyora import AsyncKyora, Kyora, KyoraError, _engine, _fetched, _native
 
 pytestmark = pytest.mark.anyio
 
@@ -32,7 +32,9 @@ others = weakref.WeakSet()
 
 
 def calls():
-    return [each for each in gc.get_objects() if isinstance(each, _engine.Call) and each not in others]
+    """and the open answers of a client of the caller's own, which go on without their call"""
+    kinds = (_engine.Call, _fetched.Answer)
+    return [each for each in gc.get_objects() if isinstance(each, kinds) and each not in others]
 
 
 @pytest.fixture(autouse=True)
@@ -136,7 +138,7 @@ REQUEST = contextvars.ContextVar("request")
 
 
 @pytest.mark.parametrize("ends", ["read", "closed", "forgotten"])
-@pytest.mark.parametrize("opens", ["get_stream", "call"])
+@pytest.mark.parametrize("opens", ["get_stream", "get_stream with a deadline", "call"])
 async def test_a_stream_that_its_callers_context_leads_to_is_freed(either, opens, ends):
     """as in a web application that keeps the state of a request in a context variable"""
     kyora, _ = either(handler, retry=False)
@@ -148,7 +150,8 @@ async def test_a_stream_that_its_callers_context_leads_to_is_freed(either, opens
             state["it"] = answer = await kyora.call("getObject", path={"name": "b", "objectKey": "k"})
             stream = answer.aiter_bytes()
         else:
-            state["it"] = answer = stream = await kyora.storage.objects.get_stream("b", "k")
+            bound = {"timeout": 20} if "deadline" in opens else {}
+            state["it"] = answer = stream = await kyora.storage.objects.get_stream("b", "k", **bound)
         if ends == "read":
             assert [chunk async for chunk in stream]
         if ends != "forgotten":
