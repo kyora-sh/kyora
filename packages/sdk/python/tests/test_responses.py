@@ -387,6 +387,20 @@ async def test_paused_download_keeps_first_failure(sdk_either, pause, monkeypatc
     assert len(requests) == 1
 
 
+async def test_a_download_that_came_in_time_ends_also_after_its_deadline(sdk_either):
+    client, answers, _ = sdk_either
+    answers.append(httpx.Response(200, stream=Lines(["a"], hang=False, broken=False)))
+    stream = await result(client.storage.objects.get_stream("b", "k", timeout=1))
+    if isinstance(client, Kyora):
+        assert next(stream) == b"a"
+        time.sleep(1.6)
+        assert list(stream) == []
+    else:
+        assert await anext(stream) == b"a"
+        await asyncio.sleep(1.6)
+        assert [chunk async for chunk in stream] == []
+
+
 async def test_cancelling_a_paused_reader_closes_the_download(either):
     body = Lines(["a"], hang=True, broken=False)
     kyora, _ = either(lambda r, i: httpx.Response(200, stream=body))

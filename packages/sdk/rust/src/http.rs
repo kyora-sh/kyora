@@ -761,7 +761,16 @@ pub(crate) fn response_stream(
                 }
                 ended?;
             }
-            let Some(Ok(chunk)) = consumer.guard(id, async { Ok(chunks.next().await) }).await? else {
+            let next = consumer.guard(id, async { Ok(chunks.next().await) }).await;
+            // once everything has come only a piece can be too late, not the end
+            if next.is_err()
+                && reader.is_none()
+                && !consumer.cancel.is_cancelled()
+                && chunks.next().await.is_none()
+            {
+                break;
+            }
+            let Some(Ok(chunk)) = next? else {
                 break;
             };
             yield chunk;
@@ -1400,6 +1409,35 @@ mod tests {
             let sent = (0..PIECES).flat_map(|n| vec![n as u8; size]);
             assert!(all.into_iter().eq(sent));
             assert!(stream.next().await.is_none());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_download_that_came_in_time_ends_also_after_its_deadline() {
+        let cases = [
+            (1, false, None),
+            (2, false, Some("timeout")),
+            (1, true, Some("cancelled")),
+        ];
+        for joins in [true, false] {
+            for (count, cancelled, expected) in cases {
+                let piece = Ok::<_, Infallible>(Bytes::from(vec![7; LARGE_PIECE]));
+                let pieces = futures::stream::iter(vec![piece; count]);
+                let response = http::Response::new(reqwest::Body::wrap_stream(pieces)).into();
+                let call = CallOptions {
+                    deadline: Some(Instant::now() + Duration::from_secs(1)),
+                    ..Default::default()
+                };
+                let mut stream = response_stream("op", response, call.clone(), joins);
+                assert_eq!(stream.next().await.unwrap().unwrap().len(), LARGE_PIECE);
+                sleep(Duration::from_secs(2)).await;
+                if cancelled {
+                    call.cancel.cancel();
+                }
+                let error = stream.next().await.map(|next| next.unwrap_err().code);
+                assert_eq!(error.as_deref(), expected, "{joins} {count}");
+                assert!(stream.next().await.is_none());
+            }
         }
     }
 
