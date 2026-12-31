@@ -1358,14 +1358,21 @@ mod tests {
     async fn a_slow_reader_gets_together_what_came_meanwhile() {
         use std::sync::atomic::AtomicUsize;
         const PIECES: usize = 1000;
-        for (joins, size, room) in [(true, 4096, 64), (true, 1, 128), (false, 4096, 1)] {
+        // how many are read ahead: what has room, one more, and when many are there at once, those joined in it
+        for (joins, at_once, size, ahead, least) in [
+            (true, false, 4096, 65, JOINED_PIECES / 2),
+            (true, false, 1, 129, 64),
+            (true, true, 4096, 129, JOINED_PIECES),
+            (false, false, 4096, 2, 4096),
+        ] {
             let given = Arc::new(AtomicUsize::new(0));
             let count = given.clone();
-            // each is there at once, but never two in one poll
             let pieces = futures::stream::unfold(0, move |n| {
                 let count = count.clone();
                 async move {
-                    tokio::task::yield_now().await;
+                    if !at_once {
+                        tokio::task::yield_now().await;
+                    }
                     count.fetch_add(1, Ordering::Relaxed);
                     let piece = Bytes::from(vec![n as u8; size]);
                     let broken = || std::io::Error::other("gone");
@@ -1378,12 +1385,10 @@ mod tests {
             for _ in 0..10 * PIECES {
                 tokio::task::yield_now().await;
             }
-            let ahead = given.load(Ordering::Relaxed);
+            assert_eq!(given.load(Ordering::Relaxed), ahead);
             let first = stream.next().await.unwrap().unwrap();
-            // one more waits for room
-            assert_eq!(ahead, room + 1);
             // tokio's budget for a task can keep some back
-            assert!(first.len() > room * size / 2, "{}", first.len());
+            assert!(first.len() >= least, "{}", first.len());
             let mut all = first.to_vec();
             let error = loop {
                 match stream.next().await.unwrap() {
