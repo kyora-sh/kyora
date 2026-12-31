@@ -277,8 +277,8 @@ def test_a_program_can_close_the_client_and_exit_inside_a_stream(sync, opens):
 
 
 def interrupted_after(call):
-    def interrupted(*args):
-        call(*args)
+    def interrupted(*args, **options):
+        call(*args, **options)
         raise KeyboardInterrupt
 
     return interrupted
