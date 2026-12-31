@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import gzip
 import inspect
 import io
 import itertools
@@ -385,6 +386,21 @@ async def test_paused_download_keeps_first_failure(sdk_either, pause, monkeypatc
     assert caught.value.code == ("network_error" if pause == "disconnect" else "timeout")
     assert caught.value.operation == ("getObject" if pause in ("before", "slow clock") else "pullFiles")
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("headers, body", [({}, b"a"), ({"content-encoding": "gzip"}, gzip.compress(b"a"))])
+async def test_a_download_that_came_in_time_ends_also_after_its_deadline(sdk_either, headers, body):
+    client, answers, _ = sdk_either
+    answers.append(httpx.Response(200, headers=headers, stream=httpx.ByteStream(body)))
+    stream = await result(client.storage.objects.get_stream("b", "k", timeout=2))
+    if isinstance(client, Kyora):
+        assert next(stream) == b"a"
+        time.sleep(2.6)
+        assert list(stream) == []
+    else:
+        assert await anext(stream) == b"a"
+        await asyncio.sleep(2.6)
+        assert [chunk async for chunk in stream] == []
 
 
 async def test_cancelling_a_paused_reader_closes_the_download(either):
