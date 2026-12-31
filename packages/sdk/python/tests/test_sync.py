@@ -1,10 +1,9 @@
 import asyncio
-import os
 import signal
 
 import httpx
 import pytest
-from fakes import ID, InMemory, SlowClose, domain, error, json, late, ndjson, page, released, sandbox
+from fakes import ID, InMemory, SlowClose, domain, error, hang, interrupt, json, late, ndjson, page, released, sandbox
 
 from kyora import Kyora, KyoraError, Retry
 
@@ -126,7 +125,7 @@ def test_a_token_that_is_refused_leaves_no_thread_behind():
 
 def interrupt_soon():
     """a Ctrl-C, once the main thread waits for the call this runs in"""
-    asyncio.get_running_loop().call_later(0.1, os.kill, os.getpid(), signal.SIGINT)
+    asyncio.get_running_loop().call_later(0.1, interrupt)
 
 
 @pytest.mark.parametrize("cleanup", [0, 1])
@@ -211,6 +210,57 @@ def test_a_signal_handler_can_close_the_client_and_exit():
     finally:
         signal.signal(signal.SIGINT, before)
         portal.close()
+
+
+INTERRUPTED = {
+    "a command": (lambda k: k.exec.run("sb_1", {"cmd": ["x"]}), "POST cancel"),
+    "a stream": (lambda k: list(k.exec.stream("sb_1", {"cmd": ["x"]})), "POST cancel"),
+    "an upload": (lambda k: k.files.upload_tar("sb_1", bytes(65 << 20)), "DELETE up_1"),
+    "a create in line": (lambda k: k.sandboxes.create({"wait": 60}), "DELETE q_1"),
+}
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("kind", INTERRUPTED)
+def test_a_call_ends_before_the_signal_handler_that_interrupts_it_has_closed_the_client(serve, kind, own):
+    from test_retry import ticket
+
+    call, last = INTERRUPTED[kind]
+
+    async def handler(r, i):
+        if r.url.path.endswith("/uploads"):
+            sizes = {"partSize": 32 << 20, "maxPartBytes": 32 << 20}
+            return json(201, {"uploadId": "up_1", **sizes, "expiresAt": "2026-01-02T00:00:00Z"})
+        if r.url.path.endswith("/cancel"):
+            return json(200, {"cancelled": True, "running": False})
+        if r.method == "DELETE":
+            return json(204)
+        if r.url.path.endswith("/exec"):
+            interrupt_soon()
+            return ndjson([{"type": "started", "id": ID, "resumable": True}], hang=True)
+        if r.method == "POST":
+            return json(202, ticket("q_1"))
+        if not interrupted:
+            interrupted.append(True)
+            interrupt_soon()
+        await hang()
+
+    interrupted = []
+    fake = serve(handler)
+    http = httpx.AsyncClient() if own else None
+    kyora = Kyora(token="kyora_test", base_url=fake.url, http_client=http)
+
+    def leave(*_):
+        kyora.close()
+        raise SystemExit(3)
+
+    before = signal.signal(signal.SIGINT, leave)
+    try:
+        with pytest.raises(SystemExit):
+            call(kyora)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert [f"{r.method} {r.url.path.rsplit('/', 1)[-1]}" for r in fake.requests].count(last) == 1
 
 
 @pytest.mark.parametrize(
@@ -337,6 +387,93 @@ def test_close_lets_pending_cleanups_finish():
     assert finished == [True]
 
 
+def test_close_waits_for_cleanups_that_start_others():
+    from kyora._sync import Portal
+
+    portal = Portal()
+    finished = []
+
+    async def cleanup(number):
+        await asyncio.sleep(0.01)
+        finished.append(number)
+        if number < 5:
+            portal.loop.create_task(cleanup(number + 1))
+
+    portal.loop.call_soon_threadsafe(lambda: portal.loop.create_task(cleanup(1)))
+    portal.close()
+    assert finished == [1, 2, 3, 4, 5]
+
+
+def test_close_waits_only_once_for_a_cleanup_that_never_ends(monkeypatch):
+    import time
+
+    from kyora import _sync
+
+    monkeypatch.setattr(_sync, "SETTLE", 2.0)
+    portal = _sync.Portal()
+    enough = asyncio.Event()
+
+    async def stubborn():
+        while not enough.is_set():
+            try:
+                await enough.wait()
+            except asyncio.CancelledError:
+                pass
+
+    portal.loop.call_soon_threadsafe(lambda: portal.loop.create_task(stubborn()))
+    begun = time.monotonic()
+    portal.close()
+    assert 2 <= time.monotonic() - begun < 2 * _sync.SETTLE
+
+
+def test_close_does_not_wait_for_a_generator_that_will_not_end(sync, monkeypatch):
+    import time
+
+    from kyora import _sync
+
+    monkeypatch.setattr(_sync, "SETTLE", 0.5)
+    kyora, _ = sync(lambda r, i: json(200, sandbox("sb_1", status="running" if i else "starting")))
+    kept = []
+
+    async def stays():
+        try:
+            yield
+        finally:
+            while True:
+                try:
+                    await asyncio.sleep(3600)
+                except asyncio.CancelledError:
+                    pass
+
+    async def on_progress(_):
+        kept.append(stays())
+        await kept[-1].__anext__()
+
+    kyora.sandboxes.wait_until_running("sb_1", interval=0.005, on_progress=on_progress)
+    begun = time.monotonic()
+    kyora.close()
+    assert kept and time.monotonic() - begun < 5
+
+
+def test_a_client_leaves_the_programs_signals_alone():
+    import socket
+
+    ours, theirs = socket.socketpair()
+    ours.setblocking(False)
+    before = signal.set_wakeup_fd(ours.fileno())
+    try:
+        kyora = Kyora(token="kyora_test", base_url="http://127.0.0.1:1")
+        made = signal.set_wakeup_fd(ours.fileno())
+        kyora.close()
+        closed = signal.set_wakeup_fd(ours.fileno())
+    finally:
+        signal.set_wakeup_fd(before)
+        fileno = ours.fileno()
+        ours.close()
+        theirs.close()
+    assert made == closed == fileno
+
+
 def test_close_and_context_manager():
     with Kyora(token="kyora_test") as kyora:
         assert "kyora_test" not in repr(kyora)
@@ -430,9 +567,63 @@ def test_close_waits_for_an_upload_abort_still_running(sync, monkeypatch):
     assert deleted == ["/v1/sandboxes/sb_1/uploads/up_1"]
 
 
+def test_close_sends_the_abort_of_an_upload_over_an_http_client_of_ones_own(sync, monkeypatch):
+    import threading
+
+    from test_files import KiB, multipart
+
+    from kyora import _client, _sync
+
+    monkeypatch.setattr(_client, "SINGLE_UPLOAD_BYTES", 256 * KiB)
+    monkeypatch.setattr(_sync, "SETTLE", 0.5)
+    began = threading.Event()
+    base = multipart(128 * KiB, stall=2)
+
+    def handler(r, i):
+        if r.method == "PUT" and r.url.path.endswith("/2"):
+            began.set()
+        return json(204) if r.method == "DELETE" else base(r, i)
+
+    kyora, requests = sync(handler, http_client=httpx.AsyncClient())
+    ended = in_threads(lambda: kyora.files.upload_tar("sb_1", bytes(320 * KiB)))
+    assert began.wait(10)
+    kyora.close()
+    assert isinstance(ended()[0], BaseException)
+    assert [r.url.path for r in requests if r.method == "DELETE"] == ["/v1/sandboxes/sb_1/uploads/up_1"]
+
+
+def test_an_interrupted_call_waits_for_a_cleanup_that_its_cleanup_starts():
+    """the ticket's delete, whose first answer breaks off and takes longer to close than the second one to come"""
+    from test_retry import ticket
+
+    events = []
+
+    class Broken(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"{"
+            raise httpx.ReadError("connection reset")
+
+        async def aclose(self):
+            await asyncio.sleep(1)
+            events.append("closed")
+
+    async def handler(r, i):
+        if r.method == "GET":
+            interrupt_soon()
+            await hang()
+        if r.method == "DELETE":
+            events.append("deleted")
+            return json(204) if len(events) > 1 else httpx.Response(200, stream=Broken())
+        return json(202, ticket("q_1"))
+
+    http = httpx.AsyncClient(transport=InMemory(handler))
+    with Kyora(token="kyora_test", base_url="https://kyora.test", http_client=http) as kyora:
+        with pytest.raises(KeyboardInterrupt):
+            kyora.sandboxes.create({"wait": 30})
+        assert events == ["deleted", "deleted", "closed"]
+
+
 def test_what_an_interrupted_call_answers_anyway_is_closed():
-    import os
-    import signal
     import threading
     import time
 
@@ -448,7 +639,7 @@ def test_what_an_interrupted_call_answers_anyway_is_closed():
             done.set()
 
     async def call():
-        os.kill(os.getpid(), signal.SIGINT)
+        interrupt()
         time.sleep(0.2)
         return Stream()
 
@@ -503,3 +694,173 @@ def test_raw_download_expired_before_read_is_a_timeout(sync, monkeypatch):
     with pytest.raises(KyoraError) as caught:
         kyora.call("getObject", path={"name": "b", "objectKey": "k"}, timeout=0.5)
     assert (caught.value.code, caught.value.operation) == ("timeout", "getObject")
+
+
+@pytest.mark.parametrize("timeout", [None, 20])
+@pytest.mark.parametrize("kind", [SystemExit, KeyboardInterrupt, asyncio.CancelledError])
+def test_a_callback_can_end_the_program(sync, kind, timeout):
+    import concurrent.futures
+
+    ending = kind(3)
+
+    def handler(r, i):
+        return (
+            ndjson([{"type": "stdout", "data": "x"}], hang=True) if r.method == "POST" else json(200, sandbox("sb_1"))
+        )
+
+    def leave(stream, data):
+        raise ending
+
+    kyora, _ = sync(handler)
+    with pytest.raises((SystemExit, KeyboardInterrupt, concurrent.futures.CancelledError)) as caught:
+        kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=leave, timeout=timeout)
+    if kind is not asyncio.CancelledError:
+        assert caught.value is ending
+    assert kyora.sandboxes.get("sb_1").id == "sb_1"
+
+
+def slow_to_close():
+    """a portal whose close waits for the second event, and sets the first when it has begun"""
+    from kyora import _sync
+
+    begun, enough = asyncio.Event(), asyncio.Event()
+
+    async def closer():
+        begun.set()
+        await enough.wait()
+
+    portal = _sync.Portal(closer)
+
+    async def closing():
+        await begun.wait()
+
+    return portal, lambda: asyncio.run_coroutine_threadsafe(closing(), portal.loop).result(5), enough
+
+
+def in_threads(*works):
+    """runs them at the same time and answers what each returned or raised"""
+    import threading
+
+    ended = [None] * len(works)
+
+    def run(number, work):
+        try:
+            ended[number] = work()
+        except BaseException as error:
+            ended[number] = error
+
+    threads = [threading.Thread(target=run, args=each, daemon=True) for each in enumerate(works)]
+    for thread in threads:
+        thread.start()
+
+    def join():
+        for thread in threads:
+            thread.join(10)
+            assert not thread.is_alive()
+        return ended
+
+    return join
+
+
+def test_threads_can_close_a_client_at_the_same_time_and_calls_are_refused_meanwhile():
+    portal, closing, enough = slow_to_close()
+    loop = portal.loop
+    join = in_threads(portal.close, portal.close, portal.close)
+    closing()
+    with pytest.raises(RuntimeError, match="closed"):
+        portal.run(asyncio.sleep(0))
+    loop.call_soon_threadsafe(enough.set)
+    assert join() == [None] * 3
+    assert loop.is_closed() and not portal.thread.is_alive()
+    with pytest.raises(RuntimeError, match="closed"):
+        portal.run(asyncio.sleep(0))
+
+
+def test_a_call_that_comes_as_the_loop_ends_is_refused(monkeypatch):
+    import threading
+
+    from kyora._sync import Portal
+
+    portal = Portal()
+    close, schedule = portal.loop.close, portal.loop.call_soon_threadsafe
+    joins, scheduled = [], threading.Event()
+
+    def last(callback, *args, **options):
+        schedule(callback, *args, **options)
+        scheduled.set()
+
+    def close_late():
+        monkeypatch.setattr(portal.loop, "call_soon_threadsafe", last)
+        joins.append(in_threads(lambda: portal.run(asyncio.sleep(0)), portal.close))
+        assert scheduled.wait(5)
+        close()
+
+    monkeypatch.setattr(portal.loop, "close", close_late)
+    portal.close()
+    refused, closed = joins[0]()
+    assert isinstance(refused, RuntimeError) and closed is None
+
+
+@pytest.mark.parametrize("leaves", [True, False], ids=["raises", "returns"])
+def test_a_signal_handler_can_close_the_client_while_it_closes(leaves):
+    portal, closing, enough = slow_to_close()
+
+    def handle(*_):
+        portal.loop.call_soon_threadsafe(enough.set)
+        portal.close()
+        if leaves:
+            raise SystemExit(3)
+
+    before = signal.signal(signal.SIGINT, handle)
+    try:
+        portal.loop.call_soon_threadsafe(interrupt_soon)
+        if leaves:
+            with pytest.raises(SystemExit):
+                portal.close()
+        else:
+            portal.close()
+        assert portal.loop.is_closed()
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
+def test_an_interrupted_close_raises_at_once_and_goes_on():
+    import time
+
+    portal, closing, enough = slow_to_close()
+    portal.loop.call_soon_threadsafe(interrupt_soon)
+    begun = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        portal.close()
+    assert time.monotonic() - begun < 4
+    portal.loop.call_soon_threadsafe(enough.set)
+    portal.thread.join(5)
+    assert not portal.thread.is_alive()
+    portal.close()
+
+
+def test_an_interrupted_call_does_not_wait_for_the_cleanups_of_other_calls(sync, monkeypatch):
+    import time
+
+    from test_files import KiB, multipart
+
+    from kyora import _client, _http, _sync
+
+    monkeypatch.setattr(_sync, "SETTLE", 20.0)
+    monkeypatch.setattr(_http, "CLEANUP_TIMEOUT", 8.0)
+    monkeypatch.setattr(_client, "SINGLE_UPLOAD_BYTES", 256 * KiB)
+    base = multipart(128 * KiB, stall=2, hang_delete=True)
+
+    async def handler(r, i):
+        if r.url.path == "/v1/me":
+            interrupt_soon()
+            await asyncio.Event().wait()
+        return await base(r, i)
+
+    kyora, requests = sync(handler)
+    with pytest.raises(KyoraError, match="deadline"):
+        kyora.files.upload_tar("sb_1", bytes(320 * KiB), timeout=0.3)
+    begun = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        kyora.me()
+    assert time.monotonic() - begun < 4

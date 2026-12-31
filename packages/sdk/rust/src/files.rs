@@ -37,6 +37,10 @@ pub struct Entry {
     pub mtime: u64,
     pub linkname: String,
     pub data: Vec<u8>,
+    /// `name` and `linkname` as the archive has them, which need not be UTF-8
+    #[cfg(feature = "bindings")]
+    #[doc(hidden)]
+    pub raw: [Vec<u8>; 2],
 }
 
 redacted_debug!(File, Entry);
@@ -116,7 +120,8 @@ fn unpack(bytes: &[u8]) -> io::Result<Vec<Entry>> {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
         }
-        let mut mtime = item.header().mtime()?;
+        // one before 1970 is negative in both of its forms
+        let mut mtime = (item.header().mtime()? as i64).max(0) as u64;
         if let Some(fields) = item.pax_extensions()? {
             for field in fields {
                 let field = field?;
@@ -131,19 +136,20 @@ fn unpack(bytes: &[u8]) -> io::Result<Vec<Entry>> {
                 }
             }
         }
+        let name = item.path_bytes();
+        let linkname = item.link_name_bytes().unwrap_or_default();
         entries.push(Entry {
-            name: String::from_utf8_lossy(&item.path_bytes())
+            name: String::from_utf8_lossy(&name)
                 .trim_start_matches("./")
                 .into(),
             kind,
             mode: item.header().mode()?,
             size: item.size(),
             mtime,
-            linkname: item
-                .link_name_bytes()
-                .map(|s| String::from_utf8_lossy(&s).into_owned())
-                .unwrap_or_default(),
+            linkname: String::from_utf8_lossy(&linkname).into_owned(),
             data,
+            #[cfg(feature = "bindings")]
+            raw: [name.to_vec(), linkname.to_vec()],
         });
     }
     if !bytes
@@ -245,6 +251,25 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "bindings")]
+    #[test]
+    fn tar_names_keep_their_bytes() -> io::Result<()> {
+        let mut tar = Builder::new(Vec::new());
+        let mut header = Header::new_ustar();
+        header.as_mut_bytes()[..5].copy_from_slice(b"././\xff");
+        header.as_mut_bytes()[157..159].copy_from_slice(b"l\xfe");
+        header.set_entry_type(EntryType::Symlink);
+        header.set_mode(0o777);
+        header.set_mtime(0);
+        header.set_size(0);
+        header.set_cksum();
+        tar.append(&header, io::empty())?;
+        let entries = unpack(&tar.into_inner()?)?;
+        assert_eq!(entries[0].raw, [b"././\xff".to_vec(), b"l\xfe".to_vec()]);
+        assert_eq!(entries[0].name, "\u{fffd}");
+        Ok(())
+    }
+
     #[test]
     fn tar_times_must_be_finite() -> io::Result<()> {
         for (time, read) in [("1.9", Some(1)), ("inf", None), ("nan", None)] {
@@ -256,6 +281,24 @@ mod tests {
             tar.append_data(&mut header, "a", io::empty())?;
             let entries = unpack(&tar.into_inner()?);
             assert_eq!(entries.ok().map(|all| all[0].mtime), read, "{time}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tar_times_before_1970_are_zero() -> io::Result<()> {
+        for pax in [true, false] {
+            let mut tar = Builder::new(Vec::new());
+            let mut header = Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(0);
+            if pax {
+                tar.append_pax_extensions([("mtime", &b"-1"[..])])?;
+            } else {
+                header.as_old_mut().mtime = [0xff; 12];
+            }
+            tar.append_data(&mut header, "a", io::empty())?;
+            assert_eq!(unpack(&tar.into_inner()?)?[0].mtime, 0, "{pax}");
         }
         Ok(())
     }

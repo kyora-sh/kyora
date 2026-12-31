@@ -3,3 +3,5 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
+*.abi3*.so
+_native.pyd

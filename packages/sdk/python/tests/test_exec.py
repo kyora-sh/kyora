@@ -1,14 +1,16 @@
 import asyncio
 import base64
 import json as jsonlib
+import math
 import re
+import sys
 import time
 
 import httpx
 import pytest
 from fakes import ID, error, hang, json, ndjson, released
 
-from kyora import ByteOffsets, ExecDetachedError, KyoraError, Retry
+from kyora import AsyncKyora, ByteOffsets, ExecDetachedError, KyoraError, Retry, _engine
 
 pytestmark = pytest.mark.anyio
 
@@ -305,7 +307,7 @@ async def test_the_deadline_stops_waiting_and_leaves_the_command_running(client)
 async def test_a_retry_after_past_the_deadline_is_the_error_itself(client):
     kyora, requests = client(lambda r, i: error(503, "waking", {"retryable": True, "retryAfterMs": 8_000}))
     with pytest.raises(KyoraError) as caught:
-        await kyora.exec.run("sb_1", {"cmd": ["x"]}, timeout=1)
+        await kyora.exec.run("sb_1", {"cmd": ["x"]}, timeout=5)
     assert (caught.value.code, caught.value.retry_after) == ("waking", 8)
     assert len(requests) == 1
 
@@ -325,6 +327,47 @@ async def test_cancelling_the_call_cancels_the_command(client):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert requests[-1].url.path == f"/v1/sandboxes/sb_1/execs/{ID}/cancel"
+
+
+@pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
+async def test_on_output_that_cancels_its_task_ends_the_call(client, bound):
+    output = [{"type": "stdout", "data": "x"}] * 2
+    kyora, requests = client(
+        lambda r, i: (
+            json(200, {"cancelled": True})
+            if r.url.path.endswith("/cancel")
+            else ndjson([started(), *output], hang=True)
+        )
+    )
+    seen = []
+
+    def on_output(stream, data):
+        seen.append(data)
+        if len(seen) == 2:
+            asyncio.current_task().cancel()
+
+    call = asyncio.ensure_future(kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=on_output, **bound))
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(call, 10)
+    assert seen == [b"x", b"x"] and requests[-1].url.path == f"/v1/sandboxes/sb_1/execs/{ID}/cancel"
+
+
+@pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
+async def test_on_output_that_cancels_its_task_on_the_last_chunk_ends_the_call(serve, bound, monkeypatch):
+    answer = _engine.Call._answer
+
+    async def answered(self, message):
+        """the command's exit is there before the loop goes on"""
+        await answer(self, message)
+        time.sleep(0.2)
+
+    monkeypatch.setattr(_engine.Call, "_answer", answered)
+    # in a thread of its own, so it sends the exit meanwhile
+    fake = serve(lambda r, i: ndjson([started(), {"type": "stdout", "data": "x"}, exit(0)]))
+    async with AsyncKyora(token="kyora_test", base_url=fake.url) as kyora:
+        call = kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=lambda s, d: asyncio.current_task().cancel(), **bound)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.ensure_future(call)
 
 
 async def test_cancel_on_cancel_false_leaves_it_running(client):
@@ -542,3 +585,34 @@ async def test_output_on_output_got_counts_though_the_deadline_hits_while_it_awa
     assert written == [b"hello"]
     assert caught.value.offsets == ByteOffsets(5, 0)
     await kyora.aclose()
+
+
+async def test_limits_without_an_end(client):
+    frames = [{"type": "started", "id": ID}, {"type": "stdout", "data": "hi"}, {"type": "exit", "code": 0}]
+    kyora, _ = client(lambda r, i: ndjson(frames))
+    result = await kyora.exec.run("sb_1", {"cmd": ["x"]}, idle=math.inf, reattach_window=math.inf)
+    assert result.stdout == b"hi"
+    result = await kyora.exec.run("sb_1", {"cmd": ["x"]}, max_output_bytes=-1)
+    assert (result.stdout, result.truncated.stdout) == (b"", True)
+
+
+async def test_an_empty_frame_before_the_start_starts_nothing(client):
+    empty = [{"type": "stdout", "data": ""}]
+    frames = [{"type": "started", "id": ID}, {"type": "exit", "code": 0}]
+    kyora, requests = client(lambda r, i: ndjson(empty, broken=True) if i == 0 else ndjson(frames))
+    assert (await kyora.exec.run("sb_1", {"cmd": ["x"]})).exit_code == 0
+    assert [r.url.path for r in requests] == ["/v1/sandboxes/sb_1/exec"] * 2
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="asyncio has no eager tasks here")
+async def test_a_callbacks_exception_with_eager_tasks(client):
+    def sink(stream, data):
+        raise ZeroDivisionError
+
+    kyora, _ = client(lambda r, i: ndjson([{"type": "started", "id": ID}, {"type": "stdout", "data": "x"}], hang=True))
+    asyncio.get_running_loop().set_task_factory(asyncio.eager_task_factory)
+    try:
+        with pytest.raises(ZeroDivisionError):
+            await kyora.exec.run("sb_1", {"cmd": ["x"]}, on_output=sink, timeout=5)
+    finally:
+        asyncio.get_running_loop().set_task_factory(None)

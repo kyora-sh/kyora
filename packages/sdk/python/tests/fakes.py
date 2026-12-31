@@ -3,7 +3,10 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json as jsonlib
+import os
+import signal
 import socket
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -92,6 +95,11 @@ class Connection(asyncio.StreamReaderProtocol):
         self.fake = fake
         self.gone = asyncio.Event()
 
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        # a head and its body go out in two writes, and the second must not wait for the client's receipt
+        transport.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        super().connection_made(transport)
+
     def eof_received(self) -> bool:
         super().eof_received()
         return False
@@ -166,11 +174,24 @@ class Connection(asyncio.StreamReaderProtocol):
             except httpx.TransportError:
                 writer.close()
                 return False
+            if writer.is_closing():
+                raise Gone
             if chunk:
                 writer.write(b"%x\r\n%s\r\n" % (len(chunk), chunk) if chunked else chunk)
                 await writer.drain()
         writer.write(b"0\r\n\r\n" if chunked else b"")
         return True
+
+
+def allow_resets(loop: asyncio.AbstractEventLoop) -> None:
+    """asyncio on Windows raises in a callback of its own when it closes a connection that the client has reset"""
+    before = loop.get_exception_handler() or asyncio.BaseEventLoop.default_exception_handler
+
+    def handle(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        if not isinstance(context.get("exception"), ConnectionResetError):
+            before(loop, context)
+
+    loop.set_exception_handler(handle)
 
 
 async def read_body(reader: asyncio.StreamReader, headers: httpx.Headers) -> bytes:
@@ -204,6 +225,8 @@ class Fake(Answers):
         )
 
     async def serve(self) -> asyncio.Server:
+        if sys.platform == "win32":
+            allow_resets(self.loop)
         return await self.loop.create_server(lambda: Connection(self), sock=self.socket)
 
     async def stop(self) -> None:
@@ -334,6 +357,14 @@ def domain(hostname: str, **target: str) -> dict[str, Any]:
     }
 
 
+def interrupt() -> None:
+    """Ctrl-C while the main thread waits. On Windows os.kill would end the process instead"""
+    if sys.platform == "win32":
+        signal.raise_signal(signal.SIGINT)
+    else:
+        os.kill(os.getpid(), signal.SIGINT)
+
+
 async def released(*streams: Lines) -> bool:
     """whether the client let go of these bodies, or read them to their end. In memory nobody closes a body
     but the client, so there it has to be done already"""
@@ -350,7 +381,7 @@ async def client(anyio_backend: str):
     def make(handler: Handler, **options: Any) -> tuple[AsyncKyora, list[Recorded]]:
         fake = Fake(handler, asyncio.get_running_loop())
         options.setdefault("retry", Retry(base_delay=0.001, max_delay=0.005))
-        kyora = AsyncKyora(token="kyora_test", base_url=fake.url, **options)
+        kyora = AsyncKyora(token="kyora_test", **{"base_url": fake.url, **options})
         made.append((fake, kyora))
         return kyora, fake.requests
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import re
 import tarfile
 import time
 from collections.abc import Iterable, Mapping
@@ -12,7 +11,6 @@ from typing import Literal
 
 from ._errors import ArgumentError
 
-BLOCK = 512
 GUEST_UID = 1000
 """the uid of the guest's `sandbox` user, so the files are its own"""
 
@@ -88,48 +86,3 @@ def pack_files(files: FileInputs) -> bytes:
             data = item.data.encode() if isinstance(item.data, str) else bytes(item.data)
             archive.addfile(_info(name, tarfile.REGTYPE, item.mode, len(data), mtime), io.BytesIO(data))
     return out.getvalue()
-
-
-TYPES: dict[bytes, EntryType] = {
-    tarfile.REGTYPE: "file",
-    tarfile.AREGTYPE: "file",
-    tarfile.CONTTYPE: "file",
-    tarfile.LNKTYPE: "hardlink",
-    tarfile.SYMTYPE: "symlink",
-    tarfile.DIRTYPE: "dir",
-}
-LEADING_DOTS = re.compile(r"^(\./)+")
-
-
-def unpack(archive: bytes) -> list[TarEntry]:
-    """the entries of a whole archive in memory; a truncated or broken one is a ValueError"""
-    entries: list[TarEntry] = []
-    if len(archive) >= BLOCK and not any(archive[:BLOCK]):
-        return entries
-    try:
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as reader:
-            for member in reader:
-                kind = TYPES.get(member.type, "other")
-                data = b""
-                if kind == "file":
-                    source = reader.extractfile(member)
-                    data = source.read() if source else b""
-                    if len(data) != member.size:
-                        raise ValueError("the archive is truncated")
-                entries.append(
-                    TarEntry(
-                        name=LEADING_DOTS.sub("", member.name),
-                        type=kind,
-                        mode=member.mode,
-                        size=member.size,
-                        mtime=int(member.mtime),
-                        linkname=member.linkname,
-                        data=data,
-                    )
-                )
-            end = reader.offset
-    except (tarfile.TarError, OverflowError) as error:
-        raise ValueError(f"not a tar archive ({error})") from None
-    if len(archive) < end + BLOCK or any(archive[end : end + BLOCK]):
-        raise ValueError("the archive is truncated: it ends without its end-of-archive marker")
-    return entries

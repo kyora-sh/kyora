@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["packages/sdk/bindings", "packages/sdk/rust", "packages/switch/native", "packages/vms/native"]
+members = ["packages/sdk/bindings", "packages/sdk/python/native", "packages/sdk/rust", "packages/switch/native", "packages/vms/native"]
 
 [workspace.package]
 version = "0.0.0"

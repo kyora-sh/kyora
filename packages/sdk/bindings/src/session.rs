@@ -66,7 +66,7 @@ impl Session {
         self.connected.get_or_try_init(|| {
             let setup = Setup {
                 http: self.settings.http()?,
-                heads: Some(self.settings.http()?.no_gzip().no_deflate()),
+                heads: Some(self.settings.http()?.no_gzip()),
                 fetch: None,
                 limits: self.settings.config.limits(),
             };
