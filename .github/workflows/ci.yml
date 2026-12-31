@@ -29,6 +29,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
+      - run: rustup component add rust-src
       - run: bun install --frozen-lockfile
       - run: bunx turbo run build --concurrency=2
       - run: bunx turbo run check-types --concurrency=2
@@ -301,7 +302,7 @@ jobs:
             echo "$files"
             echo "$1=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           }
-          changed wheels packages/sdk/python .github/workflows/python-wheels.yml
+          changed wheels packages/sdk/python .github/workflows/python-wheels.yml .github/scripts/licenses.ts .github/scripts/licenses.musl.txt
           changed addons packages/sdk/typescript packages/vms/native/scripts/pack.ts packages/vms/cli/test/support packages/tooling/typescript-config .github/workflows/node-addons.yml .github/workflows/ci.yml
 
   python-wheels:

@@ -125,6 +125,21 @@ describe.skipIf(!packages || process.platform === "win32")("the npm package", ()
     const names = (await readdir(packages!)).filter((file) => file.endsWith(".tgz")).sort()
     expect(names).toEqual([`kyora-${version}.tgz`, ...["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"].map((platform) => `kyora-sh-cli-${platform}-${version}.tgz`)])
   })
+
+  test.each([
+    ["darwin-arm64", "aarch64-apple-darwin", ["signal-hook-registry"]],
+    ["darwin-x64", "x86_64-apple-darwin", ["signal-hook-registry"]],
+    ["linux-arm64", "aarch64-unknown-linux-musl", ["signal-hook-registry", "linux-raw-sys", "musl"]],
+    ["linux-x64", "x86_64-unknown-linux-musl", ["signal-hook-registry", "linux-raw-sys", "musl"]],
+    ["win32-arm64", "aarch64-pc-windows-msvc", ["windows-sys", "zip"]],
+    ["win32-x64", "x86_64-pc-windows-msvc", ["windows-sys", "zip"]],
+  ])("the package for %s has the licenses of what its binary links in", (platform, target, own) => {
+    const text = sh(["tar", "-xzOf", join(packages!, `kyora-sh-cli-${platform}-${version}.tgz`), "package/LICENSE-THIRD-PARTY"])
+    expect(text).toStartWith(`Software of others in kyora-cli for ${target}, and its licenses\n`)
+    const named = ["signal-hook-registry", "linux-raw-sys", "musl", "windows-sys", "zip"].filter((name) => text.includes(`\n${name} `))
+    expect(named.sort()).toEqual([...own].sort())
+    for (const name of ["reqwest", "ring", "psl", "webpki-roots", "zstd-sys", "Rust's standard library"]) expect(text).toContain(`\n${name} `)
+  })
 })
 
 /** npm and pnpm install the package of the Node.js they run under; an ARM machine runs that of x64 as well */
