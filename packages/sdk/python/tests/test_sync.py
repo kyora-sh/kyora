@@ -347,18 +347,22 @@ def test_a_signal_never_comes_between_a_chunk_and_its_reader():
 
     output = ExecStream(None)
     chunks = output._output.next
-    stream = SyncExecStream(output, SimpleNamespace(side=None, next=lambda *_: True))
-    before = signal.signal(signal.SIGALRM, stop)
+    stream = SyncExecStream(output, SimpleNamespace(side=None, next=lambda *_: bool(chunks)))
+    before, stopped = signal.signal(signal.SIGALRM, stop), 0
     try:
         for n in range(300):
             chunks.clear()
             chunks.extend(range(30_000))
             seen = []
-            with pytest.raises(KeyboardInterrupt):
+            try:
                 read(random.Random(n).uniform(2e-5, 2e-4))
+            except KeyboardInterrupt:
+                stopped += 1
             assert [*seen, *chunks] == list(range(30_000))
     finally:
         signal.signal(signal.SIGALRM, before)
+    # python swallows what is raised while it collects garbage
+    assert stopped > 200
 
 
 def test_reads_of_a_commands_output_that_were_left_behind_take_nothing(sync, monkeypatch):
