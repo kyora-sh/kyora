@@ -69,7 +69,7 @@ describe("retries", () => {
   })
 
   test("an aborted call rejects with the signal's reason", async () => {
-    const { kyora } = client(() => error(503, "waking", { retryAfterMs: 5_000 }), { retry: { maxRetryAfterMs: 60_000 } })
+    const { kyora } = client(() => error(503, "waking", { retryAfterMs: 25_000 }), { retry: { maxRetryAfterMs: 60_000 } })
     const controller = new AbortController()
     const pending = kyora.sandboxes.get("sb_1", { signal: controller.signal })
     setTimeout(() => controller.abort(new Error("stop")), 20)

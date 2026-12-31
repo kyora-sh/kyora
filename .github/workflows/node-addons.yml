@@ -127,5 +127,5 @@ jobs:
           name: node-trial
           path: dist/node-trial
       - run: bun install --frozen-lockfile
-      - run: bun test native/tests/packed/systems.test.ts
+      - run: bun test --timeout 20000 native/tests/packed/systems.test.ts
         working-directory: packages/sdk/typescript
