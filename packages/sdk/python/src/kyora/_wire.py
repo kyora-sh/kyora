@@ -281,8 +281,10 @@ class Body(httpx.AsyncByteStream):
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         try:
-            while (chunk := await self.stream.read()) is not None:
+            while not self.expired and (chunk := await self.stream.read()) is not None:
                 yield chunk
+            if self.expired:
+                raise timeout_error(self.operation)
         except Failed as failed:
             if self.expired:
                 raise timeout_error(self.operation) from None

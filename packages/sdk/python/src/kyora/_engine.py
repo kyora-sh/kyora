@@ -492,11 +492,6 @@ class Call:
         if self.native is not None:
             self.native.cancel()
 
-    def taken(self) -> BaseException | None:
-        """what was raised, to raise it once"""
-        raised, self.raised = self.raised, None
-        return raised
-
     async def run(self, owes: float | None) -> Any:
         """The call's output, what a callback raised, or Failed. A call that makes a sandbox owes its delete
         if it fails. That goes in the background, where the end of the program waits for it. It can't over the
@@ -789,8 +784,8 @@ class Engine:
 
 class Stream:
     """An open answer of the SDK's own client. The native side keeps its call for as long, where Python's
-    collector can't see it. So that call holds nothing that may lead back here: what a read raised only until it
-    is raised, and the context, that of whoever opened, read or closed last, not at all."""
+    collector can't see it. So that call doesn't hold the context, that of whoever opened, read or closed last,
+    which may lead back here."""
 
     def __init__(self, reading: _native.Reading, call: Call) -> None:
         self._reading = reading
@@ -806,7 +801,7 @@ class Stream:
 
     async def read(self) -> bytes | None:
         self._asked()
-        return await read(self._reading, self._call)
+        return await read(self._reading)
 
     def close(self) -> None:
         self._reading.close()
@@ -820,14 +815,12 @@ class Stream:
         await done.within(until)
 
 
-async def read(reading: _native.Reading, call: Call | None = None) -> bytes | None:
+async def read(reading: _native.Reading) -> bytes | None:
     """the next chunk of a stream, None at its end"""
     once = Once()
     reading.next(once, pump())
     message = await once.answer
     if message[0] == "failed":
-        if call is not None and call.raised is not None:
-            raise call.taken()
         raise Failed(json.loads(message[1]), message[2])
     return message[1]
 

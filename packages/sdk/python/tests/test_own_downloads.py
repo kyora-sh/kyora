@@ -2,14 +2,15 @@
 
 import asyncio
 import contextvars
+import gc
 import sys
 import time
 
 import httpx
 import pytest
-from fakes import Lines, SlowClose
+from fakes import InMemory, Lines, SlowClose
 
-from kyora import KyoraError, _engine, _fetched
+from kyora import AsyncKyora, KyoraError, _engine, _fetched
 
 pytestmark = pytest.mark.anyio
 bounds = pytest.mark.parametrize("bound", [{}, {"timeout": 20}], ids=["unbounded", "bounded"])
@@ -76,7 +77,7 @@ async def test_a_cancelled_read_waits_for_its_transport_only_without_a_deadline(
     with pytest.raises(KyoraError, match="the answer broke off"):
         await anext(stream)
     await stream.aclose()
-    assert body.did == ["ended the read", "closed"]
+    assert sorted(body.did) == ["closed", "ended the read"]
 
 
 @bounds
@@ -96,7 +97,7 @@ async def test_a_read_ends_when_another_task_closes_its_download(download, bound
     reader = asyncio.create_task(read())
     await asyncio.sleep(0.05)
     await stream.aclose()
-    assert body.did == ["ended the read", "closed"]
+    assert sorted(body.did) == ["closed", "ended the read"]
     assert await reader == 0
 
 
@@ -123,18 +124,155 @@ async def test_a_transport_that_ignores_the_cancel_of_a_close_is_cancelled_again
         await reader
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="a task can't tell how often it was cancelled")
+@pytest.mark.parametrize("first", ["cancel", "close"])
 @bounds
-async def test_a_reader_that_is_cancelled_as_its_download_is_closed_stays_cancelled(download, bound):
-    _, stream = await download(Slow(), **bound)
+async def test_a_reader_that_is_cancelled_as_its_download_is_closed_stays_cancelled(download, bound, first):
+    body = Slow()
+    _, stream = await download(body, **bound)
     assert await anext(stream) == b"one"
     reader = asyncio.create_task(stream.__anext__())
     await asyncio.sleep(0.05)
-    reader.cancel()
-    await stream.aclose()
+    if first == "cancel":
+        reader.cancel()
+        await stream.aclose()
+    else:
+        closing = asyncio.create_task(stream.aclose())
+        await asyncio.sleep(0)
+        reader.cancel()
+        await closing
     with pytest.raises(asyncio.CancelledError):
         await reader
-    assert reader.cancelling() == 1
+    # the transport's own clean-up is not cancelled in its turn
+    assert sorted(body.did) == ["closed", "ended the read"]
+    assert sys.version_info < (3, 11) or reader.cancelling() == 1
+
+
+@pytest.mark.parametrize("caught", [False, True])
+@bounds
+async def test_a_cancel_from_before_a_read_counts_until_it_is_caught(download, bound, caught):
+    """also when another task closes the download then"""
+    _, stream = await download(Slow(), **bound)
+    assert await anext(stream) == b"one"
+
+    async def read():
+        asyncio.current_task().cancel()
+        if caught:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.sleep(0)
+        await anext(stream)
+
+    reader = asyncio.create_task(read())
+    await asyncio.sleep(0.05 if caught else 0)
+    await stream.aclose()
+    with pytest.raises(KyoraError if caught else asyncio.CancelledError):
+        await reader
+
+
+@pytest.mark.parametrize("ended_by", ["the server", "the close"])
+@pytest.mark.parametrize("turns", range(4))
+@bounds
+async def test_a_close_leaves_a_read_that_ends_by_itself_its_clean_up(download, bound, turns, ended_by):
+    did, cut = [], asyncio.Event()
+
+    class Cleans(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"one"
+            await cut.wait()
+            for _ in range(3):
+                await asyncio.sleep(0)
+            did.append("cleaned up")
+            # what a transport raises whose body is closed under a read is not the reader's concern
+            raise (httpx.ReadError if ended_by == "the server" else ValueError)("cut")
+
+        async def aclose(self):
+            did.append("closed")
+            cut.set()
+
+    _, stream = await download(Cleans(), **bound)
+    assert await anext(stream) == b"one"
+    reader = asyncio.create_task(stream.__anext__())
+    await asyncio.sleep(0.05)
+    if ended_by == "the server":
+        cut.set()
+        for _ in range(turns):
+            await asyncio.sleep(0)
+    await stream.aclose()
+    with pytest.raises(KyoraError, match="the answer broke off"):
+        await reader
+    assert did == (["cleaned up", "closed"] if ended_by == "the server" else ["closed", "cleaned up"])
+
+
+@bounds
+async def test_a_body_that_cannot_be_closed_while_it_is_read_is_cancelled(download, bound):
+    ended = []
+
+    async def lines():
+        try:
+            yield b"one"
+            await asyncio.Event().wait()
+        finally:
+            ended.append(True)
+
+    class Generated(httpx.AsyncByteStream):
+        def __init__(self):
+            self.lines = lines()
+
+        def __aiter__(self):
+            return self.lines
+
+        async def aclose(self):
+            await self.lines.aclose()
+
+    _, stream = await download(Generated(), **bound)
+    assert await anext(stream) == b"one"
+    reader = asyncio.create_task(stream.__anext__())
+    await asyncio.sleep(0.05)
+    await stream.aclose()
+    assert ended
+    with pytest.raises(KyoraError, match="it was closed"):
+        await reader
+
+
+ENDS = ["cancel, close", "close, cancel", "close", "cancel", "paused", "forgotten", "deadline"]
+
+
+@pytest.mark.parametrize("ends", ENDS)
+@bounds
+async def test_however_a_download_ends_its_connection_is_free_again(client, bound, ends):
+    """over httpx's own transport, for a request that waits for the connection already and for a later one"""
+    if ends == "deadline":
+        if not bound:
+            pytest.skip("it has none")
+        bound = {"timeout": 0.3}
+    async with httpx.AsyncClient(limits=httpx.Limits(max_connections=1), timeout=None) as http:
+        # the first of two requests is for a body that stalls
+        kyora, _ = client(
+            lambda r, i: httpx.Response(200, stream=Lines(["a"], hang=r.url.path.endswith("stalls"), broken=False)),
+            http_client=http,
+        )
+        for turns in range(12 if "," in ends else 1):
+            stream = await kyora.storage.objects.get_stream("b", "stalls", **bound)
+            assert await anext(stream) == b"a"
+            waits = asyncio.create_task(kyora.storage.objects.get("b", "k"))
+            reader = None if ends in ("paused", "forgotten", "deadline") else asyncio.create_task(stream.__anext__())
+            await asyncio.sleep(0.02)
+            if ends in ("cancel", "cancel, close"):
+                reader.cancel()
+            closing = asyncio.create_task(stream.aclose()) if ends == "close, cancel" else None
+            for _ in range(turns):
+                await asyncio.sleep(0)
+            if closing is not None:
+                reader.cancel()
+                await closing
+            elif ends in ("cancel, close", "close", "paused"):
+                await stream.aclose()
+            if ends != "deadline":
+                del stream
+            await asyncio.wait_for(waits, 5)
+            await asyncio.wait_for(kyora.storage.objects.get("b", "k"), 5)
+            if reader is not None:
+                await asyncio.wait({reader}, timeout=5)
+                assert reader.done() and (reader.cancelled() or isinstance(reader.exception(), KyoraError))
 
 
 async def test_a_piece_that_was_read_ahead_is_not_handed_out_after_the_deadline(download):
@@ -144,6 +282,55 @@ async def test_a_piece_that_was_read_ahead_is_not_handed_out_after_the_deadline(
     time.sleep(1.6)
     with pytest.raises(KyoraError) as caught:
         await anext(stream)
+    assert caught.value.code == "timeout"
+
+
+SAYS = {"end": None, "httpx": httpx.ReadError("cut"), "oserror": OSError(5, "io"), "own": ZeroDivisionError()}
+
+
+@pytest.mark.parametrize("paused", [False, True], ids=["read", "paused"])
+@pytest.mark.parametrize("says", SAYS.values(), ids=SAYS)
+async def test_the_end_or_an_error_that_comes_after_the_deadline_is_a_timeout(download, says, paused):
+    """but for an error of the transport's own"""
+    come = asyncio.Event()
+
+    class Says(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"a"
+            await come.wait()
+            if says is not None:
+                raise says
+
+    _, stream = await download(Says(), timeout=0.6)
+    assert await anext(stream) == b"a"
+    reader = None if paused else asyncio.create_task(stream.__anext__())
+    await asyncio.sleep(0.05)
+    come.set()
+    # the loop is held up
+    time.sleep(0.8)
+    await asyncio.sleep(0.05)
+    with pytest.raises((KyoraError, ZeroDivisionError)) as caught:
+        await (reader or anext(stream))
+    assert getattr(caught.value, "code", None) == (None if isinstance(says, ZeroDivisionError) else "timeout")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_read_of_an_open_response_after_the_deadline_is_a_timeout(in_memory, fails):
+    """whatever was read ahead"""
+
+    class Notes(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"a"
+            if fails:
+                raise ZeroDivisionError
+
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=Notes()))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, timeout=0.3)
+    chunks = aiter(response.stream)
+    assert await anext(chunks) == b"a"
+    await asyncio.sleep(0.5)
+    with pytest.raises(KyoraError) as caught:
+        await anext(chunks)
     assert caught.value.code == "timeout"
 
 
@@ -278,34 +465,43 @@ async def test_what_a_transport_says_is_shown_without_the_token(download, bound)
         error = error.__cause__ or error.__context__
 
 
-@pytest.mark.parametrize("eager", [False, True], ids=["", "eager"])
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="asyncio has no eager tasks")
 @bounds
-async def test_a_body_that_is_all_there_leaves_the_loop_its_turns(download, bound, eager):
-    if eager and sys.version_info < (3, 12):
-        pytest.skip("asyncio has no eager tasks here")
-
-    class Ready(httpx.AsyncByteStream):
+async def test_a_transports_own_error_comes_through_with_eager_tasks(download, bound):
+    class Breaks(httpx.AsyncByteStream):
         async def __aiter__(self):
-            for n in range(2000):
-                yield b"%d," % n
+            yield b"a"
+            raise ZeroDivisionError
 
-    turns = 0
+    loop = asyncio.get_running_loop()
+    loop.set_task_factory(asyncio.eager_task_factory)
+    try:
+        _, stream = await download(Breaks(), **bound)
+        assert await anext(stream) == b"a"
+        with pytest.raises(ZeroDivisionError):
+            await anext(stream)
+    finally:
+        loop.set_task_factory(None)
 
-    async def others():
-        nonlocal turns
-        while True:
-            turns += 1
-            await asyncio.sleep(0)
 
-    _, stream = await download(Ready(), **bound)
-    if eager:
-        asyncio.get_running_loop().set_task_factory(asyncio.eager_task_factory)
-    other = asyncio.create_task(others())
-    begun = turns
-    whole = b"".join([chunk async for chunk in stream])
-    # the end of the body cancels nobody
-    await asyncio.sleep(0)
-    asyncio.get_running_loop().set_task_factory(None)
-    other.cancel()
-    assert whole == b"".join(b"%d," % n for n in range(2000))
-    assert turns - begun >= 10
+@bounds
+def test_a_loop_that_is_closed_under_a_read_raises_nothing_more(monkeypatch, bound):
+    ignored = []
+    monkeypatch.setattr(sys, "unraisablehook", lambda ignores: ignored.append(repr(ignores.exc_value)))
+    transport = InMemory(lambda r, i: httpx.Response(200, stream=Lines(["a"], hang=True, broken=False)))
+
+    async def reads():
+        http = httpx.AsyncClient(transport=transport)
+        kyora = AsyncKyora(token="kyora_test", base_url="https://kyora.test", http_client=http)
+        stream = await kyora.storage.objects.get_stream("b", "k", **bound)
+        assert await anext(stream) == b"a"
+        reader = asyncio.ensure_future(stream.__anext__())
+        await asyncio.sleep(0.05)
+        return reader
+
+    loop = asyncio.new_event_loop()
+    reader = loop.run_until_complete(reads())
+    loop.close()
+    del reader
+    gc.collect()
+    assert ignored == []

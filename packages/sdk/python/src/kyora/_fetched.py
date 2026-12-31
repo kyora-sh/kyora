@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import itertools
 import sys
 import time
 import weakref
@@ -20,8 +19,8 @@ from ._encoded import broke_off, in_use, too_late
 from ._engine import CLEANUP_TIMEOUT, Engine, Failed, Once
 from ._http import INF
 
-TURN = 128
-"""pieces after which the loop's other tasks get a turn, also when a transport has them all at hand"""
+TURNS = 10
+"""of the loop, more than httpx's own transports take to clean up after a read"""
 COUNTS = sys.version_info >= (3, 11)
 """whether a task knows how many cancels it has not taken back"""
 
@@ -30,6 +29,31 @@ def let_go() -> Failed:
     """what the native module says of a stream that was closed"""
     fields = {"code": "cancelled", "class": "invalid", "status": 0, "retryable": False, "reason": {"kind": "released"}}
     return Failed(fields, None)
+
+
+class Noted:
+    """A read that notes for its answer when it is cancelled, for the Pythons whose tasks can't tell."""
+
+    def __init__(self, answer: Answer, read: Any) -> None:
+        self._answer = answer
+        self._read = read
+
+    def __await__(self) -> Noted:
+        return self
+
+    def __next__(self) -> Any:
+        return self._read.send(None)
+
+    def send(self, value: Any) -> Any:
+        return self._read.send(value)
+
+    def throw(self, *error: Any) -> Any:
+        if isinstance(error[0], asyncio.CancelledError) or error[0] is asyncio.CancelledError:
+            self._answer.cancels += 1
+        return self._read.throw(*error)
+
+    def close(self) -> None:
+        self._read.close()
 
 
 class Answer:
@@ -42,13 +66,17 @@ class Answer:
         self._engine = engine
         self._number = number
         self._chunks = engine.chunks(number)
-        self._turns = itertools.cycle([*[False] * (TURN - 1), True])
         self._over: Failed | None = None
         """why nothing is read any more, unless the body has ended or the caller's client raised something of its own"""
         self._reader: asyncio.Task[Any] | None = None
         self._cut: asyncio.Future[None] | None = None
-        """there once a close has cancelled the reader, and done when that read is over"""
+        """there once a close has found a reader, and done when that read is over"""
         self._cuts = 0
+        """how often a close has cancelled the reader"""
+        self._before = 0
+        """cancels that the reader had got before this read"""
+        self.cancels = 0
+        """those that came to this read, where its task can't tell"""
 
     async def read(self) -> bytes | None:
         """The next piece as the client gives it, None at the end. That and an error close the answer."""
@@ -59,22 +87,25 @@ class Answer:
         # no local variable has the task: an error that ends it would lead back to itself
         self._reader = current_task()
         assert self._reader is not None
-        before = self._reader.cancelling() if COUNTS else 0
+        self._before = self._reader.cancelling() if COUNTS else 0
+        self.cancels = 0
         try:
-            if next(self._turns):
+            if self._before:
+                # one that waits to be delivered comes now, and is not taken for one that is over
                 await asyncio.sleep(0)
-            return await self._chunks.__anext__()
+            return await (self._chunks.__anext__() if COUNTS else Noted(self, self._chunks.__anext__()))
         except StopAsyncIteration:
-            self.end()
+            self.end(self._judged(None))
         except (httpx.HTTPError, httpx.StreamError, OSError) as error:
-            self.end(broke_off(error, self._engine.redacted))
+            self.end(self._judged(broke_off(error, self._engine.redacted)))
         except asyncio.CancelledError:
             self.end()
-            if self._cuts == 0 or COUNTS and self._reader.cancelling() > before + self._cuts:
+            if self._cuts == 0 or self._cancelled():
                 raise
         except Exception:
             self.end()
-            raise
+            if self._cut is None:
+                raise
         finally:
             if self._cut is not None:
                 self._cut.set_result(None)
@@ -82,6 +113,15 @@ class Answer:
                     self._reader.uncancel()
             self._reader = None
         return self._rest()
+
+    def _judged(self, over: Failed | None) -> Failed | None:
+        """what the end of the body, or an error of httpx, means as it comes"""
+        return over
+
+    def _cancelled(self) -> bool:
+        """whether anybody but a close has cancelled the read"""
+        assert self._reader is not None
+        return (self._reader.cancelling() if COUNTS else self.cancels) > self._before + self._cuts
 
     def _rest(self) -> None:
         """what a read gets when nothing is read any more"""
@@ -101,16 +141,37 @@ class Answer:
         await asyncio.wait({self.closing}, timeout=CLEANUP_TIMEOUT)
 
     async def _close(self, reads: bool) -> None:
+        """Closes the answer under a read that goes on, and httpx's own transports then end that read. A cancel could
+        meet them as they clean up, and the connection would never be free again. So only a read that goes on all the
+        same is cancelled."""
         if reads:
-            # a generator that runs can't be closed
             self._cut = self.loop.create_future()
-            for patience in (CLEANUP_TIMEOUT, None):
-                if self._reader is not None:
-                    self._cuts += 1
-                    self._reader.cancel()
-                    await asyncio.wait({self._cut}, timeout=patience)
+            await self._ending()
         del self._chunks
-        await self._engine.close_answer(self._number)
+        try:
+            await self._engine.close_answer(self._number)
+        finally:
+            if reads:
+                await self._ending()
+                await self._stop()
+
+    async def _ending(self) -> None:
+        """leaves a read that is ending the time for it, and one that was cancelled a longer one"""
+        for _ in range(TURNS):
+            await asyncio.sleep(0)
+            if self._reader is None:
+                return
+        if self._cancelled():
+            assert self._cut is not None
+            await asyncio.wait({self._cut}, timeout=CLEANUP_TIMEOUT)
+
+    async def _stop(self) -> None:
+        assert self._cut is not None
+        for patience in (CLEANUP_TIMEOUT, None):
+            if self._reader is not None:
+                self._cuts += 1
+                self._reader.cancel()
+                await asyncio.wait({self._cut}, timeout=patience)
 
 
 class Bounded(Answer):
@@ -147,14 +208,17 @@ class Bounded(Answer):
             return self._rest()
         if self._held[1] is not None:
             raise self._taken()[1]  # type: ignore[misc]
-        if self.loop.time() >= self._until:
-            # the loop was held up, or the body had ended before
-            self.end(self._late)
-            raise Failed(self._late.data, None)
         piece = self._taken()[0]
         if piece is not None:
+            if self.loop.time() >= self._until:
+                # the loop was held up
+                self.end(self._late)
+                raise Failed(self._late.data, None)
             self._engine.background(self._keep())
         return piece
+
+    def _judged(self, over: Failed | None) -> Failed | None:
+        return self._late if self.loop.time() >= self._until else over
 
     async def _keep(self) -> None:
         try:
