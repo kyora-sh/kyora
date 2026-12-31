@@ -489,7 +489,7 @@ async def test_a_second_reader_of_an_open_response_is_refused(in_memory, bound):
     with pytest.raises(KyoraError, match="is being read already"):
         await anext(aiter(response.stream))
     # which closes it, as an error does
-    with pytest.raises(KyoraError, match="it was closed"):
+    with pytest.raises(httpx.ReadError, match="closed"):
         await first
 
 
@@ -581,7 +581,7 @@ async def test_a_read_of_an_open_response_ends_with_the_close_of_another_task(in
     reader = asyncio.ensure_future(chunks.__anext__())
     await asyncio.sleep(0.05)
     await response.aclose()
-    with pytest.raises(KyoraError, match="it was closed"):
+    with pytest.raises(httpx.ReadError, match="closed"):
         await asyncio.wait_for(reader, 10)
 
 
@@ -625,6 +625,40 @@ async def test_what_a_transport_says_is_shown_without_the_token(download, bound)
     while error is not None:
         assert "kyora_test" not in str(error)
         error = error.__cause__ or error.__context__
+
+
+@pytest.mark.parametrize("kind", [httpx.ReadTimeout, httpx.RemoteProtocolError, OSError])
+@bounds
+async def test_an_error_of_the_client_comes_out_of_an_open_response_as_it_is(in_memory, bound, kind):
+    """and what is read after it is an error too, not the end"""
+
+    class Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"a"
+            raise error
+
+    error = kind("cut")
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, stream=Breaks()))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, **bound)
+    with pytest.raises(kind) as caught:
+        await response.aread()
+    assert caught.value is error
+    chain = [error]
+    while (cause := chain[-1].__cause__ or chain[-1].__context__) is not None:
+        assert cause not in chain
+        chain.append(cause)
+    with pytest.raises(httpx.ReadError, match="cut"):
+        [chunk async for chunk in response.stream]
+
+
+@bounds
+async def test_an_open_response_with_broken_gzip_is_a_decoding_error(in_memory, bound):
+    body = Lines(["no gzip"], hang=False, broken=False)
+    kyora, _ = in_memory(lambda r, i: httpx.Response(200, headers={"content-encoding": "gzip"}, stream=body))
+    response = await kyora.call("getObject", path={"name": "b", "objectKey": "k"}, **bound)
+    with pytest.raises(httpx.DecodingError):
+        await response.aread()
+    assert body.closed
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="asyncio has no eager tasks")

@@ -6,7 +6,7 @@ import asyncio
 import json
 import time
 import weakref
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -291,6 +291,10 @@ class Body(httpx.AsyncByteStream):
         except Failed as failed:
             if self.expired or time.time() >= self.until:
                 raise timeout_error(self.operation) from None
+            if (caught := failed.__cause__) is not None:
+                # it gets `failed` as its context, so the two would lead to each other for ever
+                failed.__cause__ = None
+                raise caught from caught.__cause__
             if failed.kind in ("brokeOff", "released", "closed"):
                 reason = failed.data["reason"]
                 kind = FAULTS.get(reason.get("fault"), httpx.ReadError)
@@ -308,14 +312,14 @@ class Body(httpx.AsyncByteStream):
             self._response = None
 
 
-async def read_whole(operation: str, response: httpx.Response) -> None:
+async def read_whole(operation: str, response: httpx.Response, redacted: Callable[[str], str]) -> None:
     """reads the body of `Wire.send`'s answer into it and closes it, its errors those of the call"""
     try:
         await response.aread()
     except (httpx.HTTPError, httpx.StreamError, OSError) as caught:
         if isinstance(response.stream, Body) and response.stream.expired:
             raise timeout_error(operation) from None
-        raise error(broke_off(caught), operation, "") from None
+        raise error(broke_off(caught, redacted), operation, "") from None
     finally:
         await response.aclose()
 

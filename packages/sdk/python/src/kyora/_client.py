@@ -622,6 +622,8 @@ class ByteStream:
             chunk = await self._stream.read()
         except Failed as failed:
             self._broken = Failed(failed.data, failed.body)
+            # the words of the caller's client may show the token
+            failed.__cause__ = failed.__context__ = None
             raise error(failed, self._operation, self._transport.base_url) from None
         except BaseException as caught:
             self._stream.close()

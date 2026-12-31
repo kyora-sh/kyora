@@ -851,6 +851,21 @@ def test_raw_download_break_is_a_network_error(sync):
     assert (caught.value.code, caught.value.operation) == ("network_error", "getObject")
 
 
+def test_raw_download_break_does_not_show_the_token():
+    import httpx
+    from fakes import InMemory
+
+    class Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"partial"
+            raise httpx.ReadTimeout("slow kyora_test")
+
+    http = httpx.AsyncClient(transport=InMemory(lambda r, i: httpx.Response(200, stream=Breaks())))
+    with Kyora(token="kyora_test", base_url="https://kyora.test", http_client=http) as kyora:
+        with pytest.raises(KyoraError, match=r"^getObject: the answer broke off \(slow \[token\]\)$"):
+            kyora.call("getObject", path={"name": "b", "objectKey": "k"})
+
+
 def test_raw_download_expired_before_read_is_a_timeout(sync, monkeypatch):
     import httpx
     from fakes import Lines

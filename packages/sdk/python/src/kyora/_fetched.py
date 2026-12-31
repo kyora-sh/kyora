@@ -43,7 +43,8 @@ class Answer:
 
     async def read(self) -> bytes | None:
         """The next piece as the client gives it, None at the end. That and an error of httpx close the answer. After
-        any other error, or a cancel, whoever reads closes it."""
+        any other error, or a cancel, whoever reads closes it. The error of httpx is the cause of ours for this read
+        only, because it holds its frames."""
         if self._reader is not None:
             raise in_use()
         if self.closing is not None:
@@ -54,7 +55,10 @@ class Answer:
         except StopAsyncIteration:
             self.end(self._judged(None))
         except (httpx.HTTPError, httpx.StreamError, OSError) as error:
-            self.end(self._judged(broke_off(error, self._engine.redacted)))
+            broken = broke_off(error, self._engine.redacted)
+            self.end(self._judged(broken))
+            if self._over is broken:
+                raise Failed(broken.data, None) from error
         finally:
             self._reader = None
         return self._rest()
@@ -133,10 +137,10 @@ class Bounded(Answer):
                 await self._waiter
             finally:
                 self._waiter = None
+        if self._held is not None and self._held[1] is not None:
+            raise self._taken()[1]  # type: ignore[misc]
         if self._held is None or self._over is not None:
             return self._rest()
-        if self._held[1] is not None:
-            raise self._taken()[1]  # type: ignore[misc]
         piece = self._taken()[0]
         if piece is not None:
             if self.loop.time() >= self._until:
@@ -159,7 +163,7 @@ class Bounded(Answer):
         except GeneratorExit:
             raise
         except BaseException as error:
-            if self._over is None:
+            if self._over is None or isinstance(error, Failed):
                 self._held = None, error
                 self.end()
         self._wake()
